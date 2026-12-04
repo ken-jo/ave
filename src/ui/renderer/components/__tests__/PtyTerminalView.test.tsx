@@ -492,25 +492,15 @@ describe("PtyTerminalView environment and session boundaries", () => {
     expect(terminal.spawn).toHaveBeenCalledTimes(1);
   });
 
-  it("names unavailable sandboxed processes in the pane and starts nowhere else", async () => {
-    const { api } = makeMockAveApi();
-    const terminal = terminalApi();
-    terminal.spawn.mockResolvedValueOnce({ ok: false, reason: "sandbox-unavailable", message: "unavailable" } as never);
-    render(<PtyTerminalView api={{ ...api, terminal } as never} location="side-panel" tabId="terminal:15" tabLabel="Terminal 15" initialCwd="/repo/app" />);
-    await waitFor(() => expect(fakeTerm().written.join("")).toContain(t("ptyTerminal.sandboxUnavailable")));
-    expect(fakeTerm().written.join("")).not.toContain(t("ptyTerminal.manualUnavailable"));
-    expect(terminal.spawn).toHaveBeenCalledTimes(1);
-  });
-
-  it("names unavailable sandboxed processes when a running shell is shown elsewhere", async () => {
+  it("shows a host shell re-attach failure after a panel move", async () => {
     const { api } = makeMockAveApi();
     const terminal = terminalApi();
     const ave = { ...api, terminal };
     const { rerender } = render(<PtyTerminalView api={ave as never} location="side-panel" tabId="terminal:17" tabLabel="Terminal 17" />);
     await waitFor(() => expect(terminal.control).toHaveBeenCalled());
-    terminal.spawn.mockResolvedValueOnce({ ok: false, reason: "sandbox-unavailable", message: "unavailable" } as never);
+    terminal.spawn.mockResolvedValueOnce({ ok: false, reason: "spawn-failed", message: "unavailable" } as never);
     rerender(<PtyTerminalView api={ave as never} location="pane:main" tabId="terminal:17" tabLabel="Terminal 17" />);
-    await waitFor(() => expect(fakeTerm().written.join("")).toContain(t("ptyTerminal.sandboxUnavailable")));
+    await waitFor(() => expect(fakeTerm().written.join("")).toContain(t("ptyTerminal.manualUnavailable")));
     expect(terminal.spawn).toHaveBeenCalledTimes(2);
     expect(terminal.spawn).toHaveBeenLastCalledWith(expect.objectContaining({ tabId: "terminal:17", purpose: "workspace", replay: false }));
   });
@@ -523,7 +513,7 @@ describe("PtyTerminalView environment and session boundaries", () => {
     terminal.spawn.mockImplementation(async () => {
       const data = terminal.onData.mock.calls.at(-1)![0];
       data({ ...manual, terminalSessionId: "old-manual", chunk: "OLD" });
-      data({ ...terminalSessionFixture(tabId, "agent"), chunk: "AGENT" });
+      data({ ...manual, lane: "agent", chunk: "AGENT" } as unknown as Parameters<typeof data>[0]);
       data({ ...manual, chunk: "MANUAL" });
       return { ok: true, tabId, replayed: true, session: manual, blockMarkerToken: "view-token" };
     });
@@ -1073,7 +1063,7 @@ describe("a restored tab's earlier output", () => {
   });
 
   it.each([
-    ["names unavailable sandboxed processes and does not retry at the root", "sandbox-unavailable", 1, "ptyTerminal.sandboxUnavailable"],
+    ["reports an unavailable terminal at capacity without retrying at the root", "too-many-terminals", 1, "ptyTerminal.capacity"],
     ["retries at the root once the saved directory cannot be used", "spawn-failed", 2, "ptyTerminal.manualUnavailable"],
   ] as const)("%s", async (_case, reason, spawns, notice) => {
     const tabId = "terminal:53";

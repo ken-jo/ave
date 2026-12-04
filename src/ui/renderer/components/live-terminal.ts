@@ -740,7 +740,7 @@ export class LiveTerminal {
       if (!result.ok) {
         this.dropPending();
         this.term.write(diagnostic(this.t(result.reason === "too-many-terminals" ? "ptyTerminal.capacity" : result.reason === "still-closing" ? "ptyTerminal.stillClosing"
-          : result.reason === "sandbox-unavailable" ? "ptyTerminal.sandboxUnavailable" : "ptyTerminal.manualUnavailable")));
+          : "ptyTerminal.manualUnavailable")));
         this.setState({ ended: { kind: "not-started" } });
         this.discardHeldInput();
         return;
@@ -766,7 +766,7 @@ export class LiveTerminal {
       if (!result.ok) {
         this.dropPending();
         this.term.write(diagnostic(this.t(result.reason === "still-closing" ? "ptyTerminal.stillClosing"
-          : result.reason === "sandbox-unavailable" ? "ptyTerminal.sandboxUnavailable" : "ptyTerminal.manualUnavailable")));
+          : "ptyTerminal.manualUnavailable")));
         return;
       }
       await this.adopt(result, view.purpose);

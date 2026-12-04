@@ -86,12 +86,11 @@ export function isCanonicalTerminalRunTool(tool: unknown): boolean {
   return typeof tool === "object" && tool !== null && canonicalTerminalRunTools.has(tool);
 }
 
-export type TerminalCommandScope = Extract<ApprovalMemoryScope, { kind: "terminal-command" }>;
-export type HostTerminalCommandScope = Extract<TerminalCommandScope, { lane: "manual" }>;
+export type HostTerminalCommandScope = Extract<ApprovalMemoryScope, { kind: "terminal-command" }>;
 
 /** The terminal target sealed into a `terminal_run` invocation's approval memory. Every canonical `terminal_run` invocation has
  * one (its `approvalMemoryScope` returns one or refuses the call), so its absence is a pipeline contract violation and throws. */
-export function terminalCommandScopeOf(memory: ApprovalMemory | undefined): TerminalCommandScope {
+export function terminalCommandScopeOf(memory: ApprovalMemory | undefined): HostTerminalCommandScope {
   if (memory?.kind !== "key" || memory.scope.kind !== "terminal-command") {
     throw new Error("terminal_run reached authorization without its sealed terminal target");
   }
@@ -153,7 +152,7 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     windowId: number;
     tabId: string;
     tracker: TerminalBlockTracker;
-    session: Extract<TerminalSessionInfo, { lane: "manual" }>;
+    session: TerminalSessionInfo;
     sessionId: string;
     turnId: string;
     shell: "zsh" | "bash";
@@ -218,7 +217,7 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     const window = resolveSessionWindow(sessionId, deps);
     const bound = window && sessionId !== undefined ? deps.boundSurface(window.windowId, sessionId) : undefined;
     if (window === null || sessionId === undefined || bound?.kind !== "terminal") {
-      throw new ToolUnavailableError("terminal_run requires a bound host terminal pane. Use bash to run a command in this conversation.");
+      throw new ToolUnavailableError("terminal_run requires a bound host terminal pane. Use bash or powershell to run a command in this conversation.");
     }
     const target = await resolveHostTarget(input, sessionId, window.windowId, bound.tabId).catch((err: unknown) => {
       throw err instanceof TerminalTargetArgumentError ? err : new ToolUnavailableError(errorMessage(err), { cause: err });

@@ -70,9 +70,8 @@ export function requireDesktopHost(host: Pick<BootHost, "desktop">): DesktopHost
 export function promptSurfaceResolver(
   host: Pick<BootHost, "desktop">,
   getMainWindow: () => Pick<MainWindow, "webContents"> | null,
-): (sessionId: string | undefined, terminalTabId?: string) => WebContents | null {
-  return (sessionId, terminalTabId) => {
-    if (terminalTabId !== undefined) return null;
+): (sessionId: string | undefined) => WebContents | null {
+  return (sessionId) => {
     const holder = host.desktop?.findSessionSurface(sessionId) ?? null;
     if (holder) return holder;
     return getMainWindow()?.webContents ?? null;

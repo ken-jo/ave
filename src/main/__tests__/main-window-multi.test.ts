@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "../../shared/appearance-settings.js";
-import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { release } from "node:os";
 import { resolve } from "node:path";
 import { setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";

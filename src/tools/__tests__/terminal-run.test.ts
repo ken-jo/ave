@@ -393,7 +393,7 @@ describe("terminal_run", () => {
   });
 
   it("the authorization step reads the sealed target and refuses an invocation without one", () => {
-    const scope = { kind: "terminal-command", lane: "agent", terminalSessionId: "terminal:aaaaaaaa-1/agent", sandboxGeneration: "0", commandSha256: "x", tabId: "terminal:aaaaaaaa-1", cwd: "/repo", cwdForMatch: "/repo" } as const;
+    const scope = { kind: "terminal-command", lane: "manual", terminalSessionId: "terminal:aaaaaaaa-1/manual", sessionId: "main", turnId: "turn-1", shell: "zsh", physicalCwd: "/repo", cwdDevice: "1", cwdInode: "2", controlGeneration: 1, commandSha256: "x", tabId: "terminal:aaaaaaaa-1", cwd: "/repo", cwdForMatch: "/repo" } as const;
     expect(terminalCommandScopeOf({ kind: "key", key: "k", scope })).toBe(scope);
     expect(() => terminalCommandScopeOf({ kind: "args" })).toThrow(/without its sealed terminal target/);
     expect(() => terminalCommandScopeOf(undefined)).toThrow(/without its sealed terminal target/);

@@ -11,7 +11,7 @@ const SOURCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const OWNER_FILE = join(SOURCE_ROOT, "permissions/approval-surface-registry.ts");
 const REGISTRY_MODULE = /(?:^|\/)approval-surface-registry(?:\.[cm]?[jt]s)?$/;
 // Side-effect-free lookups. Every other registry method is a writer and must run inside updateApprovalSurface.
-const READERS: ReadonlySet<string> = new Set(["resolve", "terminalSessionId"]);
+const READERS: ReadonlySet<string> = new Set(["resolve"]);
 
 function enclosingCallable(node: ts.Node): ts.Node | undefined {
   for (let parent = node.parent; parent; parent = parent.parent) {
@@ -181,7 +181,7 @@ describe("approval surface mutation ownership", () => {
     expect(inspectWriterAttempt("", [
       "import type { ApprovalSurfaceRegistry } from './approval-surface-registry.js';",
       "import { approvalSurfaceRegistry as delivery, updateApprovalSurface } from './approval-surface-registry.js';",
-      "delivery.resolve('session'); delivery.terminalSessionId('tab'); updateApprovalSurface({sessionId:'session',surface:null});",
+      "delivery.resolve('session'); updateApprovalSurface({sessionId:'session',surface:null});",
     ].join("\n"))).toEqual([]);
   });
 

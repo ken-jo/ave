@@ -26,7 +26,6 @@ const EGRESS_BASIS_KEYS: Readonly<Record<EgressDecisionBasis, string>> = {
 const EGRESS_SCOPE_KEYS: Readonly<Record<EgressGrantScope, string>> = {
   once: "terminalObservation.scope.once",
   session: "terminalObservation.scope.session",
-  tab: "terminalObservation.scope.tab",
   project: "terminalObservation.scope.project",
   always: "terminalObservation.scope.always",
 };

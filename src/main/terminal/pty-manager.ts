@@ -8,7 +8,6 @@ import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type { IPty } from "node-pty";
 import { createLogger } from "../../lib/logger.js";
-import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import { buildUserTerminalEnv } from "../../tools/safe-env.js";
 import { canonicalizePathForMatch } from "../../permissions/sensitive-paths.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -30,7 +29,6 @@ import { hasOnlyTypeableCharacters, MAX_TERMINAL_COMMAND_CHARS } from "../../sha
 
 import { prepareHostShellIntegration } from "./host-shell-integration.js";
 import { resolveManualShell } from "./manual-shell.js";
-import { t } from "../../i18n/index.js";
 import { isTerminalPurpose, sameTerminalSession, terminalLaneKey, TERMINAL_INPUT_MAX_BYTES, TERMINAL_REPLAY_MAX_BYTES, type HostTerminalAgentInput, type HostTerminalControlState, type TerminalControlAction, type TerminalControlEvent, type TerminalControlResult, type TerminalPurpose, type TerminalSessionRef, type TerminalSessionInfo, type TerminalSpawnRequest, type TerminalSpawnResult, type TerminalMutationResult, type TerminalDataEvent, type TerminalExitEvent } from "../../shared/terminal-session.js";
 import { HostTerminalControl, type HostAgentLease, type HostTerminalDisclosure } from "./host-terminal-control.js";
 import type { HostTerminalTurn } from "../../tools/host-terminal-turn.js";
@@ -1269,7 +1267,6 @@ export function killTerminalsOwnedBy(ownerWindowId: number): number {
 /** Close the shell owned by this tab. */
 export function killTerminal(tabId: string): void {
   if (!logicalTabs.has(tabId)) return;
-  updateApprovalSurface({ kind: "release-terminal", tabId });
   logicalTabs.delete(tabId);
   unregisterTerminalBlockTracker({ tabId, lane: "manual" });
   killTerminalLane(terminalLaneKey({ tabId, lane: "manual" }));

@@ -374,13 +374,12 @@ function rememberScopeText(
     case "browser-agent-tabs":
       return t("toolApprovalDialog.siteSessionOnly");
     case "terminal-command":
-      return t("toolApprovalDialog.rememberScopeTerminalCommand", { cwd: memory.scope.cwd });
+      return t("toolApprovalDialog.hostTerminalWarning");
   }
 }
 
 /** The exact command a `terminal_run` card runs (as the card's input row shows it), where it runs and the directory its shell is in, sealed by the host before the card was
- * shown. A host terminal is named the way its tab is labelled when it is the window's active terminal (the usual target), else by its id. The conversation's isolated shell has
- * no tab the user can open, so it is named as what it is and never by its internal id. */
+ * shown. A host terminal is named the way its tab is labelled when it is the window's active terminal (the usual target), else by its id. */
 function terminalTargetText(
   t: (key: string, params?: Record<string, string>) => string,
   request: Pick<ApprovalRequest, "approvalMemory" | "args">,
@@ -389,7 +388,6 @@ function terminalTargetText(
   if (memory?.kind !== "key" || memory.scope.kind !== "terminal-command") return null;
   const command = parseArgs(request.args)?.command;
   if (typeof command !== "string") return null;
-  if (memory.scope.lane !== "manual") return t("toolApprovalDialog.terminalTarget", { command, cwd: memory.scope.cwd });
   const active = getActiveSurface();
   const terminal = active?.kind === "terminal" && active.tabId === memory.scope.tabId ? active.label : memory.scope.tabId;
   return t("toolApprovalDialog.hostTerminalTarget", { command, terminal, shell: memory.scope.shell, cwd: memory.scope.physicalCwd });
@@ -415,7 +413,7 @@ function hostTerminalCommandFacts(
   const command = parseArgs(request.args)?.command;
   if (typeof command !== "string") return null;
   const memory = request.approvalMemory;
-  const scope = memory?.kind === "key" && memory.scope.kind === "terminal-command" && memory.scope.lane === "manual" ? memory.scope : null;
+  const scope = memory?.kind === "key" && memory.scope.kind === "terminal-command" ? memory.scope : null;
   const active = getActiveSurface();
   return {
     text: command,
@@ -427,7 +425,7 @@ function hostTerminalCommandFacts(
 }
 
 /** Facts about a `terminal_run` command a reader could miss in its text: each character that could pass for another, by code point (a look-alike reads as the letter it imitates; words in one
- * script, such as Korean filenames, are not listed; see terminalCommandLookalikes), and a terminal directory outside the allowed folders (the command still runs there, inside the terminal's sandbox). */
+ * script, such as Korean filenames, are not listed; see terminalCommandLookalikes), and a terminal directory outside the allowed folders. */
 function terminalCommandNotes(
   t: (key: string, params?: Record<string, string>) => string,
   request: Pick<ApprovalRequest, "approvalMemory" | "args" | "evaluationContext" | "shellRule" | "hostTerminalAfterExternalContent">,
@@ -437,7 +435,7 @@ function terminalCommandNotes(
   const memory = request.approvalMemory;
   if (memory?.kind !== "key" || memory.scope.kind !== "terminal-command") return notes;
   // The user's own shell: no sandbox, and the approved command's output goes back to the model.
-  if (memory.scope.lane === "manual") notes.push(t("toolApprovalDialog.hostTerminalWarning"));
+  notes.push(t("toolApprovalDialog.hostTerminalWarning"));
   const command = parseArgs(request.args)?.command;
   if (typeof command === "string") {
     const lookalikeNote = terminalLookalikeNote(t, command);
@@ -453,9 +451,7 @@ function terminalCommandNotes(
       return target === root || target.startsWith(`${root}/`);
     });
     if (!inside) {
-      notes.push(memory.scope.lane === "manual"
-        ? t("toolApprovalDialog.hostTerminalOutsideAllowed", { cwd: memory.scope.physicalCwd })
-        : t("toolApprovalDialog.terminalOutsideAllowed", { cwd: memory.scope.cwd }));
+      notes.push(t("toolApprovalDialog.hostTerminalOutsideAllowed", { cwd: memory.scope.physicalCwd }));
     }
   }
   return notes;

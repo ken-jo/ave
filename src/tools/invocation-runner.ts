@@ -1411,7 +1411,7 @@ async function runToolInvocationAttempt(
     // use, with its empty path-policy relaxations. The write fence checks whether the command still belongs on that route.
     let hostTerminalRoute: ExecutionStageContext["hostTerminalRoute"];
     const hostTerminalCommand = isCanonicalTerminalRunTool(tool) && approvalMemory.kind === "key"
-      && approvalMemory.scope.kind === "terminal-command" && approvalMemory.scope.lane === "manual" && typeof finalInput.command === "string"
+      && approvalMemory.scope.kind === "terminal-command" && typeof finalInput.command === "string"
       ? { command: finalInput.command, cwd: approvalMemory.scope.physicalCwd } : undefined;
     // The agent's command is a host shell under the boot privacy floor: the permission check gets the host plan only when it carries that floor.
     const hostTerminalPlan = hostTerminalCommand === undefined ? undefined : getHostShellExecutionPlan("host");
@@ -1763,7 +1763,7 @@ async function runToolInvocationAttempt(
           ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
           userOwnedBrowser: userOwnedBrowserScopeOf(tool, approvalMemory),
           agentBrowser: agentBrowserScopeOf(tool, approvalMemory),
-          ...(terminalScope?.lane === "manual" ? { hostTerminalTurn: terminalScope, trustOrigin: invocationPermissionContext.trustOrigin } : {}),
+          ...(terminalScope !== undefined ? { hostTerminalTurn: terminalScope, trustOrigin: invocationPermissionContext.trustOrigin } : {}),
           ...(invocationCategory === "read" && blockReadsOutsideWorkingDirectories ? { admissionDenial: { code: "read-boundary", reason: "This read is outside the configured allowed directories." } } : {}),
           ...(invocationCategory === "shell" ? { ...(shellSubject ? { ruleSubject: shellSubject } : {}), hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
             shellEscalated: true,
@@ -3164,8 +3164,7 @@ async function runToolInvocationAttempt(
       };
     }
 
-    const terminalScope = approvalMemory.kind === "key" && approvalMemory.scope.kind === "terminal-command" &&
-      approvalMemory.scope.lane === "manual" ? approvalMemory.scope : undefined;
+    const terminalScope = approvalMemory.kind === "key" && approvalMemory.scope.kind === "terminal-command" ? approvalMemory.scope : undefined;
     const terminalBackend = hostTerminalRoute?.decidedBackend;
     const executeAuthorized = () => executeAuthorizedToolInvocation({
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,

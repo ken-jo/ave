@@ -195,18 +195,6 @@ export type ApprovalMemoryScope =
     }
   // Closing tabs the agent opened. A user-opened tab is never covered.
   | { readonly kind: "browser-agent-tabs"; readonly tabId?: string; readonly documentId?: number; readonly controlGeneration?: number }
-  // One exact command typed into one of the user's terminals, in the directory its shell reported. `tabId` is the concrete target of this invocation (resolved before the card is shown, so switching terminals while it is open cannot retarget it); a remembered decision
-  // covers the command in that directory, for this app session only. `cwdForMatch` is that directory as the allowed-directory check compares it (realpath, case-folded where the file system folds case), for the card's "outside the allowed folders" note; it is derived from `cwd`.
-  | {
-      readonly kind: "terminal-command";
-      readonly commandSha256: string;
-      readonly tabId: string;
-      readonly lane: "agent";
-      readonly terminalSessionId: string;
-      readonly sandboxGeneration: string;
-      readonly cwd: string;
-      readonly cwdForMatch: string;
-    }
   // One exact command typed into the user's own host terminal by that tab's pane chat. Session surface choices do not widen this
   // target binding: every field is sealed before approval and rechecked immediately before the first byte is typed.
   | {

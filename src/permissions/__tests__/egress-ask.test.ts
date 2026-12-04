@@ -3,9 +3,9 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 // The egress ask callback's decision table (egress-ask.ts): who opened the connection decides whether it is allowed outright, refused, or asked about, and every answer is the literal `true` or a deny with a reason, with one audit row each.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxAskCallback, SandboxAskContext } from "@anthropic-ai/sandbox-runtime";
 import type { SandboxEgressDecisionAuditEntry } from "../../permissions/egress-observation.js";
@@ -17,14 +17,14 @@ import {
 } from "../egress-ask.js";
 import { createEgressAskCallback, type EgressAskDeps } from "../../__tests__/support/egress-permission.js";
 import { fixtureSecret } from "../../audit/__tests__/secret-fixtures.js";
-import { EgressGrantStore, egressDestinationNetwork } from "../egress-grants.js";
+import { EgressGrantStore } from "../egress-grants.js";
 import type { EgressIdentityStrength } from "../../shared/sandbox-capability-info.js";
 import type { EgressInvocationOwner, ShellEgressOwner } from "../egress-invocations.js";
 import { egressIdentityStrength, noteAsrtUnixSocketPolicy } from "../egress-identity.js";
 import * as denyMonitor from "../egress-deny-monitor.js";
 import * as terminalObservation from "../../tools/agent-terminal-observation.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { EGRESS_GRANT_SCOPE_LADDERS } from "../../shared/egress-grant-scopes.js";
+import { EGRESS_GRANT_SCOPES } from "../../shared/egress-grant-scopes.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator, EGRESS_APPROVAL_DENY_REASONS } from "../egress-approval.js";
@@ -39,7 +39,7 @@ it("applies the same deny fence to held and directly resolved shell answers", ()
   expect(source.match(/grantAnswer\([^\n]+checkDeny\)/g)).toHaveLength(2);
   expect(source).toMatch(/isCurrent: \(\) => .*checkDeny\(\) === undefined/);
 });
-import { configureHostResources } from "../../main/host-resources.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { requireSymlinkCapability } from "../../__tests__/support/symlink-capability.js";
@@ -47,7 +47,7 @@ import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 
-const matchingScopes = Object.values(EGRESS_GRANT_SCOPE_LADDERS).flat();
+const matchingScopes = EGRESS_GRANT_SCOPES;
 
 // Real git checkouts: a shell call's "This project" keys on the repository root of its working directory (projectRuleRoot), so the owner contexts name directories that resolve.
 function gitCheckout(root: string): string {
@@ -67,11 +67,7 @@ afterAll(() => {
 
 const SHELL_TOKEN = "5".repeat(32);
 const WORKER_TOKEN = "6".repeat(32);
-const TERMINAL_TOKEN = "7".repeat(32);
 const OTHER_SHELL_TOKEN = "8".repeat(32);
-const OTHER_TERMINAL_TOKEN = "9".repeat(32);
-const TERMINAL_TAB = "terminal:0a1b2c3d-1";
-const OTHER_TERMINAL_TAB = "terminal:0a1b2c3d-2";
 
 const interactiveShell: ShellEgressOwner = {
   kind: "shell",
@@ -142,6 +138,8 @@ function callback() {
   return bothPhases(rawCallback());
 }
 
+withSourceHostResources();
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ave-egress-ask-"));
   grants = new EgressGrantStore(join(dir, "shell-egress-hosts.json"));
@@ -149,8 +147,6 @@ beforeEach(() => {
     [SHELL_TOKEN, interactiveShell],
     [OTHER_SHELL_TOKEN, { ...interactiveShell, toolUseId: "toolu_2" }],
     [WORKER_TOKEN, { kind: "worker", role: "worker", pluginId: "fixture_plugin", instanceId: "w1" }],
-    [TERMINAL_TOKEN, { kind: "terminal", tabId: TERMINAL_TAB }],
-    [OTHER_TERMINAL_TOKEN, { kind: "terminal", tabId: OTHER_TERMINAL_TAB }],
   ]);
   audit = [];
   asked = [];
@@ -210,7 +206,7 @@ describe("egress ask callback — attribution", () => {
     ]);
   });
 
-  it("distinguishes host-owned listeners from shared labels and terminal scope", async () => {
+  it("distinguishes host-owned listeners from shared labels", async () => {
     const platform = process.platform;
     setProcessPlatform("win32");
     answer = async () => ({ allow: true, scope: "once" });
@@ -234,11 +230,9 @@ describe("egress ask callback — attribution", () => {
       expect(egressIdentityStrength("extension")).toBe("shared");
       expect(await ask({ host: "one.example", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
       expect(await ask({ host: "two.example", port: 443 }, { ...listener(OTHER_SHELL_TOKEN), identity: "username" })).toBe(true);
-      expect(await ask({ host: "three.example", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
       expect(asked.map((request) => request.scopes)).toEqual([
         ["once", "session", "project", "always"],
         ["once", "session"],
-        ["once", "tab"],
       ]);
     } finally {
       setProcessPlatform(platform);
@@ -363,36 +357,6 @@ describe.each(["win32", "darwin"] as const)("egress grant reuse after %s identit
       .toEqual({ allow: false, reason: "denied by the user" });
   });
 
-  it("preserves tab ownership and the terminal origin when a persistent grant cannot be reused", async () => {
-    const destination = { host: "github.com", port: 443 };
-    const terminalSubject = {
-      token: TERMINAL_TOKEN, sessionId: undefined, tabId: TERMINAL_TAB, projectRoot: undefined, origin: "terminal" as const,
-    };
-    await grants.grant("always", ["once", "tab", "always"], terminalSubject, destination);
-    const handleProxyAsk = bothPhases(rawCallback(egressIdentityStrength));
-    noteAsrtUnixSocketPolicy(platform === "darwin");
-    answer = async () => ({ allow: true, scope: "tab" });
-    expect(await handleProxyAsk(destination, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(asked.at(-1)?.scopes).toEqual(["once", "tab"]);
-    expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "prompt", scope: "tab" });
-    const beforeReuse = asked.length;
-    answer = async () => ({ allow: false, reason: "denied by the user" });
-    expect(await handleProxyAsk(destination, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(asked).toHaveLength(beforeReuse);
-    expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "grant", scope: "tab" });
-    expect(await handleProxyAsk(destination, listener(OTHER_TERMINAL_TOKEN)))
-      .toEqual({ allow: false, reason: "denied by the user" });
-
-    noteAsrtUnixSocketPolicy(false);
-    expect(await handleProxyAsk(destination, listener(SHELL_TOKEN)))
-      .toEqual({ allow: false, reason: "denied by the user" });
-    if (platform === "darwin") {
-      const beforeStrong = asked.length;
-      expect(await handleProxyAsk(destination, listener(OTHER_TERMINAL_TOKEN))).toBe(true);
-      expect(asked).toHaveLength(beforeStrong);
-      expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "grant", scope: "always" });
-    }
-  });
 });
 
 describe("egress ask callback — plugin workers", () => {
@@ -415,7 +379,7 @@ describe("egress ask callback — plugin workers", () => {
 
   it("never lets a shell grant reach a worker (I4)", async () => {
     await grants.grant("always", ["once", "session", "project", "always"], {
-      token: SHELL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "shell" as const,
+      token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const,
     }, { host: "github.com", port: 443 });
     const ask = callback();
     expect(await ask({ host: "github.com", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
@@ -428,302 +392,6 @@ describe("egress ask callback — plugin workers", () => {
     const ask = callback();
     expect(await ask({ host: "api.fixture.example", port: 443 }, listener(WORKER_TOKEN)))
       .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.workerOffList });
-  });
-});
-
-describe("egress ask callback — workspace terminal tab (design F)", () => {
-  // Lets the callback's real-I/O steps (the grant file read) run while setTimeout is faked.
-  async function untilAsked(count: number): Promise<void> {
-    for (let i = 0; i < 1000 && asked.length < count; i++) await new Promise((resolve) => setImmediate(resolve));
-    expect(asked).toHaveLength(count);
-  }
-
-  // An answer that only comes when the ask is ended (the banner timed out or the tab closed).
-  const answerOnlyOnAbort = (request: EgressApprovalRequest): Promise<EgressApprovalAnswer> =>
-    new Promise((resolve) => {
-      request.abortSignal?.addEventListener("abort", () => resolve({ allow: false, reason: "network approval answer was rejected" }), { once: true });
-    });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("asks in the tab with This tab in place of This session, always (a terminal is never background)", async () => {
-    const ask = callback();
-    expect(await ask({ host: "GitHub.com", port: 443 }, listener(TERMINAL_TOKEN)))
-      .toEqual({ allow: false, reason: "denied by the user" });
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({
-      origin: "terminal",
-      tabId: TERMINAL_TAB,
-      destination: { host: "github.com", port: 443 },
-      scopes: ["once", "tab", "always"],
-      network: "public",
-    });
-    expect(asked[0]).not.toHaveProperty("sessionId");
-    expect(audit.at(-1)).toMatchObject({
-      entryKind: "egress-decision",
-      invocation: { kind: "terminal", tabId: TERMINAL_TAB },
-      destination: { host: "GitHub.com", port: 443 },
-      decision: "deny",
-      basis: "prompt",
-      scope: null,
-      reason: "denied by the user",
-    });
-  });
-
-  it.each([
-    ["public", "github.com", [], "pinned", ["once", "tab", "always"]],
-    ["local (loopback)", "127.0.0.1", [], "pinned", ["once", "tab"]],
-    ["local (RFC 1918 by resolution)", "nas.corp.example", ["10.20.30.40"], "pinned", ["once", "tab"]],
-    ["local (local-network name)", "printer.local", [], "upstream", ["once", "tab"]],
-    ["unverified (the upstream resolves the name)", "intranet.corp.test", [], "upstream", ["once", "tab"]],
-  ] as const)("offers the %s class exactly its scopes", async (_label, host, addresses, resolution, scopes) => {
-    // Allowed by name (the class the name says), the banner is shown again when the resolution gives another class; the last banner is that class.
-    answer = async () => ({ allow: true, scope: "once" });
-    await callback()({ host, port: 8443 }, listener(TERMINAL_TOKEN, addresses, resolution));
-    const byName = egressDestinationNetwork(host) === _label.split(" ")[0];
-    expect(asked).toHaveLength(byName ? 1 : 2);
-    expect(asked.at(-1)?.scopes).toEqual(scopes);
-    expect(asked.at(-1)?.network).toBe(_label.split(" ")[0]);
-  });
-
-  it("refuses a reserved address without a banner, and a name that resolves to one after its banner by name", async () => {
-    answer = async () => ({ allow: true, scope: "once" });
-    expect(await callback()({ host: "169.254.169.254", port: 80 }, listener(TERMINAL_TOKEN)))
-      .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.reserved });
-    expect(asked).toEqual([]);
-    expect(await callback()({ host: "meta.example", port: 80 }, listener(TERMINAL_TOKEN, ["169.254.169.254"])))
-      .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.reserved });
-    expect(asked.map((request) => [request.destination.host, request.network])).toEqual([["meta.example", "public"]]);
-    expect(audit.map((row) => [row.decision, row.basis, row.invocation])).toEqual([
-      ["deny", "policy", { kind: "terminal", tabId: TERMINAL_TAB }],
-      ["deny", "policy", { kind: "terminal", tabId: TERMINAL_TAB }],
-    ]);
-  });
-
-  it("caps a terminal at This tab where the identity is shared", async () => {
-    strength = "shared";
-    await callback()({ host: "github.com", port: 443 }, { attributionKey: TERMINAL_TOKEN, identity: "username", addresses: [], resolution: "pinned" });
-    expect(asked[0]?.scopes).toEqual(["once", "tab"]);
-  });
-
-  it("This tab covers later connections from that tab only, and an audit row names the scope", async () => {
-    answer = async () => ({ allow: true, scope: "tab" });
-    const ask = callback();
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(asked).toHaveLength(1);
-    expect(audit.map((row) => [row.decision, row.basis, row.scope, row.invocation])).toEqual([
-      ["allow", "prompt", "tab", { kind: "terminal", tabId: TERMINAL_TAB }],
-      ["allow", "grant", "tab", { kind: "terminal", tabId: TERMINAL_TAB }],
-    ]);
-    expect(grants.listTab()).toEqual([
-      { scope: "tab", tabId: TERMINAL_TAB, host: "github.com", port: 443, network: "public", grantedAt: expect.any(String) },
-    ]);
-    // Another tab, and a shell call in the same workspace, are asked again.
-    answer = async () => ({ allow: false, reason: "denied by the user" });
-    expect(await ask({ host: "github.com", port: 443 }, listener(OTHER_TERMINAL_TOKEN))).not.toBe(true);
-    expect(await ask({ host: "github.com", port: 443 }, listener(SHELL_TOKEN))).not.toBe(true);
-    expect(asked).toHaveLength(3);
-  });
-
-  it("a conversation grant never covers a terminal, and a terminal's Always never covers a shell call, nor the reverse", async () => {
-    await grants.grant("session", ["session"], { token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: undefined, origin: "shell" as const },
-      { host: "github.com", port: 443 });
-    const ask = callback();
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
-    // Always from the terminal's banner: every terminal tab, no shell call.
-    answer = async () => ({ allow: true, scope: "always" });
-    expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(OTHER_TERMINAL_TOKEN))).toBe(true);
-    expect(asked).toHaveLength(2);
-    answer = async () => ({ allow: false, reason: "denied by the user" });
-    expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
-    expect(asked).toHaveLength(3);
-    // Always and This project from a shell call's card: no terminal tab.
-    answer = async () => ({ allow: true, scope: "always" });
-    expect(await ask({ host: "pypi.org", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
-    answer = async () => ({ allow: true, scope: "project" });
-    expect(await ask({ host: "crates.io", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
-    answer = async () => ({ allow: false, reason: "denied by the user" });
-    expect(await ask({ host: "pypi.org", port: 443 }, listener(TERMINAL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
-    expect(await ask({ host: "crates.io", port: 443 }, listener(TERMINAL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
-    expect(asked).toHaveLength(7);
-    expect((await grants.listPersistent()).map((grant) => [grant.scope, grant.origin, grant.host])).toEqual([
-      ["always", "terminal", "registry.npmjs.org"],
-      ["always", "shell", "pypi.org"],
-      ["project", "shell", "crates.io"],
-    ]);
-  });
-
-  it("Allow once lets exactly one connection through and is never held: the next connection asks again", async () => {
-    answer = async () => ({ allow: true, scope: "once" });
-    const ask = callback();
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(asked).toHaveLength(1);
-    answer = async () => ({ allow: false, reason: "denied by the user" });
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
-    expect(asked).toHaveLength(2);
-    expect(audit.map((row) => [row.decision, row.basis, row.scope])).toEqual([
-      ["allow", "prompt", "once"],
-      ["deny", "prompt", null],
-    ]);
-    expect(grants.listTab()).toEqual([]);
-    expect(await grants.listPersistent()).toEqual([]);
-  });
-
-  it("a local destination's This tab grant is offered and kept; a persistent grant never covers it", async () => {
-    await grants.grant("always", ["always"], { token: TERMINAL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "terminal" as const },
-      { host: "127.0.0.1", port: 8080 });
-    answer = async () => ({ allow: true, scope: "tab" });
-    const ask = callback();
-    expect(await ask({ host: "127.0.0.1", port: 8080 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(await ask({ host: "127.0.0.1", port: 8080 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(asked).toHaveLength(1);
-    expect(audit.at(-1)).toMatchObject({ decision: "allow", basis: "grant", scope: "tab" });
-  });
-
-  it("folds concurrent connections to one destination from one tab into one banner; other destinations ask on their own", async () => {
-    const requestKey = (tabId: string, host: string) => `${tabId}\n${host}`;
-    const releases = new Map<string, (value: EgressApprovalAnswer) => void>();
-    answer = (request) => new Promise((resolve) => {
-      if (request.origin !== "terminal") throw new Error("Expected a terminal approval");
-      releases.set(requestKey(request.tabId, request.destination.host), resolve);
-    });
-    const respond = (tabId: string, host: string, value: EgressApprovalAnswer) => {
-      const key = requestKey(tabId, host);
-      const release = releases.get(key);
-      expect(release).toBeTypeOf("function");
-      releases.delete(key);
-      release!(value);
-    };
-    const ask = callback();
-    const otherHost = ask({ host: "registry.npmjs.org", port: 443 }, listener(TERMINAL_TOKEN));
-    const otherTab = ask({ host: "github.com", port: 443 }, listener(OTHER_TERMINAL_TOKEN));
-    await vi.waitFor(() => expect(asked).toHaveLength(2));
-    const first = ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN));
-    const second = ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN));
-    const third = ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN));
-    await vi.waitFor(() => expect(asked).toHaveLength(3));
-    expect([...releases.keys()].sort()).toEqual([
-      requestKey(TERMINAL_TAB, "github.com"),
-      requestKey(TERMINAL_TAB, "registry.npmjs.org"),
-      requestKey(OTHER_TERMINAL_TAB, "github.com"),
-    ].sort());
-    // Allow once on the shared banner lets one of the three through; the other two fold into the next banner, whose This tab covers both.
-    respond(TERMINAL_TAB, "github.com", { allow: true, scope: "once" });
-    respond(TERMINAL_TAB, "registry.npmjs.org", { allow: false, reason: "denied by the user" });
-    respond(OTHER_TERMINAL_TAB, "github.com", { allow: false, reason: "denied by the user" });
-    await vi.waitFor(() => expect(asked).toHaveLength(4));
-    expect(asked[3]).toMatchObject({ origin: "terminal", tabId: TERMINAL_TAB, destination: { host: "github.com", port: 443 } });
-    expect([...releases.keys()]).toEqual([requestKey(TERMINAL_TAB, "github.com")]);
-    respond(TERMINAL_TAB, "github.com", { allow: true, scope: "tab" });
-    expect(await Promise.all([first, second, third])).toEqual([true, true, true]);
-    expect(await otherHost).toEqual({ allow: false, reason: "denied by the user" });
-    expect(await otherTab).toEqual({ allow: false, reason: "denied by the user" });
-    expect(asked).toHaveLength(4);
-    expect(audit.filter((row) => row.destination.host === "github.com" && row.invocation?.kind === "terminal" && (row.invocation as { tabId: string }).tabId === TERMINAL_TAB)
-      .map((row) => [row.decision, row.basis, row.scope]).sort()).toEqual([
-      ["allow", "prompt", "once"],
-      ["allow", "prompt", "tab"],
-      ["allow", "prompt", "tab"],
-    ]);
-  });
-
-  it("denies after 120 s without an answer, with the timeout reason, and a later connection asks again", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    answer = answerOnlyOnAbort;
-    const ask = callback();
-    let settled: unknown;
-    const pending = ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN)).then((value) => { settled = value; return value; });
-    await untilAsked(1);
-    const signal = asked[0]!.abortSignal!;
-    expect(signal.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(119_999);
-    expect(settled).toBeUndefined();
-    expect(signal.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await pending).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.terminalTimeout });
-    expect(signal.aborted).toBe(true);
-    expect(audit.at(-1)).toMatchObject({
-      invocation: { kind: "terminal", tabId: TERMINAL_TAB },
-      decision: "deny",
-      basis: "prompt",
-      reason: EGRESS_DENY_REASONS.terminalTimeout,
-    });
-    // The coalesced ask is gone: the next connection gets a new banner.
-    void ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN));
-    await untilAsked(2);
-  });
-
-  it("an answer before the deadline wins and clears the timer", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    answer = async () => ({ allow: true, scope: "once" });
-    expect(await callback()({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("closing the tab ends its banner at once, not at the timeout, and its refusal is not the closed tab's", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const tab = new AbortController();
-    signals.set(TERMINAL_TOKEN, tab.signal);
-    answer = answerOnlyOnAbort;
-    const pending = callback()({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN));
-    await untilAsked(1);
-    tab.abort(new Error("terminal tab closed"));
-    const result = await pending;
-    expect(audit.at(-1)).toMatchObject({ invocation: { kind: "unattributed" }, decision: "deny", reason: EGRESS_DENY_REASONS.unattributed });
-    expect(result).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.unattributed, unattributed: true });
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("can take a shorter deadline (the native acceptance test's)", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    answer = answerOnlyOnAbort;
-    const ask = bothPhases(createEgressAskCallback({
-      identityStrength: () => "kernel-channel",
-      ownerOf: (token) => owners.get(token),
-      abortSignalOf: () => undefined,
-      workerAllowedDomains: () => [],
-      grants,
-      networkRule: async () => undefined,
-      shellAskEnabled: () => true,
-      requester: () => async (request) => { asked.push(request); return answer(request); },
-      audit: () => {},
-      terminalAskTimeoutMs: 2_000,
-    }));
-    const pending = ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN));
-    await untilAsked(1);
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(await pending).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.terminalTimeout });
-  });
-
-  it("denies without a banner when asks are off, but keeps granted hosts", async () => {
-    await grants.grant("tab", ["tab"], { token: TERMINAL_TOKEN, sessionId: undefined, tabId: TERMINAL_TAB, projectRoot: undefined, origin: "terminal" as const },
-      { host: "registry.npmjs.org", port: 443 });
-    askEnabled = false;
-    const ask = callback();
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN)))
-      .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.askOff });
-    expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(TERMINAL_TOKEN))).toBe(true);
-    expect(asked).toEqual([]);
-  });
-
-  it("fails closed when no approval surface exists or the answer names a scope the banner did not offer", async () => {
-    requesterPresent = false;
-    expect(await callback()({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN)))
-      .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.noSurface });
-    requesterPresent = true;
-    answer = async () => ({ allow: true, scope: "session" });
-    expect(await callback()({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN)))
-      .toEqual({ allow: false, reason: `${EGRESS_DENY_REASONS.failed}: egress grant: scope session was not offered` });
-  });
-
-  it("refuses a terminal identity that only the proxy username vouches for on a kernel-channel host", async () => {
-    expect(await callback()({ host: "github.com", port: 443 }, { attributionKey: TERMINAL_TOKEN, identity: "username", addresses: [], resolution: "pinned" }))
-      .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.unattributed, unattributed: true });
-    expect(asked).toEqual([]);
   });
 });
 
@@ -925,7 +593,7 @@ describe("egress ask callback — shell calls", () => {
     const github = { host: "github.com", port: 443 };
     const connection = listener(SHELL_TOKEN, ["140.82.112.3"]);
     if (path === "remembered grant") {
-      await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
+      await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
       expect(await callback()(github, connection)).toBe(true);
       controller.abort();
     } else if (path === "allow rule") {
@@ -974,7 +642,7 @@ describe("egress ask callback — shell calls", () => {
     }
     expect(await ask(destination, { ...who, phase: "resolved", addresses: ["8.8.8.8"], resolution: "pinned" }))
       .toEqual({ allow: false, reason: "denied by host rule Network(policy.example:443)" });
-    expect(grants.matchingLoadedScope({ token: SHELL_TOKEN, origin: "shell", sessionId: "session-1", tabId: undefined, projectRoot: PROJECT },
+    expect(grants.matchingLoadedScope({ token: SHELL_TOKEN, origin: "shell", sessionId: "session-1", projectRoot: PROJECT },
       { ...destination, network: "public" }, ["session"])).toBeUndefined();
     expect(noteUse).not.toHaveBeenCalled();
     expect(asked).toHaveLength(1);
@@ -1039,7 +707,7 @@ describe("egress ask callback — shell calls", () => {
     ungate();
     const result = await decision;
     const stored = new EgressGrantStore(join(dir, "shell-egress-hosts.json"));
-    expect(await stored.matchingScope({ token: OTHER_SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" },
+    expect(await stored.matchingScope({ token: OTHER_SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" },
       { ...github, network: "public" }, matchingScopes)).toBeUndefined();
     if (interruption === "revoke") {
       expect(result).toEqual({ allow: false, reason: "remote-controller-revoked" });
@@ -1069,7 +737,7 @@ describe("egress ask callback — shell calls", () => {
     manager.setMode(basis === "mode" ? "allow" : "strict");
     if (basis === "remembered") {
       await grants.grant("always", ["always"],
-        { token: SHELL_TOKEN, sessionId, tabId: undefined, projectRoot: PROJECT, origin: "shell" }, destination);
+        { token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, origin: "shell" }, destination);
     } else if (basis === "rule") {
       manager.setRules([{ pattern: "Network(github.com)", action: "allow" }]);
     }
@@ -1126,7 +794,7 @@ describe("egress ask callback — shell calls", () => {
     manager.setMode("strict");
     const destination = { host: "github.com", port: 443 };
     const grant = { ...destination, scope: "always", network: "public", origin: "shell" } as const;
-    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, tabId: undefined, origin: "shell" }, grant);
+    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, origin: "shell" }, grant);
     const noteUse = vi.spyOn(grants, "noteUse");
     const pending = rawCallback(undefined, createShellNetworkPermissionEvaluator(manager))(destination, {
       attributionKey: SHELL_TOKEN, identity: "listener", phase: "resolved", addresses: ["140.82.112.3"], resolution: "pinned",
@@ -1211,13 +879,11 @@ describe("egress ask callback — shell calls", () => {
     },
   );
 
-  describe.each(["remote", "local", "terminal"] as const)("persistent egress grant use by %s", origin => {
+  describe.each(["remote", "local"] as const)("persistent egress grant use by %s", origin => {
     it.each(["unrelated save", "unrelated save after its rename", "matching revoke"] as const)("checks the grant during a pending mutation (%s)", async mutation => {
-      const terminal = origin === "terminal";
-      const token = terminal ? TERMINAL_TOKEN : SHELL_TOKEN;
+      const token = SHELL_TOKEN;
       const sessionId = "session-1";
-      const subject = { token, sessionId, tabId: terminal ? TERMINAL_TAB : undefined,
-        projectRoot: terminal ? undefined : PROJECT, origin: terminal ? "terminal" as const : "shell" as const };
+      const subject = { token, sessionId, projectRoot: PROJECT, origin: "shell" as const };
       const destination = { host: "github.com", port: 443 };
       const grant = { ...destination, scope: "always", network: "public", origin: subject.origin } as const;
       await grants.grant("always", ["always"], subject, grant);
@@ -1286,7 +952,7 @@ describe("egress ask callback — shell calls", () => {
     "proves the covered egress sources after the owner probe (%s)", async (change, { skip }) => {
       if (change.startsWith("linked")) requireSymlinkCapability(dir, "file", skip);
       const home = join(realpathSync(dir), ".ave");
-      configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+
       setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
       setFixtureOwner(dir);
       vi.stubEnv("AVE_HOME", home);
@@ -1321,7 +987,7 @@ describe("egress ask callback — shell calls", () => {
         const userAllows = change === "linked user rules" || change === "grant untrusted before the call";
         await manager.addRulePersist({ pattern: userAllows ? "Network(github.com:443)" : "Network(example.com)", action: "allow" }, { kind: "user" });
         await manager.addRulePersist({ pattern: change === "linked project rules" ? "Network(github.com:443)" : "Network(example.org)", action: "allow" }, { kind: "project", projectCwd: PROJECT });
-        await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, tabId: undefined, origin: "shell" }, destination);
+        await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, origin: "shell" }, destination);
         for (const path of [grantFile, userFile, projectFile]) expect(readAveHomeInputSync(path).status).toBe("trusted");
         if (change === "grant untrusted before the call") {
           writeFileSync(grantFile, `${readFileSync(grantFile, "utf8")}\n`);
@@ -1372,7 +1038,7 @@ describe("egress ask callback — shell calls", () => {
         }
         if (change === "removed grant" || change === "untrusted grant") {
           // The refused snapshot is not kept: the next lookup reads the file again and finds no usable grant.
-          expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, tabId: undefined, origin: "shell" },
+          expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId, projectRoot: PROJECT, origin: "shell" },
             { ...destination, network: "public" }, ["always"])).toBeUndefined();
         }
         expect(asked).toHaveLength(0);
@@ -1392,7 +1058,7 @@ describe("egress ask callback — shell calls", () => {
     signals.set(SHELL_TOKEN, controller.signal);
     const github = { host: "github.com", port: 443 };
     if (path === "remembered grant") {
-      await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
+      await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
     }
     const noteUse = vi.spyOn(grants, "noteUse");
     networkRule = async () => { controller.abort(); return undefined; };
@@ -1464,7 +1130,8 @@ describe("egress ask callback — shell calls", () => {
     }
   });
 
-  it.each([["held answer", SHELL_TOKEN], ["pending ask", TERMINAL_TOKEN]] as const)("never credits an earlier invocation's %s to a later one under the same token and owner", async (path, token) => {
+  it.each(["held answer", "pending ask"] as const)("never credits an earlier invocation's %s to a later one under the same token and owner", async (path) => {
+    const token = SHELL_TOKEN;
     const first = new AbortController();
     signals.set(token, first.signal);
     const github = { host: "github.com", port: 443 };
@@ -1496,9 +1163,9 @@ describe("egress ask callback — shell calls", () => {
     let laterAsked = false;
     onAsk = () => { laterAsked = true; };
     const later = raw(github, resolved);
-    // Nothing awaits between a terminal's grant lookup and its ask, so the later connection reaches the ask before the earlier card's answer lands.
     lookedUp(undefined);
-    replies[0]?.({ allow: true, scope: "tab" });
+    await vi.waitFor(() => expect(laterAsked).toBe(true));
+    replies[0]?.({ allow: true, scope: "session" });
     expect(await earlier).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.unattributed, unattributed: true });
     expect(laterAsked).toBe(true);
     replies[1]?.({ allow: false, reason: "denied by the user" });
@@ -1517,7 +1184,7 @@ describe("egress ask callback — shell calls", () => {
   });
 
   it("denies without asking when asks are off, but keeps granted hosts", async () => {
-    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "shell" as const },
+    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const },
       { host: "registry.npmjs.org", port: 443 });
     askEnabled = false;
     const ask = callback();
@@ -1651,7 +1318,7 @@ describe("egress ask callback — local, private and reserved destinations", () 
     expect(await callback()({ host: "meta.example", port: 80 }, listener(SHELL_TOKEN, ["169.254.169.254"])))
       .toEqual({ allow: false, reason: EGRESS_DENY_REASONS.reserved });
     expect(asked.map((request) => request.destination.host)).toEqual(["nas.example", "nas.example", "meta.example"]);
-    expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" as const }, { host: "meta.example", port: 80 }, matchingScopes))
+    expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" as const }, { host: "meta.example", port: 80 }, matchingScopes))
       .toBeUndefined();
   });
 
@@ -1660,7 +1327,7 @@ describe("egress ask callback — local, private and reserved destinations", () 
     expect(await callback()({ host: "github.com", port: 443 }, listener(SHELL_TOKEN, ["140.82.112.3"]))).toBe(true);
     expect(asked).toHaveLength(1);
     expect(audit.map((row) => [row.decision, row.basis, row.scope])).toEqual([["allow", "prompt", "project"]]);
-    expect(await grants.matchingScope({ token: OTHER_SHELL_TOKEN, sessionId: "session-2", tabId: undefined, projectRoot: PROJECT, origin: "shell" as const }, { host: "github.com", port: 443 }, matchingScopes))
+    expect(await grants.matchingScope({ token: OTHER_SHELL_TOKEN, sessionId: "session-2", projectRoot: PROJECT, origin: "shell" as const }, { host: "github.com", port: 443 }, matchingScopes))
       .toBe("project");
   });
 
@@ -1669,7 +1336,7 @@ describe("egress ask callback — local, private and reserved destinations", () 
     const raw = rawCallback();
     expect(await raw({ host: "github.com", port: 443 }, { attributionKey: SHELL_TOKEN, identity: "listener", phase: "name" })).toBe(true);
     expect(audit).toEqual([]);
-    expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" as const }, { host: "github.com", port: 443 }, matchingScopes))
+    expect(await grants.matchingScope({ token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" as const }, { host: "github.com", port: 443 }, matchingScopes))
       .toBeUndefined();
   });
 
@@ -1681,10 +1348,8 @@ describe("egress ask callback — local, private and reserved destinations", () 
     expect(await byName("f".repeat(32), "x.attacker.example")).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.unattributed, unattributed: true });
     expect(await byName(WORKER_TOKEN, "x.attacker.example")).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.workerOffList });
     expect(await byName(SHELL_TOKEN, "169.254.169.254", 80)).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.reserved });
-    expect(await byName(TERMINAL_TOKEN, "169.254.169.254", 80)).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.reserved });
     askEnabled = false;
     expect(await byName(SHELL_TOKEN, "x.attacker.example")).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.headless });
-    expect(await byName(TERMINAL_TOKEN, "x.attacker.example")).toEqual({ allow: false, reason: EGRESS_DENY_REASONS.askOff });
     askEnabled = true;
     owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, approvalSurface: "unavailable" } });
     answer = async () => ({ allow: false, reason: EGRESS_DENY_REASONS.headless });
@@ -1692,41 +1357,10 @@ describe("egress ask callback — local, private and reserved destinations", () 
     expect(asked).toEqual([]);
   });
 
-  it("matches grants by origin in the name phase: a shell's Always grant does not let a terminal through, nor a tab grant a shell", async () => {
-    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "shell" as const },
-      { host: "github.com", port: 443 });
-    const raw = rawCallback();
-    const byName = (token: string) => raw({ host: "github.com", port: 443 }, { attributionKey: token, identity: "listener", phase: "name" });
-    // The shell passes by its grant, without a card.
-    expect(await byName(SHELL_TOKEN)).toBe(true);
-    expect(asked).toEqual([]);
-    // The terminal is asked in its banner (and refused here by the default answer).
-    expect(await byName(TERMINAL_TOKEN)).toEqual({ allow: false, reason: "denied by the user" });
-    expect(asked.map((request) => request.origin)).toEqual(["terminal"]);
-    // A tab grant, in turn, covers that tab and never a shell call.
-    answer = async () => ({ allow: true, scope: "tab" });
-    expect(await callback()({ host: "pypi.org", port: 443 }, listener(TERMINAL_TOKEN, ["151.101.0.223"]))).toBe(true);
-    answer = async () => ({ allow: false, reason: "denied by the user" });
-    expect(await byName(TERMINAL_TOKEN)).toEqual({ allow: false, reason: "denied by the user" });
-    expect(await raw({ host: "pypi.org", port: 443 }, { attributionKey: TERMINAL_TOKEN, identity: "listener", phase: "name" })).toBe(true);
-    expect(await raw({ host: "pypi.org", port: 443 }, { attributionKey: SHELL_TOKEN, identity: "listener", phase: "name" }))
-      .toEqual({ allow: false, reason: "denied by the user" });
-  });
 
-  it("spends a terminal's Allow once on one connection across both phases, never as a grant", async () => {
-    answer = async () => ({ allow: true, scope: "once" });
-    const ask = callback();
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN, ["140.82.112.3"]))).toBe(true);
-    expect(await ask({ host: "github.com", port: 443 }, listener(TERMINAL_TOKEN, ["140.82.112.3"]))).toBe(true);
-    // Each connection had its own banner: "once" is not held for the next.
-    expect(asked).toHaveLength(2);
-    expect(audit.map((row) => [row.decision, row.basis, row.scope])).toEqual([["allow", "prompt", "once"], ["allow", "prompt", "once"]]);
-    expect(await grants.matchingScope({ token: TERMINAL_TOKEN, sessionId: undefined, tabId: TERMINAL_TAB, projectRoot: undefined, origin: "terminal" as const }, { host: "github.com", port: 443 }, matchingScopes))
-      .toBeUndefined();
-  });
 
   it("does not let an Always grant for a name cover it once it resolves to a private address", async () => {
-    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "shell" as const },
+    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const },
       { host: "rebind.example", port: 443 });
     expect(await callback()({ host: "rebind.example", port: 443 }, listener(SHELL_TOKEN, ["93.184.215.14"]))).toBe(true);
     expect(asked).toHaveLength(0);
@@ -1737,7 +1371,7 @@ describe("egress ask callback — local, private and reserved destinations", () 
   });
 
   it("treats a name the upstream proxy resolves as unverified: at most this conversation, and an Always grant does not cover it", async () => {
-    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "shell" as const },
+    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const },
       { host: "intranet.corp.test", port: 443 });
     expect(await callback()({ host: "intranet.corp.test", port: 443 }, listener(SHELL_TOKEN, [], "upstream")))
       .toEqual({ allow: false, reason: "denied by the user" });
@@ -1765,7 +1399,7 @@ describe("egress ask callback — local, private and reserved destinations", () 
   });
 
   it("never lets a persistent grant cover a local destination", async () => {
-    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, tabId: undefined, projectRoot: undefined, origin: "shell" as const },
+    await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const },
       { host: "127.0.0.1", port: 8080 });
     expect(await callback()({ host: "127.0.0.1", port: 8080 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
     expect(asked).toHaveLength(1);
@@ -1802,7 +1436,7 @@ describe("egress ask callback — host rules", () => {
   });
 
   it("denies on a deny rule without asking or consulting grants", async () => {
-    await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
+    await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
     networkRule = async () => ({ decision: "deny", pattern: "Network(github.com)", scope: "user" });
     expect(await callback()(github, publicGithub())).toEqual({ allow: false, reason: `${EGRESS_DENY_REASONS.denyRule} Network(github.com)` });
     expect(asked).toEqual([]);
@@ -1824,20 +1458,13 @@ describe("egress ask callback — host rules", () => {
   });
 
   it("asks on an ask rule even when a grant covers the destination", async () => {
-    await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", tabId: undefined, projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
+    await grants.grant("always", ["once", "session", "project", "always"], { token: SHELL_TOKEN, sessionId: "session-1", projectRoot: PROJECT, origin: "shell" }, { ...github, network: "public" });
     networkRule = async () => ({ decision: "ask", pattern: "Network(github.com)", scope: "user" });
     expect(await callback()(github, publicGithub())).toEqual({ allow: false, reason: "denied by the user" });
     expect(asked).toHaveLength(1);
   });
 
   // Security review of #223: host rules keep the grant invariants. They are shell-origin, and a shared identity uses no persistent one.
-  it("never consults host rules for a terminal tab", async () => {
-    let consulted = false;
-    networkRule = async () => { consulted = true; return { decision: "allow", pattern: "Network(github.com)", scope: "user" }; };
-    expect(await callback()(github, listener(TERMINAL_TOKEN, ["140.82.112.3"]))).toEqual({ allow: false, reason: "denied by the user" });
-    expect(consulted).toBe(false);
-    expect(asked).toHaveLength(1);
-  });
 
   it.each([["user", false], ["project", false], ["session", true]] as const)("a shared identity honors a %s allow rule: %s", async (scope, honored) => {
     strength = "shared";

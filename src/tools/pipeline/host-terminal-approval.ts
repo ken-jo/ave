@@ -13,7 +13,6 @@ export function hostTerminalApprovalFacts(
 ): Pick<ApprovalRequestInput, "hostTerminal" | "durableApprovalRecordAllowed" | "sandboxCapability"> {
   if (!isCanonicalTerminalRunTool(tool)) return {};
   const scope = terminalCommandScopeOf(memory);
-  if (scope.lane !== "manual") return {};
   if (typeof command !== "string") throw new Error("Host terminal approval is missing its command");
   return {
     durableApprovalRecordAllowed: false,

@@ -93,16 +93,11 @@ describe("approval decision models", () => {
     expect(noConversation.options["allow-session"].editing).toBeNull();
   });
 
-  it("a terminal tab's allow is a tab grant without a rule; an address literal has no rule at all", () => {
-    const tab = networkDecisionModel(egress({ terminalTabId: "terminal:0a1b2c3d-1", scopes: ["once", "tab", "always"], projectCwd: undefined }), undefined);
-    expect(tab.options["allow-session"]).toMatchObject({ offered: true, editing: null, labelKey: "toolApprovalDialog.decisionAllowShell" });
-    expect(tab.options["allow-project"].offered).toBe(false);
+  it("an address literal has no host rule", () => {
     const literal = networkDecisionModel(egress({ host: "203.0.113.7", rule: null }), "conversation-1");
     expect(literal.options["deny-always"]).toMatchObject({ offered: false, reasonKey: "toolApprovalDialog.networkRuleUnavailable" });
     expect(literal.options["allow-everywhere"]).toMatchObject({ offered: true, editing: null });
     // Host rules are shell-origin: a terminal tab's Always deny names that, not an address problem.
-    const tabNoRule = networkDecisionModel(egress({ terminalTabId: "terminal:0a1b2c3d-1", scopes: ["once", "tab", "always"], projectCwd: undefined, rule: null }), undefined);
-    expect(tabNoRule.options["deny-always"]).toMatchObject({ offered: false, reasonKey: "toolApprovalDialog.networkRuleTerminal" });
   });
 
   it("a network card warns on an edited wildcard host allow, with the host-rule wording", () => {
@@ -179,7 +174,6 @@ describe("approval decision answers", () => {
     expect(networkAnswer(payload, "allow-project", "Network(*.example.com)")).toEqual({
       rule: { action: "allow", scope: "project", pattern: "Network(*.example.com)" }, choice: "allow-once", egressScope: "once",
     });
-    expect(networkAnswer(egress({ terminalTabId: "terminal:0a1b2c3d-1" }), "allow-session", undefined)).toEqual({ choice: "allow-once", egressScope: "tab" });
   });
 
   it.each([

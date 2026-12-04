@@ -30,13 +30,6 @@ export interface ShellEgressContext {
   readonly approvalSurface: "interactive" | "unavailable";
 }
 
-// One confined terminal incarnation. Delivery follows its conversation; legacy callers may provide only the opaque terminal identity.
-export interface TerminalEgressOwner {
-  readonly kind: "terminal";
-  readonly tabId: string;
-  readonly sessionId?: string;
-}
-
 // What plugin-owned code a confined, non-interactive process runs.
 type WorkerEgressRole = "plugin-child" | "worker" | "hook" | "mcp-server";
 
@@ -52,7 +45,7 @@ export interface WorkerEgressOwner {
   readonly network?: "offline";
 }
 
-export type EgressInvocationOwner = ShellEgressOwner | TerminalEgressOwner | WorkerEgressOwner;
+export type EgressInvocationOwner = ShellEgressOwner | WorkerEgressOwner;
 
 export interface EgressInvocationOptions {
   // Ends a pending egress ask for this invocation (the call was cancelled).

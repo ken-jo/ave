@@ -84,7 +84,7 @@ async function boardRun() {
   const capture = collectPermissionEvents();
   const events = capture.events;
   cleanup.push(async () => capture.restore());
-  const gate = new ApprovalGate((sessionId, terminalTabId) => approvalSurfaceRegistry.resolve(sessionId, terminalTabId), undefined, undefined);
+  const gate = new ApprovalGate(approvalSurfaceRegistry.resolve, undefined, undefined);
   const operations: Promise<unknown>[] = [];
   let closing = false;
   function track<T>(start: () => Promise<T>): Promise<T> {

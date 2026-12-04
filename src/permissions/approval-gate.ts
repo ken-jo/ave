@@ -9,7 +9,7 @@ import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { WebContents } from "electron";
-import { approvalSurfaceRegistry, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
+import type { WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
 import { t } from "../i18n/index.js";
 import { approvalActionSummary } from "../shared/approval-action-summary.js";
@@ -72,7 +72,6 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 import { resolve as pathResolve } from "node:path";
 import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
-import { isTerminalTabId } from "../shared/tab-id.js";
 import { judgeOrRefuse, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { ApprovalPersistenceGuard } from "./approval-persistence-guard.js";
@@ -120,7 +119,6 @@ interface EgressHostApproval {
   // `local`: this machine or a private network (loopback, RFC 1918, ULA…). `unverified`: the upstream proxy resolves the name; Ave could not check the address. For both the card warns, and only Allow once / This conversation (a terminal: This tab) are offered.
   readonly network: EgressGrantNetwork;
   // Confined terminal identity. Conversation attribution must match its main-owned delivery binding; its lifetime grant remains `tab` rather than the shell tool's `session` scope.
-  readonly terminalTabId?: string;
   // The exact `Network(<host>:<port>)` host rule "Always deny" stores unless edited (owner 2026-10-25), host-derived; null for a destination the rule grammar cannot name (an address literal).
   readonly rule: string | null;
   // A shell call's working directory: where a project host rule is saved. Set only when This project is offered.
@@ -616,16 +614,6 @@ function assertEgressHostRequestShape(req: ApprovalRequestInput): void {
   if (payload.network !== "public" && payload.scopes.some((scope) => scope === "project" || scope === "always")) {
     throw new Error("approval: a local, private or unverified destination is never offered a persistent scope");
   }
-  if (payload.terminalTabId !== undefined) {
-    if (!isTerminalTabId(payload.terminalTabId)) throw new Error("approval: terminalTabId is not a terminal tab id");
-    if (req.sessionId !== undefined && approvalSurfaceRegistry.terminalSessionId(payload.terminalTabId) !== req.sessionId) {
-      throw new Error("approval: terminal egress conversation binding mismatch");
-    }
-    if (payload.scopes.includes("session")) throw new Error("approval: a terminal tab is offered This tab, not This session");
-    if (payload.scopes.includes("project")) throw new Error("approval: a terminal tab is never offered This project");
-  } else if (payload.scopes.includes("tab")) {
-    throw new Error("approval: only a terminal tab's egress ask offers This tab");
-  }
   const choices = req.allowedChoices ?? [];
   if (choices.length !== 2 || !choices.includes("allow-once") || !choices.includes("deny-once")) {
     throw new Error("approval: an egress-host request offers exactly allow-once and deny-once");
@@ -871,7 +859,6 @@ interface PendingEntry {
   // The scopes an `egress-host` ask offered, kept host-side for the answer check.
   egressScopes?: readonly EgressGrantScope[];
   // A workspace terminal tab's egress ask: only the window that owns the tab may fetch or answer it (`listPendingRendererRequests`, `resolveFromDesktopRenderer`).
-  egressTerminalTabId?: string;
   // An `egress-host` ask's destination and host rule context, kept host-side for a card's rule save (`getRequestSnapshot`).
   egressRule?: {
     host: string;
@@ -1038,7 +1025,6 @@ function verifyApprovalIntegrity(
 export type ApprovalSurfaceResolver = ((
   sessionId: string | undefined,
   // Set for a workspace terminal tab's ask: the window that owns the tab, or null.
-  terminalTabId?: string,
 ) => WebContents | null) & {
   observeOwnerReleased?: (listener: (owner: WebContents) => void) => () => void;
   projectOf?: (sessionId: string | undefined) => WorkBoardApprovalProject | undefined;
@@ -1460,10 +1446,8 @@ export class ApprovalGate {
   }
 
   // The currently registered renderer, or null. Run kinds and visible chat holders do not imply ownership.
-  private liveSurfaceFor(sessionId: string | undefined, terminalTabId?: string): WebContents | null {
-    const surface = (terminalTabId === undefined
-      ? this.resolveSurface?.(sessionId)
-      : this.resolveSurface?.(sessionId, terminalTabId)) ?? null;
+  private liveSurfaceFor(sessionId: string | undefined): WebContents | null {
+    const surface = this.resolveSurface?.(sessionId) ?? null;
     return surface && !surface.isDestroyed() ? surface : null;
   }
 
@@ -1798,7 +1782,7 @@ export class ApprovalGate {
     }
     if (executionPlanAudit?.executionRequest === "host" || gitBashHost) {
       const hasDesktopDelivery = deliveryProject !== undefined
-        || this.liveSurfaceFor(req.sessionId, req.egressHost?.terminalTabId) !== null;
+        || this.liveSurfaceFor(req.sessionId) !== null;
       if (oneShotPermitBinding === undefined || !hasDesktopDelivery) {
         return rejectBeforeAnswer(!hasDesktopDelivery
           ? NO_APPROVER_MESSAGE
@@ -1943,7 +1927,7 @@ export class ApprovalGate {
     const canDeliverRemotely = () => req.category === "tool" && (req.kind === undefined || req.kind === "tool") &&
       hostTerminal === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" &&
       this.hasRemoteToolApprovalRecipient(req.sessionId, remoteControllerAuthority);
-    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
+    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
       if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
@@ -2065,7 +2049,7 @@ export class ApprovalGate {
         this.announceSettledToRenderer(fullReq.id, recipients, outputEntry && (outputEntry.resolvedBy ?? "expired"));
         if (projectDelivery) return;
         try {
-          const currentOwner = this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId);
+          const currentOwner = this.liveSurfaceFor(fullReq.sessionId);
           if (currentOwner && !recipients.includes(currentOwner)) {
             this.announceSettledToRenderer(fullReq.id, [currentOwner]);
           }
@@ -2166,9 +2150,6 @@ export class ApprovalGate {
           ? {}
           : {
               egressScopes: [...fullReq.egressHost.scopes],
-              ...(fullReq.egressHost.terminalTabId === undefined
-                ? {}
-                : { egressTerminalTabId: fullReq.egressHost.terminalTabId }),
               egressRule: {
                 host: fullReq.egressHost.host,
                 port: fullReq.egressHost.port,
@@ -2304,14 +2285,14 @@ export class ApprovalGate {
       let surfaceUnavailable = false;
       try {
         // Resolve the live owner again before sending; a conversation may have moved.
-        const surface = this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId);
+        const surface = this.liveSurfaceFor(fullReq.sessionId);
         if (!surface) {
           if (canDeliverToPhone() || canDeliverRemotely()) return;
           surfaceUnavailable = true;
           throw new Error("no approval surface");
         }
         if (this.lifetime.signal.aborted || !this.pending.has(fullReq.id)) return;
-        if (fullReq.sessionId === undefined && fullReq.egressHost?.terminalTabId === undefined) {
+        if (fullReq.sessionId === undefined) {
           const handoff = (previous: WebContents): void => {
             if (this.pending.get(fullReq.id) !== parked || parked.unattributedOwner !== previous) return;
             try {
@@ -2424,14 +2405,14 @@ export class ApprovalGate {
   mayRecordFrom(requestId: string, contents: WebContents | undefined): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
-    return (entry.egressTerminalTabId === undefined && entry.projectDelivery === undefined) || this.isRendererOwner(entry, contents);
+    return entry.projectDelivery === undefined || this.isRendererOwner(entry, contents);
   }
 
   // Conversation and terminal cards follow their live registration; unattributed cards retain their bound recipient.
   private isRendererOwner(entry: PendingEntry, contents: WebContents | undefined): boolean {
     if (contents === undefined || contents.isDestroyed()) return false;
     if (entry.projectDelivery) return this.ownsProjectDelivery(entry.projectDelivery, contents);
-    return (entry.unattributedOwner ?? this.liveSurfaceFor(entry.sessionId, entry.egressTerminalTabId)) === contents;
+    return (entry.unattributedOwner ?? this.liveSurfaceFor(entry.sessionId)) === contents;
   }
 
   // Request-bound renderer operations (answers, remembered choices and scope
@@ -2445,7 +2426,7 @@ export class ApprovalGate {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
     if (this.isRendererOwner(entry, contents)) return true;
-    const reason = entry.egressTerminalTabId === undefined ? "surface-owner-required" : "terminal-owner-required";
+    const reason = "surface-owner-required";
     logPermissionEvent("approval_response_rejected", {
       requestId: permissionLogId(requestId, "uuid"),
       sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
@@ -2485,7 +2466,7 @@ export class ApprovalGate {
     if (output ? (!nativeRenderer && outputAnswer === undefined) || !output.invocation.canExecute() || Date.now() >= output.deadline
       || (decision.choice !== "allow-once" && decision.choice !== "deny-once") || !verifyApprovalIntegrity(entry, decision)
       : outputAnswer !== undefined) return null;
-    if ((nativeRenderer || entry.egressTerminalTabId !== undefined) && !this.canAccessRendererRequest(requestId, responder, answeredBy)) {
+    if (nativeRenderer && !this.canAccessRendererRequest(requestId, responder, answeredBy)) {
       // Reject before integrity checks: a foreign response cannot settle or
       // damage the owner's pending request, even with valid signed contents.
       return null;
@@ -2799,7 +2780,7 @@ export class ApprovalGate {
     floorSessionGrant?: PendingEntry["floorSessionGrant"];
     hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
     verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
-    egress: (NonNullable<PendingEntry["egressRule"]> & { scopes: readonly EgressGrantScope[]; terminalTabId?: string }) | undefined;
+    egress: (NonNullable<PendingEntry["egressRule"]> & { scopes: readonly EgressGrantScope[] }) | undefined;
     workingDirectoryIdentity: string | undefined;
     riskCeilingAtApproval: RiskLevel | undefined;
     verdictAtApproval: RiskVerdict["level"];
@@ -2830,7 +2811,6 @@ export class ApprovalGate {
       egress: entry.egressRule === undefined ? undefined : {
         ...entry.egressRule,
         scopes: entry.egressScopes ?? [],
-        ...(entry.egressTerminalTabId === undefined ? {} : { terminalTabId: entry.egressTerminalTabId }),
       },
       workingDirectoryIdentity: entry.workingDirectoryIdentity,
       riskCeilingAtApproval: entry.riskCeilingAtApproval,

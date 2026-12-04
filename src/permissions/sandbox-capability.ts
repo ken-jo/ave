@@ -722,13 +722,6 @@ export function resolveReviewerSandboxCapability(
     // The executor seals this plan before any reviewer/cache path. Never recompute a host-shell substrate after it has been selected for an invocation; an ASRT teardown must become a fail-closed execution error, not a reviewer verdict for a different late fallback.
     return hostShellExecutionPlan?.capability ?? getHostShellExecutionPlan().capability;
   }
-  // Terminal commands qualify only while live shell capability proves confinement. Their policy was fixed at PTY spawn: later directory/network changes do not update the running jail even when capability kind remains the same.
-  if (source === "builtin" && toolName === "terminal_run" && isActiveSandboxShellContained()) {
-    const active = detectSandboxCapability();
-    if (active.kind === "asrt") {
-      return { ...active, reason: `workspace terminal shell ASRT-wrapped — ${active.reason}` };
-    }
-  }
   // Worker relaxation needs both its own successful local wrap marker and the still-live verified capability; failure/exit/teardown must return none.
   if (
     source === "plugin" &&

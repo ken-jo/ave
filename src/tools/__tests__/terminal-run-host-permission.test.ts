@@ -363,7 +363,7 @@ describe("terminal_run host permission", () => {
     expect(approved.result.is_error).toBeFalsy();
   });
 
-  it("shows no isolation on the card even while the isolated terminals are confined", async () => {
+  it("shows no isolation on the card while the shell sandbox is active", async () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
       kind: "asrt", confidence: "verified", platform: process.platform, reason: "test confinement",
@@ -402,6 +402,23 @@ describe("terminal_run host permission", () => {
     const bash = await run("printf ready", { mode: "allow", rules: [{ pattern: "Bash(printf ready)", action: "allow" }] });
     expect(bash.requestAndWait).toHaveBeenCalledOnce();
     expect(bash.typed).toEqual([]);
+  });
+
+  it.each(["darwin", "linux"] as const)("%s bound terminals honor the surface choice and deny headless calls", async platform => {
+    setProcessPlatform(platform);
+    const permissionManager = new PermissionManager(join(dir, "permissions.json"));
+    for (const route of ["contained", "host"] as const) {
+      permissionManager.setConversationShellRoute("pane", route);
+      const attended = await run("printf ready", { surfaceChoice: "allow", permissionManager });
+      expect(attended.result.is_error).toBeFalsy();
+      expect(attended.typed).toEqual(["printf ready"]);
+      expect(attended.requestAndWait).not.toHaveBeenCalled();
+
+      const headless = await run("printf ready", { headless: true, surfaceChoice: "allow", permissionManager });
+      expect(headless.result.is_error).toBe(true);
+      expect(headless.typed).toEqual([]);
+      expect(headless.requestAndWait).not.toHaveBeenCalled();
+    }
   });
 
   it("refuses with nobody to ask, even with an exact rule's card path unavailable", async () => {

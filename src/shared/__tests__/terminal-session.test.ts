@@ -10,6 +10,6 @@ describe("terminal session identity", () => {
     expect(parseTerminalExitEvent({ ...ref, exitCode: 0, signal: 1 })).toEqual({ ...ref, exitCode: 0, signal: 1 });
     expect(parseTerminalExitEvent({ ...ref, exitCode: NaN })).toBeNull();
     expect(sameTerminalSession(ref, { ...ref, terminalSessionId: "host-2" })).toBe(false);
-    expect(sameTerminalSession(ref, { ...ref, lane: "agent" })).toBe(false);
+    expect(sameTerminalSession(ref, { ...ref, lane: "agent" } as unknown as typeof ref)).toBe(false);
   });
 });

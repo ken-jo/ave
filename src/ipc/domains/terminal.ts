@@ -11,7 +11,6 @@ import {
 import { getWindowTerminalBlockTracker, getWindowTerminalBlockSession, listTerminalBlockTabs } from "../../main/terminal/terminal-blocks.js";
 import { isTerminalControlAction, isTerminalPurpose, isTerminalSessionRef } from "../../shared/terminal-session.js";
 import type { IpcDeps } from "../types.js";
-import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import { terminalFileEvidence } from "../../main/terminal/changed-file-evidence.js";
 
 const log = createLogger("terminal-ipc");
@@ -56,7 +55,6 @@ export function registerTerminalHandlers(deps: IpcDeps): void {
       return { ok: false, reason: "unauthorized-frame", message: "sender is not an app window main frame" };
     }
     if (!terminalOwnedBy(payload.tabId, ownerWindowId)) return { ok: false, reason: "not-owner", message: "terminal belongs to another window" };
-    updateApprovalSurface({ kind: "attach-terminal", tabId: payload.tabId, surface: event.sender });
     return spawnTerminal({ tabId: payload.tabId, lane: payload.lane, ownerWindowId, purpose: payload.purpose,
       ...(payload.cwd !== undefined ? { cwd: payload.cwd } : {}),
       ...(payload.replay !== undefined ? { replay: payload.replay } : {}),
