@@ -1,6 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { DEFAULT_TAILNET_OBSERVER_PORT } from "../../../../shared/tailnet-observer-config.js";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import type { TailnetSharingSnapshot } from "../../../../shared/tailnet-sharing.js";
@@ -216,6 +216,59 @@ describe("TailnetAccessContent", () => {
     const expectedModules = expected.data.flatMap((row, y) => row.flatMap((dark, x) => dark ? [[x, y]] : []));
     expect(svg).toHaveAttribute("viewBox", `0 0 ${expected.size} ${expected.size}`);
     expect(actual).toEqual(expectedModules);
+  });
+
+  it("rechecks the observer at QR issuance and preserves the code if forwarding is lost", async () => {
+    const { api } = makeApi();
+    render(<TailnetAccessContent api={api} />);
+    await screen.findByTestId("tailnet-setup-status-url");
+    vi.mocked(api.tailnetObserver.snapshot).mockResolvedValue({
+      ok: true, snapshot: { ...configuredObserver(), verifiedWebOrigin: null },
+    });
+    fireEvent.click(screen.getByTestId("tailnet-access-create-invitation"));
+
+    const invite = await screen.findByTestId("tailnet-access-issued-invitation");
+    expect(api.tailnetObserver.snapshot).toHaveBeenCalledTimes(2);
+    expect(within(invite).queryByRole("img")).toBeNull();
+    expect(within(invite).getByTestId("tailnet-access-invitation-code")).toBeVisible();
+  });
+
+  it("invalidates an issued QR on a lost observer snapshot even if forwarding is restored", async () => {
+    const { api } = makeApi();
+    render(<TailnetAccessContent api={api} />);
+    await screen.findByTestId("tailnet-setup-status-url");
+    fireEvent.click(screen.getByTestId("tailnet-access-create-invitation"));
+    const invite = await screen.findByTestId("tailnet-access-issued-invitation");
+    expect(within(invite).getByRole("img")).toBeVisible();
+
+    vi.mocked(api.tailnetObserver.snapshot).mockResolvedValueOnce({
+      ok: true, snapshot: { ...configuredObserver(), verifiedWebOrigin: null },
+    });
+    const refresh = screen.getByRole("button", { name: t("tailnetAccessTab.refresh") });
+    fireEvent.click(refresh);
+    await waitFor(() => expect(within(invite).queryByRole("img")).toBeNull());
+    fireEvent.click(refresh);
+    await screen.findByTestId("tailnet-setup-status-url");
+    expect(within(invite).queryByRole("img")).toBeNull();
+  });
+
+  it("expires the QR verification while the invitation code is still valid", async () => {
+    const { api } = makeApi();
+    const clock = Date.now();
+    vi.useFakeTimers({ now: clock, toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      render(<TailnetAccessContent api={api} />);
+      await screen.findByTestId("tailnet-setup-status-url");
+      fireEvent.click(screen.getByTestId("tailnet-access-create-invitation"));
+      const invite = await screen.findByTestId("tailnet-access-issued-invitation");
+      expect(within(invite).getByRole("img")).toBeVisible();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(within(invite).queryByRole("img")).toBeNull();
+      expect(within(invite).getByTestId("tailnet-access-invitation-code")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a raw invitation code only after the local owner creates it", async () => {

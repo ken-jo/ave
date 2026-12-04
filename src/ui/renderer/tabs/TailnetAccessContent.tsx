@@ -20,7 +20,7 @@ import type { SettingsSectionFeedback } from "../components/PageShell.js";
 import type { ReactNode } from "react";
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
 import { TailnetOriginQr } from "./TailnetOriginQr.js";
-import { projectTailnetPairingSteps } from "./tailnet-pairing-steps.js";
+import { projectTailnetPairingSteps, verifiedTailnetPhoneOrigin } from "./tailnet-pairing-steps.js";
 import { TailnetSetupCard } from "./TailnetSetupCard.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
 import type { AveApi } from "../types.js";
@@ -77,6 +77,7 @@ function errorText(error: TailnetSharingErrorCode, t: (key: string) => string): 
 }
 
 type PairingStep = ReturnType<typeof projectTailnetPairingSteps>["setup"];
+const QR_VERIFICATION_LIFETIME_MS = 30_000;
 
 const STEP_REASONS = {
   checking: "tailnetAccessTab.loading",
@@ -156,6 +157,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   const [snapshot, setSnapshot] = useState<TailnetSharingSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [observer, setObserver] = useState<TailnetObserverSnapshot | null>();
+  const observerRevision = useRef(0);
+  const [qrVerification, setQrVerification] = useState<{ origin: string; expiresAt: number } | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [admissionTarget, setAdmissionTarget] = useState<HTMLDivElement | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -178,6 +181,13 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   const [controlShareToConfirm, setControlShareToConfirm] = useState<string | null>(null);
   const { copied, copy: copyToClipboard, reset: resetCopied } = useCopyFlash();
   const invitationButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const handleObserverSnapshot = useCallback((next: TailnetObserverSnapshot | null) => {
+    observerRevision.current += 1;
+    const origin = verifiedTailnetPhoneOrigin(next);
+    setQrVerification(current => current?.origin === origin ? current : null);
+    setObserver(next);
+  }, []);
 
   const refresh = useCallback(async () => {
     const request = ++refreshRequest.current;
@@ -209,7 +219,11 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
 
   useEffect(() => {
     if (issuedInvitation === null && !snapshot?.invitations.length && !snapshot?.pairings.some(pairing => pairing.expiresAt !== null) && !snapshot?.shares.length) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      setQrVerification(current => current !== null && current.expiresAt <= time ? null : current);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [issuedInvitation, snapshot]);
 
@@ -218,6 +232,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   const visibleInvitation = issuedInvitation !== null && issuedInvitation.expiresAt > now
     && snapshot?.invitations.some(entry => entry.id === issuedInvitation.id)
     ? issuedInvitation : null;
+  const qrOrigin = qrVerification !== null && qrVerification.expiresAt > now ? qrVerification.origin : null;
 
   const runMutation = useCallback(async (
     key: string,
@@ -244,11 +259,21 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     setBusy("invitation");
     setFeedback(null);
     resetCopied();
+    setQrVerification(null);
     try {
       const result = await api.tailnetSharing.createInvitation(invitationDuration);
       if (!result.ok) {
         setFeedback({ tone: "error", text: errorText(result.error, t) });
         return;
+      }
+      const revision = observerRevision.current;
+      const expiresAt = Date.now() + QR_VERIFICATION_LIFETIME_MS;
+      const verification = await api.tailnetObserver.snapshot().catch(() => null);
+      if (revision === observerRevision.current) {
+        const next = verification?.ok ? verification.snapshot : null;
+        handleObserverSnapshot(next);
+        const origin = verifiedTailnetPhoneOrigin(next);
+        if (origin !== null) setQrVerification({ origin, expiresAt });
       }
       // This component state is the sole renderer home of the raw code. A snapshot/change event can never recreate it after
       // unmount.
@@ -261,7 +286,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     } finally {
       setBusy(null);
     }
-  }, [api, invitationDuration, refresh, resetCopied, t]);
+  }, [api, handleObserverSnapshot, invitationDuration, refresh, resetCopied, t]);
 
   const copyInvitation = useCallback(() => {
     if (visibleInvitation && visibleInvitation.expiresAt > Date.now()) copyToClipboard(visibleInvitation.code);
@@ -334,7 +359,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           <PairingStepRow step={steps.setup} number={1} title={t("tailnetAccessTab.detectedTitle")} reason={reason(steps.setup)}>
             <TailnetSetupCard
               api={api}
-              onSnapshot={setObserver}
+              onSnapshot={handleObserverSnapshot}
               refreshVersion={refreshVersion}
               admissionTarget={steps.sharingBlock ? null : admissionTarget}
               onCreateInvitation={focusInvitationControl}
@@ -374,7 +399,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
 
             {visibleInvitation ? (
               <div className="mt-3 flex flex-wrap gap-3 rounded-md border bg-card p-3" data-testid="tailnet-access-issued-invitation">
-                {steps.origin ? <TailnetOriginQr origin={steps.origin} label={t("tailnetAccessTab.qrLabel")} /> : null}
+                {qrOrigin ? <TailnetOriginQr origin={qrOrigin} label={t("tailnetAccessTab.qrLabel")} /> : null}
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-medium">{t("tailnetAccessTab.createdInvitationTitle")}</p>
                   <p className="mt-1 text-xs text-muted-foreground">{t("tailnetAccessTab.createdInvitationDescription")}</p>

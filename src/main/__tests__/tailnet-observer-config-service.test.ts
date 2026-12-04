@@ -51,6 +51,7 @@ function service(options: {
   pairedSharingBootstrapFailed?: boolean;
   writeConfigFile?: (file: TailnetObserverConfigFile) => Promise<void>;
   environment?: TailscaleEnvironment;
+  probeEnvironment?: () => Promise<TailscaleEnvironment>;
   restartListener?: () => Promise<unknown>;
   choosePort?: (preferred: number) => Promise<number | null>;
   runServe?: (input: { cliPath: string; port: number }) => Promise<TailscaleServeOutcome>;
@@ -70,7 +71,7 @@ function service(options: {
     }),
     // The probe and the listener lifecycle are injected so this matrix stays a question about the configuration surface, not about whether the machine
     // running it happens to have Tailscale installed and a listener bound.
-    probeEnvironment: async () => options.environment ?? readyEnvironment(),
+    probeEnvironment: options.probeEnvironment ?? (async () => options.environment ?? readyEnvironment()),
     restartListener: options.restartListener ?? (async () => undefined),
     // Injected for the same reason: the admission record is real host state, and reading it would make this matrix depend on the developer's own.
     readOwnDeviceAdmission: async () => options.ownDeviceAdmission === true,
@@ -549,4 +550,24 @@ it("projects an origin only when the live Web listener matches the verified priv
   expect((await service({ ...live, environment: publicOrUnverified }).snapshot()).verifiedWebOrigin).toBeNull();
   const changed = { ...live, activeConfig: { ...live.activeConfig, webOrigin: "https://other.ts.net" } };
   expect((await service({ ...changed, environment }).snapshot()).verifiedWebOrigin).toBeNull();
+});
+
+it("discards forwarding evidence when the listener stops during the probe", async () => {
+  const port = DEFAULT_TAILNET_OBSERVER_PORT;
+  const dnsName = "desk.example-tailnet.ts.net";
+  const live = {
+    listeningPort: port as number | null,
+    activeConfig: {
+      port,
+      authorization: TAILNET_IDENTITY,
+      controllerEnabled: false,
+      pairedSharingEnabled: true,
+      webOrigin: `https://${dnsName}`,
+    },
+    probeEnvironment: async () => {
+      live.listeningPort = null;
+      return readyEnvironment({ dnsName, privateServePort: port });
+    },
+  };
+  expect(await service(live).snapshot()).toMatchObject({ listeningPort: null, verifiedWebOrigin: null });
 });

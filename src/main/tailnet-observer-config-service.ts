@@ -223,8 +223,9 @@ export function createTailnetObserverConfigService(
       });
       const saved = savedView(file, observerDraftPort(file, env));
       const effective = effectiveView(resolution, saved);
-      const state = runtimeState();
+      const ownDeviceAdmission = await readOwnDeviceAdmission();
       const environment = await probeEnvironment();
+      const state = runtimeState();
       const derivedWebOrigin = tailnetWebOriginFor(environment.dnsName);
       const verifiedWebOrigin = state.listeningPort !== null
         && environment.privateServePort === state.listeningPort
@@ -238,7 +239,7 @@ export function createTailnetObserverConfigService(
         lastStartError: state.lastStartError,
         portBlock: state.portBlock,
         pairedSharingBootstrapFailed: options.pairedSharingBootstrapFailed(),
-        ownDeviceAdmission: await readOwnDeviceAdmission(),
+        ownDeviceAdmission,
         environment: environmentView(environment),
         derivedWebOrigin,
         verifiedWebOrigin,
