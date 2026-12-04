@@ -640,12 +640,23 @@ const BROKER_BACKGROUND_LIFETIME_GUARD_MS =
 type BackgroundShellStatus = "running" | "exited" | "killed" | "failed";
 type BackgroundShellWaitFor = z.infer<typeof backgroundOutputWaitForSchema>;
 
+interface BackgroundShellSpill {
+  capture: ToolOutputCapture;
+  artifact: ToolOutputArtifactInfo;
+  unread: { start: number; end: number }[];
+}
+
+function backgroundShellSpill(capture: ToolOutputCapture, artifact: ToolOutputArtifactInfo): BackgroundShellSpill {
+  return { capture, artifact, unread: artifact.capturedChars > 0 ? [{ start: 0, end: artifact.capturedChars }] : [] };
+}
+
 interface BackgroundShellEntry {
   shellId: string;
   sessionId: string;
   command: string;
   contained?: ContainedBackgroundShell;
   nativeExitVerified?: boolean;
+  cleanupVerified?: boolean;
   terminal?: ContainedBackgroundExit;
   endedBy?: ShellTaskEndReason;
   status: BackgroundShellStatus;
@@ -653,9 +664,9 @@ interface BackgroundShellEntry {
   signal: NodeJS.Signals | null;
   output: string;
   outputStart: number;
-  spill?: { capture: ToolOutputCapture; artifact: ToolOutputArtifactInfo };
+  spill?: BackgroundShellSpill;
+  outputSettled?: boolean;
   abandonSpill?: () => void;
-  cleanupVerified?: boolean;
   writeSpill?: (text: string) => void;
   outputTruncated: boolean;
   readCursor: number;
@@ -1233,19 +1244,29 @@ function createManager(): BackgroundShellManager {
     if (entry.outputStart + entry.output.length > entry.readCursor) notify(entry);
   };
 
+  const reapReadEntry = (entry: BackgroundShellEntry): void => {
+    if (shells.get(entry.shellId) !== entry || !entry.delivered || !entry.outputSettled || entry.terminal?.cleanupUnverified ||
+      entry.readCursor !== entry.outputStart + entry.output.length) return;
+    if (entry.spill) {
+      if (entry.spill.unread.length > 0) return;
+      entry.spill.capture.abandon?.();
+    }
+    shells.delete(entry.shellId);
+  };
+
   const snapshot = (entry: BackgroundShellEntry): BackgroundShellReadResult => {
     const skipped = Math.max(0, entry.outputStart - entry.readCursor);
     const output = entry.output.slice(Math.max(0, entry.readCursor - entry.outputStart));
     entry.readCursor = entry.outputStart + entry.output.length;
     const pin = entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested);
     entry.delivered ||= entry.status !== "running";
-    return {
+    const result: BackgroundShellReadResult = {
       shellId: entry.shellId,
       status: entry.status,
       ...(failedPin(entry.pin) ? {} : { exitCode: entry.exitCode, signal: entry.signal }),
       output,
       ...(skipped > 0 ? { skipped } : {}),
-      ...(entry.spill?.capture.read && entry.spill.artifact.status !== "unavailable" ? { spillAvailable: true as const } : {}),
+      ...(entry.spill?.capture.read && entry.spill.unread.length > 0 ? { spillAvailable: true } : {}),
       truncated: entry.outputTruncated,
       command: entry.command,
       ...(entry.terminal?.completion === undefined ? {} : { completion: entry.terminal.completion }),
@@ -1254,6 +1275,8 @@ function createManager(): BackgroundShellManager {
       ...(pin === undefined ? {} : { completion: pin.text }),
       ...(pin?.metadata === undefined ? {} : { isError: true, metadata: pin.metadata }),
     };
+    if (entry.spill) reapReadEntry(entry);
+    return result;
   };
 
   const owned = (sessionId: string, shellId: string): BackgroundShellEntry | undefined => {
@@ -1304,27 +1327,7 @@ function createManager(): BackgroundShellManager {
 
   return {
     register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, observation, control, held }): string {
-      // Keep the registry lean within a long-lived session: drop this session's
-      // already-finished shells whose output has been fully read before adding a
-      // new one. Never-read terminal shells are preserved (the model may still
-      // fetch their final output); everything else is reaped at session end via
-      // disposeSession(). This bounds in-session growth without surprising an
-      // active poller.
-      for (const e of [...shells.values()]) {
-        if (
-          e.sessionId === sessionId &&
-          e.contained === undefined &&
-          e.status !== "running" &&
-          e.delivered &&
-          e.spill === undefined &&
-          e.readCursor === e.outputStart + e.output.length &&
-          // Output read while a held run was still running does not carry its verdict.
-          e.terminal?.cleanupUnverified !== true
-        ) {
-          e.terminate();
-          shells.delete(e.shellId);
-        }
-      }
+      for (const entry of shells.values()) if (entry.sessionId === sessionId) reapReadEntry(entry);
       const shellId = randomUUID();
       // Held launchers belong to the hold's stop protocol, including during emergency shutdown.
       const stopTracking = held === undefined ? trackManagedChildProcess(child, {
@@ -1425,13 +1428,13 @@ function createManager(): BackgroundShellManager {
         observation?.finish(hostProcessOutcome(child, control, { exitCode: code,
           status: entry.status === "killed" ? "cancelled" : entry.status === "failed" || code !== 0 ? "failed" : "completed",
         }));
-        const finish = () => { settled(); notify(entry); };
+        const finish = () => { entry.outputSettled = true; settled(); notify(entry); };
         if (capture === undefined) finish();
         else {
           const spill = capture;
           entry.writeSpill = undefined;
           void spill.finish().then((artifact) => {
-            if (artifact.status !== "unavailable") entry.spill = { capture: spill, artifact };
+            if (artifact.status !== "unavailable") entry.spill = backgroundShellSpill(spill, artifact);
           }).catch((err: unknown) => {
             shellTaskLog.warn({ err }, "background shell output spill could not be published");
             spill.abandon?.();
@@ -1449,6 +1452,7 @@ function createManager(): BackgroundShellManager {
       }
       child.on("close", (code, signal: NodeJS.Signals | null = null) => settle(code, signal));
       child.on("error", (err) => {
+        entry.outputSettled = true;
         settled();
         if (entry.status === "running") {
           entry.status = "failed";
@@ -1461,12 +1465,7 @@ function createManager(): BackgroundShellManager {
     },
 
     registerContained(input) {
-      for (const entry of shells.values()) {
-        if (entry.sessionId === input.sessionId && entry.contained && entry.delivered
-          && entry.spill === undefined && entry.readCursor === entry.outputStart + entry.output.length && entry.terminal?.cleanupUnverified === false) {
-          shells.delete(entry.shellId);
-        }
-      }
+      for (const entry of shells.values()) if (entry.sessionId === input.sessionId) reapReadEntry(entry);
       const shellId = randomUUID();
       let settle!: () => void;
       const entry: BackgroundShellEntry = {
@@ -1523,20 +1522,23 @@ function createManager(): BackgroundShellManager {
           input.outputCapture?.()?.abandon?.();
           return;
         }
-        entry.terminal = exit;
+        // The spill belongs to this handle, not to a later bash_output invocation's transcript row.
+        const { outputArtifact, ...metadata } = exit.metadata ?? {};
+        entry.terminal = { ...exit, metadata };
         entry.nativeExitVerified = exit.nativeExitVerified ?? !exit.cleanupUnverified;
+        entry.cleanupVerified = !exit.cleanupUnverified;
         entry.stopRequested = false;
         const capture = input.outputCapture?.();
-        const artifact = normalizeToolOutputArtifactInfo(exit.metadata?.outputArtifact);
-        if (capture && artifact && artifact.status !== "unavailable") entry.spill = { capture, artifact };
+        const artifact = normalizeToolOutputArtifactInfo(outputArtifact);
+        if (capture && artifact && artifact.status !== "unavailable") entry.spill = backgroundShellSpill(capture, artifact);
         entry.exitCode = exit.exitCode;
         entry.status = exit.cleanupUnverified ? "failed" : exit.status;
         entry.endedBy = exit.cleanupUnverified ? "cleanup-unverified" : entry.endedBy ?? exit.endedBy;
+        entry.outputSettled = true;
         settle();
         notify(entry);
       });
       return shellId;
-        entry.cleanupVerified = !exit.cleanupUnverified;
     },
 
     capacityRefusal(sessionId, isContained) {
@@ -1700,16 +1702,25 @@ function createManager(): BackgroundShellManager {
 
     read(sessionId, shellId): BackgroundShellReadResult | undefined {
       const entry = owned(sessionId, shellId);
-      return entry ? snapshot(entry) : undefined;
+      return entry === undefined ? undefined : snapshot(entry);
     },
 
     readSpill(sessionId, shellId, offset) {
-      const spill = owned(sessionId, shellId)?.spill;
+      const entry = owned(sessionId, shellId);
+      const spill = entry?.spill;
       const text = spill?.capture.read?.(spill.artifact);
-      if (text == null) return { output: "Background shell output spill is unavailable.", isError: true };
+      if (!entry || !spill || text == null) return { output: "Background shell output spill is unavailable.", isError: true };
       if (offset > text.length || !isUnicodeBoundary(text, offset)) return { output: "Invalid background shell spill offset.", isError: true };
       const window = readBoundedTextWindow(text, offset, TOOL_RESULT_WIRE_PREVIEW_CHARS);
-      return { output: JSON.stringify({ shellId, ...window, partial: spill?.artifact.status === "partial" }), isError: false };
+      spill.unread = spill.unread.flatMap((range) => {
+        if (range.end <= offset || range.start >= window.endOffset) return [range];
+        const remaining: BackgroundShellSpill["unread"] = [];
+        if (range.start < offset) remaining.push({ start: range.start, end: offset });
+        if (range.end > window.endOffset) remaining.push({ start: window.endOffset, end: range.end });
+        return remaining;
+      });
+      reapReadEntry(entry);
+      return { output: JSON.stringify({ shellId, ...window, partial: spill.artifact.status === "partial" }), isError: false };
     },
 
     list(sessionId): ConversationShellTask[] {

@@ -204,7 +204,7 @@ describe("background output bounded waiting", () => {
     expect(manager.list("owner-0").some((entry) => entry.shellId === id)).toBe(false);
   });
 
-  it("BG12 pages the owned spill within the tool result preview budget", async () => {
+  it.each([false, true])("pages and releases the owned spill with tail first set to %s", async (tailFirst) => {
     const text = `${"x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1)}😀 tail`;
     const capturedBytes = Buffer.byteLength(text);
     const completion = {
@@ -212,21 +212,31 @@ describe("background output bounded waiting", () => {
       capturedChars: text.length, sha256: "a".repeat(64),
     } satisfies ToolOutputArtifactInfo;
     const captureRead = vi.fn(() => text);
+    const abandon = vi.fn();
     const id = manager.registerContained({
       sessionId: "owner", command: "work", cwd: process.cwd(), startedAt: "t",
       initialOutput: "tail", outputStart: 1, stop: vi.fn(),
       completion: Promise.resolve({ status: "exited", exitCode: 0, cleanupUnverified: false,
         metadata: { outputArtifact: completion } }),
-      outputCapture: () => ({ captureId: completion.captureId, read: captureRead, append: () => true,
+      outputCapture: () => ({ captureId: completion.captureId, read: captureRead, abandon, append: () => true,
         waitForDrain: async () => {}, finish: async () => completion }),
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(manager.readSpill("other", id, 0).isError).toBe(true);
     expect(captureRead).not.toHaveBeenCalled();
+    expect(manager.read("owner", id)).toMatchObject({ status: "exited", output: "tail", spillAvailable: true });
+    const tailOffset = TOOL_RESULT_WIRE_PREVIEW_CHARS - 1;
+    expect(manager.readSpill("owner", id, tailOffset + 1).isError).toBe(true);
+    if (tailFirst) expect(JSON.parse(manager.readSpill("owner", id, tailOffset).output).text).toBe("😀 tail");
+    expect(abandon).not.toHaveBeenCalled();
     const first = JSON.parse(manager.readSpill("owner", id, 0).output);
     expect(first.text).toBe("x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1));
-    expect(JSON.parse(manager.readSpill("owner", id, first.nextOffset).output).text).toBe("😀 tail");
-    expect(manager.readSpill("owner", id, first.nextOffset + 1).isError).toBe(true);
+    if (!tailFirst) {
+      expect(abandon).not.toHaveBeenCalled();
+      expect(JSON.parse(manager.readSpill("owner", id, first.nextOffset).output).text).toBe("😀 tail");
+    }
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(manager.read("owner", id)).toBeUndefined();
   });
   it.each([-1, 0.5, 30001, Infinity, NaN, "100", null])("rejects invalid wait %s during execution", async (waitMs) => {
     const f = register(); expect((await read(f.shellId, waitMs)).isError).toBe(true);
