@@ -90,6 +90,7 @@ function wire(
     memoryManager: {
       sessions: {
         touchSessionTranscript,
+        wasSessionDeleted: (id: string) => memory?.sessions.wasSessionDeleted(id) ?? false,
         appendScheduleRunRecord,
         loadSessionMetadata: (id: string) => chats[id] ?? memory?.sessions.loadSessionMetadata(id) ?? null,
         hasSessionMetadataFile: (id: string) => memory?.sessions.hasSessionMetadataFile(id) ?? false,
@@ -301,27 +302,19 @@ describe("a schedule connected to a chat", () => {
     expect(send).not.toHaveBeenCalledWith(ROUTINES.failed, expect.anything());
   });
 
-  it("unlinks an item when the chat's metadata outlived its transcript", async () => {
+  it.each([{}, { noTranscript: true } as const])("records a failed occurrence when its transcript is unavailable", async (knownChat) => {
     setRoutineChatWaker(async () => ({ status: "not-open" }));
-    const run = vi.fn(async () => ({ summary: "", skipped: "chat-busy" as const }));
-    const { handlers, routinesStore } = wire(run, { [TARGET]: { noTranscript: true } });
+    const run = vi.fn(async () => ({ summary: "" }));
+    const { handlers, routinesStore } = wire(run, "noTranscript" in knownChat ? { [TARGET]: knownChat } : {});
     handlers.llm!({ routine: connected });
-    await vi.waitFor(() => expect(routinesStore.handleChatDeleted).toHaveBeenCalledWith(TARGET));
+    await vi.waitFor(() => expect(routinesStore.recordRunOutcome).toHaveBeenCalledWith(
+      connected.id, connected.lastFiredAt, { ok: false, kind: "error", reason: "Linked conversation is unavailable" },
+      expect.anything(), TARGET, TARGET, connected.title,
+    ));
+    expect(routinesStore.handleChatDeleted).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
-    expect(routinesStore.markChatBusy).not.toHaveBeenCalled();
   });
 
-  it("unlinks the item without redirecting a fire when its chat no longer exists", async () => {
-    const waker = vi.fn(async () => ({ status: "ran" }) as RoutineChatWakeResult);
-    setRoutineChatWaker(waker);
-    const run = vi.fn(async () => ({ summary: "" }));
-    const { handlers, routinesStore, routinesScheduler } = wire(run);
-    handlers.llm!({ routine: connected });
-    await vi.waitFor(() => expect(routinesStore.handleChatDeleted).toHaveBeenCalledWith(TARGET));
-    expect(waker).not.toHaveBeenCalled();
-    expect(run).not.toHaveBeenCalled();
-    expect(routinesScheduler.markRunning).not.toHaveBeenCalled();
-  });
 });
 
 describe("a connected schedule's withheld session, outside the turn's async context", () => {
@@ -667,7 +660,7 @@ it.each([false, true])("delivers a deleted in-flight routine once (restart requi
 
 it("gives two fires admitted before the first link one chat and recreates it after a headless delete", withRoutinesStore(async ({ store, dir }) => {
   const memory = new MemoryManager({ aveDir: dir });
-  memory.sessions.setSessionDeletedHandler((id) => store.handleChatDeleted(id));
+  memory.sessions.setSessionDeletingHandler((id) => store.handleChatDeleted(id));
   const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
     title: "Morning check", prePrompt: "Check the build", schedule: { at: futureIso(), repeat: { kind: "daily" } },
   });
@@ -730,7 +723,7 @@ it("discards a late result after deleting its owner even after the schedule is r
     return { summary: "Done", sessionId: deleted };
   });
   try {
-    memory.sessions.setSessionDeletedHandler((id) => store.handleChatDeleted(id));
+    memory.sessions.setSessionDeletingHandler((id) => store.handleChatDeleted(id));
     for (const id of [deleted, replacement]) {
       await memory.sessions.saveSession(id, []);
       await memory.sessions.saveSessionMetadata(id, { sessionKind: "main" });
@@ -783,6 +776,41 @@ it("records an interrupted one-shot and adopts its partly written chat after res
     expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: reserved }));
     expect(reopened.list()[0]?.targetSessionId).toBe(reserved);
     expect(memory.sessions.loadSessionMetadata(requiredFixture(reserved))?.title).toBe("Morning check");
+  } finally {
+    memory.sessions.closeSearchIndex();
+  }
+}));
+
+it("keeps a transcript-only chat linked across a temporary miss, fire and store restart", withRoutinesStore(async ({ store, dir }) => {
+  const chat = "22222222-2222-4222-8222-222222222222";
+  const memory = new MemoryManager({ aveDir: dir });
+  const run = vi.fn(async () => ({ summary: "Done", sessionId: chat }));
+  try {
+    const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+      prePrompt: "Check the build", targetSessionId: chat, schedule: { at: futureIso(), repeat: { kind: "daily" } },
+    });
+    const unavailable = wire(run, {}, store, undefined, memory);
+    await unavailable.ready;
+    const first = requiredFixture(await store.markFired(item.id));
+    requiredFixture(unavailable.handlers.llm)({ routine: { ...first } });
+    await vi.waitFor(() => expect(unavailable.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    expect(store.list()[0]).toMatchObject({ targetSessionId: chat, lastFailure: { firedAt: first.lastFiredAt } });
+    expect(store.listPendingChatDeliveries()).toHaveLength(1);
+    expect(run).not.toHaveBeenCalled();
+
+    await memory.sessions.saveSession(chat, []);
+    expect(memory.sessions.loadSessionMetadata(chat)).toBeNull();
+    const reopened = new RoutinesStore(join(dir, "routines.json"));
+    const recovered = wire(run, {}, reopened, undefined, memory);
+    await recovered.ready;
+    expect(reopened.list()[0]?.targetSessionId).toBe(chat);
+    expect(reopened.listPendingChatDeliveries()).toEqual([]);
+    expect(memory.sessions.listScheduleRunRecords(chat)[0]?.run).toMatchObject({ status: "failed", firedAt: first.lastFiredAt });
+    const second = requiredFixture(await reopened.markFired(item.id));
+    requiredFixture(recovered.handlers.llm)({ routine: { ...second } });
+    await vi.waitFor(() => expect(recovered.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: chat }));
+    expect(memory.sessions.listScheduleRunRecords(chat).map(({ run }) => run.status)).toEqual(["failed", "done"]);
   } finally {
     memory.sessions.closeSearchIndex();
   }

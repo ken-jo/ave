@@ -60,11 +60,10 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   // 대화에 연결: the chat must exist and belong to the item's project. A chat outside any named project belongs to the default
   // workspace, like everywhere else. Null when the chat may be connected, else the error code.
   const chatLinkError = (targetSessionId: string, projectRoot: string | undefined): string | null => {
+    if (!memoryManager.sessions.hasSessionTranscript(targetSessionId)) return "chat-not-found";
     const metadata = memoryManager.sessions.loadSessionMetadata(targetSessionId);
-    // The same existence test the fire uses: a chat needs its metadata and its transcript.
-    if (!metadata || !memoryManager.sessions.hasSessionTranscript(targetSessionId)) return "chat-not-found";
     const defaultRoot = () => defaultWorkspaceProject().projectRoot;
-    return projectRootEquals(metadata.projectRoot ?? defaultRoot(), projectRoot ?? defaultRoot()) ? null : "chat-other-project";
+    return projectRootEquals(metadata?.projectRoot ?? defaultRoot(), projectRoot ?? defaultRoot()) ? null : "chat-other-project";
   };
 
   ipcMain.handle(ROUTINES.list, (e, filter?: unknown) => {
@@ -319,8 +318,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     const sessionExists = (sessionId: string): boolean => {
       const cached = sessionAvailability.get(sessionId);
       if (cached !== undefined) return cached;
-      const available = memoryManager.sessions.loadSessionMetadata(sessionId) !== null
-        && memoryManager.sessions.hasSessionTranscript(sessionId);
+      const available = memoryManager.sessions.hasSessionTranscript(sessionId);
       sessionAvailability.set(sessionId, available);
       return available;
     };

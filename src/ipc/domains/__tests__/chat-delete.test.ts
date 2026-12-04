@@ -45,7 +45,7 @@ describe("ave:chat:sessionDelete", () => {
   async function setup(loadedSession = OPEN, options?: { memory?: MemoryManager; store?: RoutinesStore; heldElsewhere?: (id: string) => boolean }) {
     const { registerChatHandlers } = await import("../chat.js");
     await installNativeChatWindow();
-    const deleteSession = vi.fn(async (id: string, afterDelete: (id: string) => Promise<void>) => { await afterDelete(id); });
+    const deleteSession = vi.fn(async (id: string, beforeDelete: (id: string) => Promise<void>) => { await beforeDelete(id); });
     const removeChatSchedules = vi.fn(async () => undefined);
     const handleChatDeleted = vi.fn(async () => undefined);
     const list = vi.fn<() => Array<{ id: string; targetSessionId: string }>>(() => []);
@@ -117,14 +117,6 @@ describe("ave:chat:sessionDelete", () => {
       memory.sessions.closeSearchIndex();
     }
   }));
-
-  it("reports the deleted chat when schedule cleanup fails", async () => {
-    const { deleteSession, handleChatDeleted, remove } = await setup();
-    handleChatDeleted.mockRejectedValueOnce(new Error("disk full"));
-    await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: false });
-    expect(deleteSession).toHaveBeenCalledWith(DELETED, expect.any(Function));
-    expect(handleChatDeleted).toHaveBeenCalledWith(DELETED);
-  });
 
   it("keeps the chat on a failed schedule write and durably removes the schedule on retry", withRoutinesStore(async ({ store, dir }) => {
     const memory = new MemoryManager({ aveDir: dir });

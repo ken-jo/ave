@@ -32,23 +32,13 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     fanOutToAllWindows(appWindows(), channel, payload);
   };
 
-  const chatExists = (id: string): boolean =>
-    memoryManager.sessions.hasSessionTranscript(id) && memoryManager.sessions.loadSessionMetadata(id) !== null;
-  const cleanUpDeletedChat = async (id: string): Promise<void> => {
-    try {
-      await routinesStore.handleChatDeleted(id);
-    } catch (err) {
-      log.warn("Deleted chat schedule cleanup failed: %s", errorMessage(err));
-    }
-  };
-
-  const appendToChat = async (title: string, run: RoutineRun): Promise<void> => {
+  const appendToChat = async (title: string, run: RoutineRun): Promise<boolean> => {
     const target = run.owningChatId;
-    if (!target || !chatExists(target)) return;
-    const appended = await memoryManager.sessions.appendScheduleRunRecord(
-      target, title, run,
-    );
+    if (!target || memoryManager.sessions.wasSessionDeleted(target)) return true;
+    if (!memoryManager.sessions.hasSessionTranscript(target)) return false;
+    const appended = await memoryManager.sessions.appendScheduleRunRecord(target, title, run);
     if (appended) fanOutToAllWindows(appWindows(), ROUTINES.changed, undefined);
+    return appended || memoryManager.sessions.hasSessionTranscript(target) || memoryManager.sessions.wasSessionDeleted(target);
   };
   const warnAppendFailure = (id: string, err: unknown) => {
     log.warn("routine transcript record persist failed (%s): %s", id, errorMessage(err));
@@ -77,7 +67,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   const deliver = async ({ title, run }: RoutineChatDelivery, attempts: number): Promise<void> => {
     for (let attempt = 0; attempt < attempts; attempt++) {
       try {
-        await appendToChat(title, run);
+        if (!await appendToChat(title, run)) return;
         await routinesStore.acknowledgeChatDelivery(run.routineId, run.firedAt);
         return;
       } catch (err) {
@@ -143,6 +133,9 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       if (live.status === "ran") return { summary: "", sessionId: targetSessionId };
       if (live.status === "failed") return { summary: "", sessionId: targetSessionId, failureReason: live.reason };
       if (live.status === "busy") return { summary: "", skipped: "chat-busy" };
+      if (!memoryManager.sessions.hasSessionTranscript(targetSessionId)) {
+        return { summary: "", failureReason: "Linked conversation is unavailable" };
+      }
       return routineEngine.runRoutine({
         id: routine.id,
         trigger: routine.trigger,
@@ -178,10 +171,6 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     const firedAt = routine.lastFiredAt ?? new Date().toISOString();
     const title = routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8);
     let target = routine.targetSessionId ?? initial?.chatId;
-    if (target !== undefined && !chatExists(target)) {
-      await cleanUpDeletedChat(target);
-      return;
-    }
 
     // Emit running state immediately; completed events add the routine session id.
     routinesScheduler.markRunning(routine.id, firedAt);
@@ -363,9 +352,6 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   });
   // Pending deliveries survive routine deletion. Also reconcile older stored outcomes without a delivery entry.
   await routinesStore.recoverScheduleChatProvisioning();
-  const deletedChats = new Set(routinesStore.list().flatMap(({ targetSessionId }) =>
-    targetSessionId && !chatExists(targetSessionId) ? [targetSessionId] : []));
-  for (const id of deletedChats) await cleanUpDeletedChat(id);
   const pending = routinesStore.listPendingChatDeliveries();
   const pendingKeys = new Set(pending.map(({ run }) => scheduleRunKey(run.routineId, run.firedAt)));
   for (const delivery of pending) await deliver(delivery, 1);

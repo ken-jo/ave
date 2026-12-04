@@ -793,7 +793,7 @@ export class SessionRepository {
   protected readonly detachedWireTerminalTombstones = new Map<string, DetachedWireTerminalTombstone>();
   private readonly deletingSessions = new Set<string>();
   private readonly sessionDirectoryIdentity: string;
-  private sessionDeleted: ((sessionId: string) => Promise<void>) | undefined;
+  private sessionDeleting: ((sessionId: string) => Promise<void>) | undefined;
   private paneSessions: Map<string, Set<string>> | null = null;
   protected get checkpointsDir(): string {
     return join(this.sessionsDir, ".checkpoints");
@@ -2035,23 +2035,27 @@ export class SessionRepository {
   }
 
   protected assertSessionWritable(sessionId: string): void {
-    if (deletedTranscripts.has(join(this.sessionDirectoryIdentity, sessionId))) throw new Error("Conversation was deleted");
+    if (this.wasSessionDeleted(sessionId)) throw new Error("Conversation was deleted");
   }
 
-  setSessionDeletedHandler(handler: (sessionId: string) => Promise<void>): void {
-    this.sessionDeleted = handler;
+  wasSessionDeleted(sessionId: string): boolean {
+    return deletedTranscripts.has(join(this.sessionDirectoryIdentity, sessionId));
   }
 
-  async deleteSession(sessionId: string, afterDelete = this.sessionDeleted): Promise<void> {
+  setSessionDeletingHandler(handler: (sessionId: string) => Promise<void>): void {
+    this.sessionDeleting = handler;
+  }
+
+  async deleteSession(sessionId: string, beforeDelete = this.sessionDeleting): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       log.warn({ sessionId }, "unsafe caller-provided sessionId rejected in deleteSession");
       return;
     }
+    await beforeDelete?.(sessionId);
     const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
     await withFileLock(transcript, async () => {
       await this.deleteSessionArtifacts(sessionId);
     }, { createTarget: false });
-    await afterDelete?.(sessionId);
   }
 
   protected refuseDeletedSessionWrites(sessionId: string): void {

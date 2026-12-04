@@ -1072,7 +1072,7 @@ export class RoutinesStore {
     });
   }
 
-  /** Unlink schedules and discard queued deliveries after chat deletion. Kept schedules will provision a new chat on their next fire. */
+  /** Unlink schedules and discard queued deliveries before removing the chat. Kept schedules will provision a new chat on their next fire. */
   async handleChatDeleted(sessionId: string): Promise<void> {
     if (!this.loaded) await this.load();
     await withInProcessFileQueue(this.filePath, async () => {

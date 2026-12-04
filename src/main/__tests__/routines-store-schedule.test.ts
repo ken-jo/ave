@@ -343,7 +343,7 @@ describe("RoutinesStore — 대화에 연결", () => {
     await store.recordRunOutcome(other.id, firedAt, { ok: true }, undefined, otherChat, otherChat, "Other chat");
     const memory = new MemoryManager({ aveDir: dir });
     try {
-      memory.sessions.setSessionDeletedHandler((id) => store.handleChatDeleted(id));
+      memory.sessions.setSessionDeletingHandler((id) => store.handleChatDeleted(id));
       await memory.sessions.saveSession(SESSION, []);
       await memory.sessions.deleteSession(SESSION);
       expect(memory.sessions.hasSessionTranscript(SESSION)).toBe(false);

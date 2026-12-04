@@ -1737,13 +1737,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         throw error;
       }
       if (deleteSchedules) await deps.routinesStore?.removeChatSchedules(sessionId, deleteRoutineIds);
-      await memoryManager.sessions.deleteSession(sessionId, async () => {
-        try {
-          await deps.routinesStore?.handleChatDeleted(sessionId);
-        } catch (err) {
-          log.warn("Deleted chat schedule cleanup failed: %s", (err as Error).message);
-        }
-      });
+      await memoryManager.sessions.deleteSession(sessionId, async () => deps.routinesStore?.handleChatDeleted(sessionId));
       // Its "This session" rules, approvals and network hosts end with it.
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
