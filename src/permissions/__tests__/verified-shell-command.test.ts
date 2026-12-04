@@ -83,6 +83,19 @@ it.skipIf(originalPlatform === "win32")("declines traversal across a mount even 
   expect(await inspectVerifiedReadInputs(cwd, targets)).toBeUndefined();
 });
 
+it.skipIf(originalPlatform === "win32")("declines verified recursive search when ignore rules admit a hidden credential file", async () => {
+  setProcessPlatform("darwin");
+  mockNativeProbe("root on / (apfs, local)\n");
+  writeFileSync(join(cwd, ".ignore"), "!.env\n");
+  writeFileSync(join(cwd, "visible.txt"), "fixture\n");
+  const identity = { command: "rg -F fixture .", dialect: "bash" as const, cwd };
+  const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+
+  expect(await prepare()).toBeDefined();
+  writeFileSync(join(cwd, ".env"), "fixture\n");
+  expect(await prepare()).toBeUndefined();
+});
+
 describe("bound native command authority", () => {
   it("uses the shared resolver with the protected Git installation policy", async () => {
     vi.stubEnv("PATH", join(cwd, "bin"));

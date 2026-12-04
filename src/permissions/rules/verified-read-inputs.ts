@@ -167,7 +167,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
           if (child.name === ".git" && skipRootGitMetadata && depth === 0) continue;
           if (child.name.toLowerCase() === ".git" && skipRootGitMetadata) throw new Error("Verified status does not visit nested repositories");
           if (target.searchIgnores && child.name === ".git" && depth > 0) throw new Error("Verified search does not visit nested repositories");
-          if (target.searchIgnores && child.name.startsWith(".") && !IGNORE_FILES.has(child.name)) continue;
+          // Ignore rules can admit hidden names. Check the full traversal before granting native search.
           const physical = join(entry.physical, child.name);
           if (mountPoints.has(physical)) throw new Error("Verified traversal crosses a mount");
           const stat = await statPath(physical);
