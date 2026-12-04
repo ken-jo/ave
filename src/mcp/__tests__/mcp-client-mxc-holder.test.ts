@@ -16,7 +16,6 @@ import type { WindowsExtensionAttempt, WindowsExtensionKey } from "../../permiss
 
 const state = vi.hoisted(() => ({
   selected: true,
-  accountConfinement: false,
   startTrusted: vi.fn(),
   jobHelperSpawn: vi.fn(),
   gateActive: true,
@@ -83,7 +82,6 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
   isPluginWorkerConfinementActive: () => state.gateActive,
-  isWindowsExtensionAccountConfinementActive: () => state.accountConfinement,
   assertExtensionStartAllowed: () => undefined,
   cleanupAsrtSandboxAfterCommand: async () => undefined,
 }));
@@ -96,7 +94,7 @@ const { governanceWithPolicy, buildPolicy, stdioApproval } = await import("./tes
 const { __resetWrappedMcpServersForTest, isMcpServerWrapped } = await import("../../permissions/sandbox-capability.js");
 const { MxcHolderQuarantinedError } = await import("../../sandbox/wrap-bundled-command.js");
 const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
-const { buildSafeChildEnv, FORWARD_ENV_KEYS } = await import("../../tools/safe-env.js");
+const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 
 const REAL_PLATFORM = process.platform;
@@ -158,7 +156,6 @@ function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<
 beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
-  state.accountConfinement = false;
   state.gateActive = true;
   state.startTrusted.mockReset();
   state.jobHelperSpawn.mockReset();
@@ -176,14 +173,13 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
-  it.each(["host", "mxc", "account", "legacy"] as const)("crosses the %s lifecycle gate before target creation", async route => {
+  it.each(["host", "mxc"] as const)("crosses the %s lifecycle gate before target creation", async route => {
     const id = `lifecycle-gate-${route}`;
     const create = vi.fn((): never => { throw new Error("Fixture reached target creation"); });
     const gate = vi.fn(() => { throw new Error("Fixture stopped at the lifecycle gate"); });
     state.lifecycleGate = gate;
     state.legacyTarget = create;
     state.selected = route === "mxc";
-    state.gateActive = route === "account";
     if (route === "host") state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
       enterMockHost(attempt);
       attempt.commitCreate({ route: "host", create });
@@ -208,83 +204,51 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       await connection.disconnect();
     }
   });
-  it.each((["account", "legacy"] as const).flatMap(route =>
-    (["exit code", "exit signal", "cancel", "deadline"] as const).map(failure => ({ route, failure })),
-  ))("retains the $route child through close after startup $failure", async ({ route, failure }) => {
-    const config = { id: `${route}-startup-${failure.replaceAll(" ", "-")}`, command: process.execPath,
-      cwd: resolve("resources"), args: ["fixture lifecycle gate"] };
-    const { holder } = containedServer({});
-    const { stdin, stdout, stderr } = holder.process;
-    const child = Object.assign(new EventEmitter(), {
-      pid: 4321, stdin, stdout, stderr, kill: vi.fn(),
-      exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
-    });
+  it.each(["exit", "cancel", "deadline"] as const)("waits for MXC cleanup after startup %s", async failure => {
+    const config = { id: `mxc-startup-${failure}`, command: process.execPath };
+    const stopped = deferred<void>();
     const handshake = deferred<void>();
-    stdin.once("data", () => handshake.resolve());
-    state.selected = false;
-    state.gateActive = route === "account";
-    state.legacyTarget = () => child as unknown as import("node:child_process").ChildProcess;
-    state.legacySpawn.mockImplementation(({ windowsAttempt }: { windowsAttempt: WindowsExtensionAttempt }) => {
-      windowsAttempt.createChild("account", () => child as unknown as import("node:child_process").ChildProcess, true);
-      return { child, stdin, stdout, releaseHold: vi.fn() };
+    const first = containedServer({});
+    first.holder.process.stdin.once("data", () => handshake.resolve());
+    first.holder.release.mockImplementation(async () => {
+      await stopped.promise;
+      first.exit(1);
     });
-    const connection = client(config);
+    const next = containedServer(LEGACY_HANDSHAKE);
+    state.holderSpawn.mockResolvedValueOnce(first.holder).mockResolvedValueOnce(next.holder);
+    const incumbent = client(config);
     const successor = client(config);
     const startup = new AbortController();
-    const result = vi.fn();
-    const connecting = connection.connect(startup.signal).then(() => result(undefined), result);
-    const finishClose = () => {
-      stdout.end();
-      stderr.end();
-      child.emit("close", child.exitCode, child.signalCode);
-    };
+    const connecting = incumbent.connect(startup.signal).catch(error => error);
+    let retry: Promise<void> | undefined;
     try {
-      await Promise.race([handshake.promise, connecting]);
-      expect(result).not.toHaveBeenCalled();
-      if (failure === "cancel") {
-        startup.abort(new Error("Fixture caller cancelled startup"));
-      } else if (failure === "deadline") {
+      await Promise.race([handshake.promise, connecting.then(error => { throw error; })]);
+      if (failure === "exit") first.exit(1);
+      else if (failure === "cancel") startup.abort(new Error("Fixture caller cancelled startup"));
+      else {
         const deadline = AbortSignal.timeout(1);
         deadline.addEventListener("abort", () => startup.abort(deadline.reason), { once: true });
-      } else {
-        child.exitCode = failure === "exit code" ? 1 : null;
-        child.signalCode = failure === "exit signal" ? "SIGTERM" : null;
-        // The direct child has exited, but an inherited stdio pipe remains open.
-        child.emit("exit", child.exitCode, child.signalCode);
       }
-      if (failure === "cancel" || failure === "deadline") {
-        await vi.waitFor(() => expect(child.kill).toHaveBeenCalledWith("SIGTERM"));
-        expect(result).not.toHaveBeenCalled();
-      } else {
-        await vi.waitFor(() => expect(result).toHaveBeenCalledWith(expect.any(Error)));
-      }
-
-      const create = vi.fn(() => { throw new Error("Fixture reached host create"); });
-      state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
-        enterMockHost(attempt);
-        return attempt.commitCreate({ route: "host", create });
-      });
-      await expect(successor.connect()).rejects.toThrow("Trusted Windows extension start was refused");
-      expect(create).not.toHaveBeenCalled();
-
-      finishClose();
-      await connecting;
-      expect(result).toHaveBeenCalledWith(expect.any(Error));
-      await expect(successor.connect()).rejects.toThrow("Fixture reached host create");
-      expect(create).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(first.holder.release).toHaveBeenCalled());
+      retry = successor.connect();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(state.holderSpawn).toHaveBeenCalledTimes(1);
+      stopped.resolve();
+      expect(await connecting).toBeInstanceOf(Error);
+      await retry;
+      expect(state.holderSpawn).toHaveBeenCalledTimes(2);
     } finally {
-      if (!stdout.writableEnded) finishClose();
-      await connecting;
-      await successor.disconnect();
+      stopped.resolve();
+      await Promise.allSettled([connecting, retry]);
+      await Promise.all([incumbent.disconnect(), successor.disconnect()]);
     }
   });
 
-  it.each(["confined", "account", "unproven"] as const)("keeps a deferred exact start exclusive when the backend is %s", async outcome => {
+  it.each(["confined", "unproven"] as const)("keeps a deferred exact start exclusive when the backend is %s", async outcome => {
     const id = `deferred-exact-${outcome}`;
     const instance = client({ id, command: process.execPath });
     const server = containedServer(LEGACY_HANDSHAKE);
     state.selected = outcome === "confined";
-    state.accountConfinement = outcome === "account";
     state.holderSpawn.mockResolvedValue(server.holder);
     state.legacySpawn.mockRejectedValue(new Error("Legacy start reached"));
     deferExtensionStart({
@@ -298,8 +262,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       else await trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
         () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
       expect(state.holderSpawn).toHaveBeenCalledTimes(outcome === "confined" ? 1 : 0);
-      if (outcome === "account") expect(state.legacySpawn).toHaveBeenCalled();
-      else expect(state.legacySpawn).not.toHaveBeenCalled();
+      expect(state.legacySpawn).not.toHaveBeenCalled();
     } finally {
       await instance.disconnect();
     }
@@ -660,33 +623,31 @@ describe("contained MCP stdio server", () => {
     await mcp.disconnect();
   });
 
-  it("gives the container the same host-owned variables the legacy route passes", async () => {
-    const server = containedServer(LEGACY_HANDSHAKE);
-    state.holderSpawn.mockResolvedValue(server.holder);
-    const contained = client();
-    await contained.connect();
-    await contained.disconnect();
-    const holderInput = state.holderSpawn.mock.calls[0]![0] as { holderEnv: Record<string, string>; baseEnv: Record<string, string | undefined> };
-    state.selected = false;
-    state.legacySpawn.mockRejectedValue(new Error("legacy route reached"));
-    await expect(client().connect()).rejects.toThrow("legacy route reached");
-    const legacy = (state.legacySpawn.mock.calls[0]![0] as { baseEnv: Record<string, string | undefined> }).baseEnv;
-    const forwarded = new Set<string>(FORWARD_ENV_KEYS.map((key) => key.toUpperCase()));
-    const hostOwned = Object.fromEntries(Object.entries(legacy).filter(([key, value]) => value !== undefined && !forwarded.has(key.toUpperCase())));
-    expect(holderInput.holderEnv).toEqual(hostOwned);
-    expect(holderInput.holderEnv).toMatchObject({ FS_MODE: "ro", FS_TOKEN: "k-123" });
-    // The container inherits nothing, so its base is the forwarded runtime set (SystemRoot, LOCALAPPDATA, …), not the
-    // legacy shell-style base; the host-owned variables sit on top of it on both routes.
-    expect(holderInput.baseEnv).toEqual(buildSafeChildEnv(holderInput.holderEnv));
+  it("forwards the host-owned variables on top of the safe runtime environment", async () => {
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("AVE_UNRELATED_PARENT_VARIABLE", "parent-only");
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client();
+    try {
+      await mcp.connect();
+      const holderEnv = { NODE_ENV: "test", FS_MODE: "ro", FS_TOKEN: "k-123" };
+      expect(state.holderSpawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        holderEnv,
+        baseEnv: buildSafeChildEnv(holderEnv),
+      }));
+      expect(state.holderSpawn.mock.calls[0]?.[0].baseEnv).not.toHaveProperty("AVE_UNRELATED_PARENT_VARIABLE");
+    } finally {
+      vi.unstubAllEnvs();
+      await mcp.disconnect();
+    }
   });
 });
 
-describe("pinned 0.0.80 fallback and other platforms", () => {
-  it("keeps the srt-win relay route when the container backend is not selected", async () => {
+describe("MCP transport selection", () => {
+  it("requires the managed entry on Windows when MXC is unavailable", async () => {
     state.selected = false;
-    state.legacySpawn.mockRejectedValue(new Error("legacy route reached"));
-    await expect(client().connect()).rejects.toThrow("legacy route reached");
-    expect(state.legacySpawn.mock.calls[0]![0]).toMatchObject({ label: "mcp:fs", allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"] });
+    await expect(client().connect()).rejects.toThrow("Windows MCP admission requires the managed entry");
+    expect(state.legacySpawn).not.toHaveBeenCalled();
     expect(state.holderSpawn).not.toHaveBeenCalled();
   });
 
@@ -699,12 +660,23 @@ describe("pinned 0.0.80 fallback and other platforms", () => {
     mkdirSync(own, { recursive: true });
     mkdirSync(other, { recursive: true });
     try {
-      state.selected = false;
-      state.legacySpawn.mockRejectedValue(new Error("legacy route reached"));
-      await expect(client().connect()).rejects.toThrow("legacy route reached");
-      expect(state.legacySpawn.mock.calls[0]?.[0]).toMatchObject({ allowRead: [own], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"] });
+      const payload = "C:\\ave\\mcp\\fs";
+      const server = containedServer(LEGACY_HANDSHAKE);
+      state.holderSpawn.mockResolvedValue(server.holder);
+      const mcp = client({ marketplacePayloadRoot: payload });
+      try {
+        await mcp.connect();
+        expect(state.holderSpawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          allowRead: [payload, own],
+          ownedReadRoots: [payload, own],
+          allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"],
+        }));
+      } finally {
+        await mcp.disconnect();
+      }
 
       setProcessPlatform("linux");
+      state.selected = false;
       const programs = installProgramsOnPath(["ave-mcp-fs"], "linux");
       try {
         state.posixWrap.mockRejectedValue(new Error("posix wrap reached"));
