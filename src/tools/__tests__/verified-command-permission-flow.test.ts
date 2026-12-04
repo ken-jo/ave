@@ -10,6 +10,8 @@ import * as shellResolver from "../../lib/shell-resolver.js";
 import { resolveVerifiedExecutableAsync } from "../../shared/verified-executable.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as verifiedCommands from "../../permissions/verified-shell-command.js";
+import { inspectVerifiedReadInputs } from "../../permissions/rules/verified-read-inputs.js";
+import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -30,6 +32,7 @@ vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => imp
 vi.mock("node:fs", { spy: true });
 vi.mock("node:child_process", { spy: true });
 vi.mock("../../permissions/verified-shell-command.js", { spy: true });
+vi.mock("../../permissions/rules/verified-read-inputs.js", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("../../lib/shell-resolver.js", { spy: true });
 withSourceHostResources();
@@ -186,8 +189,9 @@ it("reports a card rule save refused by a refused home folder so the card can an
   await pending;
 });
 
-it("offers the original checked repository command for persistent approval", async () => {
+it("offers the original checked repository command for persistent approval when host-read evidence is unavailable", async () => {
   const command = "git log 'HEAD'";
+  vi.mocked(inspectVerifiedReadInputs).mockResolvedValueOnce(undefined);
   const f = fixture(command);
   const pending = f.run(false);
   await vi.waitFor(() => expect(f.wc.send.mock.calls.some(([channel]) => channel === IPC_APPROVAL_REQUEST)).toBe(true));
@@ -204,6 +208,19 @@ it("offers the original checked repository command for persistent approval", asy
   const [next] = await f.run(true);
   expect(next!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
+});
+
+it("runs the verified attended repository read without a card or saved rule", async () => {
+  const f = fixture("git log 'HEAD'");
+  const identity = captureShellWorkingDirectoryIdentity(cwd);
+  expect(identity).toBeDefined();
+  if (!identity) throw new Error("Fixture working directory has no identity");
+  vi.mocked(inspectVerifiedReadInputs).mockResolvedValueOnce({ cwd: identity, fingerprint: "fixture" });
+  const [result] = await f.run(false);
+  expect(result).toMatchObject({ content: "bound native output" });
+  expect(result).not.toHaveProperty("is_error", true);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.wc.send).not.toHaveBeenCalled();
 });
 
 it.each([

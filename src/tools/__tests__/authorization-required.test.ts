@@ -1,6 +1,6 @@
 import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
-import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import {
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { LlmRiskClassifier, ReviewerDispatchError, RuleBasedRiskClassifier } from "../../permissions/reviewer/risk-classifier.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
-import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
@@ -88,8 +88,7 @@ afterEach(async () => {
   for (const path of temporaryDirectories.splice(0)) await cleanupTmpDir(path);
 });
 
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
 
 describe("ToolExecutor authorization-required control", () => {
   it("terminates an ordinary ask when the host has no approval surface", async () => {
@@ -593,15 +592,8 @@ describe("ToolExecutor authorization-required control", () => {
     });
   });
 
-  it("returns host authorization for an explicit host request", async () => {
-    setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: process.platform,
-      reason: "fixture full sandbox",
-      confines: { filesystem: true, process: true, network: true },
-    });
+  it("denies an ordinary explicit host request without a live approver or saved rule", async () => {
+    setShellSandboxRequestedAtBoot(false);
     const registry = new ToolRegistry();
     const bash = new BashTool();
     const execute = vi.spyOn(bash, "execute");
@@ -630,16 +622,9 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.content).not.toContain("secret-command");
-    expect(authorizationRequiredStateOf(result.authorizationRequired)).toMatchObject({
-      kind: "host-execution",
-      toolName: "bash",
-      reason: "host-execution-authorization-required",
-      executionPlan: {
-        executionRequest: "host",
-        fallbackReason: "none",
-        requiresExplicitUserApproval: true,
-      },
-    });
+    expect(result.is_error).toBe(true);
+    expect(result.authorizationRequired).toBeUndefined();
+    expect(result.content).toBe(HEADLESS_HOST_RULE_REQUIRED_MESSAGE);
   });
 
   it("keeps a routine requested-sandbox fallback on the existing headless denial lane", async () => {
