@@ -20,7 +20,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 import { preparedShellCommand } from "../prepared-shell-invocation.js";
-import { backgroundShellManager, controlShellTask, endShellSession, listShellTasks, spawnWithSandbox } from "../shell-tools.js";
+import { backgroundShellManager, BashToolInputSchema, controlShellTask, endShellSession, listShellTasks, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
 
 vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
@@ -98,11 +98,14 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
     };
   });
   const controller = new AbortController();
-  const start = (startInBackground: boolean, headless = false, seconds = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000) =>
-    runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
+  const start = (startInBackground: boolean, headless = false, seconds?: number) => {
+    const parsed = BashToolInputSchema.parse({ command, run_in_background: startInBackground,
+      ...(seconds === undefined ? {} : { timeoutSeconds: seconds }) });
+    return runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
-        spawnWithSandbox(command, cwd, [cwd], seconds, prepared, controller.signal, undefined,
+        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
           undefined, false, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
+  };
   return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, releaseWorkload, start };
 }
 
@@ -155,7 +158,12 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
   });
 
-  it.each([[false, 600, 600_000], [true, 120, 1_800_000], [true, 9000, 7_200_000]])(
+  it.each([
+    [false, 600, 600_000],
+    [true, undefined, TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs],
+    [true, 120, 120_000],
+    [true, 9000, TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs],
+  ] as const)(
     "keeps the foreground or headless deadline without re-launching",
     async (headless, seconds, deadline) => {
       const run = fixture();

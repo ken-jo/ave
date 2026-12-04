@@ -462,9 +462,10 @@ describe("bash tool", () => {
 
   describe("BashTool — schema default", () => {
     // Fixed numeric expectations require explicit changes to the model-facing timeout contract.
-    it("input schema defaults timeoutSeconds to 120 when omitted — a deadline always exists", () => {
+    it("preserves omitted timeouts so the selected route can apply its deadline", () => {
       const parsed = BashToolInputSchema.parse({ command: "echo hi" });
-      expect(parsed.timeoutSeconds).toBe(120);
+      expect(parsed.timeoutSeconds).toBeUndefined();
+      expect(BashToolInputSchema.parse({ command: "echo hi", timeoutSeconds: 120 }).timeoutSeconds).toBe(120);
     });
 
     it("input schema accepts a timeoutSeconds well above the default (escalated retry)", () => {

@@ -605,14 +605,16 @@ function watchShellLifetime(
   };
 }
 
-const shellTimeoutSchema = z.number().int().min(1)
-  .default(TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000)
+const SHELL_DEFAULT_TIMEOUT_SECONDS = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000;
+const shellTimeoutValueSchema = z.number().int().min(1)
   .describe(
     "Seconds to wait before the command is killed. Positive integer; defaults to " +
     `${TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000}. Start with the default and only pass a ` +
     "larger value when a previous call timed out. Brokered disposable workloads accept at most " +
     `${WORKLOAD_BROKER_LIMITS.maximumTimeoutMs / 1000} seconds; local execution has no schema maximum.`,
   );
+
+const shellTimeoutSchema = shellTimeoutValueSchema.default(SHELL_DEFAULT_TIMEOUT_SECONDS);
 
 /**
  * Session-scoped registry for background shell processes started by the `bash`
@@ -2072,11 +2074,7 @@ export const BashToolInputSchema = z.object({
       "directory stays inside the workspace or an allowed directory. Environment variables, " +
       "functions, and shell options do not persist between calls.",
   ),
-  // Optional-but-defaulted and strictly positive: a command always has a
-  // deadline, so nothing waits forever. Local execution has no upper bound;
-  // the brokered workload protocol has the model-visible maximum documented
-  // below because its capability lifetime is bounded.
-  timeoutSeconds: shellTimeoutSchema,
+  timeoutSeconds: shellTimeoutValueSchema.optional(),
   run_in_background: z
     .boolean()
     .optional()
@@ -2168,6 +2166,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     ctx: ToolExecutionContext,
   ): Promise<ToolExecutionResult> {
     ctx.abortSignal?.throwIfAborted();
+    const timeoutSeconds = input.timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS;
     const suppliedHostShellPlan = ctx.hostShellExecutionPlan;
     if (suppliedHostShellPlan === undefined && ctx.metadata.sessionId !== undefined && isCanonicalBashTool(this)) {
       throw new Error("Conversation shell execution requires a host-issued plan.");
@@ -2222,7 +2221,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       toolName: "bash",
       command: input.command,
       cwd: resolvedCwd,
-      timeoutSeconds: input.timeoutSeconds,
+      timeoutSeconds,
       background: input.run_in_background ?? false,
     });
     const disposableExecution = executionAuthority?.route === "disposable-container";
@@ -2326,7 +2325,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         requestedCwd: input.cwd,
         executionCwd: ctx.cwd,
         resolvedCwd,
-        timeoutSeconds: input.timeoutSeconds,
+        timeoutSeconds,
         executionMode: input.executionMode ?? "default",
         justification: input.justification,
         runInBackground: input.run_in_background ?? false,
@@ -2419,7 +2418,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     }
 
     const checked = await checkedShellResult(() => spawnWithTimeout(
-      input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd, input.timeoutSeconds, prepared, hostShellPlan, ctx.abortSignal,
+      input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd, timeoutSeconds, prepared, hostShellPlan, ctx.abortSignal,
       outputCapture, outputProgress, hostSpawnAuthorization,
       sessionIdFromContext(ctx), !holdsOutput && !hostShellPlan.requiresExplicitUserApproval && hostSpawnAuthorization === undefined &&
         !disposableExecution && process.platform !== "win32",
@@ -2588,7 +2587,7 @@ async function runBrokeredBash(
   ctx: ToolExecutionContext,
   plan: HostShellExecutionPlan,
 ): Promise<ToolExecutionResult> {
-  const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
+  const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
   if (timeoutMs > WORKLOAD_BROKER_LIMITS.maximumTimeoutMs) {
     return brokerFailureResult(new Error(
       `workload-broker:timeout-limit: brokered execution accepts at most ${WORKLOAD_BROKER_LIMITS.maximumTimeoutMs / 1000} seconds; retry with a smaller timeoutSeconds`,
@@ -2655,7 +2654,7 @@ async function startBrokeredBash(
   ctx: ToolExecutionContext,
   plan: HostShellExecutionPlan,
 ): Promise<ToolExecutionResult> {
-  const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
+  const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
   const capabilityExpiresAt = Date.parse(authority.capability.expiresAt);
   const requiredOperations = ["shell.start", "shell.read", "shell.kill"] as const;
   if (requiredOperations.some(
@@ -3197,7 +3196,7 @@ async function runPosixContainerShell(input: {
   readonly readPaths: readonly string[];
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
-  readonly timeoutSeconds: number;
+  readonly timeoutSeconds: number | undefined;
   readonly toolName: "bash" | "powershell";
   readonly toolUseId: string | undefined;
   readonly sessionId: string | undefined;
@@ -3250,9 +3249,9 @@ async function runPosixContainerShell(input: {
         },
       }, { abortSignal: callLifetime.signal });
       lifecycle.onRevoke(() => egress.release());
-      const requestedTimeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
+      const requestedTimeoutMs = resolveShellTimeoutMs(input.timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
       const timeoutMs = input.background?.start !== true ? requestedTimeoutMs : input.background.headless
-        ? Math.min(requestedTimeoutMs === TOOL_TIMEOUT_POLICY.shellDefaultMs
+        ? Math.min(input.timeoutSeconds === undefined
           ? TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs : requestedTimeoutMs,
           TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs)
         : 0;
@@ -3492,7 +3491,7 @@ export async function spawnWithSandbox(
   command: string,
   resolvedCwd: string,
   writePaths: readonly string[],
-  timeoutSeconds: number,
+  requestedTimeoutSeconds: number | undefined,
   prepared: PreparedShellInvocation,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
@@ -3518,11 +3517,12 @@ export async function spawnWithSandbox(
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${[shell.cmd, ...argv].map(shellQuote).join(" ")}`, cwd: resolvedCwd,
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
-      timeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
+      timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
     });
   }
+  const timeoutSeconds = requestedTimeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS;
   // Compose broad reads while retaining protected paths and private sessions.
   const sandboxWritePaths = [...writePaths, homePath];
   // One Ave home boundary snapshot serves this command's read policy and its wrap.
@@ -4238,7 +4238,6 @@ export const PowerShellToolInputSchema = z.object({
   run_in_background: z.boolean().optional().describe("PowerShell runs in the foreground; host requests must not set this to true"),
   command: z.string().min(1).describe("PowerShell command to execute"),
   cwd: z.string().optional().describe("Working directory override"),
-  // Optional-but-defaulted and strictly positive — see BashToolInputSchema.
   timeoutSeconds: shellTimeoutSchema,
 }).superRefine(validateHostShellExecutionRequest);
 
