@@ -72,25 +72,28 @@ function bindLoopback(server: Server, port: number): Promise<number> {
 }
 
 // A tentative socket cannot forward until its opener receives the registered port.
-export async function bindHostProxyLoopback(server: Server, assertCanBind?: () => void): Promise<number> {
+export async function bindHostProxyLoopback(
+  server: Server, assertCanBind?: () => void, isPortAvailable?: (port: number) => boolean,
+): Promise<number> {
   assertCanBind?.();
   if (process.platform !== "darwin") return bindLoopback(server, 0);
-  if (liveProfiles.size === 0) {
+  for (let attempt = 0; liveProfiles.size === 0; attempt++) {
     const port = await bindLoopback(server, 0);
-    if (isSeatbeltListenerPortProtected(port)) {
+    if (isSeatbeltListenerPortProtected(port) && (isPortAvailable?.(port) ?? true)) {
       server.once("close", trackSeatbeltProxyPort(port));
       return port;
     }
-    // A profile was staged while the kernel chose an ephemeral port.
+    // A profile may have been staged during the bind, or the runtime may still hold the port in quarantine.
     await new Promise<void>((resolve, reject) => {
       server.close(error => { if (error) reject(error); else resolve(); });
     });
+    if (attempt >= 32 && liveProfiles.size === 0) throw new Error("No unretired loopback port is available");
   }
   for (let attempt = 0; attempt < PROXY_PORT_POOL.length; attempt++) {
     const port = PROXY_PORT_POOL_START + nextProxyPort;
     nextProxyPort = (nextProxyPort + 1) % PROXY_PORT_POOL.length;
     if (isTailnetListenerPort(port) || listeningProxyPorts.has(port)
-      || !isSeatbeltListenerPortProtected(port)) continue;
+      || !isSeatbeltListenerPortProtected(port) || isPortAvailable?.(port) === false) continue;
     assertCanBind?.();
     try {
       const bound = await bindLoopback(server, port);

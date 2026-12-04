@@ -32,7 +32,8 @@ import { rawIpProbeShellLines } from "../mxc-macos-raw-ip.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "../policy-model.js";
-import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../asrt-sandbox.js";
+import { getAsrtMacProxyPorts, getBuiltinShellReadPolicy, getProtectedReadDenyFloor, initializeAsrtSandbox,
+  isAsrtSandboxActive, resetAsrtSandbox, wrapTerminalCommand } from "../asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
@@ -509,12 +510,11 @@ describe.runIf(NATIVE)("native product shell launch", () => {
 
   it("protects Tailnet reservations for the lifetime of a shell started with local ports", async () => {
     const latePort = 31_993;
-    const runtimeRoot = establishMxcRuntimeRoot();
-    const before = new Set(readdirSync(runtimeRoot));
+    const before = new Set(readdirSync(runtime));
     let enabled = true;
     configureSeatbeltLocalPorts(() => enabled);
-    startEgressRelayService({ ask: async () => false });
     try {
+      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true }, async () => false);
       const bind = "/usr/bin/perl -MSocket -e 'socket(my $sock, AF_INET, SOCK_STREAM, 0) or exit 9; bind($sock, pack_sockaddr_in(0, INADDR_ANY)) or exit 1; listen($sock, 1) or exit 9'";
       const launch = await prepare(`${bind} && touch listening && exec /bin/sleep 30`);
       const completion = run(launch);
@@ -522,14 +522,33 @@ describe.runIf(NATIVE)("native product shell launch", () => {
         vi.waitFor(() => expect(existsSync(join(project, "listening"))).toBe(true), { timeout: 10_000 }),
         completion.then(exit => { throw new Error(`Shell exited before listening: ${JSON.stringify(exit)}`); }),
       ]);
-      const staging = readdirSync(runtimeRoot).filter(name => !before.has(name) && name.startsWith("shell-"));
+      const staging = readdirSync(runtime).filter(name => !before.has(name) && name.startsWith("shell-"));
       expect(staging).toHaveLength(1);
-      const marker = join(runtimeRoot, staging[0] ?? "", "background-owner.json");
+      const marker = join(runtime, staging[0] ?? "", "background-owner.json");
       expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({
         localPorts: { proxyPort: launch.proxyPort, reservedPorts: expect.arrayContaining([launch.proxyPort]) },
       });
       enabled = false;
       expect(() => reserveTailnetListenerPort(latePort)).toThrow("isolated command block");
+      const terminal = openEgressInvocation({
+        kind: "terminal", tabId: "fixture-terminal",
+      });
+      try {
+        const previousPorts = new Set(getAsrtMacProxyPorts());
+        const { argv, env } = await wrapTerminalCommand("printf terminal-ready", {
+          commandId: terminal.token, ownTty: "/dev/ttys012",
+        });
+        const [file, ...args] = argv;
+        if (file === undefined) throw new Error("Missing terminal executable");
+        expect(execFileSync(file, args, { cwd: project, env: { ...process.env, ...env }, encoding: "utf8" }))
+          .toBe("terminal-ready");
+        const newPorts = getAsrtMacProxyPorts().filter(port => !previousPorts.has(port));
+        expect(newPorts).toHaveLength(1);
+        const policy = JSON.parse(readFileSync(marker, "utf8")).localPorts;
+        expect(policy.reservedPorts).toContain(newPorts[0]);
+      } finally {
+        terminal.release();
+      }
       expect((await run(await prepare(bind))).code).toBe(1);
       await leases[0]?.dispose();
       expect(await completion).toMatchObject({ cancelled: true, cleanupUnverified: false });
@@ -537,6 +556,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       reserveTailnetListenerPort(latePort)();
     } finally {
       configureSeatbeltLocalPorts(() => false);
+      if (isAsrtSandboxActive()) await resetAsrtSandbox();
     }
   }, LAUNCHER_START_TIMEOUT_MS);
 
