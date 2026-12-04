@@ -2810,26 +2810,28 @@ describe("on Windows a confined child holds a grant on its own directories for e
     }, { own });
   });
 
-  it("blocks a host successor after a failed account handshake until the direct child closes", async ({ onTestFinished }) => {
+  it.for(["account", "legacy"] as const)("blocks a host successor after a failed %s start until the direct child closes", async (route, { onTestFinished }) => {
     const own = testResources(onTestFinished);
     const layout = aveLayout(undefined, own);
     const principal = MANIFEST.id;
     await asWindows(layout, async () => {
       const child = fakeChild(undefined, own);
       child.kill.mockReset().mockReturnValue(true);
-      spawnConfinedChild.mockImplementation(async (spec: {
-        assertStillValid: (phase: "create", confinement: "windows-srt") => void;
-      }) => {
-        spec.assertStillValid("create", "windows-srt");
-        const announce = setImmediate(() => child.stdout.write("not an announcement\n"));
+      const confinement = route === "account" ? "windows-srt" : "unconfined";
+      spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
+        spec.assertStillValid?.("create", confinement);
+        const announce = setImmediate(() => {
+          if (route === "account") child.stdout.write("not an announcement\n");
+          else child.emit("error", new Error("Fixture child failed during IPC startup"));
+        });
         own("malformed announce immediate", () => clearImmediate(announce));
-        const attempt = (spec as import("../../../permissions/confined-child.js").ConfinedChildSpec).windowsAttempt;
-        attempt?.createChild("account", () => child as unknown as import("node:child_process").ChildProcess);
-        return { child, confinement: "windows-srt" };
+        spec.windowsAttempt?.createChild(route, () => child as unknown as import("node:child_process").ChildProcess);
+        return { child, confinement };
       });
       const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, principal,
         launch: { kind: "entry", entryPath: process.execPath } });
-      await expect(factory(hostContext(fakeHostApi(), layout.context))).rejects.toThrow("something other than its announce");
+      await expect(factory(hostContext(fakeHostApi(), layout.context))).rejects.toThrow(route === "account"
+        ? "something other than its announce" : "Fixture child failed during IPC startup");
       expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
       const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
       try {
@@ -2843,10 +2845,10 @@ describe("on Windows a confined child holds a grant on its own directories for e
       } finally {
         successor.abandon();
       }
-    }, { own });
+    }, { sandboxActive: route === "account", own });
   });
 
-  it("blocks a host successor when a legacy child is invalidated after spawn until direct-child close", async ({ onTestFinished }) => {
+  it.for(["account", "legacy"] as const)("blocks a host successor after %s child invalidation until direct-child close", async (route, { onTestFinished }) => {
     const own = testResources(onTestFinished);
     const layout = aveLayout(undefined, own);
     const principal = MANIFEST.id;
@@ -2855,11 +2857,17 @@ describe("on Windows a confined child holds a grant on its own directories for e
       const stopping = deferred<void>();
       child.kill.mockImplementation(() => { stopping.resolve(); return true; });
       let valid = true;
+      const confinement = route === "account" ? "windows-srt" : "unconfined";
       spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
-        spec.assertStillValid?.("create", "unconfined");
-        spec.windowsAttempt?.createChild("legacy", () => child as unknown as import("node:child_process").ChildProcess);
+        spec.assertStillValid?.("create", confinement);
+        spec.windowsAttempt?.createChild(route, () => child as unknown as import("node:child_process").ChildProcess);
+        if (route === "account") {
+          serveOwnedLoopback(own, {
+            announce: line => child.stdout.write(line), acceptTimeoutMs: 5_000, handshakeTimeoutMs: 5_000,
+          }, socket => { socket.resume(); }, () => undefined);
+        }
         valid = false;
-        return { child, confinement: "unconfined" };
+        return { child, confinement };
       });
       const factory = createOutOfProcessPluginFactory({
         manifest: MANIFEST,
@@ -2888,7 +2896,7 @@ describe("on Windows a confined child holds a grant on its own directories for e
         successor.abandon();
         await result;
       }
-    }, { sandboxActive: false, own });
+    }, { sandboxActive: route === "account", own });
   });
 
   /** Simulate process death before return or at acceptance while descendant listener and channel remain alive. */
