@@ -77,7 +77,7 @@ afterEach(() => {
 
 async function run(input: {
   substrate: Substrate;
-  rules: PermissionRule[];
+  rules: readonly PermissionRule[];
   command: string;
   executionMode: "default" | "host";
   answer: "allow-once" | "allow-always" | "deny-once";
