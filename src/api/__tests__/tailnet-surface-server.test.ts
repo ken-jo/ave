@@ -1790,11 +1790,11 @@ describe("Tailnet Web root and browser pairing", () => {
   });
 
   it("records activity only for an authenticated web document or browser session", async () => {
-    const recordAuthenticatedAccess = vi.fn(async (_actor: string, _pairing: string, assertIdentity: () => void) => assertIdentity());
+    const enqueueAuthenticatedAccess = vi.fn((_actor: string, _pairing: string, assertIdentity: () => void) => assertIdentity());
     const sharing = pairedSharing({ observe: true, control: false });
     const { server } = await fixture({
       pairedSharing: sharing.authorizer,
-      pairing: { claimInvitation: vi.fn(async () => null), recordAuthenticatedAccess },
+      pairing: { claimInvitation: vi.fn(async () => null), enqueueAuthenticatedAccess },
       web: { origin: WEB_ORIGIN },
     });
     const snapshotUrl = url(server, "/tailnet/v2/web/snapshot");
@@ -1802,23 +1802,23 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(missingSession.status).toBe(401);
     const missingIdentity = await requestTailnetGet(server, "/", { ...NAVIGATION_HEADERS });
     expect(missingIdentity.status).toBe(401);
-    expect(recordAuthenticatedAccess).not.toHaveBeenCalled();
+    expect(enqueueAuthenticatedAccess).not.toHaveBeenCalled();
 
     const page = await requestTailnetGet(server, "/", { ...observerHeaders(), ...NAVIGATION_HEADERS });
     expect(page.status).toBe(200);
     expect(page.body).toContain('id="reconnect"');
-    expect(recordAuthenticatedAccess).toHaveBeenCalledOnce();
-    expect(recordAuthenticatedAccess).toHaveBeenCalledWith(PAIRED_ACTOR_ID, PAIRED_SHARE.pairingId, expect.any(Function));
+    expect(enqueueAuthenticatedAccess).toHaveBeenCalledOnce();
+    expect(enqueueAuthenticatedAccess).toHaveBeenCalledWith(PAIRED_ACTOR_ID, PAIRED_SHARE.pairingId, expect.any(Function));
     const cookie = /__Host-ave-tailnet-v2=([A-Za-z0-9_-]{43})/.exec(responseHeader(page.headers["set-cookie"]))?.[1];
     const csrf = /"csrfToken":"([A-Za-z0-9_-]{43})"/.exec(page.body)?.[1];
     if (cookie === undefined || csrf === undefined) throw new Error("Missing browser session credentials");
 
     const wrongCsrf = await fetch(snapshotUrl, { headers: webSessionHeaders(cookie, "invalid") });
     expect(wrongCsrf.status).toBe(403);
-    expect(recordAuthenticatedAccess).toHaveBeenCalledOnce();
+    expect(enqueueAuthenticatedAccess).toHaveBeenCalledOnce();
     const accepted = await fetch(snapshotUrl, { headers: webSessionHeaders(cookie, csrf) });
     expect(accepted.status).toBe(200);
-    expect(recordAuthenticatedAccess).toHaveBeenCalledTimes(2);
+    expect(enqueueAuthenticatedAccess).toHaveBeenCalledTimes(2);
   });
 
   it("tells an admitted own device what it is actually waiting for", async () => {

@@ -2,11 +2,10 @@ import { createSerialQueue } from "../lib/with-file-lock.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
 import type { TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
-import { createLogger } from "../lib/logger.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
 import { runTailscaleCommand, tailscaleCliPath, type TailscaleCommandRunner } from "./tailnet-cli.js";
 export type { TailscaleCommandResult, TailscaleCommandRunner } from "./tailnet-cli.js";
-import { TailnetOwnerIdentityError, tailnetOwnerLoginFromStatus } from "./tailnet-owner-identity.js";
+import { tailnetOwnerLoginFromStatus } from "./tailnet-owner-identity.js";
 import { createTailnetOwnerIdentityPolicy, probeTailnetOwnerIdentityGuard } from "./tailnet-owner-policy.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 // The owner must enable the listener and approve the exact serve command; never retain admin credentials or mutate tailnet policy.
@@ -101,7 +100,6 @@ export interface TailnetObserverConfigFile {
   readonly webOrigin?: string;
 }
 
-const log = createLogger("tailnet-observer");
 const TAILNET_FEATURE_NAMESPACE = "tailnet";
 const TAILNET_OBSERVER_CONFIG_FILE = "observer.json";
 const TAILNET_OWN_DEVICE_ADMISSION_FILE = "own-device-admission.json";
@@ -545,13 +543,8 @@ async function resolveTailnetDeviceStatus(input: {
     }
     const pairing = input.store.currentPairing(input.actorId);
     if (pairing !== null) {
-      try {
-        await input.store.recordAuthenticatedAccess(input.actorId, pairing.id);
-      } catch (error) {
-        if (error instanceof TailnetOwnerIdentityError) throw error;
-        log.warn("tailnet-last-seen-write-failed");
-      }
       input.assertIdentity();
+      input.store.enqueueAuthenticatedAccess(input.actorId, pairing.id, input.assertIdentity);
     }
     return pairingDeviceStatus(pairing, admitted !== null);
   });
@@ -671,8 +664,8 @@ async function startForBoot(
       : {
           pairing: {
             claimInvitation: (code, actorId, assertIdentity, label) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId, label)),
-            recordAuthenticatedAccess: (actorId, pairingId, assertIdentity) =>
-              pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.recordAuthenticatedAccess(actorId, pairingId)),
+            enqueueAuthenticatedAccess: (actorId, pairingId, assertIdentity) =>
+              pairedSharingRuntime.store.enqueueAuthenticatedAccess(actorId, pairingId, assertIdentity),
             deviceStatus: (login: string, actorId: TailnetShareActorId, assertIdentity: () => void) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => resolveTailnetDeviceStatus({
               store: pairedSharingRuntime.store,
               namespace: resolved.openTailnetNamespace(),

@@ -104,7 +104,7 @@ export interface TailnetPairingOptions {
     assertIdentity: () => void,
     label?: string,
   ): Promise<{ readonly expiresAt: number } | null>;
-  recordAuthenticatedAccess?(actorId: TailnetShareActorId, pairingId: string, assertIdentity: () => void): Promise<void>;
+  enqueueAuthenticatedAccess?(actorId: TailnetShareActorId, pairingId: string, assertIdentity: () => void): void;
   // Pairing and approval are separate states; only state crosses this boundary, while the desktop enforces expiry.
   deviceStatus?(
     login: string,
@@ -718,7 +718,7 @@ async function route(
     return;
   }
 
-  if (pairedShare !== undefined) void recordAuthenticatedAccess(options, pairedShare);
+  if (pairedShare !== undefined) enqueueAuthenticatedAccess(options, pairedShare);
   const busy = options.isConversationBusy();
   if (path === "/tailnet/v1/status") {
     const snapshot = options.projectionStore.snapshot(conversationId, { busy });
@@ -957,7 +957,7 @@ async function routeTailnetWebDocument(
     sendTailnetWebJson(res, web, 503, { ok: false, error: "web-session-capacity-reached" });
     return;
   }
-  void recordAuthenticatedAccess(options, pairedShare);
+  enqueueAuthenticatedAccess(options, pairedShare);
   const canControl = controllerBroker !== undefined
     && pairedShare.permission === "control"
     && authorizedTailnetLogin(req.headers, options.authorization, "controller") !== undefined;
@@ -1507,7 +1507,7 @@ function authorizeTailnetWebRequest(
     sendTailnetWebJson(res, web, 401, { ok: false, error: "web-session-revoked" }, true);
     return null;
   }
-  void recordAuthenticatedAccess(options, pairedShare);
+  enqueueAuthenticatedAccess(options, pairedShare);
   return {
     cookieToken,
     csrfToken,
@@ -1518,11 +1518,11 @@ function authorizeTailnetWebRequest(
   };
 }
 
-async function recordAuthenticatedAccess(options: TailnetSurfaceServerOptions, share: TailnetPairedShareAuthorization): Promise<void> {
+function enqueueAuthenticatedAccess(options: TailnetSurfaceServerOptions, share: TailnetPairedShareAuthorization): void {
   try {
-    await options.pairing?.recordAuthenticatedAccess?.(share.actorId, share.pairedShare.pairingId, requestOwnerGuard(options));
+    options.pairing?.enqueueAuthenticatedAccess?.(share.actorId, share.pairedShare.pairingId, requestOwnerGuard(options));
   } catch (error) {
-    if (!(error instanceof TailnetOwnerIdentityError)) log.warn("tailnet-last-seen-write-failed");
+    if (!(error instanceof TailnetOwnerIdentityError)) log.warn("tailnet-last-seen-enqueue-failed");
   }
 }
 
@@ -2188,7 +2188,7 @@ async function routeControllerCommand(
     return;
   }
   requestOwnerGuard(options)();
-  void recordAuthenticatedAccess(options, pairedShare);
+  enqueueAuthenticatedAccess(options, pairedShare);
   const submitted = await broker.submit(decoded.command, scope.conversationId, pairedShare);
   switch (submitted) {
     case "accepted":
@@ -2334,7 +2334,7 @@ async function routeTailnetAttachmentUpload(
     );
     return;
   }
-  void recordAuthenticatedAccess(options, latestPairedShare);
+  enqueueAuthenticatedAccess(options, latestPairedShare);
   const staged = attachmentStore.stage({
     ownerKey: pairedAttachmentOwnerKey(latestPairedShare),
     isCurrent: () => isTailnetShareScopeCurrent(latestPairedShare, currentScope, latestScope),

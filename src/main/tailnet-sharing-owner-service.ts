@@ -144,7 +144,7 @@ export function createTailnetSharingOwnerService(
 
     subscribe(listener: () => void): () => void {
       if (typeof listener !== "function") throw new Error("tailnet-sharing-owner-listener-invalid");
-      return options.runtime.store.subscribe(listener);
+      return options.runtime.store.subscribe(listener, { includeDisplay: true });
     },
   });
 }
