@@ -1,5 +1,6 @@
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
+import { routineTurnFailure } from "../../routines/routine-turn-outcome.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { isAttendedSkillMemoryOwner, registerSkillMemoryHandlers } from "./skill-memory.js";
@@ -735,8 +736,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
       );
     });
     if (!running) return { status: "busy" };
-    await running;
-    return { status: "ran" };
+    const reason = routineTurnFailure(await running);
+    return reason === undefined ? { status: "ran" } : { status: "failed", reason };
   });
   // Scope secondary tile ids by window so independently numbered renderers never share loops.
   const scopedGroupKey = (owner: WebContents | null, rendererGroupId: string): string =>

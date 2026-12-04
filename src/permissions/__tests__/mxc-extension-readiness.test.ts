@@ -21,6 +21,7 @@ const RELEASE_GATE: MxcExtensionReleaseGateEvidence = {
   forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
 };
 const FALLBACK = { version: "0.0.80", ready: true };
+const NO_ACCOUNT = { ...FALLBACK, ready: false };
 
 afterEach(() => vi.useRealTimers());
 
@@ -64,6 +65,15 @@ describe("extension request readiness", () => {
     const plan = await settleWindowsExtensionReadiness({ probe, fallback: { version: "missing", ready: false }, admittedAncestorBackend: () => undefined });
     expect(plan).toMatchObject({ selectedBackend: "mxc", readiness: "ready", uiPolicy: "ui-enabled", egressIdentity: "kernel-channel", proxyOwnerVerified: false });
     expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [NO_ACCOUNT, "none", "unavailable"],
+    [FALLBACK, "srt-win", "fallback"],
+  ] as const)("settles lost container start evidence with account %j", async (fallback, selectedBackend, readiness) => {
+    const probe = async () => ({ ...EVIDENCE, uiEnabledRuntimeStarted: false });
+    const result = await settleWindowsExtensionReadiness({ probe, fallback, admittedAncestorBackend: () => undefined });
+    expect(result).toMatchObject({ selectedBackend, readiness, reason: "runtime-start-failed" });
   });
 
   it.each([

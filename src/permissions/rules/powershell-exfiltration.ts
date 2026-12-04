@@ -1070,6 +1070,26 @@ export function powerShellRuleShape(input: PowerShellCommandInput, options?: { r
   return shape;
 }
 
+/** A single canonical command has no expression, wrapper, pipeline or shell suffix. */
+export function literalStandalonePowerShellArgv(parsed: ParsedPowerShellCommand): readonly string[] | undefined {
+  const pipeline = parsed.syntax.pipelines?.[0];
+  const stage = pipeline?.stages[0];
+  if (parsed.analysisLimited || parsed.syntax.pipelines?.length !== 1 || !pipeline || !stage ||
+      pipeline.stages.length !== 1 || pipeline.assign.length || pipeline.compound || pipeline.container ||
+      stage.tokens[0]?.kind !== "word" || stage.tokens[0].quoted) return undefined;
+  const argv = commandArgv(stage);
+  if (!argv?.every((value): value is string => value !== null)) return undefined;
+  // Match the complete source using literal token lengths, with whitespace as the only delimiter.
+  let rest = parsed.command.trim();
+  for (const token of stage.tokens) {
+    if (!rest.startsWith(token.raw)) return undefined;
+    rest = rest.slice(token.raw.length);
+    if (rest && !/^[\t ]/u.test(rest)) return undefined;
+    rest = rest.trimStart();
+  }
+  return rest ? undefined : argv;
+}
+
 export function proveLiteralPowerShell(input: PowerShellCommandInput, plan?: HostShellExecutionPlan): { proven: true; commands: readonly (readonly string[])[] } | { proven: false; reason: string } {
   const shape = powerShellRuleShape(input);
   if (!shape.ok) return { proven: false, reason: shape.reason };

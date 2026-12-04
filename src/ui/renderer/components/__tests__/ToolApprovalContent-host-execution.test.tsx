@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
+import { render } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,6 +9,7 @@ import { SHELL_ANALYSIS_LIMIT_REASON } from "../../../../permissions/decision-pi
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../../../shared/shell-analysis-limits.js";
 import { renderApproval } from "./support/render-approval.js";
+import { TerminalObservationCommands } from "../TerminalObservationContent.js";
 import type { ApprovalRequest } from "../../types.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
 
@@ -27,6 +29,32 @@ function request(host: boolean): ApprovalRequest {
 }
 
 describe("explicit host execution approval", () => {
+  it("shows the explicit request on both surfaces and the detailed reason on the approval card", () => {
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
+      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+        confines: { filesystem: true, process: true, network: true } },
+      bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", windowsFlavor: "msys", shellArgs: (script) => ["-c", script] },
+    });
+    const projection = getHostShellExecutionPlanAuditProjection(plan);
+    const approval = { ...request(true), executionPlan: projection, commandRoute: projection.route };
+    const card = renderApproval(approval, () => undefined);
+    const block = render(<TerminalObservationCommands observation={{
+      sessionId: "session", error: undefined, commands: [{
+        id: "command", toolUseId: "command", turnId: "turn", kind: "shell", command: "printf ready",
+        cwd: "C:/project", startedAt: 1, finishedAt: 2, durationMs: 1, status: "completed", exitCode: 0,
+        route: projection.route, outputTail: "", outputTruncated: false, outputAvailability: "on-completion",
+        decisions: [], sandbox: { mode: "unconfined", detail: "" },
+      }],
+    }} />);
+    const cardLabel = card.getByTestId("tool-approval-execution-plan");
+    const blockLabel = block.getByTestId("terminal-approved-host-identity");
+    expect(cardLabel).toHaveTextContent(t("commandRoute.reason.explicit-host"));
+    expect(cardLabel).toHaveTextContent(t("commandRoute.approvalReason.git-bash-host"));
+    expect(blockLabel).toHaveTextContent(t("commandRoute.reason.explicit-host"));
+    expect(blockLabel).toHaveTextContent(t("commandRoute.reason.git-bash-host"));
+    expect(blockLabel).not.toHaveTextContent(t("commandRoute.approvalReason.git-bash-host"));
+  });
   it("shares the session choice predicate with the environment text", () => {
     const source = (file: string) => readFileSync(join(process.cwd(), "src/ui/renderer/components", file), "utf8");
     expect(source("ToolApprovalContent.tsx")).toMatch(/sessionOffered: offersFloorSessionWaiver\(request\.shellRule\)/);

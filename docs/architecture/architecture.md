@@ -2745,7 +2745,7 @@ approval choices, rules and requirements remain unchanged.
 
 New installs use Default (`strict`). Persisted `default` remains Allow writes; stored IDs do not change. Eligible checkpoint-backed project writes pass in Allow writes/auto/Allow, while Default asks. Ordinary reads remain allowed. Secret reads use mode/rules; secret writes follow file rules. Host credential stores and the process ownership lock remain admission-denied. Exact lexical/canonical identity, all-target checks and checkpoint recovery remain required. Ordinary outside writes use one folder/invocation card. See [Project file writes](permission-policy-design.md#project-file-writes) for eligibility and recovery.
 
-Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). True headless auto requests review first; a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
+Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
 
 Permission-policy file precedence, conservative handling of administrative read
 failures, and edit locking follow [Policy Files](permission-policy-design.md#policy-files).
@@ -2866,7 +2866,7 @@ The boot sandbox gate decision precedes every stdio MCP server spawn and every
 plugin start, enforced by the boot-order test (`bootstrap-integration.test.ts`)
 and the `StdioTransport` guard that refuses a spawn while the gate is undecided.
 
-A shell whose plan is not sandboxed, including explicit host execution or escalation, uses the ordinary mode/human decision in the [decision tree](permission-decision-tree.md), unless that tree's no-confinement floor applies (confinement was requested but cannot be proven for the shell). Host state wins even when read-only evidence exists. Normal cards may save prefix rules. Such execution and command-text upload signals are not forced floors; protected-path mutations, critical delete, escape and other-principal turns still are. Upload hints use ordinary mode handling, while actual sandboxed connections pass the egress proxy's destination policy. Non-sandboxed Allow can execute wrapped or opaque uploads. Deny rules remain authoritative.
+A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
 
 Exact shell-rule identity preserves literal raw words, including case, module qualifier and quoting; normalization for detection does not change that identity. Versioned rule matching and literal analysis supply evidence rather than a separate exact-only host-shell policy.
 
@@ -4224,9 +4224,10 @@ in its directory.
 - **Shells.** PowerShell runs as System32 Windows PowerShell 5.1 with
   `-EncodedCommand`. Git Bash cannot start in a container: MSYS2 is denied the
   named-object directory it creates at startup (`0xC0000022`, in every
-  session), so a sandboxed Bash command is refused with guidance to use the
-  PowerShell tool or an approved host run, and the shell-environment prompt
-  tells the model the same. Inside a container `cmd.exe` answers "Access is
+  session). Planning sends recognized Git Bash agent requests to the existing
+  local-desktop host approval path. A command runs outside the sandbox with
+  one-time consent or an eligible exact or token-prefix project rule. The
+  permission decision tree defines the attendance and rule checks. Inside a container `cmd.exe` answers "Access is
   denied" for an unquoted absolute program path (`C:\Windows\System32\whoami.exe`,
   any casing) while the quoted path and a bare name found on `PATH` run
   (measured); the PowerShell launch quotes its path and is started by the

@@ -780,7 +780,7 @@ export async function bootstrap(
   );
 
   // §7: RoutinesScheduler v2 execution-branch wiring.
-  wireRoutinesScheduler(ctx);
+  await wireRoutinesScheduler(ctx);
   // Work approvals re-list when any source store writes.
   wireWorkApprovalsChanged(ctx);
 

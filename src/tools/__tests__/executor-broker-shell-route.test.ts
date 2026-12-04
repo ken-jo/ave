@@ -4,7 +4,6 @@ import { lstatSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import {
@@ -268,7 +267,6 @@ describe("executor broker shell route", () => {
     registry.register(new BashTool());
     const permissionManager = new PermissionManager(join(root, "permissions.json"));
     permissionManager.setMode("auto");
-    permissionManager.setRules([{ pattern: "bash", action: "ask", source: "builtin" }]);
     const checkDetailed = vi.spyOn(permissionManager, "checkDetailed");
     permissionManager.hasReviewer = () => true;
     const dispatched: unknown[] = [];
@@ -299,7 +297,7 @@ describe("executor broker shell route", () => {
     });
 
     const [result] = await executor.executeAll(
-      [{ id: "tu-broker-guest-probe", name: "bash", input: { command: "uname -m", timeoutSeconds: 30 } }],
+      [{ id: "tu-broker-guest-probe", name: "bash", input: { command: 'probe "$value"', timeoutSeconds: 30 } }],
       {
         sessionId: "sess-broker-guest-probe",
         executionCwd: root,

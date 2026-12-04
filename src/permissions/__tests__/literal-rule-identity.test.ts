@@ -1,4 +1,5 @@
 import "../../__tests__/support/trusted-powershell.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { describe, expect, it } from "vitest";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { canonicalRuleSpecifier, parseRuleSpecifier } from "../rules/rule-specifier.js";
@@ -8,22 +9,24 @@ import { inspectPowerShellCommand, proveLiteralPowerShell } from "../rules/power
 import { encodedPowerShellExecutionReason } from "../rules/powershell-encoded-command.js";
 import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
 
+withSourceHostResources();
+
 const CWD = "/work/project";
 // #223 executable-bound startup admission: literal identity does not prove win32 startup.
 const UNPROVEN_STARTUP = process.platform === "win32";
-function powerShellAllow(pattern: string, command: string): string | null {
+function powerShellAllow(pattern: string, command: string) {
   return evaluatePowerShellSubject({ command, exactAllowOnly: true }, [
     withCurrentShellRuleVersion({ pattern: canonicalRuleSpecifier(pattern), action: "allow" }),
     { pattern: "PowerShell(unrelated *)", action: "deny" },
-  ]).decision;
+  ]);
 }
 
 describe("literal rule semantic identity", () => {
   it.each(["|", "&", "(", "*", "-eq", "--%"])("keeps quoted PowerShell data distinct from bare %s syntax", (value) => {
     const command = `Write-Output '${value}'`;
     const pattern = canonicalRuleSpecifier(`PowerShell(${command})`);
-    expect(powerShellAllow(pattern, command)).toBe(UNPROVEN_STARTUP ? null : "allow");
-    expect(powerShellAllow(pattern, `Write-Output ${value}`)).not.toBe("allow");
+    expect(powerShellAllow(pattern, command).decision).toBe(UNPROVEN_STARTUP ? null : "allow");
+    expect(powerShellAllow(pattern, `Write-Output ${value}`).decision).not.toBe("allow");
     expect(canonicalRuleSpecifier(pattern)).toBe(pattern);
   });
 
@@ -43,10 +46,16 @@ describe("literal rule semantic identity", () => {
       expect(canonicalRuleSpecifier(bareRule)).toBe(bareRule);
       expect(quotedRule).not.toBe(bareRule);
       expect(parseRuleSpecifier(quotedRule)).toMatchObject({ tokens: [expect.any(String), `'${parameter}'`] });
-      expect(powerShellAllow(quotedRule, quoted)).toBe(knownGrammar ? UNPROVEN_STARTUP ? null : "allow" : "ask");
-      expect(powerShellAllow(quotedRule, bare)).not.toBe("allow");
-      expect(powerShellAllow(bareRule, bare)).toBe(knownBareParameter ? UNPROVEN_STARTUP ? null : "allow" : "ask");
-      expect(powerShellAllow(bareRule, quoted)).not.toBe("allow");
+      expect(powerShellAllow(quotedRule, quoted)).toMatchObject({
+        decision: knownGrammar && !UNPROVEN_STARTUP ? "allow" : null,
+        analysisComplete: knownGrammar,
+      });
+      expect(powerShellAllow(quotedRule, bare).decision).not.toBe("allow");
+      expect(powerShellAllow(bareRule, bare)).toMatchObject({
+        decision: knownBareParameter && !UNPROVEN_STARTUP ? "allow" : null,
+        analysisComplete: knownBareParameter,
+      });
+      expect(powerShellAllow(bareRule, quoted).decision).not.toBe("allow");
       expect(buildShellRuleApproval("powershell", quoted, CWD, { allow: true, deny: true }).exactRule).toBe(knownGrammar && !UNPROVEN_STARTUP ? quotedRule : null);
     }
   });
@@ -55,8 +64,8 @@ describe("literal rule semantic identity", () => {
     const qualified = "Microsoft.PowerShell.Utility\\Invoke-Expression 'Get-Date'";
     const bare = "Invoke-Expression 'Get-Date'";
     expect(canonicalRuleSpecifier(`PowerShell(${qualified})`)).not.toBe(canonicalRuleSpecifier(`PowerShell(${bare})`));
-    expect(powerShellAllow(`PowerShell(${qualified})`, bare)).not.toBe("allow");
-    expect(powerShellAllow(`PowerShell(${bare})`, qualified)).not.toBe("allow");
+    expect(powerShellAllow(`PowerShell(${qualified})`, bare).decision).not.toBe("allow");
+    expect(powerShellAllow(`PowerShell(${bare})`, qualified).decision).not.toBe("allow");
   });
 
   it.each(["Microsoft.PowerShell.Management\\Get-ChildItem", "Vendor.Module\\Get-ChildItem"])("shares module leaf normalization with retained visible floors: %s", (command) => {
@@ -68,7 +77,7 @@ describe("literal rule semantic identity", () => {
     for (const head of [name, `${name}.exe`, `Vendor.Module\\${name.toUpperCase()}.EXE`, `C:\\tools\\${name.toUpperCase()}.EXE`]) {
       expect(encodedPowerShellExecutionReason([head, "-EncodedCommand", "literal"])).not.toBeNull();
       expect(proveLiteralPowerShell(`${head} -EncodedCommand literal`).proven).toBe(false);
-      expect(powerShellAllow(`PowerShell(${head} -EncodedCommand literal)`, `${head} -EncodedCommand literal`)).not.toBe("allow");
+      expect(powerShellAllow(`PowerShell(${head} -EncodedCommand literal)`, `${head} -EncodedCommand literal`).decision).not.toBe("allow");
     }
   });
 
@@ -88,7 +97,7 @@ describe("literal rule semantic identity", () => {
   it.each(["npm exec --call='printf ready'", "fish --command='printf ready'", "custom-function 'x'-Force", "custom-function 'x'+word", "custom-function 'x'=word", "Write-Output 'x'-NoEnumerate"])("refuses mixed quoting without complete argv proof: %s", (command) => {
     expect(proveLiteralPowerShell(command).proven).toBe(false);
     expect(buildShellRuleApproval("powershell", command, CWD, { allow: true, deny: true }).exactRule).toBeNull();
-    expect(powerShellAllow(`PowerShell(${command})`, command)).not.toBe("allow");
+    expect(powerShellAllow(`PowerShell(${command})`, command).decision).not.toBe("allow");
   });
 
   it.each(["*", "$x"])("keeps quoted POSIX data distinct from bare %s syntax", (value) => {

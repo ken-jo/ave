@@ -995,3 +995,43 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
     expect(queryByTestId("user-message-origin-badge")).toBeNull();
   });
 });
+
+it.each([150, 250])("shows one host schedule record around the original assistant reply at %d", (replyAt) => {
+  const onRunRoutine = vi.fn(async () => ({ ok: true as const }));
+  const onOpenRoutine = vi.fn();
+  const view = renderCore(<TranscriptRenderer
+    currentSessionId="s1"
+    streaming={false}
+    entries={[
+      { kind: "user", text: "Scheduled prompt", createdAt: 100 },
+      assistant("Original scheduled reply", { createdAt: replyAt }),
+      { kind: "user", text: "Next question", createdAt: 300 },
+    ]}
+    scheduleRunRecords={[{
+      kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+      run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done",
+        metrics: { startedAt: "2026-12-04T00:00:00.000Z", durationMs: 11_000, tokens: { input: 30, output: 20, total: 50 } } },
+    }]}
+    onOpenRoutine={onOpenRoutine}
+    onRunRoutine={onRunRoutine}
+    runnableRoutineIds={new Set(replyAt === 150 ? ["digest"] : [])}
+  />);
+  const line = view.getByTestId("schedule-run-record");
+  expect(line.textContent).toContain("Daily digest · 완료");
+  expect(view.getByTestId("routine-run-metrics").textContent).toContain("50");
+  const text = view.container.textContent ?? "";
+  expect(text.match(/Original scheduled reply/g)).toHaveLength(1);
+  const replyIndex = text.indexOf("Original scheduled reply");
+  const runIndex = text.indexOf("Daily digest");
+  expect(replyIndex < runIndex).toBe(replyAt < 200);
+  expect(text.indexOf("Daily digest")).toBeLessThan(text.indexOf("Next question"));
+  if (replyAt === 150) {
+    fireEvent.click(view.getByRole("button", { name: "지금 실행" }));
+    expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest", "s1");
+  } else {
+    expect(view.queryByRole("button", { name: "지금 실행" })).toBeNull();
+    expect(onRunRoutine).not.toHaveBeenCalled();
+  }
+  fireEvent.click(view.getByRole("button", { name: "스케줄에서 보기" }));
+  expect(onOpenRoutine).toHaveBeenCalledExactlyOnceWith("digest");
+});

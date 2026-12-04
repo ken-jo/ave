@@ -2121,7 +2121,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(workflow).not.toContain("AVE_ALLOW_DESTRUCTIVE_UNINSTALL_SMOKE");
     expect(workflow).not.toContain("--skip-windows-installer-smoke");
     expect(workflow.match(/^ {6}AVE_ALLOW_(DISPOSABLE_WINDOWS_INSTALLER|DESTRUCTIVE_UNINSTALL)_SMOKE: .*$/gmu)).toHaveLength(1);
-    expect(workflow).toMatch(/name: Verify native owner token flow\n\s+if: matrix\.target == 'win'\n\s+run: node test\/scripts\/probes\/windows-owner-flow\.mjs/);
+    expect(workflow).toMatch(/name: Verify native owner token flow\n\s+if: matrix\.target == 'win' && github\.event_name == 'workflow_dispatch'\n\s+run: node test\/scripts\/probes\/windows-owner-flow\.mjs/);
 
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');

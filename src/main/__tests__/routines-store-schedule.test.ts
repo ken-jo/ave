@@ -369,8 +369,8 @@ describe("RoutinesStore — 대화에 연결", () => {
     const oneShot = await store.add(connected({ schedule: { at: pastIso(-60_000) } }));
     const fired = await store.markFired(oneShot.id);
     expect(fired?.dismissedAt).toBeDefined();
-    expect((await store.markChatBusy(oneShot.id, "1999-01-01T00:00:00.000Z"))?.lastSkippedReason).toBeUndefined();
-    const skipped = await store.markChatBusy(oneShot.id, fired!.lastFiredAt!);
+    expect((await store.markChatBusy(oneShot.id, "1999-01-01T00:00:00.000Z", null))?.lastSkippedReason).toBeUndefined();
+    const skipped = await store.markChatBusy(oneShot.id, fired!.lastFiredAt!, null);
     expect(skipped).toMatchObject({ lastSkippedReason: "chat-busy" });
     expect(skipped?.dismissedAt).toBeUndefined();
     const reloaded = new RoutinesStore(join(dir, "routines.json"));
@@ -378,7 +378,7 @@ describe("RoutinesStore — 대화에 연결", () => {
     expect(reloaded.list().find((x) => x.id === oneShot.id)?.lastSkippedReason).toBe("chat-busy");
     const daily = await store.add(connected({ schedule: { at: pastIso(-3 * HOUR), repeat: { kind: "daily" } } }));
     const first = await store.markFired(daily.id);
-    await store.markChatBusy(daily.id, first!.lastFiredAt!);
+    await store.markChatBusy(daily.id, first!.lastFiredAt!, null);
     await store.edit(daily.id, { schedule: { at: pastIso(-60_000), repeat: { kind: "daily" } } });
     expect((await store.markFired(daily.id))?.lastSkippedReason).toBeUndefined();
   }));

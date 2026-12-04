@@ -205,6 +205,7 @@ export async function runStreamedTurn(
         send({
           kind: "tool.completed",
           ...(meta.cancelled ? { cancelled: true } : {}),
+          ...(meta.hostDenial === undefined ? {} : { hostDenial: meta.hostDenial }),
           tool: {
             name,
             groupId: meta.groupId,

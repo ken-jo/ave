@@ -6,7 +6,7 @@ import { broadcastSettingsSnapshot, rendererSettingsSnapshot } from "./settings.
 /** Permissions domain IPC handlers. Covers: ave:permission:*, ave:approval:*, ave:policy:* */
 import { isBrowserSiteChoice, isExtensionStartChoices } from "../../shared/permissions-events.js";
 import { ipcMain, session, type IpcMainInvokeEvent } from "electron";
-import { isRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
+import { isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
 import { validatePermissionRule } from "../../permissions/rules/rule-files.js";
 import { ProjectRuleScopeChangedError } from "../../permissions/rules/project-rule-files.js";
 import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
@@ -105,7 +105,7 @@ import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host
 
 const log = createLogger("ave");
 
-function validateRulePatternInput(pattern: unknown): { ok: true; pattern: string } | { ok: false; error: string; message: string } {
+function validateRulePatternInput(pattern: unknown, action: "allow" | "ask" | "deny" = "deny"): { ok: true; pattern: string } | { ok: false; error: string; message: string } {
   if (typeof pattern !== "string") {
     return { ok: false, error: "invalid-pattern", message: "pattern must be a string" };
   }
@@ -114,7 +114,10 @@ function validateRulePatternInput(pattern: unknown): { ok: true; pattern: string
     return { ok: false, error: "invalid-pattern", message: "pattern must be non-empty" };
   }
   if (isRuleSpecifier(normalized)) {
-    try { validatePermissionRule({ pattern: normalized, action: "deny" }); } catch {
+    try {
+      const spec = parseRuleSpecifier(normalized);
+      validatePermissionRule({ pattern: normalized, action: spec.kind === "bash" && spec.gitBash !== undefined ? action : "deny" });
+    } catch {
       return { ok: false, error: "invalid-pattern", message: "Invalid command rule" };
     }
     return { ok: true, pattern: normalized };
@@ -793,7 +796,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (action !== "allow" && action !== "deny" && action !== "ask") {
       return { ok: false, error: "invalid-action", message: `invalid action: '${action}' (allowed: allow, deny, ask)` };
     }
-    const validated = validateRulePatternInput(body.pattern);
+    const validated = validateRulePatternInput(body.pattern, action);
     if (!validated.ok) return validated;
     const parsed: Pick<ScopedPermissionRule, "pattern" | "action"> = { pattern: validated.pattern, action };
     const pm = conversationLoop.permissionManager;
@@ -834,7 +837,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (action !== "allow" && action !== "deny" && action !== "ask") {
       return { ok: false, error: "invalid-action", message: `invalid action: '${action}' (allowed: allow, deny, ask)` };
     }
-    const validated = validateRulePatternInput(body.pattern);
+    const validated = validateRulePatternInput(body.pattern, action);
     if (!validated.ok) return validated;
     const pm = conversationLoop.permissionManager;
     if (!pm) return { ok: false, error: "no-permission-manager", message: "permission manager not initialized" };

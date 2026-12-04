@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
-import { SHELL_ANALYSIS_LIMIT_REASON } from "../../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON } from "../../permissions/decision-pipeline.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import {
   __resetActiveSandboxCapabilityForTest,
@@ -124,7 +124,7 @@ function makeExecutor(
       undefined,
       permissions,
       bashAstValidator,
-      approvalGate,
+      approvalGate ?? new ApprovalGate({ isDestroyed: () => false, send: vi.fn() } as never),
       scriptHookManager as never,
     ),
     executionEntries: () => projected.mock.results.map(result => result.value),
@@ -558,7 +558,7 @@ describe("execution route shadow metadata", () => {
     }
   });
 
-  it("strips a caller-supplied substrate on a host-routed call: no live guest means host grading", async () => {
+  it("strips a caller-supplied substrate on a host-routed call: headless host still requires a saved rule", async () => {
     __resetActiveSandboxCapabilityForTest();
     setShellSandboxRequestedAtBoot(false);
     const workspace = mkdtempSync(join(tmpdir(), "ave-execution-route-host-inherited-"));
@@ -588,15 +588,14 @@ describe("execution route shadow metadata", () => {
             approvalSurface: "unavailable",
             headless: true,
             // A value smuggled in on the caller's context must not survive.
+            disposableShellRoute: true,
             disposableSubstrate: { authority: "workload-broker", id: "9".repeat(64) },
           },
         },
       );
 
-      expect(dispatched).toHaveLength(1);
-      expect(dispatched[0].disposableSubstrate).toBeUndefined();
-      expect(dispatched[0].hostShellExecutionPlan).toBeDefined();
-      expect(result?.is_error).toBe(true);
+      expect(dispatched).toHaveLength(0);
+      expect(result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
     } finally {
       await cleanupTmpDir(workspace);
     }

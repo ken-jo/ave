@@ -936,10 +936,11 @@ export type AvePreloadApi = {
     | { ok: false; error: string; message: string }
   >;
   // routine_schedule — persistent routine list + lifecycle
-  listRoutines: (filter?: { projectRoot?: string }) => Promise<import("../../shared/routines-types.js").RoutineListResult>;
+  listScheduleRunRecords: (sessionId: string) => Promise<import("../../shared/routines-types.js").ScheduleChatRecordsResult>;
+  listRoutines: (filter?: { projectRoot?: string; targetSessionId?: string; includeCompletedConnected?: boolean }) => Promise<import("../../shared/routines-types.js").RoutineListResult>;
 
   removeRoutine: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  triggerRoutineNow: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  triggerRoutineNow: (id: string, expectedChatId?: string) => Promise<{ ok: boolean; error?: string }>;
   listPendingRoutineResults: () => Promise<import("../../shared/routines-types.js").RoutineFiredPayload[]>;
   acknowledgeRoutineResult: (routineId: string, firedAt: string) => Promise<{ ok: boolean; error?: string }>;
   /** Clear the failure of the fire at `failureFiredAt`; `routine-failure-stale` when a newer failure replaced it. */

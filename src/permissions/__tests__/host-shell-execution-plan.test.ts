@@ -6,6 +6,7 @@ import {
   getHostShellExecutionPlanAuditProjection,
   getHostShellExecutionPlanCacheIdentity,
   isIssuedHostShellExecutionPlanAuditProjection,
+  isOrdinaryHostShellPlan,
   requiresExplicitHostShellApproval,
   isHomePrivacyHelperUnavailablePlan,
   requiresUnsandboxedShellAsk,
@@ -75,6 +76,21 @@ describe("host shell execution plan", () => {
     expect(JSON.stringify(buildHostShellExecutionPlan(input))).toBe(JSON.stringify(expected));
     expect(buildHostShellExecutionPlan({ ...input, measuredContainerEgress: { dns: "host-resolver", rawIp: "blocked" } }))
       .toStrictEqual(expected);
+  });
+
+  it.each(["default", "host"] as const)("plans incompatible Windows Bash on the host for %s requests", (executionMode) => {
+    const bashInterpreter = { cmd: "C:/Git/bin/bash.exe", windowsFlavor: "msys", shellArgs: (command: string) => ["-c", command] } as const;
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", activeCapability: { ...FULL_ASRT, platform: "win32" },
+      requestedSandbox: true, shellSubstrate: "mxc", executionMode, bashInterpreter,
+    });
+    expect(plan).toMatchObject({ mode: "plain", substrate: "none", executionRequest: executionMode, requiresExplicitUserApproval: true });
+    expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
+    const projection = getHostShellExecutionPlanAuditProjection(plan);
+    expect(projection.route).toEqual({
+      kind: "host", reason: "git-bash-host", ...(executionMode === "host" ? { explicitHostRequest: true } : {}),
+    });
+    expect(projection).not.toHaveProperty("bashInterpreter");
   });
 
   it("reports the protocol limits of the selected MXC route", () => {
@@ -614,6 +630,15 @@ describe("host shell execution plan — Windows under a boot home-privacy failur
 describe.each(["darwin", "linux"] as const)("conversation host route on %s", platform => {
   const ready = { platform, requestedSandbox: true, activeCapability: { ...FULL_ASRT, platform } } as const;
   const route = { ...ready, conversationRoute: "host" } as const;
+
+  it("classifies the conversation and setting-off routes as ordinary host shells", () => {
+    const settingOff = buildHostShellExecutionPlan({ ...ready, requestedSandbox: false });
+    const conversationOff = buildHostShellExecutionPlan(route);
+    expect(settingOff.fallbackReason).toBe("disabled-by-setting");
+    expect(conversationOff.fallbackReason).toBe("disabled-for-conversation");
+    expect(isOrdinaryHostShellPlan(settingOff)).toBe(true);
+    expect(isOrdinaryHostShellPlan(conversationOff)).toBe(isOrdinaryHostShellPlan(settingOff));
+  });
 
   it("records one host route with distinct approval memory and no egress confinement", () => {
     const plan = buildHostShellExecutionPlan(route);

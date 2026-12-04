@@ -226,6 +226,7 @@ export interface CompactRecapReviewer {
 
 export interface CompactWithBoundaryArgs {
   messages: GenericMessage[];
+  buildProviderMessages: (messages: GenericMessage[]) => GenericMessage[];
   memoryReviewer: CompactRecapReviewer;
 
   preserveRecentTokens: number;
@@ -362,26 +363,31 @@ async function dropOldestUntilUnderBudget(
     return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
   }
   const dropped: GenericMessage[] = [];
-  const surviving = [...toCompact];
-  // Token cursor order must stay aligned with oldest-first message removal.
-  let cursor = 0;
-  // Keep one summarizable message; the per-message pre-pass already clips an oversized singleton.
-  while (currentTotal > budget && surviving.length > 1) {
-    const oldest = surviving.shift();
-    if (oldest === undefined) break;
-    dropped.push(oldest);
-    currentTotal -= perMessageTokens[cursor];
-    cursor += 1;
-  }
+  // Keep schedule records intact while archiving transcript rows to make room.
+  let remainingHistory = toCompact.filter((message) => message.meta?.scheduleRunId === undefined).length;
+  let surviving = toCompact.filter((message, index) => {
+    if (currentTotal <= budget || remainingHistory <= 1 || message.meta?.scheduleRunId !== undefined) return true;
+    dropped.push(message);
+    currentTotal -= perMessageTokens[index];
+    remainingHistory--;
+    return false;
+  });
+  // A small recap route may need to leave some projected results for a later recap.
+  surviving = surviving.filter((message) => {
+    if (currentTotal <= budget || message.meta?.scheduleRunId === undefined) return true;
+    currentTotal -= estimateMessageTokensForWire(message);
+    return false;
+  });
   const droppedCount = dropped.length;
   let clippedCount = 0;
-  if (clipSingleton && currentTotal > budget && surviving[0]) {
-    const last = surviving[0];
+  const last = surviving.at(-1);
+  if (clipSingleton && currentTotal > budget && last) {
     dropped.push(last);
-    // Three UTF-16 units per estimated token is conservative for both supported estimator weights; reserve the archive marker.
-    const maxChars = Math.max(0, Math.floor((budget - 64) * 3));
+    // Leave room for the intact records and the archive marker.
+    const recordTokens = currentTotal - estimateMessageTokensForWire(last);
+    const maxChars = Math.max(0, Math.floor((budget - recordTokens - 64) * 3));
     const tail = maxChars > 0 ? extractMessageText(last).slice(-maxChars) : "";
-    surviving[0] = rebuildMessageWithText(last, `[earlier content archived]\n${tail}`);
+    surviving[surviving.length - 1] = rebuildMessageWithText(last, `[earlier content archived]\n${tail}`);
     clippedCount = 1;
   }
   const truncatedDir = await archiveDroppedMessages(dropped, sessionId, compactNum, "precompact-drop");
@@ -395,6 +401,7 @@ export async function compactWithBoundary(
 ): Promise<CompactWithBoundaryResult> {
   const {
     messages,
+    buildProviderMessages,
     memoryReviewer,
     preserveRecentTokens,
     preserveRecentTurns = DEFAULT_PRESERVE_RECENT_TURNS,
@@ -448,18 +455,26 @@ export async function compactWithBoundary(
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
   const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
+  // The omission marker belongs to request context and carries the projection's cutoff into the checkpoint.
+  const projection = buildProviderMessages(toCompact);
+  const omittedThrough = projection.find(({ meta }) =>
+    meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined)?.meta?.omittedScheduleRunsThrough;
+  const projected = projection.filter(({ meta }) => !(meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined));
+  // The shared projection appends later records after the last transcript row.
+  const lastCompacted = projected.findLastIndex((message) => message.meta?.scheduleRunId === undefined);
+  const recapMessages = projected.slice(0, lastCompacted + 1);
   const reverseBudgetResult = await dropOldestUntilUnderBudget(
-    toCompact,
+    recapMessages,
     llmInputBudget,
     sessionId,
     compactNum,
     summaryInputTokens !== undefined,
   );
-  const finalToCompact = reverseBudgetResult.messages;
+  const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.scheduleRunId === undefined);
   const reverseBudgetDir = reverseBudgetResult.truncatedDir;
   const totalTruncatedCount = truncatedCount + reverseBudgetResult.droppedCount + reverseBudgetResult.clippedCount;
 
-  const conversationText = renderConversation(finalToCompact);
+  const conversationText = renderConversation(reverseBudgetResult.messages);
   let summary: ParsedCompactSummary | null = null;
   let lastRawText = "";
   for (let attempt = 0; attempt <= MAX_PARSE_RETRY; attempt++) {
@@ -508,11 +523,20 @@ export async function compactWithBoundary(
   );
   const stubRemovedMessages = finalToCompact.length + reverseBudgetResult.droppedCount;
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
+  const priorBoundary = toCompact.findLast((message) => message.meta?.compactedScheduleRunIds !== undefined);
+  const compactedScheduleRunIds = new Set(priorBoundary?.meta?.compactedScheduleRunIds);
+  for (const { meta } of reverseBudgetResult.messages) {
+    if (meta?.scheduleRunId !== undefined) compactedScheduleRunIds.add(meta.scheduleRunId);
+  }
   const stubMessage: GenericMessage = {
     role: "user",
     content: boundaryContent,
     meta: {
       compactBoundary: true,
+      compactedScheduleRunIds: [...compactedScheduleRunIds],
+      ...((omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough) !== undefined
+        ? { omittedScheduleRunsThrough: omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough }
+        : {}),
       compactNum,
       removedCount: stubRemovedMessages,
       compactedAt: boundary.createdAt,
@@ -758,7 +782,9 @@ function renderConversation(messages: GenericMessage[]): string {
   const lines: string[] = [];
   for (const msg of messages) {
     if (msg.role === "user") {
-      lines.push(`[user] ${userContentText(msg.content).slice(0, 800)}`);
+      const text = userContentText(msg.content);
+      // Keep schedule result envelopes intact, including their provenance and closing fence.
+      lines.push(msg.meta?.scheduleRunId !== undefined ? text : `[user] ${text.slice(0, 800)}`);
     } else if (msg.role === "assistant") {
       const tool = msg.toolCalls && msg.toolCalls.length > 0
         ? ` (called: ${msg.toolCalls.map((t) => t.name).join(", ")})`

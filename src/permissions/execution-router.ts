@@ -476,7 +476,7 @@ export function buildExecutionPlan(input: {
   } else if (
     route === "host" &&
     input.effect.unresolvedRequirements.length > 0 &&
-    input.legacyPlan.executionRequest !== "host"
+    input.legacyPlan.executionRequest !== "host" && input.legacyPlan.fallbackReason !== "git-bash-host"
   ) {
     // An uncertain effect may be re-analysed, isolated in a future container, or explicitly approved. It must never fall through to host by default.
     route = null;

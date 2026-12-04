@@ -496,6 +496,16 @@ export async function queryLoop(
         len: delivery.joined.length,
       });
     };
+    const assembleProviderMessages = (
+      prepare?: (history: GenericMessage[]) => GenericMessage[],
+      assistantPrefill?: string,
+    ): GenericMessage[] => {
+      const history = self.history.getMessages();
+      const messages = self.buildProviderMessages(prepare ? prepare(history) : history, effectiveSessionId);
+      // Prefill is wire-only and must follow every transcript row, including a late schedule result.
+      return assistantPrefill === undefined ? messages : [...messages, { role: "assistant", content: assistantPrefill }];
+    };
+
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -518,9 +528,10 @@ export async function queryLoop(
           t("be_conversationLoop.roundCapError", { max: effectiveMaxRounds }),
         );
         // Round-cap is resumable budget exhaustion, not natural completion.
+        await self.activeTurnJournal?.settled();
         const finalized = await finalizeAfterRoundCap({
           provider: turnProvider, model, systemPrompt,
-          messages: self.history.getMessages(),
+          messages: assembleProviderMessages(),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
           ...(abortSignal ? { abortSignal } : {}),
         });
@@ -702,17 +713,11 @@ export async function queryLoop(
       const turnContextForRound = (): string =>
         (roundTurnContext ??= self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse));
       // Assembly is pure over history so compaction can rebuild without consuming state.
-      const assembleRoundMessages = (
+      const prepareRoundHistory = (
         base: GenericMessage[],
       ): GenericMessage[] => {
-        // Continuations end with wire-only assistant prefill and carry no extra user context.
-        // Open reasoning stays open so the model can finish it without a second generated think block.
-        if (continuationPrefillText !== undefined) {
-          return [
-            ...base,
-            { role: "assistant" as const, content: continuationPrefillText },
-          ];
-        }
+        // Continuations carry no extra user context.
+        if (continuationPrefillText !== undefined) return base;
         const rows: GenericMessage[] = [...base];
         // Replay bounded reasoning as wire assistant text; otherwise empty-row filtering loses it and breaks alternation.
         for (let i = rows.length - 1; i >= 0; i--) {
@@ -740,6 +745,7 @@ export async function queryLoop(
         if (skillMemory) appendedUserText.push(skillMemory);
         return appendRequestOnlyText(rows, appendedUserText);
       };
+      const assembleRoundMessages = () => assembleProviderMessages(prepareRoundHistory, continuationPrefillText);
       const projectRound = (
         messages: GenericMessage[],
         requestSystemPrompt = systemPrompt,
@@ -749,7 +755,10 @@ export async function queryLoop(
         enableThinking: roundLlmSettings.enableThinking,
         thinkingBudgetTokens: subscriptionRuntime ? undefined : activeBlock.thinkingBudgetTokens,
       });
-      let messagesForRound = assembleRoundMessages(self.history.getMessages());
+      // Flush completed rows before assembling the next provider request.
+      const roundJournal = self.activeTurnJournal;
+      if (roundJournal) await roundJournal.settled();
+      let messagesForRound = assembleRoundMessages();
       self.lastRoundInputProjection = projectRound(messagesForRound);
 
       // Measure each outgoing request so tool-loop growth can trigger the same preflight compaction.
@@ -778,7 +787,7 @@ export async function queryLoop(
                 toolSchemas,
                 // Both preflight measurements must include request-only instructions, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
-                  assembleRoundMessages(self.history.getMessages()),
+                  assembleRoundMessages(),
                   self.buildSystemPromptForScope(
                     scope,
                     bounds.rolePrompt,
@@ -809,15 +818,11 @@ export async function queryLoop(
                   `queryLoop: repaired invalid tool history after round-loop compaction (removedMessages=${repairedAfterCompact.removedMessages}, removedToolCalls=${repairedAfterCompact.removedToolCalls})`,
                 );
               }
-              messagesForRound = assembleRoundMessages(self.history.getMessages());
-              self.lastRoundInputProjection = projectRound(messagesForRound);
-              // Re-arm from the achieved post-compaction projection, never zero while still over threshold.
-              roundCompactArmedAbove =
-                self.lastRoundInputProjection.totalTokens + roundCompactRearmGrowth;
-            } else {
-              // No-op compaction needs real request growth before another model call is justified.
-              roundCompactArmedAbove = projected + roundCompactRearmGrowth;
             }
+            messagesForRound = assembleRoundMessages();
+            self.lastRoundInputProjection = projectRound(messagesForRound);
+            // Re-arm after compaction or require real growth after a no-op.
+            roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
           }
         }
       }
@@ -866,10 +871,6 @@ export async function queryLoop(
         warnUnstatedReasoningOnce({ identity: runtimeContextBudget.identity, vendor: llmSettings.provider, model }, reasoning);
         requestModelSettings = { ...modelSettingsBase, ...(reasoning ? { reasoning } : {}) };
       }
-      // Snapshot partial text under its eventual row ID, including captured continuation carry.
-      const roundJournal = self.activeTurnJournal;
-      // Flush completed rows before the next provider request so process death cannot lose completed rounds.
-      if (roundJournal) await roundJournal.settled();
       if (bounds.claimRound) {
         abortSignal?.throwIfAborted();
         if (!bounds.claimRound()) {

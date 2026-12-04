@@ -1,3 +1,4 @@
+import { isRecord } from "./is-record.js";
 import type { EnvelopeToolRef } from "./workflow-template-types.js";
 
 /** Shared routine contracts must remain renderer-safe; the main store re-exports them without pulling filesystem modules into renderer bundles. */
@@ -97,7 +98,7 @@ export interface RoutineRecord {
   scope?: RoutineScope;
   createdAt: string;
   lastFiredAt?: string;
-  /** Completed fires, including connected-chat turns without a dedicated session. Older records have no history. */
+  /** Settled fires, including connected-chat turns without a dedicated session. Older records have no history. */
   runs?: RoutineRun[];
   /** Latest scheduled occurrence skipped: every named plugin was absent, or the connected chat was busy with another turn. */
   lastSkippedReason?: "plugins-missing" | "chat-busy";
@@ -161,15 +162,55 @@ export interface RoutineRunMetrics {
   tokens?: { input: number; output: number; total: number };
 }
 
-export interface RoutineRun {
+type RoutineSkipReason = { code: "chat-busy" | "plugins-missing" } | TemplateRoutineSkip;
+
+export type RoutineRun = {
   routineId: string;
   firedAt: string;
-  status: "done" | "failed";
   metrics?: RoutineRunMetrics;
   sessionId?: string;
+  /** Chat linked at fire time. Older rows may lack a recorded owner. */
+  owningChatId?: string | null;
+}
+  & ({ status: "done" } | { status: "failed"; reason?: string } | { status: "skipped"; reason: RoutineSkipReason });
+
+export function scheduleRunKey(routineId: string, firedAt: string): string {
+  return `schedule-run:${routineId}:${firedAt}`;
 }
 
-export type RoutineOccurrencesResult =
+export interface ScheduleRunRecord
+ {
+  kind: "schedule-run";
+  id: string;
+  title: string;
+  recordedAt: number;
+  run: RoutineRun;
+}
+
+/** Merge by recording time while retaining transcript order and contiguous tool results. */
+export function mergeScheduleRunRecords<T, S extends ScheduleRunRecord, R>(
+  messages: readonly T[],
+  records: readonly S[],
+  project: (record: S) => R,
+): (T | R)[] {
+  const rows: (T | R)[] = [];
+  let next = 0;
+  let record = records.at(next);
+  for (const message of messages) {
+    const meta = isRecord(message) && message.role !== "tool_result" && isRecord(message.meta) ? message.meta : undefined;
+    const at = meta?.requestOnly === true ? Infinity : meta?.createdAt;
+    while (record && typeof at === "number" && record.recordedAt < at) {
+      rows.push(project(record));
+      record = records.at(++next);
+    }
+    rows.push(message);
+  }
+  return rows.concat(records.slice(next).map(project));
+}
+
+export type RoutineOccurrencesResult
+
+ =
   | { ok: true; occurrences: RoutineOccurrence[]; runs: RoutineRun[]; running: Array<{ routineId: string; firedAt: string }> }
   | { ok: false; error: string };
 
@@ -212,6 +253,11 @@ export interface InvalidRoutine {
 }
 
 export interface RoutineListResult {
+  running?: Array<{ routineId: string; firedAt: string }>;
   routines: RoutineRecord[];
   invalid: InvalidRoutine[];
 }
+
+export type ScheduleChatRecordsResult =
+  | { ok: true; records: ScheduleRunRecord[]; runnableRoutineIds: string[] }
+  | { ok: false; error: string };

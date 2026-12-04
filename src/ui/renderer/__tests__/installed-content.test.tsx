@@ -5,7 +5,7 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import { DEFAULT_APPEARANCE } from "../../../shared/appearance-settings.js";
 import { ThemeProvider } from "../theme/ThemeProvider.js";
 import { AppearanceTab } from "../tabs/AppearanceTab.js";
-import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests, useMarketplaceContentRecoveryRequired } from "../installed-content.js";
+import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests, useInstalledContent, useMarketplaceContentRecoveryRequired } from "../installed-content.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { isLocale, setLocale } from "../../../i18n/index.js";
 import type { InstalledContentApi, InstalledContentResult, InstalledContentView } from "../../../shared/installed-content.js";
@@ -134,4 +134,28 @@ describe("appearance pickers list installed items", () => {
     expect(queryByTestId("language-option-fr")).toBeNull();
     expect(getByText("Harbor Sans")).toBeTruthy();
   });
+});
+
+
+it("validates component diagnostics and refreshes them on installed state changes", async () => {
+  const { result } = renderHook(useInstalledContent);
+  const diagnostic = { packageName: "fixture-kit", subject: "mcp.json#bad", stage: "discovery",
+    reason: "invalid-server", severity: "warning" } as const;
+  const api = bridge(view({ mcpDiagnostics: [diagnostic] }));
+  let changed = () => {};
+  api.onChanged = listener => { changed = listener; return () => {}; };
+  await act(async () => { await ensureInstalledContent({ installedContent: api }); });
+  expect(result.current.mcpDiagnostics).toEqual([diagnostic]);
+  for (const invalid of [
+    { ...diagnostic, subject: "https://example.test/private?secret=probe" },
+    { ...diagnostic, reason: "connection_failed" },
+    { ...diagnostic, raw: "private probe" },
+  ]) {
+    vi.mocked(api.installed).mockResolvedValueOnce({ ok: true, content: view({ mcpDiagnostics: [invalid] as never }) });
+    await act(async () => { changed(); });
+    expect(result.current.mcpDiagnostics).toEqual([diagnostic]);
+  }
+  vi.mocked(api.installed).mockResolvedValueOnce({ ok: true, content: view({ mcpDiagnostics: [] }) });
+  await act(async () => { changed(); });
+  expect(result.current.mcpDiagnostics).toEqual([]);
 });

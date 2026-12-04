@@ -69,7 +69,7 @@ import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } 
 import {
   allowRefusalKey,
   exactDecisionModel,
-  oneShotDecisionModel,
+  oneShotDecisionModel, conversationAskDecisionModel,
   offersFloorSessionWaiver,
   FOLDER_ALLOW_LABEL_KEY,
   pathGrantDecisionModel,
@@ -635,7 +635,10 @@ export function ToolApprovalContent({
   const runStage = request?.runStage;
   // One decision row for every approval type (owner 2026-10-25, unified approval card); only this model is type-specific. A request the host
   // answers once only is one-shot whatever else it is, so that is decided before the folder card.
+  const explicitAskRule = request?.explicitAskRule === true;
+  const conversationAskOffered = request?.allowedChoices?.includes("allow-session") === true;
   const decisionModel = useMemo(() => {
+    if (explicitAskRule) return conversationAskDecisionModel(conversationAskOffered);
     if (shellRule) return shellDecisionModel(shellRule, runStage);
     if (approvalIsOneShot) {
       return oneShotDecisionModel(finalVerdict === "high" ? "toolApprovalDialog.persistentUnavailableHighRisk" : "toolApprovalDialog.persistentUnavailableOneShot");
@@ -650,7 +653,7 @@ export function ToolApprovalContent({
       );
     }
     return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing, ...(runStage === undefined ? {} : { stage: runStage }) });
-  }, [shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage]);
+  }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
@@ -835,9 +838,16 @@ export function ToolApprovalContent({
       return;
     }
     if (!decisionModel.options[choice].offered) return;
+    if (request?.explicitAskRule && choice === "allow-session") {
+      void recordThenRespond(null, () => onDecide("allow-session", undefined));
+      return;
+    }
     switch (decisionModel.variant) {
+      case "git-bash":
       case "shell": {
-        const rule = ruleSaveFor(choice, editedRule);
+        const rule = decisionModel.variant === "git-bash"
+          ? ruleSaveFor("allow-project", choice === "allow-everywhere" ? editedRule ?? decisionModel.options[choice].rule ?? undefined : undefined)
+          : ruleSaveFor(choice, editedRule);
         void recordThenRespond(
           { decision: rule.action, scope: rule.scope === "session" || rule.scope === "run" ? rule.scope : "persistent", rule },
           () => (rule.action === "deny" ? onDecide("deny-once") : onDecide("allow-once", undefined)),
@@ -1440,7 +1450,7 @@ export function ToolApprovalContent({
 
         </section>
           <footer className="min-w-0 shrink-0 space-y-1.5 border-t bg-card px-3 py-2 sm:px-4">
-            {shellRule ? (
+            {shellRule && (shellRule.gitBashPrefixRule === undefined || shellRule.persistentAllowed) ? (
               <div className="space-y-1" data-testid="approval-shell-rule-context">
                 {/* Only unconfined runs display the outside-sandbox warning. */}
                 {showsHostExecution ? (
@@ -1628,7 +1638,7 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
 
   let value: string;
   if (request.commandRoute) {
-    value = commandRouteLabel(request.commandRoute, t);
+    value = commandRouteLabel(request.commandRoute, t, { approvalDetail: true });
   } else if (cap?.kind === "partial") {
     value = t("toolApprovalDialog.sandboxPartial");
   } else if (cap?.kind === "fs-only") {

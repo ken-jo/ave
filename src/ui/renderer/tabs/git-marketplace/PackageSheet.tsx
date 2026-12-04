@@ -287,7 +287,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
     setStage({ stage: "installing", plan: reviewed, progress: null });
     // An update approves the components its review lists (§18.7.3); an install, the ones it shows.
     const selected: ComponentConsent[] = isUpdatePlan(reviewed) ? updateConsents(reviewed, approvedFields) : Object.entries(reviewed.components?.mcpServers ?? {})
-      .filter(([name]) => approvedMcpServers[name])
+      .filter(([name]) => Object.hasOwn(approvedMcpServers, name) && approvedMcpServers[name] === true)
       .map(([name, server]) => ({ name, digest: server.digest }));
     if (!isUpdatePlan(reviewed)) selected.push(...(reviewed.components?.hooks ?? []).flatMap((hook, index) =>
       approvedHooks[index] ? [{ kind: "hook" as const, index, digest: hook.digest }] : []));
@@ -344,7 +344,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
   const entry = detail?.entry ?? null;
   const state = entry?.state ?? null;
   const installedHere = state?.state === "installed" || state?.state === "update";
-  const { marketplaceRepairPackages } = useInstalledContent();
+  const { marketplaceRepairPackages, mcpDiagnostics } = useInstalledContent();
+  const installedDiagnostics = (installedHere || state?.state === "unbound") && target?.key.kind === "agent-plugin"
+    ? mcpDiagnostics?.filter(item => item.packageName === target.key.name) ?? []
+    : [];
   const repair = target !== null && marketplaceRepairPackages?.includes(`${target.key.kind}:${target.key.name}`);
   const reinstall = repair && target?.key.sourceId !== null && detail?.versions.some((version) => version.candidate);
   // What is installed from this key when its detail is refused: removable by that key beside the refusal's reason, unless required.
@@ -388,6 +391,17 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
 
         <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
           {loadFailure && <MarketplaceProblem failure={loadFailure} subject={failureSubject} />}
+          {stage.stage === "detail" && installedDiagnostics.length > 0 && (
+            <Section title={t("gitMarketplace.mcpDiagnostic.title")}>
+              <ul className="list-disc space-y-1 pl-5 text-xs" data-testid="git-marketplace:mcp-diagnostics">
+                {installedDiagnostics.map((item) => (
+                  <li key={`${item.stage}:${item.subject}:${item.reason}`}><code>{item.subject}</code>{" "}
+                    {t(`gitMarketplace.mcpDiagnostic.${item.reason}`)}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
 
           {stage.stage === "detail" && detail && (
             <>
@@ -564,7 +578,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   <div className="space-y-2 pt-2">
                     {Object.entries(reviewPlan.components.mcpServers).map(([name, server]) => (
                       <label key={name} className="flex items-start gap-2 text-xs" data-testid={`git-marketplace:mcp-consent:${name}`}>
-                        <Checkbox checked={approvedMcpServers[name] === true}
+                        <Checkbox checked={Object.hasOwn(approvedMcpServers, name) && approvedMcpServers[name] === true}
                           onCheckedChange={(checked) => setApprovedMcpServers((current) => ({ ...current, [name]: checked === true }))} />
                         <span className="space-y-1">
                           <span className="block font-medium">{t("gitMarketplace.review.mcpConsent", { name })}</span>

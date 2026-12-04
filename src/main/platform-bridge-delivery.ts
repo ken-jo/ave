@@ -1,3 +1,5 @@
+import { t } from "../i18n/index.js";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE } from "../permissions/decision-pipeline.js";
 // Consume only projected shared events so provider adapters cannot serialize private timeline data.
 import {
   toSafeTurnFailureSummary,
@@ -712,6 +714,9 @@ function toEventMessage(
     case "turn.started":
       return statusMessage(event.cursor, "turn-started");
     case "tool.state":
+      if (event.event.state === "failed" && event.event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
+        return { kind: "text", cursor: event.cursor, text: t("be_executor.headlessHostRuleRequired") };
+      }
       return statusMessage(
         event.cursor,
         event.event.state === "running"

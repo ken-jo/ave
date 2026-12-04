@@ -68,7 +68,7 @@ function agentPluginStoreFixture() {
   };
 }
 
-const content = { fonts: [], routineTemplates: [], broken: [] };
+const content = { fonts: [], routineTemplates: [], broken: [], mcpDiagnostics: [] };
 const port = {
   installed: () => content,
   servedFile: () => null,
@@ -80,6 +80,7 @@ const runtime = (service: typeof port) => ({
   removeAgentPluginData: async () => {},
   componentApprovals: async () => ({ mcpServers: [], hooks: [] }),
   callsInFlight: () => false,
+  mcpDiagnostics: () => [],
 });
 const installedDeps = (templates: unknown[] = [], selection: MarketplaceContentSelection = { status: "verified", selections: {} }) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },

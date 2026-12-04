@@ -6,6 +6,26 @@ import {
   wrapperPrefixLength,
 } from "../rules/shell-prefix-policy.js";
 import { analyzeShellForRules } from "../rules/shell-rule-matcher.js";
+import { evaluateShellSubject } from "../rules/rule-scopes.js";
+import { canonicalRuleSpecifier } from "../rules/rule-specifier.js";
+import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
+
+describe("Git Bash token rules", () => {
+  const exact = withCurrentShellRuleVersion({ action: "allow", pattern: "GitBash(printf ready)" } as const);
+  const prefix = withCurrentShellRuleVersion({ action: "allow", pattern: "GitBashPrefix(printf ready)" } as const);
+  const check = (command: string, gitBashHost: boolean, rule = prefix as typeof prefix | typeof exact) =>
+    evaluateShellSubject({ command, gitBashHost }, [rule]).decision;
+
+  it("uses literal token boundaries and leaves ordinary Bash matches unchanged", () => {
+    expect(canonicalRuleSpecifier(prefix.pattern)).toBe(prefix.pattern);
+    expect(() => canonicalRuleSpecifier("GitBashPrefix(printf *)")).toThrow();
+    expect(check("printf ready tail", true)).toBe("allow");
+    expect(check("printf ready-extra", true)).toBeNull();
+    expect(check("printf ready tail", false)).toBeNull();
+    expect(check("printf ready", true, exact)).toBe("allow");
+    expect(check("printf ready tail", true, exact)).toBeNull();
+  });
+});
 
 describe("wrapper command boundaries", () => {
   it.each(["su", "runuser"])("retains code after the login option for %s", (wrapper) => {

@@ -10,6 +10,7 @@ import type {
   RoutineListResult,
   RoutineOccurrencesResult,
   RoutineRun,
+  ScheduleChatRecordsResult,
 } from "../../shared/routines-types.js";
 import { listRoutineOccurrences } from "../../routines/occurrences.js";
 import { isRoutineScheduleShape } from "../../routines/schedule-advance.js";
@@ -73,7 +74,44 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     }
     if (!routinesStore) return { routines: [], invalid: [] } satisfies RoutineListResult;
     const projectRoot = projectRootFilter(filter);
-    return routinesStore.listScheduleDisplay(projectRoot === undefined ? undefined : { projectRoot });
+    const query = filter as { targetSessionId?: unknown; includeCompletedConnected?: unknown } | undefined;
+    if (query?.targetSessionId !== undefined) {
+      const { targetSessionId } = query;
+      if (!isValidSessionId(targetSessionId)) return { routines: [], invalid: [] } satisfies RoutineListResult;
+      const routines = routinesStore.list().filter((routine) => routine.targetSessionId === targetSessionId).map((routine) => {
+        // Pre-upgrade connected runs recorded the chat in sessionId. An explicit null means unowned.
+        const runs = (routine.runs ?? []).filter(({ owningChatId, sessionId }) =>
+          (owningChatId === undefined ? sessionId : owningChatId) === targetSessionId);
+        const ownsLatestFire = runs.some(({ firedAt }) => firedAt === routine.lastFiredAt);
+        const ownsFailure = runs.some(({ firedAt }) => firedAt === routine.lastFailure?.firedAt);
+        const { lastFiredAt, lastSkippedReason, lastRoutineSessionId, lastFailure, ...details } = routine;
+        return {
+          ...details, runs,
+          ...(ownsLatestFire ? { lastFiredAt, lastSkippedReason, lastRoutineSessionId } : {}),
+          ...(ownsFailure ? { lastFailure } : {}),
+        };
+      });
+      const ids = new Set(routines.map(({ id }) => id));
+      return { routines, invalid: [], running: routinesScheduler?.runningNow().filter(({ routineId }) => ids.has(routineId)) };
+    }
+    const project = projectRoot === undefined ? undefined : { projectRoot };
+    return query?.includeCompletedConnected === true
+      ? routinesStore.listScheduleDisplay(project, { includeCompletedConnected: true })
+      : routinesStore.listScheduleDisplay(project);
+  });
+
+  ipcMain.handle(ROUTINES.listChatRecords, (e, sessionId: unknown): ScheduleChatRecordsResult | typeof UNAUTHORIZED_FRAME => {
+    if (!validateHostRendererSender(e)) {
+      auditUnauthorized(ROUTINES.listChatRecords);
+      return UNAUTHORIZED_FRAME;
+    }
+    if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
+    const records = memoryManager.sessions.listScheduleRunRecords(sessionId);
+    const recordedIds = new Set(records.map(({ run }) => run.routineId));
+    const runnableRoutineIds = routinesStore?.list()
+      .filter(({ id, targetSessionId }) => recordedIds.has(id) && targetSessionId === sessionId)
+      .map(({ id }) => id) ?? [];
+    return { ok: true, records, runnableRoutineIds };
   });
 
   ipcMain.handle(ROUTINES.remove, async (e, id: string) => {
@@ -102,15 +140,16 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(ROUTINES.triggerNow, async (e, id: string) => {
+  ipcMain.handle(ROUTINES.triggerNow, async (e, id: unknown, expectedChatId?: unknown) => {
     if (!validateHostRendererSender(e)) {
       auditUnauthorized(ROUTINES.triggerNow);
       return UNAUTHORIZED_FRAME;
     }
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (!routinesScheduler) return { ok: false, error: "no-scheduler" };
+    if (typeof id !== "string" || (expectedChatId !== undefined && !isValidSessionId(expectedChatId))) return { ok: false, error: "invalid-input" };
     // Use scheduler dispatch so manual triggers preserve persistence and dedup semantics.
-    const dispatched = await routinesScheduler.dispatchNow(id);
+    const dispatched = await routinesScheduler.dispatchNow(id, expectedChatId);
     if (dispatched === "plugins-missing") return { ok: false, error: "plugins-missing" };
     if (dispatched === "paused") return { ok: false, error: "paused" };
     if (dispatched === "orphaned") return { ok: false, error: "orphaned" };
@@ -291,29 +330,42 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
         const t = iso ? Date.parse(iso) : Number.NaN;
         return Number.isFinite(t) && t >= from && t < to;
       };
-      const statusOf = (firedAt: string): RoutineRun["status"] => (routine.lastFailure?.firedAt === firedAt ? "failed" : "done");
+      const pastRun = (firedAt: string): RoutineRun => {
+        const identity = { routineId: routine.id, firedAt };
+        if (routine.lastFailure?.firedAt === firedAt) {
+          return { ...identity, status: "failed", ...(routine.lastFailure.kind === "error" ? { reason: routine.lastFailure.reason } : {}) };
+        }
+        if (firedAt === routine.lastFiredAt && routine.lastSkippedReason === "chat-busy") {
+          return { ...identity, status: "skipped", reason: { code: "chat-busy" } };
+        }
+        return { ...identity, status: "done" };
+      };
       const seen = new Set<string>();
       const canOpenSession = (sessionId: string): boolean =>
         !(routine.orphanedAt && sessionId === routine.targetSessionId)
         && sessionExists(sessionId);
       for (const run of routine.runs ?? []) {
         if (!inRange(run.firedAt)) continue;
-        const { sessionId, ...stored } = run;
-        runs.push({ ...stored, ...(sessionId !== undefined && canOpenSession(sessionId) ? { sessionId } : {}) });
+        const { sessionId, owningChatId, ...stored } = run;
+        runs.push({
+          ...stored,
+          ...(sessionId !== undefined && canOpenSession(sessionId) ? { sessionId } : {}),
+          ...(owningChatId === null || (owningChatId !== undefined && canOpenSession(owningChatId)) ? { owningChatId } : {}),
+        });
         seen.add(run.firedAt);
       }
       if (routine.execution === "llm-session") {
         for (const session of memoryManager.sessions.listSessionsByRoutine(routine.id)) {
           if (!inRange(session.routineFiredAt) || seen.has(session.routineFiredAt)) continue;
           seen.add(session.routineFiredAt);
-          runs.push({ routineId: routine.id, firedAt: session.routineFiredAt, status: statusOf(session.routineFiredAt), sessionId: session.id });
+          runs.push({ ...pastRun(session.routineFiredAt), sessionId: session.id });
         }
       }
       // A failed run may have no session, and a notification item never has one.
       // A connected item's run is a turn in its chat, which 대화 열기 opens.
       if (!routine.lastTemplateSkip && inRange(routine.lastFiredAt) && !seen.has(routine.lastFiredAt)) {
         const chat = routine.targetSessionId && !routine.orphanedAt && canOpenSession(routine.targetSessionId) ? { sessionId: routine.targetSessionId } : {};
-        runs.push({ routineId: routine.id, firedAt: routine.lastFiredAt, status: statusOf(routine.lastFiredAt), ...chat });
+        runs.push({ ...pastRun(routine.lastFiredAt), ...chat });
       }
     }
     runs.sort((a, b) => a.firedAt.localeCompare(b.firedAt));

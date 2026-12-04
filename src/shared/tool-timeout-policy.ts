@@ -46,6 +46,9 @@ export const TOOL_TIMEOUT_POLICY = {
   windowsAclRequestMs: 15_000,
   // One bounded .git evidence walk in the resident inspection worker; expiry refuses the verified read.
   gitRepositoryInspectionMs: 30_000,
+  gitWorkspaceProbeMs: 15_000,
+  // Bound mount enumeration and local metadata inspection for a verified host read.
+  verifiedReadInspectionMs: 5_000,
   // Bound policy delivery even when the container launcher never connects.
   mxcRequestTransportMs: 15_000,
   // The canary uses a short native request deadline before the shell watchdog.

@@ -10,6 +10,8 @@ export interface GitRepositoryInputs {
   readonly workTree: string;
   readonly referenceBackend: "files";
   readonly stateFingerprint: string;
+  readonly statusSupported?: true;
+  readonly remoteListingSupported?: true;
 }
 
 const MAX_METADATA_ENTRIES = 4096;
@@ -58,7 +60,7 @@ function metadataIdentity(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.mode, stat.uid, stat.gid, stat.size, stat.nlink, stat.mtimeNs, stat.ctimeNs].join(":");
 }
 
-function readControlFingerprint(path: string, expectedIdentity: string, maxBytes: number, isConfig: boolean, nativeWindows: boolean): { hash: string; bytes: number } | null {
+function readControlFingerprint(path: string, expectedIdentity: string, maxBytes: number, isConfig: boolean, nativeWindows: boolean): { hash: string; bytes: number; statusSupported: boolean; remoteListingSupported: boolean } | null {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   const descriptor = nativeWindows ? localFs.open(ordinaryLocalRoute(path).verdict, flags) : openSync(path, flags);
   try {
@@ -78,11 +80,16 @@ function readControlFingerprint(path: string, expectedIdentity: string, maxBytes
       hash.update(bytes);
       if (isConfig) configChunks.push(Buffer.from(bytes));
     }
-    if ((isConfig && !hasSupportedConfig(Buffer.concat(configChunks, length)))
+    const configuration = isConfig ? Buffer.concat(configChunks, length) : undefined;
+    if ((configuration !== undefined && !hasSupportedConfig(configuration))
       || metadataIdentity(fstatSync(descriptor, { bigint: true })) !== expectedIdentity) return null;
     const current = nativeWindows ? localFs.lstatBigint(ordinaryLocalRoute(path).verdict) : lstatSync(path, { bigint: true });
     if (current === undefined || metadataIdentity(current) !== expectedIdentity) return null;
-    return { hash: hash.digest("hex"), bytes: length };
+    const config = configuration?.toString("utf8") ?? "";
+    const statusSupported = !/^\s*\[(?:filter(?:\.|\s|\])|sparsecheckout(?:\.|\s|\]))/imu.test(config) &&
+      !/^\s*(?:attributesfile|excludesfile|sparsecheckout|sparsecheckoutcone|worktreeconfig)\s*(?:=|$)/imu.test(config);
+    const remoteListingSupported = !/:\/\/[^\s/]+@/u.test(config);
+    return { hash: hash.digest("hex"), bytes: length, statusSupported, remoteListingSupported };
   } finally {
     closeSync(descriptor);
   }
@@ -168,6 +175,8 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
   if (gitDirectory === undefined) return null;
   let entries = 0;
   let controlBytes = 0;
+  let statusSupported = true;
+  let remoteListingSupported = true;
   const inspect = (path: string, relative: string, depth: number): boolean => {
     const metadataPath = relative.toLowerCase();
     if (++entries > MAX_METADATA_ENTRIES || depth > MAX_METADATA_DEPTH
@@ -186,6 +195,8 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
           Math.min(MAX_CONTROL_FILE_BYTES, MAX_CONTROL_TOTAL_BYTES - controlBytes), isConfig, nativeWindows);
         if (fingerprint === null) return false;
         controlBytes += fingerprint.bytes;
+        statusSupported &&= fingerprint.statusSupported;
+        remoteListingSupported &&= fingerprint.remoteListingSupported;
         contentHash = fingerprint.hash;
       }
       evidence.push([relative, identity, contentHash]);
@@ -233,7 +244,9 @@ function inspectRepositoryInDecision(cwd: string): GitRepositoryInputs | null {
   }
   evidence.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
   const stateFingerprint = createHash("sha256").update(JSON.stringify([provenance, evidence])).digest("hex");
-  return { gitDirectory, workTree, referenceBackend: "files", stateFingerprint };
+  return { gitDirectory, workTree, referenceBackend: "files", stateFingerprint,
+    ...(statusSupported ? { statusSupported: true as const } : {}),
+    ...(remoteListingSupported ? { remoteListingSupported: true as const } : {}) };
 }
 
 function ordinaryLocalRoute(path: string) {

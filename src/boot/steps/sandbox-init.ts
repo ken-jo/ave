@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 
 import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { createLogger } from "../../lib/logger.js";
+import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
@@ -271,6 +272,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           ? { state: "unavailable", reason: "launcher-mismatch" } : mxc;
         windowsShellEgress = windowsMxc.state === "available" ? egress : undefined;
         const settled = at(windowsMxc);
+        if (settled.shells === "mxc") prepareWindowsBashAtBoot();
         publishWindows(settled);
         if (started === "proxy-only") setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
         log.info(
