@@ -24,7 +24,8 @@ import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner } from "../windows-extension-launch.js";
+import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startWindowsExtension } from "../windows-extension-launch.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import { setExtensionStartAsker, type ExtensionStartAsker } from "../extension-start-consent.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
@@ -47,6 +48,7 @@ const state = vi.hoisted(() => ({
   missing: new Set<string>(),
   resolveSupervisor: vi.fn(),
   supervisorStateObstructed: false,
+  supervisorArtifactMissing: false,
   useRealConsent: false,
   spawnBundledHolder: vi.fn(),
   startHostJob: vi.fn(),
@@ -161,7 +163,7 @@ vi.mock("node:fs", async (original) => {
     statSync: (path: string, options: Parameters<typeof actual.statSync>[1]) => {
       if (path === "C:\\runtime\\node.exe") return lstatSync(path);
       if (typeof path === "string" && path.startsWith("C:\\fixture-ave\\resources")) {
-        return { isFile: () => path.endsWith(".js"), isDirectory: () => !path.endsWith(".js") };
+        return { isFile: () => path.endsWith(".js") && !state.supervisorArtifactMissing, isDirectory: () => !path.endsWith(".js") };
       }
       if (path === win32.join(SYNTHETIC_MXC_STAGING_PARENT, "supervisor-state") && state.supervisorStateObstructed) {
         return { isFile: () => true, isDirectory: () => false };
@@ -300,6 +302,7 @@ beforeEach(() => {
   state.nativeRoot = undefined;
   state.missing.clear();
   state.supervisorStateObstructed = false;
+  state.supervisorArtifactMissing = false;
   state.useRealConsent = false;
   state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
     fallback: { version: "0.0.80", ready: false } });
@@ -539,10 +542,14 @@ describe("native confined holder admission", () => {
   });
 
   const protectedNamePreflightCases = [
+    { row: "1", scenario: "configured loader environment", message: "holder-environment-refused" },
     { row: "2", scenario: "missing release record", message: "No release-gate evidence is registered" },
+    { row: "2", scenario: "refused release record", message: "Release-gate evidence is incomplete" },
     { row: "3", scenario: "configured overlap with the protected deny", message: "writable-deny-ancestor" },
+    { row: "3", scenario: "working directory missing", message: "Container working directory admission changed or could not be held" },
     { row: "4", scenario: "invalid holder identity", message: "Extension holder incarnation is invalid or already admitted" },
     { row: "5", scenario: "cancelled caller", message: "Fixture start cancelled" },
+    { row: "5", scenario: "invalidated caller", message: "Fixture caller admission changed" },
     { row: "6", scenario: "line-break argument", message: "Container arguments contain a forbidden control character" },
     { row: "6", scenario: "duplicate holder environment", message: "Container holder environment contains duplicate keys" },
     { row: "7", scenario: "invalid request environment key", message: "Invalid extension container request" },
@@ -553,6 +560,7 @@ describe("native confined holder admission", () => {
     { row: "10", scenario: "required process isolation", message: "writable-deny-ancestor" },
     { row: "G1", scenario: "oversized supervisor frame", message: "Supervisor frame exceeds limit" },
     { row: "G2", scenario: "invalid static payload", message: "Native payload hash mismatch" },
+    { row: "G2", scenario: "invalid supervisor runtime inventory", message: "Native supervisor runtime inventory changed" },
   ] as const;
 
   it("generates the F table from the protected-name preflight cases", () => {
@@ -589,34 +597,85 @@ describe("native confined holder admission", () => {
           if (scenario === "invalid static payload") throw new MxcIntegrityError("Native payload hash mismatch");
           return { sdkRoot: "C:\\fixture-ave", nativeDirectories: [], addonPath: "C:\\fixture-ave\\addon.node" };
         },
-        verifyMxcSupervisorRuntime: () => [],
+        verifyMxcSupervisorRuntime: () => {
+          if (scenario === "invalid supervisor runtime inventory") throw new MxcIntegrityError(message);
+          return [];
+        },
       });
     });
-    if (scenario === "missing release record") unregisterReleaseGate?.();
-    if (scenario === "missing supervisor") state.resolveSupervisor.mockImplementation(() => {
-      throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
+    if (scenario === "missing release record" || scenario === "refused release record") unregisterReleaseGate?.();
+    if (scenario === "refused release record") unregisterReleaseGate = registerMxcReleaseGateEvidence({
+      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
+      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: false,
     });
+    state.supervisorArtifactMissing = scenario === "missing supervisor";
     state.supervisorStateObstructed = scenario === "obstructed supervisor state";
     if (scenario === "required process isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
     const launch = spec();
+    if (scenario === "working directory missing") state.missing.add(launch.cwd);
+    const component = egressOwner.role === "mcp-server" ? "mcp-stdio" : egressOwner.role === "hook" ? "plugin-hook" : "plugin-child";
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey(component, "fixture", `preflight-${scenario}`));
+    const surface = {};
+    state.useRealConsent = true;
+    configureWindowsExtensionDesktop({
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture",
+    });
+    const ask = vi.fn<ExtensionStartAsker["ask"]>(async () => new Map());
+    setExtensionStartAsker({ ask, notify: () => {} });
     const egressBefore = liveEgressInvocationCount();
     try {
-      const failure = await spawnMxcConfinedChild({
-        ...launch, allowProtectedNameLimitation: true, egressOwner,
+      const input = {
+        ...launch, egressOwner,
         ...(scenario === "invalid holder identity" ? { holder: null as never } : {}),
         ...(scenario === "cancelled caller" ? { signal: AbortSignal.abort(new Error(message)) } : {}),
+        ...(scenario === "invalidated caller" ? { assertStillValid: () => { throw new Error(message); } } : {}),
         ...(scenario === "line-break argument" ? { args: ["first\nsecond"] } : {}),
         ...(scenario === "duplicate holder environment" ? { holderEnv: { TEST: "1", test: "2" } } : {}),
         ...(scenario === "invalid request environment key" ? { holderEnv: { "TEST=INVALID": "1" } } : {}),
         ...(scenario === "oversized supervisor frame" ? { holderEnv: { TEST: "x".repeat(66_000) } } : {}),
         ...(scenario === "caller request mismatch" ? { assertRequest: () => { throw new Error(message); } } : {}),
-      }).catch((error: unknown) => error);
+      };
+      const failure = await runWithWindowsExtensionDesktopOwner("fixture", undefined, () =>
+        startWindowsExtension({
+          kind: component, componentId: "fixture", attempt, assertCurrent() {},
+          ...(component === "plugin-hook" ? { hookInvocation: { sessionId: "fixture", environmentConfiguration: {} } } : {}),
+        }, {
+          mxcSelected: () => true,
+          ordinary: async () => { throw new Error("Fixture routed away from MXC"); },
+          managed: start => start({
+            mxc: async admission => {
+              if (scenario !== "configured loader environment") {
+                return spawnMxcConfinedChild({ ...input, allowProtectedNameLimitation: admission.allowProtectedNameLimitation });
+              }
+              const baseEnv = { ...input.baseEnv, NODE_OPTIONS: "--trace-warnings" };
+              if (egressOwner.role === "plugin-child") {
+                const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
+                return prepareMxcPluginChildLaunch({
+                  pluginId: egressOwner.pluginId, command: input.command, cwd: input.cwd, baseEnv,
+                  pluginDataDir: input.cwd, envelope: { read: [], write: [input.cwd] },
+                });
+              }
+              const { spawnMxcBundledHolder } =
+                await vi.importActual<typeof import("../../sandbox/wrap-bundled-command.js")>("../../sandbox/wrap-bundled-command.js");
+              return spawnMxcBundledHolder({
+                ...input, baseEnv, holderEnv: {}, egressOwner, allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [],
+                ownedReadRoots: [], allowProtectedNameLimitation: admission.allowProtectedNameLimitation,
+              });
+            },
+            readDefinition: () => { throw new Error("Fixture reached trusted definition capture"); },
+          }),
+        })).catch((error: unknown) => error);
       expect(failure).not.toBeInstanceOf(MxcProtectedNameLimitationError);
       expect(failure).toMatchObject({ message: expect.stringContaining(message) });
       expect(liveEgressInvocationCount()).toBe(egressBefore);
       expect(state.lease).not.toHaveBeenCalled();
       expect(state.spawn).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      expect(state.startHostJob).not.toHaveBeenCalled();
+      if (scenario === "configured loader environment") expect(state.admit).not.toHaveBeenCalled();
     } finally {
+      attempt.abandon();
+      setExtensionStartAsker(undefined);
       state.resolveSupervisor.mockReset();
       vi.unstubAllEnvs();
       configureHostResources(previous ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
