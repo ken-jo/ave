@@ -1,5 +1,5 @@
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,15 +7,13 @@ import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { __resetWindowsSandboxSubstrateForTest } from "../sandbox-capability.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
 
 const releaseEgressSessions = vi.fn<(ended: (sessionId: string) => boolean) => void>();
 vi.mock("../egress-runtime.js", () => ({ releaseEgressSessions }));
 const endAgentBrowserObservationSessions = vi.fn<(ended: (sessionId: string) => boolean) => void>();
 vi.mock("../../tools/agent-browser-observation.js", () => ({ endAgentBrowserObservationSessions }));
 
-const releaseConversationTerminals = vi.fn<(ended: (sessionId: string) => boolean) => void>();
-vi.mock("../../main/terminal/pty-manager.js", () => ({ releaseConversationTerminals }));
 
 const { PermissionManager } = await import("../permission-manager.js");
 const { endSessionScopedPermissions } = await import("../session-scope-end.js");
@@ -27,8 +25,6 @@ function releasedAmong(...sessionIds: string[]): string[] {
   const ended = releaseEgressSessions.mock.calls[0]![0];
   expect(endAgentBrowserObservationSessions).toHaveBeenCalledTimes(1);
   expect(sessionIds.filter(endAgentBrowserObservationSessions.mock.calls[0]![0])).toEqual(sessionIds.filter(ended));
-  expect(releaseConversationTerminals).toHaveBeenCalledTimes(1);
-  expect(sessionIds.filter(releaseConversationTerminals.mock.calls[0]![0])).toEqual(sessionIds.filter(ended));
   return sessionIds.filter((sessionId) => ended(sessionId));
 }
 
@@ -39,7 +35,6 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", join(dir, "state"));
   __resetSessionStoreForTest();
   releaseEgressSessions.mockClear();
-  releaseConversationTerminals.mockClear();
   endAgentBrowserObservationSessions.mockClear();
 });
 afterEach(() => {

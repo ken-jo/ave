@@ -1,52 +1,23 @@
-import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
-/** Host terminals belong to visible tabs; confined terminals belong to conversations. */
 import { killPty } from "./pty-kill.js";
 import type { TerminalScrollbackStore } from "./terminal-scrollback-store.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { randomBytes } from "node:crypto";
-import { beginAgentTerminalObservation, type AgentTerminalObservationLease } from "../../tools/agent-terminal-observation.js";
-import { accessSync, constants, mkdirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, isAbsolute, join } from "node:path";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { basename, isAbsolute } from "node:path";
 import type { IPty } from "node-pty";
 import { createLogger } from "../../lib/logger.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
-import { assertSrtWinSpawnIntegrity, srtWinSpawnEnvironment } from "../../permissions/srt-win-integrity.js";
-import { shellQuote } from "../../lib/shell-resolver.js";
-import { buildSandboxedChildEnv, buildUserTerminalEnv } from "../../tools/safe-env.js";
-import {
-  getDefaultSensitiveReadDenyPaths,
-  getDefaultSensitiveWriteDenyEntries,
-  runWithSandboxWritePreflight,
-  wrapTerminalCommand,
-  wrapWorkerCommand,
-  cleanupAsrtSandboxAfterCommand,
-  isShellSandboxActive,
-  sandboxTempEnvLaunch,
-  type SandboxWrapResult,
-} from "../../permissions/asrt-sandbox.js";
-import { createAveHomeBoundarySnapshot } from "../../permissions/ave-home-boundary-snapshot.js";
-import { openEgressInvocation } from "../../permissions/egress-invocations.js";
-import { getSandboxGeneration, isActiveSandboxShellContained } from "../../permissions/sandbox-capability.js";
-import { deriveSandboxWritePaths } from "../../permissions/sandbox-write-jail.js";
-import { canonicalizePathForMatch, caseFoldForMatch } from "../../permissions/sensitive-paths.js";
-import { isPathAllowed } from "../../permissions/allowed-directories.js";
-import { listAuthorizedWorkspaceProjects } from "../project-root-authorization.js";
-import { createSandboxProcessHome, isSandboxHomeUnavailable } from "../../permissions/sandbox-process-home.js";
+import { buildUserTerminalEnv } from "../../tools/safe-env.js";
+import { canonicalizePathForMatch } from "../../permissions/sensitive-paths.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { installShellIntegration, TERMINAL_EDIT_LINE_QUERY } from "./shell-integration.js";
+import { TERMINAL_EDIT_LINE_QUERY } from "./shell-integration.js";
 import {
-  forwardResizeToSandboxedPtyRelay,
-  readSandboxedShell,
   readTerminalForeground,
-  type SandboxedShellReading,
   type TerminalForegroundOptions,
   type TerminalForegroundReading,
 } from "./shell-process.js";
-import type { TerminalTtyHandoff } from "./terminal-tty-handoff.js";
-import { terminalNeedsInnerPty, terminalNeedsOwnTtyGrant } from "./terminal-tty-platform.js";
 import {
   TerminalBlockTracker,
   registerTerminalBlockTracker,
@@ -59,9 +30,8 @@ import { hasOnlyTypeableCharacters, MAX_TERMINAL_COMMAND_CHARS } from "../../sha
 
 import { prepareHostShellIntegration } from "./host-shell-integration.js";
 import { resolveManualShell } from "./manual-shell.js";
-import { prepareTerminalGitPolicyCheck, terminalSandboxWindowNotice } from "./terminal-sandbox-policy.js";
 import { t } from "../../i18n/index.js";
-import { isTerminalLane, isTerminalPurpose, sameTerminalSession, terminalLaneKey, TERMINAL_INPUT_MAX_BYTES, TERMINAL_REPLAY_MAX_BYTES, type HostTerminalAgentInput, type HostTerminalControlState, type TerminalControlAction, type TerminalControlEvent, type TerminalControlResult, type TerminalPurpose, type TerminalSessionRef, type TerminalSessionInfo, type TerminalSpawnRequest, type TerminalSpawnResult, type TerminalMutationResult, type TerminalDataEvent, type TerminalExitEvent } from "../../shared/terminal-session.js";
+import { isTerminalPurpose, sameTerminalSession, terminalLaneKey, TERMINAL_INPUT_MAX_BYTES, TERMINAL_REPLAY_MAX_BYTES, type HostTerminalAgentInput, type HostTerminalControlState, type TerminalControlAction, type TerminalControlEvent, type TerminalControlResult, type TerminalPurpose, type TerminalSessionRef, type TerminalSessionInfo, type TerminalSpawnRequest, type TerminalSpawnResult, type TerminalMutationResult, type TerminalDataEvent, type TerminalExitEvent } from "../../shared/terminal-session.js";
 import { HostTerminalControl, type HostAgentLease, type HostTerminalDisclosure } from "./host-terminal-control.js";
 import type { HostTerminalTurn } from "../../tools/host-terminal-turn.js";
 
@@ -75,17 +45,6 @@ const MAX_COLS = 1000;
 const MAX_ROWS = 1000;
 /** Anti-DoS: max visible host terminal tabs. A new tab past this is refused so an arbitrary/looping tabId can never spawn unbounded PTYs. */
 const MAX_HOST_TERMINALS = 16;
-/** Anti-DoS: max conversation-owned isolated PTYs. A separate budget, so hidden conversations never block the user's own terminal tabs. */
-const MAX_CONVERSATION_TERMINALS = 16;
-
-/** Live sessions plus spawns in flight of one lane, each against its own budget. */
-function laneAtCapacity(lane: SpawnTerminalOptions["lane"]): boolean {
-  const suffix = `/${lane}`;
-  let count = 0;
-  for (const key of sessions.keys()) if (key.endsWith(suffix)) count++;
-  for (const key of terminalSpawnsInFlight.keys()) if (key.endsWith(suffix)) count++;
-  return count > (lane === "manual" ? MAX_HOST_TERMINALS : MAX_CONVERSATION_TERMINALS);
-}
 export interface SpawnTerminalOptions extends TerminalSpawnRequest {
   /** Derived from the authenticated host renderer, never renderer payloads. */
   readonly ownerWindowId?: number | null;
@@ -102,13 +61,6 @@ export type TerminalEmit = (
 ) => void;
 
 let _emit: TerminalEmit = () => {};
-let terminalInspectionForTest: TerminalEmit | undefined;
-/** Test-only main-process inspection for native confinement acceptance fixtures. */
-export function _setTerminalInspectionForTest(inspect: TerminalEmit): void {
-  terminalInspectionForTest = inspect;
-}
-
-/** Register the main→renderer output sink (called once at IPC registration). */
 let manualShellPreference: () => string = () => "";
 
 /** Where host tabs' output is kept across a restart. Unset (the default) keeps nothing; boot installs the store under the Ave home, with its sweep of
@@ -190,28 +142,14 @@ interface TerminalSession {
   blocks: TerminalBlockTracker;
   /** Program name of the login shell this terminal runs (`zsh`, `bash`, …). */
   shellName: string;
-  /** Linux: the shell runs on a pty of its own inside the sandbox (terminal-inner-pty.ts), so it
-   * is checked through the sandbox's process tree and a resize is forwarded to its pty relay. */
-  innerPty: boolean;
-  /** Linux refuses agent typing when new Git controls need fresh deny mounts. */
-  gitPolicyChanged?: () => boolean;
-  /** A resize forward to the inner pty's relay is running, and whether another resize came in meanwhile. */
-  resizeForward: { running: boolean; again: boolean };
   /** FIFO scrollback chunks, capped to {@link RING_MAX_BYTES}. */
   ring: string[];
   ringBytes: number;
   /** Output has been dropped from the ring's front, so its first chunk no longer starts on a line boundary. */
   ringCut: boolean;
-  /** Host policy notices survive bounded terminal scrollback eviction. */
-  hostNotices: readonly string[];
   disposeData: () => void;
   disposeExit: () => void;
-  /** Aborted when the tab closes or its shell ends: denies the tab's pending egress asks at once instead of leaving their banners to time out. */
-  egressAbort?: AbortController;
-  /** Private lifetime token: observations disclose decisions, never proxy authority. */
-  egressToken?: string;
-  observation?: TerminalCommandObservation;
-  /** Host terminals only: who controls the shell and what an approved agent command disclosed. */
+  /** Who controls the shell and what an approved agent command disclosed. */
   control?: HostTerminalControl;
   /** The workspace pane conversation this host terminal was last seen bound to (null: none), for binding-change revocation; undefined
    * until the first binding change in its window is observed. */
@@ -225,62 +163,11 @@ interface TerminalSession {
   markGone: () => void;
 }
 
-interface TerminalCommandObservation {
-  readonly lease: AgentTerminalObservationLease;
-  readonly blockId: number;
-  readonly command: string;
-  readonly cwd: string;
-  readonly inputGeneration: number;
-  subscription?: { flush(): void; dispose(): void };
-  stop(): void;
-}
-
-function revokeTerminalObservation(session: TerminalSession): void {
-  const observation = session.observation;
-  observation?.stop();
-  observation?.lease.revoke();
-}
-
-function stopTerminalObservation(session: TerminalSession, options?: { flushPending: boolean }): void {
-  const observation = session.observation;
-  if (options?.flushPending) observation?.subscription?.flush();
-  observation?.stop();
-  observation?.lease.finish({ kind: "ran", exitCode: null, status: "interrupted" });
-}
-
-/** Read only the host-bound authenticated block; neither lane nor timing attributes output. */
-function terminalObservationBlock(session: TerminalSession) {
-  const observation = session.observation;
-  if (!observation) return null;
-  if (session.blocks.userInputGeneration() !== observation.inputGeneration) {
-    revokeTerminalObservation(session);
-    return null;
-  }
-  const block = session.blocks.get(observation.blockId);
-  if (!block) return null;
-  if (block.source !== "osc133" || block.command !== observation.command
-    || block.cwd === null || canonicalizePathForMatch(block.cwd) !== observation.cwd) {
-    revokeTerminalObservation(session);
-    throw new Error("Terminal observation command does not match its admitted block.");
-  }
-  return block;
-}
-
-function refreshTerminalObservation(session: TerminalSession): void {
-  const observation = session.observation;
-  const block = terminalObservationBlock(session);
-  if (observation && block?.status === "done") {
-    observation.stop();
-    observation.lease.finish({ kind: "ran", exitCode: block.exitCode, status: block.exitCode === null ? "interrupted" : undefined });
-  }
-}
-
 interface TerminalSpawnInFlight {
   promise: Promise<SpawnTerminalResult>;
   ownerWindowId: number | null;
   cancelled: boolean;
-  /** Aborted with the spawn: ends a wait that would otherwise outlive the cancel (the macOS tty handoff
-   * waits up to its own timeout for the trampoline, longer than a restore waits for the cancelled spawn). */
+  /** Ends asynchronous setup when the spawn is cancelled. */
   abort: AbortController;
   cleanupResources?: () => void;
 }
@@ -292,31 +179,8 @@ function cancelInFlightSpawn(owner: TerminalSpawnInFlight): void {
   owner.cleanupResources?.();
 }
 
-interface LogicalTerminalTab { ownerWindowId: number | null; initialCwd?: string; purpose?: TerminalPurpose }
+interface LogicalTerminalTab { ownerWindowId: number | null; purpose?: TerminalPurpose }
 const logicalTabs = new Map<string, LogicalTerminalTab>();
-interface ConversationTerminal { readonly tabId: string; readonly ownerWindowId: number | null; readonly initialCwd?: string }
-/** Main-only ownership. Internal terminal ids never identify workspace tabs. */
-const conversationTerminals = new Map<string, ConversationTerminal>();
-const retiringConversationTerminals = new Map<string, Set<Promise<unknown>>>();
-function conversationForTerminal(tabId: string): ConversationTerminal | undefined {
-  return [...conversationTerminals.values()].find((owner) => owner.tabId === tabId);
-}
-function isConversationTerminalId(tabId: string): boolean {
-  const key = terminalLaneKey({ tabId, lane: "agent" });
-  return conversationForTerminal(tabId) !== undefined || sessions.has(key) || terminalSpawnsInFlight.has(key);
-}
-function allocateConversationTerminalId(): string {
-  let tabId: string;
-  do { tabId = `terminal:${randomBytes(4).toString("hex")}-1`; }
-  while (logicalTabs.has(tabId) || isConversationTerminalId(tabId));
-  return tabId;
-}
-
-/** Only host output is delivered over the terminal renderer bridge. */
-function emitTerminal(event: "data" | "exit" | "control", payload: TerminalDataEvent | TerminalExitEvent | TerminalControlEvent, ownerWindowId: number | null): void {
-  terminalInspectionForTest?.(event, payload, ownerWindowId);
-  if (payload.lane === "manual") _emit(event, payload, ownerWindowId);
-}
 const sessions = new Map<string, TerminalSession>();
 function sessionInfo(session: TerminalSession): TerminalSessionInfo {
   const integrated = session.blocks.isIntegrated();
@@ -324,18 +188,10 @@ function sessionInfo(session: TerminalSession): TerminalSessionInfo {
   return { ...session.info, currentCwd: cwd, cwdSource: cwd === null ? "unavailable" : "shell-marker", shellIntegration: integrated };
 }
 
-function agentSession(ref: TerminalSessionRef, ownerWindowId: number): TerminalSession | undefined {
-  if (ref.lane !== "agent" || process.platform === "win32" || !isShellSandboxActive() || !isActiveSandboxShellContained()) return undefined;
-  const session = sessions.get(terminalLaneKey(ref));
-  return session && !session.exited && !session.closing && session.ownerWindowId === ownerWindowId
-    && sameTerminalSession(session.info, ref) && session.info.lane === "agent"
-    && session.info.sandboxGeneration === getSandboxGeneration() ? session : undefined;
-}
 const terminalSpawnsInFlight = new Map<string, TerminalSpawnInFlight>();
 let terminalShutdownStarted = false;
 
-/** Lazy, cached ESM import of the native (external, asarUnpack'd) node-pty. Kept dynamic like ASRT's
- * loadSandboxManager so merely importing this module pulls no native addon into non-terminal contexts. */
+/** Lazy, cached ESM import of the native (external, asarUnpack'd) node-pty. Loading it lazily keeps the native addon out of non-terminal contexts. */
 let _ptyModule: typeof import("node-pty") | null = null;
 async function loadPty(): Promise<typeof import("node-pty")> {
   if (_ptyModule) return _ptyModule;
@@ -349,52 +205,6 @@ function clampDim(value: number | undefined, fallback: number, max: number): num
   if (n < MIN_DIM) return MIN_DIM;
   if (n > max) return max;
   return n;
-}
-
-/** Resolve the interactive login shell. Never derived from workspace content; only `$SHELL` (validated absolute) or a per-platform default. */
-function resolveLoginShell(): string {
-  const envShell = process.env.SHELL;
-  if (typeof envShell === "string" && isAbsolute(envShell)) return envShell;
-  return process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
-}
-
-/** Resolve + VALIDATE the working directory that ANCHORS the write-jail. Default (no request): the workspace root; `process.cwd()`, anchored to `~/.ave/workspace` at boot (ensureWorkspaceCwd); NEVER `$HOME`, whose jail would let the shell write shell-rc / login-agent persistence files. A renderer-supplied cwd is admitted only beneath an authorized workspace project:
- * the default workspace or a user-approved additional project root. The host's project resolver owns that set; renderer paths never add a grant. Canonicalization resolves symlink escapes before the segment-aligned check, using the same canonical form as the resulting sandbox write-jail. HOME itself remains an invalid jail anchor even if it is an authorized project. */
-function resolveTerminalCwd(
-  requested: string | undefined,
-): { ok: true; cwd: string } | { ok: false; message: string } {
-  const candidate = requested ?? process.cwd();
-  if (typeof candidate !== "string" || !isAbsolute(candidate)) {
-    return { ok: false, message: "terminal cwd must be an absolute path" };
-  }
-  return withLocalityDecision(() => {
-    const canonical = canonicalizePathForMatch(candidate);
-    const forMatch = caseFoldForMatch(canonical);
-    if (forMatch === caseFoldForMatch(canonicalizePathForMatch(homedir()))) {
-      return { ok: false, message: "terminal cwd must not be the user home directory" };
-    }
-    const directories = listAuthorizedWorkspaceProjects().map((project) =>
-      caseFoldForMatch(canonicalizePathForMatch(project.projectRoot)),
-    );
-    if (!isPathAllowed(forMatch, { directories })) {
-      return { ok: false, message: "terminal cwd must be within an authorized workspace project" };
-    }
-    return { ok: true, cwd: canonical };
-  });
-}
-
-/** The command string ASRT runs under its `-c` wrapper: exec the interactive login shell so it takes over the PTY node-pty allocated for the sandbox
- * wrapper process (fd 0/1/2 inherit down sandbox-exec/bwrap → shell), or, on Linux, `innerPtyCommand` runs it on a pty of its own inside the sandbox. */
-function buildShellCommand(
-  shell: string,
-  tempDir: string,
-  innerPtyCommand?: (shell: string, launch: { command: string; args: string[] }) => string,
-): string {
-  // `exec` replaces the wrapper's `/bin/bash -c` shell so there is no extra process layer; `-l -i` = login + interactive (prompt, job control, rc). The temp directory is set inside the wrap, because ASRT writes
-  // its own `TMPDIR=` there that no spawn env outranks: the sandbox temp root, which this terminal is neither granted nor allowed to read. Its own, under its HOME, is both; as the shell tool's bootstrap does.
-  const launch = sandboxTempEnvLaunch(tempDir, shell, ["-l", "-i"]);
-  if (innerPtyCommand !== undefined) return innerPtyCommand(shell, launch);
-  return `exec ${[launch.command, ...launch.args].map(shellQuote).join(" ")}`;
 }
 
 function pushRing(session: TerminalSession, chunk: string): void {
@@ -442,13 +252,11 @@ function spawnTerminalBefore(options: SpawnTerminalOptions, deadline: number): P
   if (!isTerminalTabId(tabId)) {
     return Promise.resolve({ ok: false, reason: "bad-request", message: "tabId is not a terminal tab id" });
   }
-  if (!isTerminalLane(options.lane)) return Promise.resolve({ ok: false, reason: "bad-request", message: "invalid terminal lane" });
+  if (options.lane !== "manual") return Promise.resolve({ ok: false, reason: "bad-request", message: "invalid terminal lane" });
   const key = terminalLaneKey(options);
-  const record = options.lane === "agent" ? conversationForTerminal(tabId) : logicalTabs.get(tabId);
-  if (options.lane === "agent" && !record) return Promise.resolve({ ok: false, reason: "no-terminal", message: "terminal has no owning conversation" });
-  if (options.lane === "manual" && isConversationTerminalId(tabId)) return Promise.resolve({ ok: false, reason: "bad-request", message: "terminal identity is reserved for a conversation" });
-  if (options.lane === "manual" ? !isTerminalPurpose(options.purpose) : options.purpose !== undefined) {
-    return Promise.resolve({ ok: false, reason: "bad-request", message: "a host terminal mount declares its purpose; a conversation terminal has none" });
+  const record = logicalTabs.get(tabId);
+  if (!isTerminalPurpose(options.purpose)) {
+    return Promise.resolve({ ok: false, reason: "bad-request", message: "a host terminal mount declares its purpose" });
   }
   // A tab another window owns is not this window's to attach to: tab ids are unique per window by construction, so a clash is a contract violation.
   const ownerWindowId = options.ownerWindowId ?? null;
@@ -467,9 +275,9 @@ function spawnTerminalBefore(options: SpawnTerminalOptions, deadline: number): P
   // Only an authenticated manual spawn can reserve a logical tab, before any await.
   if (!record) {
     if (logicalTabs.size >= MAX_HOST_TERMINALS) return Promise.resolve({ ok: false, reason: "too-many-terminals", message: "too many terminal tabs" });
-    logicalTabs.set(tabId, { ownerWindowId, ...(options.cwd !== undefined ? { initialCwd: options.cwd } : {}) });
+    logicalTabs.set(tabId, { ownerWindowId });
   }
-  if (options.lane === "manual") setTerminalPurpose(tabId, options.purpose!);
+  setTerminalPurpose(tabId, options.purpose);
 
   // A shell still closing under this id (its window closed, and that window's saved layout is now being restored) is waited out, then a new one starts: replaying the dying one would
   // attach the tab to a shell about to exit. The wait is held under its window, so the window closing (or the tab closing) during it cancels it rather than starting a shell for no one.
@@ -491,20 +299,11 @@ function spawnTerminalBefore(options: SpawnTerminalOptions, deadline: number): P
   // Idempotent replay for a remounting renderer.
   const existing = sessions.get(key);
   if (existing && !existing.exited) {
-    if (existing.info.lane === "agent" && (process.platform === "win32" || !isShellSandboxActive()
-      || !isActiveSandboxShellContained() || existing.info.sandboxGeneration !== getSandboxGeneration())) {
-      return Promise.resolve({ ok: false, reason: "not-shell-contained", message: "agent terminal containment changed; close and reopen the tab" });
-    }
     // A view that kept this tab's xterm alive already holds the output; it re-attaches (to declare its purpose) without a second copy.
     const reply = { ok: true, tabId, replayed: true, session: sessionInfo(existing), blockMarkerToken: existing.blocks.viewToken } as const;
-    if (options.replay !== false && (existing.ring.length > 0 || existing.hostNotices.length > 0)) {
-      const shown = `${existing.hostNotices.map(notice => `\r\n${notice}\r\n`).join("")}${ringReplay(existing)}`;
-      // A host tab's view is handed the output as history, with the reply: it holds terminal queries programs asked long ago (and, in a restored
-      // tab, a previous shell's), and as ordinary output the view would answer every one of them into the shell that is running now.
-      if (existing.info.lane === "manual") return Promise.resolve({ ...reply, scrollback: shown });
-      emitTerminal("data", { ...existing.info, chunk: shown }, existing.ownerWindowId);
-    }
-    return Promise.resolve(reply);
+    return Promise.resolve(options.replay !== false && existing.ring.length > 0
+      ? { ...reply, scrollback: ringReplay(existing) }
+      : reply);
   }
 
   // Reserve the tab before the first async boundary. Concurrent renderer IPC calls for one tab must share the
@@ -514,6 +313,10 @@ function spawnTerminalBefore(options: SpawnTerminalOptions, deadline: number): P
     return inFlight.promise.then((result) =>
       result.ok ? { ...result, replayed: true } : result,
     );
+  }
+
+  if (sessions.size + terminalSpawnsInFlight.size >= MAX_HOST_TERMINALS) {
+    return Promise.resolve({ ok: false, reason: "too-many-terminals", message: "too many terminal sessions" });
   }
 
   let resolveTracked!: (result: SpawnTerminalResult) => void;
@@ -529,7 +332,7 @@ function spawnTerminalBefore(options: SpawnTerminalOptions, deadline: number): P
     ownerWindowId,
   };
   terminalSpawnsInFlight.set(key, owner);
-  void spawnNewTerminal(options, tabId, owner).then(
+  void spawnManualTerminal(options, owner).then(
     (result) => {
       if (terminalSpawnsInFlight.get(key) === owner) terminalSpawnsInFlight.delete(key);
       resolveTracked(result);
@@ -540,380 +343,6 @@ function spawnTerminalBefore(options: SpawnTerminalOptions, deadline: number): P
     },
   );
   return tracked;
-}
-
-async function spawnNewTerminal(
-  options: SpawnTerminalOptions,
-  tabId: string,
-  owner: TerminalSpawnInFlight,
-): Promise<SpawnTerminalResult> {
-  if (owner.cancelled) {
-    return { ok: false, reason: "spawn-failed", message: "terminal spawn cancelled" };
-  }
-
-  if (laneAtCapacity(options.lane)) {
-    return { ok: false, reason: "too-many-terminals", message: "too many terminal sessions" };
-  }
-  if (options.lane === "manual") return spawnManualTerminal(options, owner);
-  const key = terminalLaneKey(options);
-  const sandboxGeneration = getSandboxGeneration();
-
-  // FAIL CLOSED: an interactive arbitrary-command shell may spawn ONLY when the active OS sandbox contains shell effects (filesystem +
-  // process). No plain-spawn fallback (No-Fallback rule) — a terminal outside shell confinement is strictly more dangerous than a one-shot bash tool.
-  if (process.platform === "win32") {
-    // No Windows backend confines an interactive shell yet, whatever the sandbox setting; sending the user to Settings would not help.
-    return {
-      ok: false,
-      reason: "not-shell-contained",
-      message:
-        "An isolated agent terminal is not available on Windows yet; turning on the sandbox in Settings does not change this. " +
-        "Run the command with the shell tool instead, or from a side chat attached to a terminal tab.",
-    };
-  }
-  if (!isShellSandboxActive() || !isActiveSandboxShellContained()) {
-    return {
-      ok: false,
-      reason: "not-shell-contained",
-      message:
-        "Terminal requires the OS tool sandbox with filesystem and process isolation active " +
-        "(Settings → Permissions). Unavailable on a degraded / disabled / " +
-        "partial sandbox host.",
-    };
-  }
-
-  // Anti-DoS: bound concurrent PTYs. A remount of an EXISTING tab was replayed above and does not reach here; only a genuinely NEW session counts.
-  if (laneAtCapacity("agent")) {
-    return {
-      ok: false,
-      reason: "too-many-terminals",
-      message: `Too many isolated terminal sessions open (max ${MAX_CONVERSATION_TERMINALS}). End a conversation's shell and retry.`,
-    };
-  }
-
-  // cwd ANCHORS the write-jail: default = workspace root, never $HOME; a renderer-supplied cwd is validated absolute + within the workspace root.
-  const resolvedCwd = resolveTerminalCwd(options.cwd);
-  if (!resolvedCwd.ok) {
-    return { ok: false, reason: "bad-request", message: resolvedCwd.message };
-  }
-  const cwd = resolvedCwd.cwd;
-
-  const cols = clampDim(options.cols, 80, MAX_COLS);
-  const rows = clampDim(options.rows, 24, MAX_ROWS);
-
-  // Until registration, cancellation owns every acquired resource. A result arriving after disposal is released on arrival, before another effect.
-  const cleanups: Array<() => void> = [];
-  let disposed = false;
-  const addCleanup = (cleanup: () => void): (() => void) => {
-    let released = false;
-    const release = (): void => {
-      if (released) return;
-      released = true;
-      cleanup();
-    };
-    if (disposed) release();
-    else cleanups.push(release);
-    return release;
-  };
-  const disposeResources = (): void => {
-    if (disposed) return;
-    disposed = true;
-    for (const release of cleanups.reverse()) {
-      try {
-        release();
-      } catch (err) {
-        log.warn({ tabId, err: errorMessage(err) }, "terminal: spawn cleanup failed");
-      }
-    }
-    cleanups.length = 0;
-  };
-  owner.cleanupResources = disposeResources;
-
-  let sandboxHome: ReturnType<typeof createSandboxProcessHome>;
-  // No initializer, matching `sandboxHome` above: the catch below returns, so reaching past the try means both were assigned. A no-op placeholder
-  // would be dead; never observable; and would read as if a missing cleanup were a supported state (CodeQL: useless assignment to local variable).
-  let cleanupSandboxHome: () => void;
-  try {
-    sandboxHome = createSandboxProcessHome();
-    cleanupSandboxHome = addCleanup(() => sandboxHome.cleanup());
-  } catch (err) {
-    if (isSandboxHomeUnavailable(err)) return { ok: false, reason: "sandbox-unavailable", message: err.message };
-    return {
-      ok: false,
-      reason: "spawn-failed",
-      message: `Could not create isolated terminal HOME: ${errorMessage(err)}`,
-    };
-  }
-  const tempDir = join(sandboxHome.path, "tmp");
-  try {
-    mkdirSync(tempDir, { mode: 0o700 });
-  } catch (err) {
-    disposeResources();
-    return {
-      ok: false,
-      reason: "spawn-failed",
-      message: `Could not create isolated terminal temp directory: ${errorMessage(err)}`,
-    };
-  }
-
-  // Command-block markers: the integration file goes into this terminal's own sandbox HOME, never the user's. A HOME that cannot take one small file is not a HOME the shell can use
-  // either, so a write failure fails the spawn. The nonce authenticates this terminal's markers (shell-integration.ts): only the startup file and the tracker know it, and it is never logged.
-  const shell = resolveLoginShell();
-  const markerNonce = randomBytes(16).toString("hex");
-  let integrationEnv: Record<string, string>;
-  let marksPromptEnd: boolean;
-  try {
-    const integration = installShellIntegration(sandboxHome.path, shell, {
-      nonce: markerNonce,
-      sandboxEnv: sandboxHome.env,
-    });
-    integrationEnv = integration.env;
-    // fish's integration marks no end of prompt (shell-integration.ts).
-    marksPromptEnd = integration.shell !== "fish";
-  } catch (err) {
-    disposeResources();
-    return {
-      ok: false,
-      reason: "spawn-failed",
-      message: `Could not write terminal shell integration: ${errorMessage(err)}`,
-    };
-  }
-
-  // Filesystem jail (mirrors worker-spawn): write = cwd ∪ authorized dirs; read = jail ∪ cwd; denyRead = the RESTATED shared sensitive read floor (a per-command denyRead REPLACES ASRT's boot array, so omit-it-and-leak). denyWrite = the RESTATED sensitive
-  // WRITE floor (shell-rc / ~/.ssh / ~/.config / LaunchAgents / cron persistence + the read floor): ASRT applies it as denyWithinAllow with PRECEDENCE over allowWrite, so even if the write-jail ever covers $HOME the shell can never write these re-exec vectors.
-  const allowWrite = [
-    ...deriveSandboxWritePaths({ allowedDirectories: [cwd] }),
-    sandboxHome.path,
-  ];
-  const allowRead = [cwd, ...allowWrite];
-  const boundarySnapshot = createAveHomeBoundarySnapshot();
-  const denyRead = boundarySnapshot.run(() => getDefaultSensitiveReadDenyPaths());
-
-  // macOS only (terminal-tty-handoff.ts): the pty is spawned first, on a trampoline, so the wrap can grant the shell its own terminal by path.
-  let handoff: TerminalTtyHandoff | undefined;
-  let disposeHandoff: (() => void) | undefined;
-  let trampolinePty: IPty | undefined;
-  let pendingSession: TerminalSession | undefined;
-  let wrapped: SandboxWrapResult | undefined;
-  let wrappedProcessStarted = false;
-  let wrappedProcessExited = false;
-  try {
-    let innerPtyCommand: Parameters<typeof buildShellCommand>[2];
-    if (terminalNeedsInnerPty()) {
-      // Loaded on spawn, like the macOS handoff below.
-      const innerPty = await import("./terminal-inner-pty.js");
-      owner.abort.signal.throwIfAborted();
-      await innerPty.assertInnerPtyRelay();
-      owner.abort.signal.throwIfAborted();
-      innerPtyCommand = innerPty.innerPtyShellCommand;
-    }
-    const cmdline = buildShellCommand(shell, tempDir, innerPtyCommand);
-    const ptyOptions = { name: "xterm-256color", cols, rows, cwd };
-
-    let ownTty: string | undefined;
-    let renderHandoffScript: ((argv: readonly string[], env: Readonly<Record<string, string>>) => string) | undefined;
-    if (terminalNeedsOwnTtyGrant()) {
-      // Loaded on spawn, like node-pty: terminal-only code, and the main bundle's initial size has a budget.
-      const ttyHandoff = await import("./terminal-tty-handoff.js");
-      owner.abort.signal.throwIfAborted();
-      renderHandoffScript = ttyHandoff.renderHandoffScript;
-      const { spawn: ptySpawn } = await loadPty();
-      owner.abort.signal.throwIfAborted();
-      const acquiredHandoff = await ttyHandoff.createTerminalTtyHandoff();
-      handoff = acquiredHandoff;
-      disposeHandoff = addCleanup(() => acquiredHandoff.dispose());
-      owner.abort.signal.throwIfAborted();
-      const trampoline = ptySpawn(handoff.trampoline.file, [...handoff.trampoline.args], {
-        ...ptyOptions,
-        env: { ...ttyHandoff.TRAMPOLINE_ENV },
-      });
-      trampolinePty = trampoline;
-      addCleanup(() => killPty(trampoline, "SIGKILL"));
-      ownTty = ttyHandoff.ownPtySlavePath(trampolinePty);
-    }
-
-    // Keep egress identity and grant lifetime on this confined shell; approval delivery follows its conversation.
-    const egressAbort = new AbortController();
-    const conversationSessionId = [...conversationTerminals.entries()].find(([, terminal]) => terminal.tabId === tabId)?.[0];
-    if (conversationSessionId === undefined) throw new Error("Confined terminal has no owning conversation");
-    const egress = openEgressInvocation({ kind: "terminal", tabId, sessionId: conversationSessionId }, {
-      abortSignal: AbortSignal.any([owner.abort.signal, egressAbort.signal]),
-    });
-    const releaseEgress = addCleanup(() => {
-      egressAbort.abort(new Error("terminal shell ended"));
-      egress.release();
-    });
-    wrapped = await runWithSandboxWritePreflight(owner.abort.signal, () => {
-      const filesystem = { allowWrite, allowRead, denyRead, denyWrite: getDefaultSensitiveWriteDenyEntries() };
-      const options = { filesystem, boundarySnapshot, commandId: egress.token, denyUnixSockets: true, abortSignal: owner.abort.signal };
-      return ownTty === undefined ? wrapWorkerCommand(cmdline, options) : wrapTerminalCommand(cmdline, { ...options, ownTty });
-    });
-    const { argv, env } = wrapped;
-    const cleanupWrap = addCleanup(() => { void cleanupAsrtSandboxAfterCommand(); releaseEgress(); });
-    const gitPolicyChanged = prepareTerminalGitPolicyCheck(wrapped.filesystemPolicy, wrapped.gitControlSnapshot);
-    owner.abort.signal.throwIfAborted();
-
-    const [cmd, ...wrappedArgs] = argv;
-    if (cmd === undefined) {
-      throw new Error("ASRT returned an empty argv for the terminal wrap");
-    }
-
-    // Secret-stripped env + only the ASRT proxy/CA keys ASRT actually changed, plus the TTY hints the
-    // shell/xterm expect. buildSandboxedChildEnv already strips AVE_*/*_API_KEY/GITHUB_TOKEN/AWS_* and overlays the proxy.
-    const childEnv: Record<string, string> = {
-      ...buildSandboxedChildEnv(env, { ...sandboxHome.env, ...integrationEnv }),
-      TERM: "xterm-256color",
-      COLORTERM: "truecolor",
-      LANG: process.env.LANG ?? "en_US.UTF-8",
-      // The terminal's stable id, wherever its view is mounted (side panel or a main pane): what a script or
-      // an agent in the shell names it by. Added after the strip above, which removes inherited AVE_* keys.
-      AVE_TERMINAL_ID: tabId,
-    };
-
-    let pty: IPty;
-    if (trampolinePty !== undefined) {
-      pty = trampolinePty;
-    } else {
-      const { spawn: ptySpawn } = await loadPty();
-      owner.abort.signal.throwIfAborted();
-      assertSrtWinSpawnIntegrity(cmd);
-      pty = ptySpawn(cmd, wrappedArgs, { ...ptyOptions, env: srtWinSpawnEnvironment(cmd, childEnv) });
-      wrappedProcessStarted = true;
-      addCleanup(() => killPty(pty, "SIGKILL"));
-    }
-    // node-pty starts the shell in its own session, so its pid is the process group the sandbox keeps the ended tab's listener port for.
-    if (pty.pid > 1) egress.noteProcessGroup(pty.pid);
-
-    egress.noteProcessGroup(pty.pid);
-    let markGone!: () => void;
-    const gone = new Promise<void>((resolve) => { markGone = resolve; });
-    const sandboxWindowNotice = terminalSandboxWindowNotice();
-    const session: TerminalSession = {
-      info: { tabId, lane: "agent", terminalSessionId: randomBytes(16).toString("hex"), substrate: "asrt", sandboxGeneration, initialCwd: cwd, currentCwd: null, cwdSource: "unavailable", shellIntegration: false },
-      pty,
-      ownerWindowId: options.ownerWindowId ?? null,
-      blocks: new TerminalBlockTracker({ nonce: markerNonce, marksPromptEnd }),
-      shellName: basename(shell).replace(/^-/u, ""),
-      innerPty: innerPtyCommand !== undefined,
-      ...(gitPolicyChanged === undefined ? {} : { gitPolicyChanged }),
-      resizeForward: { running: false, again: false },
-      ring: [],
-      ringBytes: 0,
-      ringCut: false,
-      hostNotices: [...(wrapped.notices ?? []), ...(sandboxWindowNotice === undefined ? [] : [sandboxWindowNotice])],
-      disposeData: () => {},
-      disposeExit: () => {},
-      egressAbort,
-      egressToken: egress.token,
-      forceKillTimer: null,
-      closing: false,
-      exited: false,
-      gone,
-      markGone,
-    };
-    pendingSession = session;
-
-    const dataSub = pty.onData((chunk) => {
-      // The view and the replay ring get the tracker's display text: the same bytes with the marker nonce removed (and an incomplete OSC held until it completes).
-      const display = session.blocks.recordOutput(chunk);
-      refreshTerminalObservation(session);
-      if (!display) return;
-      pushRing(session, display);
-      // Initialization can outlive a renderer mount. Publish its accumulated output only at registration, so
-      // an in-flight join misses no prefix and receives no duplicate replay of data already delivered to it.
-      if (sessions.get(key) === session) emitTerminal("data", { ...session.info, chunk: display }, session.ownerWindowId);
-    });
-    session.disposeData = addCleanup(() => dataSub.dispose());
-
-    const exitSub = pty.onExit(({ exitCode, signal }) => {
-      wrappedProcessExited = true;
-      // A trampoline that exits before it runs the shell fails the spawn: the spawn's own catch cleans up, once, so this handler must not.
-      if (pendingSession === session) return;
-      session.exited = true;
-      stopTerminalObservation(session, { flushPending: true });
-      if (session.forceKillTimer !== null) clearTimeout(session.forceKillTimer);
-      // Per-command ASRT state decrement (mirrors worker-spawn cleanupOnce) + drop the session so a later spawn for the same tab starts fresh.
-      cleanupWrap();
-      const finish = (notice?: string): void => {
-        if (notice !== undefined) {
-          session.hostNotices = [...session.hostNotices, notice];
-          const display = session.blocks.recordOutput(`\r\n${notice}\r\n`);
-          pushRing(session, display);
-          emitTerminal("data", { ...session.info, chunk: display }, session.ownerWindowId);
-        }
-        // Keep a final cleanup notice in the open block before readers see exit.
-        session.blocks.recordExit();
-        refreshTerminalObservation(session);
-        stopTerminalObservation(session);
-        emitTerminal("exit", { ...session.info, exitCode, signal }, session.ownerWindowId);
-        cleanupSandboxHome();
-        session.disposeData();
-        session.disposeExit();
-        if (sessions.get(key) === session) sessions.delete(key);
-        session.markGone();
-      };
-      if (wrapped?.cleanupCompleted !== undefined) {
-        void wrapped.cleanupCompleted.then(outcome => finish([outcome.notice, outcome.failure].filter(Boolean).join("\n") || undefined), error => {
-          log.warn({ tabId, err: errorMessage(error) }, "terminal: sandbox cleanup failed");
-          finish(errorMessage(error));
-        });
-      } else finish();
-    });
-    session.disposeExit = addCleanup(() => exitSub.dispose());
-
-    if (handoff !== undefined && renderHandoffScript !== undefined) {
-      // Subscribed first: the shell starts writing as soon as it is exec'd. A trampoline that dies before reading the fifo ends the wait now, not
-      // at the timeout; so does the spawn's cancel (its tab or window closed, or shutdown began), which a restore of the same id is waiting out.
-      const trampolineExited = new AbortController();
-      const trampolineExitSub = pty.onExit(() => trampolineExited.abort());
-      const disposeTrampolineExit = addCleanup(() => trampolineExitSub.dispose());
-      try {
-        wrappedProcessStarted = true;
-        await handoff.deliver(renderHandoffScript(argv, childEnv), {
-          signal: AbortSignal.any([trampolineExited.signal, owner.abort.signal]),
-        });
-        owner.abort.signal.throwIfAborted();
-      } finally {
-        disposeTrampolineExit();
-      }
-      disposeHandoff?.();
-    }
-
-    owner.abort.signal.throwIfAborted();
-    pendingSession = undefined;
-    if (sandboxGeneration !== getSandboxGeneration() || !isShellSandboxActive() || !isActiveSandboxShellContained()) throw new Error("terminal sandbox changed during launch");
-    sessions.set(key, session);
-    registerTerminalBlockTracker(session.info, session.blocks, options.ownerWindowId ?? null);
-    if (session.ring.length > 0 || session.hostNotices.length > 0) emitTerminal("data", { ...session.info, chunk: `${session.hostNotices.map(notice => `\r\n${notice}\r\n`).join("")}${ringReplay(session)}` }, session.ownerWindowId);
-    // The session now owns its wrap, HOME and subscriptions until exit.
-    owner.cleanupResources = undefined;
-    cleanups.length = 0;
-    log.info({ tabId, cwd, cols, rows, pid: pty.pid }, "terminal: spawned sandboxed PTY");
-    return { ok: true, tabId, replayed: false, session: sessionInfo(session), blockMarkerToken: session.blocks.viewToken };
-  } catch (err) {
-    // Reverse acquisition order detaches listeners before killing the PTY; each release is shared with cancellation and any late setup result.
-    disposeResources();
-    const notices = [...(wrapped?.notices ?? [])];
-    if (wrapped?.cleanupCompleted !== undefined) {
-      if (wrappedProcessStarted && !wrappedProcessExited) notices.push(t("sandboxPolicy.cleanupPending"));
-      else {
-        try {
-          const outcome = await wrapped.cleanupCompleted;
-          if (outcome.notice !== undefined) notices.push(outcome.notice);
-          if (outcome.failure !== undefined) notices.push(outcome.failure);
-        } catch (error) {
-          notices.push(errorMessage(error));
-          log.warn({ tabId, err: errorMessage(error) }, "terminal: spawn cleanup failed");
-        }
-      }
-    }
-    const message = [errorMessage(err), ...notices].join("\n");
-    if (owner.cancelled) {
-      log.info({ tabId }, "terminal: cancelled in-flight spawn");
-    } else {
-      log.error({ tabId, err: message }, "terminal: spawn failed");
-    }
-    return { ok: false, reason: "spawn-failed", message };
-  }
 }
 
 /** A host shell preserves the real profile and owns its temporary integration files. */
@@ -957,8 +386,7 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       info: { tabId, lane: "manual", terminalSessionId: randomBytes(16).toString("hex"), substrate: "host", initialCwd: cwd, currentCwd: null, cwdSource: "unavailable", shellIntegration: false, ...(integration.integrationUnavailableReason === undefined ? {} : { integrationUnavailableReason: integration.integrationUnavailableReason }) },
       pty, ownerWindowId: options.ownerWindowId ?? null,
       blocks: new TerminalBlockTracker({ nonce: integration.nonce, marksPromptEnd: integration.marksPromptEnd }),
-      shellName: basename(launch.command), innerPty: false,
-      resizeForward: { running: false, again: false }, ring: [], ringBytes: 0, ringCut: false, hostNotices: [],
+      shellName: basename(launch.command), ring: [], ringBytes: 0, ringCut: false,
       disposeData: () => {}, disposeExit: () => {},
       cleanupIntegration: integration.cleanup,
       // Agent typing needs an integrated zsh or bash (bracketed paste); any other host shell says so on its strip.
@@ -966,13 +394,13 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       forceKillTimer: null, closing: false, exited: false, gone, markGone,
     };
     session.control!.onChange((control) => {
-      if (sessions.get(key) === session) emitTerminal("control", { tabId: session.info.tabId, lane: session.info.lane, terminalSessionId: session.info.terminalSessionId, control }, session.ownerWindowId);
+      if (sessions.get(key) === session) _emit("control", { tabId: session.info.tabId, lane: session.info.lane, terminalSessionId: session.info.terminalSessionId, control }, session.ownerWindowId);
     });
     const dataSub = pty.onData((chunk) => {
       const display = session.blocks.recordOutput(chunk);
       if (!display) return;
       pushRing(session, display);
-      if (sessions.get(key) === session) emitTerminal("data", { ...session.info, chunk: display }, session.ownerWindowId);
+      if (sessions.get(key) === session) _emit("data", { ...session.info, chunk: display }, session.ownerWindowId);
     });
     disposeData = session.disposeData = () => dataSub.dispose();
     const exitSub = pty.onExit(({ exitCode, signal }) => {
@@ -982,7 +410,7 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
       session.blocks.recordExit();
       integration?.cleanup();
       if (session.forceKillTimer !== null) clearTimeout(session.forceKillTimer);
-      emitTerminal("exit", { ...session.info, exitCode, signal }, session.ownerWindowId);
+      _emit("exit", { ...session.info, exitCode, signal }, session.ownerWindowId);
       session.disposeData();
       session.disposeExit();
       if (sessions.get(key) === session) sessions.delete(key);
@@ -992,13 +420,11 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
     owner.abort.signal.throwIfAborted();
     sessions.set(key, session);
     registerTerminalBlockTracker(session.info, session.blocks, session.ownerWindowId);
-    if (session.ring.length > 0) emitTerminal("data", { ...session.info, chunk: ringReplay(session) }, session.ownerWindowId);
+    if (session.ring.length > 0) _emit("data", { ...session.info, chunk: ringReplay(session) }, session.ownerWindowId);
     // The tab's earlier shell (before a restart of the app, or one that ended) left its output: this session's replay continues from it. A view
     // that kept the tab's terminal alive already shows it; a restored tab's empty view is handed it with the reply. It goes to the ring and the
     // view only — never through the block tracker, so no tool reads it.
     if (kept !== null) pushRing(session, kept);
-    const logical = logicalTabs.get(tabId);
-    if (logical && logical.ownerWindowId === session.ownerWindowId) logical.initialCwd = cwd;
     registered = true;
     owner.cleanupResources = undefined;
     return { ok: true, tabId, replayed: false, session: sessionInfo(session), blockMarkerToken: session.blocks.viewToken,
@@ -1009,132 +435,12 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
   }
 }
 
-/** Resolve only the invoking conversation's own confined terminal. Main supplies its directory. */
-export async function ensureConversationTerminal(sessionId: string, ownerWindowId: number, cwd?: string, signal?: AbortSignal): Promise<TerminalSessionInfo> {
-  signal?.throwIfAborted();
-  if (!sessionId) throw new Error("conversation session id is required");
-  let ownership = conversationTerminals.get(sessionId);
-  if (ownership && ownership.ownerWindowId !== ownerWindowId) throw new Error("conversation terminal belongs to another window");
-  if (!ownership) {
-    if (conversationTerminals.size >= MAX_CONVERSATION_TERMINALS) throw new Error("too many conversation terminals");
-    ownership = { tabId: allocateConversationTerminalId(), ownerWindowId, ...(cwd === undefined ? {} : { initialCwd: cwd }) };
-    conversationTerminals.set(sessionId, ownership);
-    updateApprovalSurface({ kind: "bind-terminal-session", tabId: ownership.tabId, sessionId });
-  }
-  const owner = ownership;
-  const key = terminalLaneKey({ tabId: owner.tabId, lane: "agent" });
-  const existing = sessions.get(key);
-  let info: TerminalSessionInfo;
-  if (existing && !existing.closing && !existing.exited) {
-    if (!agentSession(existing.info, ownerWindowId)) throw new Error("conversation terminal confinement changed");
-    info = sessionInfo(existing);
-  } else {
-    const spawning = spawnTerminal({ tabId: owner.tabId, lane: "agent", ownerWindowId, ...(owner.initialCwd === undefined ? {} : { cwd: owner.initialCwd }) });
-    // A caller abort ends only its wait. Release failed setup at the shared spawn's
-    // completion, so an aborted waiter cannot strand a reservation or close a live shell.
-    const releaseFailedReservation = (): void => {
-      if (conversationTerminals.get(sessionId) === owner && !sessions.has(key) && !terminalSpawnsInFlight.has(key)) {
-        conversationTerminals.delete(sessionId);
-        updateApprovalSurface({ kind: "release-terminal", tabId: owner.tabId });
-      }
-    };
-    void spawning.then(result => { if (!result.ok) releaseFailedReservation(); }, releaseFailedReservation);
-    const result = await waitForTerminalSpawn(spawning, signal);
-    signal?.throwIfAborted();
-    if (!result.ok) throw new Error(result.message);
-    if (conversationTerminals.get(sessionId) !== owner) throw new Error("conversation terminal was released during initialization");
-    info = result.session;
-  }
-  const session = agentSession(info, ownerWindowId);
-  if (!session) throw new Error("agent terminal is no longer contained");
-  const starting = (): boolean => ["shell-starting", "no-shell-integration", "between-prompts"].includes(session.blocks.promptState());
-  if (starting()) {
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const finish = (): void => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        unsubscribe();
-        signal?.removeEventListener("abort", finish);
-        resolve();
-      };
-      const timer = setTimeout(finish, FRESH_PROMPT_TIMEOUT_MS);
-      const unsubscribe = session.blocks.subscribe(() => { if (!starting() || session.exited) finish(); });
-      signal?.addEventListener("abort", finish, { once: true });
-      if (signal?.aborted) finish();
-    });
-  }
-  signal?.throwIfAborted();
-  if (conversationTerminals.get(sessionId) !== owner || agentSession(info, ownerWindowId) !== session) throw new Error("conversation terminal changed during initialization");
-  return sessionInfo(session);
-}
-
-/** Main-only reference lookup; renderer terminal ids confer no conversation authority. */
-export function conversationTerminalRef(sessionId: string, ownerWindowId: number): TerminalSessionRef | undefined {
-  const owner = conversationTerminals.get(sessionId);
-  if (!owner || owner.ownerWindowId !== ownerWindowId) return undefined;
-  const session = sessions.get(terminalLaneKey({ tabId: owner.tabId, lane: "agent" }));
-  return session && agentSession(session.info, ownerWindowId) ? { tabId: session.info.tabId, lane: "agent", terminalSessionId: session.info.terminalSessionId } : undefined;
-}
-
-/** Main conversation teardown also cancels reservations that have not completed spawning. */
-export function releaseConversationTerminals(ended: (sessionId: string) => boolean): void {
-  for (const [sessionId, owner] of conversationTerminals) {
-    if (!ended(sessionId)) continue;
-    const key = terminalLaneKey({ tabId: owner.tabId, lane: "agent" });
-    const pending = retiringConversationTerminals.get(sessionId) ?? new Set<Promise<unknown>>();
-    for (const completion of [sessions.get(key)?.gone, terminalSpawnsInFlight.get(key)?.promise]) {
-      if (!completion) continue;
-      pending.add(completion);
-      const finished = (): void => {
-        pending.delete(completion);
-        if (pending.size === 0 && retiringConversationTerminals.get(sessionId) === pending) retiringConversationTerminals.delete(sessionId);
-      };
-      void completion.then(finished, finished);
-    }
-    if (pending.size > 0) retiringConversationTerminals.set(sessionId, pending);
-    conversationTerminals.delete(sessionId);
-    unregisterTerminalBlockTracker({ tabId: owner.tabId, lane: "agent" });
-    updateApprovalSurface({ kind: "release-terminal", tabId: owner.tabId });
-    killTerminalLane(terminalLaneKey({ tabId: owner.tabId, lane: "agent" }));
-  }
-}
-
-/** Actual conversation teardown waits for the confined shell's existing exit/cleanup boundary. */
-export async function endConversationTerminalSession(sessionId: string): Promise<void> {
-  releaseConversationTerminals((held) => held === sessionId);
-  await Promise.all(retiringConversationTerminals.get(sessionId) ?? []);
-}
-
-function waitForTerminalSpawn(promise: Promise<SpawnTerminalResult>, signal?: AbortSignal): Promise<SpawnTerminalResult> {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const aborted = (): void => { reject(signal.reason ?? new Error("terminal initialization cancelled")); };
-    signal.addEventListener("abort", aborted, { once: true });
-    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", aborted));
-    if (signal.aborted) aborted();
-  });
-}
-
 /** The authenticated window that reserved this logical tab, or undefined when no tab is reserved. A null owner represents a host-owned tab. */
 export function terminalTabOwnerWindow(tabId: string): number | null | undefined {
   return logicalTabs.get(tabId)?.ownerWindowId;
 }
 
-/** The window that owns a live (or starting) terminal tab: where that tab's egress asks are drawn.
- * Undefined when no shell runs or starts under the id; null when the shell belongs to no window. */
-export function terminalOwnerWindowId(tabId: string): number | null | undefined {
-  const session = sessions.get(terminalLaneKey({ tabId, lane: "agent" }));
-  if (session && !session.exited && !session.closing) return session.ownerWindowId;
-  const inFlight = terminalSpawnsInFlight.get(terminalLaneKey({ tabId, lane: "agent" }));
-  if (inFlight && !inFlight.cancelled) return inFlight.ownerWindowId;
-  return undefined;
-}
-
 export function terminalOwnedBy(tabId: string, ownerWindowId: number | null): boolean {
-  if (isConversationTerminalId(tabId)) return false;
   const tab = logicalTabs.get(tabId);
   return tab === undefined || tab.ownerWindowId === ownerWindowId;
 }
@@ -1147,7 +453,6 @@ export function writeTerminal(ref: TerminalSessionRef, data: string): TerminalMu
   const generation = session.blocks.userInputGeneration();
   session.blocks.recordInput(data);
   if (session.blocks.userInputGeneration() !== generation) {
-    revokeTerminalObservation(session);
     // The user's keystroke takes control before it reaches the shell: the agent lease, its queued bytes and its output span end here.
     session.control?.revoke("user-input");
   }
@@ -1479,77 +784,9 @@ export type VerifyTerminalShellResult =
 /** How long typing waits for the shell to draw a fresh prompt after the line-editor reset (Ctrl-C at an idle prompt). */
 const FRESH_PROMPT_TIMEOUT_MS = 3_000;
 
-/** Check what the shell's markers say against the operating system: the terminal's foreground process must be its own shell (not a program that printed a prompt), and that shell's
- * real working directory must be the one the markers reported. Markers are output text; the process table is not. Returns the shell's directory as the operating system resolves it. */
-export async function verifyAgentTerminalShell(ref: TerminalSessionRef, ownerWindowId: number, reportedCwd: string, options: TerminalForegroundOptions = {}): Promise<VerifyTerminalShellResult> {
-  const tabId = ref.tabId;
-  const session = agentSession(ref, ownerWindowId);
-  if (!session) {
-    return { ok: false, reason: "no-terminal", message: `no running terminal with tabId ${JSON.stringify(tabId)} in this window` };
-  }
-  if (session.innerPty) {
-    return sandboxedShellVerdict(
-      await readSandboxedShell(session.pty.pid, session.shellName, reportedCwd, options),
-      reportedCwd,
-      session.blocks.reportedShellPid(),
-    );
-  }
-  return foregroundVerdict(await readTerminalForeground(session.pty.pid, options), session.pty.pid, session.shellName, reportedCwd);
-}
-
-/** Judge the reading of a sandboxed Linux terminal's shell ({@link readSandboxedShell}) for {@link verifyAgentTerminalShell}. The shell was found by its place in the sandbox's process tree and its name; it must also be the shell that reported the prompt (`reportedPid`, `$$` from the P marker, is its pid in its own namespace), hold its
- * own terminal's foreground, have no child or other process sharing its terminal session or foreground group (a command still finishing, or a background job that could write to the terminal or, through TIOCSTI on that terminal, type into the line), and be in the very directory `reportedCwd` names on the host (same device and inode). */
-export function sandboxedShellVerdict(
-  reading: SandboxedShellReading,
-  reportedCwd: string,
-  reportedPid: number | null,
-): VerifyTerminalShellResult {
-  if (!reading.ok) {
-    return { ok: false, reason: "cwd-unverified", message: `the terminal's shell could not be checked: ${reading.reason}` };
-  }
-  const { shell } = reading;
-  if (reportedPid !== shell.nsPid) {
-    return {
-      ok: false,
-      reason: "foreground-not-shell",
-      message: `the shell that reported the prompt (pid ${reportedPid ?? "unknown"}) is not the terminal's ${shell.command} shell (pid ${shell.nsPid} in its sandbox)`,
-    };
-  }
-  if (shell.foreground.pgid !== shell.pid) {
-    return {
-      ok: false,
-      reason: "foreground-not-shell",
-      message: `the terminal's foreground process is ${JSON.stringify(shell.foreground.command ?? "unknown")}, not its ${shell.command} shell`,
-    };
-  }
-  if (shell.children.length > 0) {
-    const named = shell.children.map((child) => JSON.stringify(child.command)).join(", ");
-    return {
-      ok: false,
-      reason: "shell-busy",
-      message: `the terminal's shell has processes sharing its input (${named}): a command still finishing or a background job`,
-    };
-  }
-  if (shell.holdersUnreadable !== null) {
-    return { ok: false, reason: "shell-busy", message: `the terminal's shell is not proven alone on its terminal: ${shell.holdersUnreadable}` };
-  }
-  if (shell.holders.length > 0) {
-    const named = shell.holders.map((holder) => `${JSON.stringify(holder.command)} pid ${holder.pid}`).join(", ");
-    return { ok: false, reason: "shell-busy", message: `the terminal's shell is not alone on its terminal: another process holds it open (${named})` };
-  }
-  if (!shell.cwdIsReported) {
-    return {
-      ok: false,
-      reason: "cwd-mismatch",
-      message: `the terminal reported ${JSON.stringify(reportedCwd)} as its directory, but its shell is in another directory (${JSON.stringify(shell.cwd)}), or one only its sandbox has`,
-    };
-  }
-  return { ok: true, cwd: canonicalizePathForMatch(reportedCwd) };
-}
-
 /**
  * Judge an operating-system reading of a terminal's foreground process for
- * {@link verifyAgentTerminalShell}: it must be `shellName`, in `reportedCwd`
+ * {@link verifyHostTerminalShell}: it must be `shellName`, in `reportedCwd`
  * (compared after resolving symlinks).
  */
 export function foregroundVerdict(
@@ -1607,70 +844,6 @@ function waitForFreshPrompt(blocks: TerminalBlockTracker, since: number, timeout
  * Verify OS process and cwd, reset editor state with Ctrl-C, then require a fresh untouched prompt and empty buffer.
  * Paste as bracketed text; press Enter only after echo and private buffer acknowledgements match the approved line without user input.
  * On mismatch, clear only while the untouched shell is safe; return the block floor so execution can be compared with approval. */
-export async function typeAgentTerminalCommand(
-  ref: TerminalSessionRef,
-  ownerWindowId: number,
-  line: string,
-  expectedCwd: string,
-  signal?: AbortSignal,
-): Promise<TypeTerminalCommandResult> {
-  const tabId = ref.tabId;
-  const live = (): TerminalSession | undefined => agentSession(ref, ownerWindowId);
-  const session = live();
-  if (session?.gitPolicyChanged !== undefined) {
-    try {
-      if (session.gitPolicyChanged()) return { ok: false, reason: "cwd-unverified", message: t("sandboxPolicy.terminalChanged") };
-    } catch (error) {
-      log.warn({ tabId, err: errorMessage(error) }, "terminal: Git protection refresh failed");
-      return { ok: false, reason: "cwd-unverified", message: t("sandboxPolicy.terminalChanged") };
-    }
-  }
-  return typeLineAtPrompt(
-    {
-      blocks: session?.blocks,
-      isLive: () => live() === session && session !== undefined,
-      write: (data) => {
-        if (signal?.aborted || !session || live() !== session) return false;
-        session.pty.write(data);
-        return true;
-      },
-      verify: (options) => verifyAgentTerminalShell(ref, ownerWindowId, expectedCwd, options),
-      onBeforeEnter: (blockId) => {
-        if (!session || live() !== session || signal?.aborted) throw new Error("Terminal observation session is unavailable.");
-        if (session.observation) throw new Error("Terminal observation command is still active.");
-        // Once the user has typed into this terminal, a process they started may have left it (setsid, closed descriptors) while keeping the session's
-        // egress credentials, or may reopen the terminal by path later; no process-table reading rules that out. Such a terminal still shows the agent's
-        // command, directory, exit code and duration, but neither its output nor its network decisions.
-        const withheld = session.blocks.userInputGeneration() !== 0;
-        const lease = beginAgentTerminalObservation({ kind: "terminal", command: line, cwd: expectedCwd, route: undefined,
-          tabId: ref.tabId, terminalSessionId: ref.terminalSessionId,
-          sandbox: { mode: "isolated", detail: session.info.substrate },
-          ...(withheld ? { outputAvailability: "withheld-user-input" as const } : {}) });
-        if (!lease) return;
-        const stop = (): void => {
-          if (session.observation === observation) session.observation = undefined;
-          observation.subscription?.dispose();
-          lease.signal.removeEventListener("abort", stop);
-        };
-        const observation: TerminalCommandObservation = { lease, blockId, command: line.trim(), cwd: canonicalizePathForMatch(expectedCwd),
-          inputGeneration: session.blocks.userInputGeneration(), stop };
-        session.observation = observation;
-        lease.signal.addEventListener("abort", stop, { once: true });
-        if (lease.signal.aborted) { stop(); return; }
-        if (withheld) return;
-        observation.subscription = session.blocks.subscribeBlockOutput(blockId, (text) => {
-          if (session.observation === observation && terminalObservationBlock(session)) lease.write(text);
-        });
-        if (session.egressToken) lease.bindEgress(session.egressToken, "terminal-session");
-      },
-      missing: `no contained agent terminal with tabId ${JSON.stringify(tabId)} in this window`,
-      ...(signal ? { signal } : {}),
-    },
-    line,
-    () => log.info({ tabId, terminalSessionId: ref.terminalSessionId, chars: line.length }, "terminal: typed an approved agent command"),
-  );
-}
-
 /** The terminal {@link typeLineAtPrompt} types into. */
 export interface PromptTypingTarget {
   fence?: () => string | undefined;
@@ -1683,7 +856,7 @@ export interface PromptTypingTarget {
   write(data: string, withdrawPaste?: true): boolean;
   /** Runs after the final editor proof, before Enter can synchronously produce output. */
   onBeforeEnter?(firstBlockId: number): void;
-  /** The operating-system check of its shell ({@link verifyAgentTerminalShell}); `exclusive` is asked only for the last check before Enter. */
+  /** The operating-system check of its shell ({@link verifyHostTerminalShell}); `exclusive` is asked only for the last check before Enter. */
   verify(options?: TerminalForegroundOptions): Promise<VerifyTerminalShellResult>;
   /** The message when there is no such terminal. */
   readonly missing: string;
@@ -1694,7 +867,7 @@ export interface PromptTypingTarget {
 type PromptWriteRefusal = { kind: "cancelled" | "effect-refused"; message: string };
 type SendPromptInput = (data: string, options?: { beforeBytes?: () => void; withdrawPaste?: true }) => PromptWriteRefusal | undefined;
 
-/** The typing protocol of {@link typeAgentTerminalCommand}, over any terminal: check, reset (Ctrl-C), wait for the fresh prompt, paste, confirm the edit line, Enter. */
+/** The host terminal typing protocol: check, reset (Ctrl-C), wait for the fresh prompt, paste, confirm the edit line, Enter. */
 export async function typeLineAtPrompt(
   target: PromptTypingTarget,
   line: string,
@@ -1720,7 +893,7 @@ export async function typeLineAtPrompt(
     return target.write(data, withdrawPaste) ? undefined : cancelled;
   };
   if (!hasOnlyTypeableCharacters(line) || line.length > MAX_TERMINAL_COMMAND_CHARS) {
-    throw new Error("typeAgentTerminalCommand: the line holds characters that cannot be typed as one command");
+    throw new Error("typeLineAtPrompt: the line holds characters that cannot be typed as one command");
   }
   const notTyped = (reason: TerminalNotTypedReason, message: string) => ({ ok: false as const, reason, message });
   const effectRefused = (message: string) => notTyped("effect-refused", message);
@@ -2018,32 +1191,10 @@ const TERMINAL_NOT_READY_MESSAGES: Record<Exclude<TerminalPromptState, "ready">,
 
 /** Resize the PTY (FitAddon / ResizeObserver). Clamped, no-op for unknown tab. */
 export function resizeTerminal(ref: TerminalSessionRef, cols: number, rows: number): TerminalMutationResult {
-  const tabId = ref.tabId;
   const session = sessions.get(terminalLaneKey(ref));
   if (!session || session.exited || session.closing || !sameTerminalSession(session.info, ref)) return { ok: false, error: "stale-terminal-session" };
   session.pty.resize(clampDim(cols, 80, MAX_COLS), clampDim(rows, 24, MAX_ROWS));
-  if (session.innerPty) forwardResizeToInnerPty(tabId, session);
   return { ok: true };
-}
-
-/** Tell the inner pty's relay about a resize (terminal-inner-pty.ts). One forward at a time per terminal: a resize during
- * one (a window being dragged) is folded into one more forward after it, which reads the size the outer pty has by then. */
-function forwardResizeToInnerPty(tabId: string, session: TerminalSession): void {
-  const state = session.resizeForward;
-  if (state.running) {
-    state.again = true;
-    return;
-  }
-  state.running = true;
-  state.again = false;
-  void forwardResizeToSandboxedPtyRelay(session.pty.pid, session.shellName)
-    .catch((err: unknown) => {
-      log.warn({ tabId, err: errorMessage(err) }, "terminal: could not forward a resize to the shell's pty");
-    })
-    .finally(() => {
-      state.running = false;
-      if (state.again && !session.exited && !session.closing) forwardResizeToInnerPty(tabId, session);
-    });
 }
 
 /** How long a spawn may wait, in all, for closing shells under the same id; past the SIGKILL escalation. */
@@ -2112,12 +1263,10 @@ export function killTerminalsOwnedBy(ownerWindowId: number): number {
   const ids = [...logicalTabs.entries()].filter(([, tab]) => tab.ownerWindowId === ownerWindowId).map(([id]) => id);
   // The window is going, not the tabs: its layout is saved, and each tab comes back with what it showed, which its view kept as its document went.
   for (const id of ids) killTerminal(id);
-  const conversations = [...conversationTerminals.entries()].filter(([, owner]) => owner.ownerWindowId === ownerWindowId).map(([id]) => id);
-  releaseConversationTerminals((id) => conversations.includes(id));
-  return ids.length + conversations.length;
+  return ids.length;
 }
 
-/** Closing a visible host tab cannot close a conversation terminal. */
+/** Close the shell owned by this tab. */
 export function killTerminal(tabId: string): void {
   if (!logicalTabs.has(tabId)) return;
   updateApprovalSurface({ kind: "release-terminal", tabId });
@@ -2136,9 +1285,9 @@ function killTerminalLane(key: string): void {
   if (!session || session.closing) return;
   session.control?.revoke("closed");
   session.closing = true;
-  stopTerminalObservation(session);
-  // The tab is closing: its banners go now, not when the shell has exited.
-  session.egressAbort?.abort(new Error("terminal tab closed"));
+
+
+
   session.disposeData();
   try {
     if (!session.exited) killPty(session.pty);
@@ -2154,7 +1303,7 @@ function killTerminalLane(key: string): void {
       killPty(session.pty, "SIGKILL");
     } catch (err) {
       // Keep the session registered even when signal delivery fails. Losing the only owner here would
-      // allow a replacement PTY while this one may still be alive and would strand its ASRT/HOME finalizers.
+      // allow a replacement PTY while this one may still be alive and would strand its integration cleanup.
       log.warn(
         { tabId, err: errorMessage(err) },
         "terminal: force kill failed",
@@ -2167,7 +1316,7 @@ function killTerminalLane(key: string): void {
 export function killAllTerminals(): number {
   const count = [...sessions.values()].filter((session) => !session.closing).length;
   for (const id of [...logicalTabs.keys()]) killTerminal(id);
-  releaseConversationTerminals(() => true);
+
   return count;
 }
 
@@ -2181,8 +1330,8 @@ export async function forceKillAllTerminalsForShutdown(timeoutMs = 1_000): Promi
   terminalShutdownStarted = true;
   // What the open tabs show was kept by their views as the windows' documents closed, before this (see app-shutdown.ts).
   logicalTabs.clear();
-  conversationTerminals.clear();
-  retiringConversationTerminals.clear();
+
+
   for (const waiters of terminalSpawnWaiters.values()) for (const waiter of waiters) waiter.cancel();
   const startedAt = Date.now();
   const inFlight = [...terminalSpawnsInFlight.values()];
@@ -2195,8 +1344,8 @@ export async function forceKillAllTerminalsForShutdown(timeoutMs = 1_000): Promi
     session.control?.revoke("closed");
     session.closing = true;
     unregisterTerminalBlockTracker(session.info);
-    stopTerminalObservation(session);
-    session.egressAbort?.abort();
+
+
     session.disposeData();
     if (session.forceKillTimer !== null) {
       clearTimeout(session.forceKillTimer);
@@ -2263,35 +1412,22 @@ export function __terminalSessionCountForTest(): number {
   return sessions.size;
 }
 
-/** Test-only: inspect ownership without granting renderer access. */
-export function _conversationTerminalOwnerForTest(sessionId: string): number | null | undefined {
-  return conversationTerminals.get(sessionId)?.ownerWindowId;
-}
-
-/** Test-only: deterministic conversation identity for low-level confinement tests. */
-export function _reserveConversationTerminalForTest(sessionId: string, tabId: string, ownerWindowId: number | null, initialCwd?: string): void {
-  if (!conversationTerminals.has(sessionId)) {
-    conversationTerminals.set(sessionId, { tabId, ownerWindowId, ...(initialCwd !== undefined ? { initialCwd } : {}) });
-    updateApprovalSurface({ kind: "bind-terminal-session", tabId, sessionId });
-  }
-}
-
 /** Test-only: reset module state between tests. */
 export function __resetTerminalsForTest(): void {
   manualShellPreference = () => "";
   setTerminalScrollbackStore(null);
   for (const session of sessions.values()) {
     session.cleanupIntegration?.();
-    stopTerminalObservation(session);
+
     if (session.forceKillTimer !== null) clearTimeout(session.forceKillTimer);
     session.disposeData();
     session.disposeExit();
   }
   sessions.clear();
   logicalTabs.clear();
-  for (const owner of conversationTerminals.values()) updateApprovalSurface({ kind: "release-terminal", tabId: owner.tabId });
-  conversationTerminals.clear();
-  retiringConversationTerminals.clear();
+
+
+
   for (const owner of terminalSpawnsInFlight.values()) {
     owner.cancelled = true;
     owner.abort.abort();
@@ -2302,5 +1438,5 @@ export function __resetTerminalsForTest(): void {
   terminalShutdownStarted = false;
   __resetTerminalBlocksForTest();
   _emit = () => {};
-  terminalInspectionForTest = undefined;
+
 }

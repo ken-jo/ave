@@ -1815,10 +1815,8 @@ jobs:
           src/permissions/__tests__/sandbox-control-writes.integration.test.ts
           src/permissions/__tests__/sandbox-shell-sockets.integration.test.ts
           src/permissions/__tests__/sandbox-git-controls.integration.test.ts
-          src/permissions/__tests__/egress-terminal-background.integration.test.ts
           src/permissions/__tests__/egress-deny-native.test.ts
           src/permissions/__tests__/egress-token-isolation-native.test.ts
-          src/main/terminal/__tests__/terminal-egress-native.test.ts
           src/__tests__/windows-memory-import-graph.test.ts
           src/main/memory-map/__tests__/local-runtime-release-gate.test.ts
           src/main/memory-map/__tests__/inference-child-native.test.ts
@@ -2041,13 +2039,10 @@ jobs:
           src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts
           src/permissions/__tests__/egress-deny-native.test.ts
           src/permissions/__tests__/egress-token-isolation-native.test.ts
-          src/main/terminal/__tests__/terminal-egress-native.test.ts
           src/main/memory-map/__tests__/inference-child-native.test.ts
-          src/main/terminal/__tests__/pty-manager-linux-sandbox.test.ts
           src/permissions/__tests__/sandbox-control-writes.integration.test.ts
           src/permissions/__tests__/sandbox-shell-sockets.integration.test.ts
           src/permissions/__tests__/sandbox-git-controls.integration.test.ts
-          src/permissions/__tests__/egress-terminal-background.integration.test.ts
           src/main/__tests__/claude-code-authenticity-native.test.ts
       - &linux-office-fixture
         name: Install the pinned office fixture for Linux boundary tests

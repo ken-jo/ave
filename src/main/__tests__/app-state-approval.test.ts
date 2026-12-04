@@ -9,7 +9,6 @@ import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { getMainWindow, getMainWindows, markMainWindowFocused, registerMainWindow, resetMainWindowsForTests, unregisterMainWindow } from "../app-state.js";
 
-vi.mock("../terminal/pty-manager.js", () => ({ terminalOwnerWindowId: () => null }));
 
 function mainWindow(id: number) {
   const state = { destroyed: false };
