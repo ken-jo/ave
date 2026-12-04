@@ -68,6 +68,7 @@ import {
 import { getPolicyHome } from "../shared/policy-home.js";
 import { hostPathForShellPath, shellPathForHostPath, shellQuote } from "../lib/shell-resolver.js";
 import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
+import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { createLiveOutputStream, toolOutputProgressFromMetadata, type ToolOutputProgressSink } from "./tool-output-progress.js";
 import {
@@ -2134,6 +2135,10 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
       { command: input.command, cwd: resolvedCwd, plan: hostShellPlan, disposable: disposableExecution });
     if (checked.refused) return checked.result;
+    if (checked.result.preExecutionRefusal === "executable-changed") {
+      return markShellExecutableRefusal({ ...checked.result, metadata: { ...checked.result.metadata,
+        sandboxed: false, isolation: "none", sandboxExecutionPlan: getHostShellExecutionPlanAuditProjection(hostShellPlan) } });
+    }
     // A disposable route's directory belongs to its own lifecycle, not the
     // host session's.
     const plainResult = disposableExecution
@@ -2560,6 +2565,7 @@ interface SpawnResult {
   isError: boolean;
   metadata: Record<string, unknown>;
   notice?: string;
+  preExecutionRefusal?: "executable-changed";
   /**
    * Host path of the directory a completed foreground command ended in, from
    * the cwd probe. Absent after a timeout, cancellation, spawn failure, or a
@@ -3276,13 +3282,13 @@ async function spawnWithTimeout(
   const { shell, environment } = preparedShellCommand(prepared);
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
   const executable = spawnAuthorization?.gitBashExecutable;
-  const guard = executable === undefined ? prelude : (() => {
+  const guard = executable === undefined ? undefined : (() => {
     const program = shellQuote(executable.program);
     const path = shellQuote(shellPathForHostPath(shell, executable.executable.path));
     const pin = executable.program.includes("/") ? "" : ` && builtin hash -p ${path} -- ${program}`;
-    return `if [[ $(builtin type -t -- ${program}) == file && $(builtin type -P -- ${program}) -ef ${path} ]]${pin}; then :; else builtin printf '%s\\n' 'The approved executable changed. Request approval again.' >&2; exit 126; fi; `;
+    return createShellExecutableGuard(program, path, pin);
   })();
-  const { argv, probe } = preparedShellCwdProbe(prepared, guard);
+  const { argv, probe } = preparedShellCwdProbe(prepared, guard?.script ?? prelude);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
   const launch = (): Promise<SpawnResult> => new Promise((resolve) => {
     signal?.throwIfAborted();
@@ -3320,7 +3326,7 @@ async function spawnWithTimeout(
     const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, cwdProbe: probe, progress,
       retainForHandoff: backgroundable, observation });
     child.stdout.on("data", outputCollector.collect);
-    child.stderr.on("data", outputCollector.collectStderr);
+    child.stderr.on("data", (chunk: Buffer) => outputCollector.collectStderr(guard?.stderr(chunk) ?? chunk));
 
     let settled = false;
 
@@ -3374,7 +3380,10 @@ async function spawnWithTimeout(
       if (lifetime.termination) await lifetime.termination;
       lifetime.dispose();
       foregroundShellTasks.delete(taskId);
-      const outcome = hostProcessOutcome(child, control, observedShellExit(code, signal, lifetime, failedPin(pin)));
+      const remaining = guard?.flush();
+      if (remaining?.length) outputCollector.collectStderr(remaining);
+      const executableRefusal = lifetime.aborted || lifetime.timedOut || failedPin(pin) ? undefined : guard?.refusalOutcome(code);
+      const outcome = executableRefusal ?? hostProcessOutcome(child, control, observedShellExit(code, signal, lifetime, failedPin(pin)));
       if (backgrounded) {
         outputCollector.finishBackground();
         outputCollector.finishObservation(outcome);
@@ -3388,7 +3397,10 @@ async function spawnWithTimeout(
       const formatted = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
-      if (lifetime.timedOut) {
+      if (executableRefusal !== undefined) {
+        resolve({ output: SHELL_EXECUTABLE_REFUSAL_MESSAGE, isError: true, metadata: artifactMetadata,
+          preExecutionRefusal: "executable-changed" });
+      } else if (lifetime.timedOut) {
         resolve(withCwdPinOutcome({
           output: formatTimeoutOutput(formatted, command, timeoutSeconds),
           isError: true,

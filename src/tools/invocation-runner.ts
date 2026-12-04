@@ -8,6 +8,7 @@ import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSu
 import { issueReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { makeRecentlyDeniedInvocationRef } from "../permissions/reviewer/recently-denied-replay.js";
 import { sandboxBlockForResult } from "../shared/sandbox-block.js";
+import { isShellExecutableRefusal } from "./shell-executable-guard.js";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { selectDeclaredPathValues } from "../shared/dotted-field-value.js";
@@ -3191,6 +3192,17 @@ async function runToolInvocationAttempt(
       ? await withProjectWriteRoots(projectRoots, () => withRequiredCodeCheckpoint(executeAuthorized))
       : await executeAuthorized();
     const blockedSandbox = sandboxBlockForResult(executedResult);
+    if (isShellExecutableRefusal(executedResult) && hostShellAllowRuleDecision !== undefined &&
+      invocationPermissionContext.manualRerun !== true && !abortSignal?.aborted) {
+      // Keep the command and route, but require a new one-shot decision after the lookup refusal.
+      const retryServices = { ...services, invocationTerminal: services.invocationTerminal.nextAttempt() };
+      const retryResult = await runToolInvocation(retryServices, {
+        ...toolUse, id: rationaleBatchContext === undefined ? randomUUID() : toolUse.id, input: structuredClone(finalInput),
+      }, rationaleBatchContext === undefined ? randomUUID() : groupId, displayOrder, {
+        ...opts, executionCwd, permissionContext: { ...invocationPermissionContext, manualRerun: true },
+      }, rationaleBatchContext);
+      return "tool_use_id" in retryResult ? { ...retryResult, tool_use_id: toolUse.id } : retryResult;
+    }
     if (blockedSandbox !== undefined && hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "asrt"
       && executedResult.is_error === true && blockedSandbox.command === finalInput.command && !abortSignal?.aborted
       && rationaleResumeContext === undefined && registeredUnattendedStageOf(sessionId) === undefined) {

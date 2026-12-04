@@ -389,8 +389,9 @@ export async function authorizeToolInvocation(
           pathPolicyRelaxations: hostShellPathPolicyRelaxations ?? [],
           ...(shellDialect === "bash" && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
             && invocationPermissionContext.disposableSubstrate === undefined
-             ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment,
-                 allowedDirectories: hostShellExecutionPermitBinding?.allowedDirectories } : {}),
+             ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment } : {}),
+           ...(isGitBashHostPlan(hostShellExecutionPlan) && hostShellExecutionPermitBinding !== undefined
+             ? { allowedDirectories: hostShellExecutionPermitBinding.allowedDirectories } : {}),
         } : terminalScope !== undefined
           // The user's host terminal decides on its sealed host route's relaxations (none); the isolated terminal keeps its own.
           ? { runsSandboxed: false, ...(terminalScope.lane === "manual" ? { pathPolicyRelaxations: hostShellPathPolicyRelaxations ?? [] } : {}) }

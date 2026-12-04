@@ -37,6 +37,7 @@ import { cardGate, defined, sessionGate } from "../../__tests__/support/forced-s
 import { shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
 import { t } from "../../i18n/runtime.js";
 import { preparedShellFacts } from "../prepared-shell-invocation.js";
+import { markShellExecutableRefusal } from "../shell-executable-guard.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { permissionManagerReturning as pmReturning } from "./executor-reviewer-fixtures.js";
@@ -213,7 +214,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
-  it.skipIf(ORIGINAL_PLATFORM !== "win32")("saves the executable from the approval card and reuses a matching prefix", async () => {
+  it.skipIf(ORIGINAL_PLATFORM !== "win32").each([
+    { scenario: "reuses the saved prefix", refused: false },
+    { scenario: "asks again after the launch guard refuses", refused: true },
+  ])("saves the executable from the approval card and $scenario", async ({ refused }) => {
     partialWindowsAsrt();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: null, srtWinReady: true }, "srt-win"), mxcShellCapability());
@@ -231,11 +235,26 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     });
     const manager = new PermissionManager(join(testRoot, "permissions.json"));
     const execute = vi.fn();
+    const tool = new BashTool();
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    vi.spyOn(tool, "execute").mockImplementation(async (_input, ctx) => {
+      execute(ctx);
+      return refused && execute.mock.calls.length === 2
+        ? markShellExecutableRefusal({ output: "Executable changed", isError: true }) : { output: "executed", isError: false };
+    });
     const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
+    const cards: ApprovalRequest[] = [];
     const webContents = {
       isDestroyed: () => false,
       send: vi.fn((channel: string, request: ApprovalRequest) => {
         if (channel !== "ave:approval:request") return;
+        cards.push(request);
+        if (cards.length > 1) {
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+          return;
+        }
         void (async () => {
           const snapshot = gate.getRequestSnapshot(request.id);
           if (snapshot === null) throw new Error("Approval request snapshot is missing");
@@ -252,7 +271,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     };
     const gate = new ApprovalGate(webContents as never);
     try {
-      const executor = new ToolExecutor(shellProbeRegistry(execute), undefined, manager, undefined, gate);
+      const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
       const run = (id: string, command: string) => executor.executeAll([{ id, name: "bash", input: { command } }], {
         sessionId: id, executionCwd: project, permissionContext: permissionContext(),
       });
@@ -260,7 +279,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(saves).toEqual([expect.objectContaining({ ok: true, scope: "project" })]);
       expect(approved?.is_error).toBeUndefined();
       const [reused] = await run("reuse-shell", "sort -r -f");
-      expect(reused?.is_error).toBeUndefined();
+      expect(reused?.is_error).toBe(refused ? true : undefined);
+      expect(cards).toHaveLength(refused ? 2 : 1);
+      if (refused) expect(cards[1]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
       expect(saves).toHaveLength(1);
       expect(execute).toHaveBeenCalledTimes(2);
     } finally {

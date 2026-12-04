@@ -1,6 +1,7 @@
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
+import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
 import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
@@ -331,6 +332,7 @@ export async function executeAuthorizedToolInvocation(
     pluginAuthLifecycle,
   } = context;
   let sandboxBlock: SandboxBlock | undefined;
+  let shellExecutableRefused = false;
   // Execution without an authorization result is a broken contract, never an allow; the admission writes the host's row.
   if (context.permissionResult === undefined) throw new Error("Handler admission is missing its authorization result");
   let permissionResult: PermissionCheckResult = context.permissionResult;
@@ -1470,7 +1472,8 @@ export async function executeAuthorizedToolInvocation(
       context.onHostTerminalWriteRefused?.(terminalReapproval.generation, terminalReapproval.policyEpoch);
     }
     sandboxBlock = sandboxBlockForResult(result);
-    handlerRefused = isHostRefusal(result);
+    shellExecutableRefused = isShellExecutableRefusal(result);
+    handlerRefused = shellExecutableRefused || isHostRefusal(result);
     content = result.output;
     isError = result.isError;
     if (authorizationRequiredStateOf(result.authorizationRequired)) {
@@ -1905,6 +1908,7 @@ export async function executeAuthorizedToolInvocation(
     durationMs,
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
+  if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
   return completedResult;
   } catch (error) {
     completePluginAuthFailure(error);
