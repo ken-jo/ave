@@ -1,6 +1,5 @@
-import { execFileSync } from "node:child_process";
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
-import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -178,7 +177,7 @@ describe("local content publication", () => {
     return { content, extensions, activateLocalArtifact, retireLocalArtifact, current: () => admitted };
   }
 
-  it("lets a linked worker read contribution text through its sealed package root", async () => {
+  it("asks for approval again when a linked worker entry changes", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
     vi.stubEnv("AVE_HOME", home);
@@ -191,11 +190,7 @@ describe("local content publication", () => {
       } },
     }));
     await writeManifest("entry.mjs");
-    await writeFile(join(root, "entry.mjs"), [
-      'import { readFileSync } from "node:fs";',
-      'import { join } from "node:path";',
-      'process.stdout.write(readFileSync(join(process.argv[2], "review", "SKILL.md"), "utf8"));',
-    ].join("\n"));
+    await writeFile(join(root, "entry.mjs"), "export {};");
     await writeFile(join(root, "next.mjs"), "export {};");
     const skill = "---\nname: review\ndescription: Review builds\n---\nReview changes";
     await writeFile(join(root, "review", "SKILL.md"), skill);
@@ -210,8 +205,6 @@ describe("local content publication", () => {
       const admitted = current();
       if (!admitted) throw new Error("Local extension was not admitted");
       await admitted.capture.verify();
-      const packageRoot = admitted.capture.pluginRoot;
-      expect(execFileSync(process.execPath, [join(packageRoot, "entry.mjs"), packageRoot], { encoding: "utf8" })).toBe(skill);
       expect((await content.reload())[0]?.extensionBuilds).toEqual([{ ...first, active: true }]);
       expect(confirm).toHaveBeenCalledOnce();
 
@@ -230,7 +223,7 @@ describe("local content publication", () => {
     }
   });
 
-  it("resolves a process directory argument containing only declared contribution text", async () => {
+  it("keeps worker approval for host-only text and re-asks for sealed process inputs", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
     vi.stubEnv("AVE_HOME", home);
@@ -239,17 +232,26 @@ describe("local content publication", () => {
     await writeFile(join(root, "plugin.json"), JSON.stringify({
       $schema: AGENT_PLUGINS_SCHEMA_URL, name: "local-build", description: "Local build", version: "1.0.0",
       extensions: { [AVE_EXTENSION_NAMESPACE]: {
-        displayName: "Local Build", process: launch, tools: [], skills: [{ id: "review", path: "review" }],
+        displayName: "Local Build", process: launch, tools: [],
+        skills: [{ id: "review", path: "review" }], prompts: [{ id: "check", path: "check.md" }],
       } },
     }));
     await writeFile(join(root, "worker"), "fixture executable");
-    await writeFile(join(root, "review", "SKILL.md"), "---\nname: review\ndescription: Review builds\n---\nReview changes");
-    const { content, extensions, current } = linkedExtensions(home);
-    try {
-      await content.add(root, "plugins");
+    const skill = "---\nname: review\ndescription: Review builds\n---\n";
+    const prompt = "---\nname: check\nkind: template\ndescription: Check the build\n---\n";
+    await writeFile(join(root, "review", "SKILL.md"), `${skill}Review changes`);
+    await writeFile(join(root, "check.md"), `${prompt}Check changes`);
+    const { content, extensions, activateLocalArtifact, retireLocalArtifact, current } = linkedExtensions(home);
+    const confirm = vi.fn(async () => true);
+    const getReview = async () => {
       const review = (await content.reload())[0]?.extensionBuilds?.[0];
       if (!review) throw new Error("Local extension review is missing");
-      await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, async () => true);
+      return review;
+    };
+    try {
+      await content.add(root, "plugins");
+      const review = await getReview();
+      await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, confirm);
       const admitted = current();
       if (!admitted) throw new Error("Local build was not admitted");
       const generationRoot = await realpath(admitted.capture.pluginRoot);
@@ -259,6 +261,29 @@ describe("local content publication", () => {
       });
       expect(argv).toEqual([join(generationRoot, "worker"), join(generationRoot, "review")]);
       expect(await readdir(join(generationRoot, "review"))).toEqual(["SKILL.md"]);
+      await expect(readFile(join(generationRoot, "check.md"))).rejects.toMatchObject({ code: "ENOENT" });
+
+      await writeFile(join(root, "check.md"), `${prompt}Check the new changes`);
+      expect(await getReview()).toEqual({ ...review, active: true });
+      expect(current()).toBe(admitted);
+      expect(retireLocalArtifact).not.toHaveBeenCalled();
+      expect(activateLocalArtifact).toHaveBeenCalledOnce();
+      expect(confirm).toHaveBeenCalledOnce();
+
+      await writeFile(join(root, "review", "SKILL.md"), `${skill}Review the new changes`);
+      const changedSkill = await getReview();
+      expect(changedSkill.active).toBe(false);
+      expect(changedSkill.digest).not.toBe(review.digest);
+      expect(retireLocalArtifact).toHaveBeenCalledOnce();
+      await content.decideExtension(changedSkill.id, { kind: "extension", digest: changedSkill.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(2);
+
+      await writeFile(join(root, "worker"), "updated fixture executable");
+      const changedWorker = await getReview();
+      expect(changedWorker.active).toBe(false);
+      expect(changedWorker.digest).not.toBe(changedSkill.digest);
+      await content.decideExtension(changedWorker.id, { kind: "extension", digest: changedWorker.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(3);
     } finally {
       await extensions.withdraw();
       content.close();
