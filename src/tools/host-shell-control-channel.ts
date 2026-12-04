@@ -2,7 +2,7 @@ import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import type { ChildProcess } from "node:child_process";
 import type { Duplex } from "node:stream";
-import { withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from "../permissions/host-shell-execution-permit.js";
+import { HeadlessHostRuleRequiredError, withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from "../permissions/host-shell-execution-permit.js";
 
 /**
  * The host's final, serialized check before a waiting child runs user code, bound to the caller's remote-controller
@@ -34,10 +34,11 @@ export function attachHostShellControlChannel(
   authorization: HostShellSpawnAuthorization,
   signal?: AbortSignal,
   validateInputs?: () => Promise<boolean>,
-): { readonly rejected: boolean; readonly ready: Promise<boolean>; dispose(): void } {
+): { readonly rejected: boolean; readonly ruleRefusal: HeadlessHostRuleRequiredError | undefined; readonly ready: Promise<boolean>; dispose(): void } {
   const authorize = hostShellGrantAuthorizer(authorization, validateInputs);
   const channel = child.stdio[3] as Duplex | null | undefined;
   let state: "waiting" | "validating" | "granted" | "rejected" = "waiting";
+  let ruleRefusal: HeadlessHostRuleRequiredError | undefined;
   let finish!: (granted: boolean) => void;
   const ready = new Promise<boolean>((resolve) => { finish = resolve; });
   const reject = (): void => {
@@ -65,7 +66,10 @@ export function attachHostShellControlChannel(
         signal?.removeEventListener("abort", reject);
         finish(true);
         return true;
-      }).then((granted) => { if (!granted) reject(); }, reject);
+      }).then((granted) => { if (!granted) reject(); }, (error: unknown) => {
+        if (state === "validating" && error instanceof HeadlessHostRuleRequiredError) ruleRefusal = error;
+        reject();
+      });
     });
     channel.on("end", reject);
     channel.on("error", reject);
@@ -73,6 +77,7 @@ export function attachHostShellControlChannel(
   }
   return {
     get rejected() { return state !== "granted"; },
+    get ruleRefusal() { return ruleRefusal; },
     ready,
     dispose() {
       reject();

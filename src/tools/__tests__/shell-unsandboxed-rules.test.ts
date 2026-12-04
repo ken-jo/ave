@@ -11,6 +11,12 @@ import * as gitInspector from "../../permissions/rules/git-repository-inspection
 import { inspectGitRepository } from "../../permissions/rules/git-repository-inputs.js";
 import { inspectGitStatusIndex } from "../../permissions/rules/git-status-inputs.js";
 import { join } from "node:path";
+import { RoutineEngine } from "../../routines/routine-engine.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
+import { projectSharedConversationEvent } from "../../engine/conversation-platform-protocol.js";
+import { SHARED_CONVERSATION_PROTOCOL_VERSION } from "../../engine/shared-conversation-projection.js";
+import { createPlatformBridgeDeliveryAdapter, type PlatformBridgeOutboundMessage } from "../../main/platform-bridge-delivery.js";
+import * as shellPolicy from "../../permissions/shell-policy-handoff.js";
 
 import {
   ApprovalGate,
@@ -124,7 +130,7 @@ async function run(input: {
       : {}),
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
   };
-  const onToolEnd = vi.fn();
+  const onToolEnd = vi.fn<NonNullable<TurnCallbacks["onToolEnd"]>>();
   const [result] = await runWithToolExecutionCwd(dir, () => executor.executeAll(
     [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: "bash", input: toolInput }],
     { sessionId: "unsandboxed-rules", permissionContext: userPermissionContext(input.headless ? { headless: true } : {}), callbacks: { onToolEnd } },
@@ -428,19 +434,54 @@ describe("headless saved shell rules", () => {
     expect(outcome.execute).not.toHaveBeenCalled();
   });
 
-  it("refuses a headless project rule revoked between decision and spawn", async () => {
+  it.each(["permit", "handoff"] as const)("delivers one notice when a headless project rule is revoked at %s", async (stage) => {
     mkdirSync(join(dir, ".git"));
     const marker = join(dir, "marker");
     const pm = new PermissionManager(join(dir, "permissions.json"));
     const rule = { pattern: "Bash(touch *)", action: "allow" as const };
     const scope = { kind: "project" as const, projectCwd: dir };
     await pm.addRulePersist(rule, scope);
-    const outcome = await run({ substrate: "sandbox-off", rules: [], command: "touch marker", executionMode: "default",
-      answer: "deny-once", headless: true, pm, beforeExecute: () => pm.removeRulePersist(rule, scope) });
+    const revoke = () => pm.removeRulePersist(rule, scope);
+    const handoff = shellPolicy.withShellPolicyHandoff;
+    const handoffSpy = stage === "handoff" ? vi.spyOn(shellPolicy, "withShellPolicyHandoff").mockImplementationOnce(
+      (launch, prepare, validate) => handoff(launch, async () => { await prepare?.(); await revoke(); }, validate),
+    ) : undefined;
+    let outcome: Awaited<ReturnType<typeof run>>;
+    try {
+      outcome = await run({ substrate: "sandbox-off", rules: [], command: "touch marker", executionMode: "default",
+        answer: "deny-once", headless: true, pm, ...(stage === "permit" ? { beforeExecute: revoke } : {}) });
+      if (handoffSpy) expect(handoffSpy).toHaveBeenCalledOnce();
+    } finally {
+      handoffSpy?.mockRestore();
+    }
     expect(outcome.decision).toMatchObject({ decision: "allow", reasonCode: "headless-host-saved-rule" });
-    expect(outcome.result.is_error).toBe(true);
     expect(existsSync(marker)).toBe(false);
     expect(outcome.cards).toHaveLength(0);
+    expect.soft(outcome.result).toMatchObject({ is_error: true, hostRefused: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+    expect(outcome.onToolEnd).toHaveBeenCalledOnce();
+
+    const engine = new RoutineEngine({ createConversationLoop: () => ({
+      startRoutineConversation: async () => "scheduled-session",
+      runTurn: async (_prompt: string, callbacks: TurnCallbacks) => {
+        callbacks.onToolEnd?.(...outcome.onToolEnd.mock.calls[0]!);
+        return { text: "<summary>Finished</summary>" };
+      },
+      cleanupSession: async () => {},
+    }) as never });
+    const routine = await engine.runRoutine({ id: "scheduled-rule", trigger: "schedule", prePrompt: "Run" });
+    expect.soft(routine.summary).toBe(`Finished\n${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}`);
+
+    const sent: PlatformBridgeOutboundMessage[] = [];
+    const adapter = createPlatformBridgeDeliveryAdapter({ transport: { send: async (_channel: string, message) => void sent.push(message) } });
+    const channel = adapter.openChannel("paired", "scheduled-session");
+    const [name, result, isError, meta, , durationMs] = outcome.onToolEnd.mock.calls[0]!;
+    const event = projectSharedConversationEvent({
+      kind: "tool.completed", tool: { name, groupId: meta.groupId, toolUseId: meta.toolUseId, displayOrder: meta.displayOrder, source: "builtin" },
+      isError, ...(meta.hostDenial && { hostDenial: meta.hostDenial }), durationMs: durationMs ?? 0, ownerDetail: { result: String(result) },
+    });
+    channel.enqueueEvent({ version: SHARED_CONVERSATION_PROTOCOL_VERSION, conversationId: "scheduled-session", cursor: 1, emittedAt: 0, event: event! });
+    await channel.waitForIdle();
+    expect(sent).toEqual([{ kind: "text", cursor: 1, text: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }]);
   });
 
   it.each([

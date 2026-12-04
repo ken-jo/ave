@@ -26,6 +26,7 @@ import {
   type ShellAllowRuleAuthorization,
 } from "./permission-manager.js";
 import { withShellPolicyHandoff } from "./shell-policy-handoff.js";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "./decision-pipeline.js";
 
 export type HostShellToolName = "bash" | "powershell";
 
@@ -36,6 +37,11 @@ export class HostShellDirectoryHoldError extends Error {
 }
 
 export const HOST_SHELL_AUTHORIZATION_REVOKED_ERROR = "this host shell execution requires a one-shot host approval permit. The working directory or permission policy changed, or the permit is invalid or revoked. Request authorization again.";
+
+export class HeadlessHostRuleRequiredError extends Error {
+  readonly reasonCode = HEADLESS_HOST_RULE_REQUIRED_CODE;
+  constructor() { super(HEADLESS_HOST_RULE_REQUIRED_MESSAGE); }
+}
 
 // Renderer-invisible action description attached to the approval pending entry. The ApprovalGate issues a receipt only after an HMAC-verified allow-once response for exactly this binding.
 export interface HostShellExecutionPermitBinding {
@@ -300,7 +306,10 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
       )
     );
   });
-  if (!valid) return undefined;
+  if (!valid) {
+    if (record.allowRuleAuthorization?.headlessPlan !== undefined) throw new HeadlessHostRuleRequiredError();
+    return undefined;
+  }
   const authorization = Object.freeze({ cwdIdentity: record.cwdIdentity });
   pendingHandoffs.set(authorization, record);
   return authorization;
@@ -374,9 +383,12 @@ export async function withHostShellExecutionHandoff<T>(
   let inputsCurrent = true;
   try {
     return await withShellPolicyHandoff(() => {
-      if (!inputsCurrent || record === undefined || hold === undefined ||
-        (record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
-        !isHostShellSpawnDirectoryCurrent(record)) return undefined;
+      if (!inputsCurrent || record === undefined || hold === undefined) return undefined;
+      if ((record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
+        !isHostShellSpawnDirectoryCurrent(record)) {
+        if (record.allowRuleAuthorization?.headlessPlan !== undefined) throw new HeadlessHostRuleRequiredError();
+        return undefined;
+      }
       hold.assertHeld();
       // This host's persisted policy mutations share this queue. Uncoordinated external edits after this final validation apply from the next command. The synchronous handoff grants the waiting child (or spawns it on platforms without a child guard); it must never await between validation and grant.
       return handoff(hold);
@@ -386,6 +398,11 @@ export async function withHostShellExecutionHandoff<T>(
     }, record === undefined || validateInputs === undefined ? undefined : async () => {
       inputsCurrent = await validateInputs();
     });
+  } catch (error) {
+    if (error instanceof HostShellDirectoryHoldError && record?.allowRuleAuthorization?.headlessPlan !== undefined) {
+      throw new HeadlessHostRuleRequiredError();
+    }
+    throw error;
   } finally {
     await hold?.dispose();
   }

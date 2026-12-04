@@ -5,7 +5,7 @@ import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
-import { HEADLESS_HOST_RULE_REASON_CODE, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -40,7 +40,7 @@ import { isCanonicalWebFetchTool } from "./web-fetch.js";
 import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permissions/effect-enforcement.js";
 import { CHOKEPOINT_EFFECT } from "../permissions/effect-kind.js";
 import type { HostShellExecutionPermitBinding } from "../permissions/host-shell-execution-permit.js";
-import { HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../permissions/host-shell-execution-permit.js";
+import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../permissions/host-shell-execution-permit.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
@@ -705,9 +705,11 @@ export async function executeAuthorizedToolInvocation(
     requiresShellPermit() &&
     hostShellExecutionPermit === undefined
   ) {
-    const msg = `Shell execution blocked: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`;
+    const denied = requireSavedHeadlessRule ? headlessHostRuleRefusal(new HeadlessHostRuleRequiredError())
+      : refusal(`Shell execution blocked: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, RULE_PROVENANCE);
+    const msg = denied.reason;
+    if (requireSavedHeadlessRule) meta.hostDenial = HEADLESS_HOST_RULE_REQUIRED_CODE;
     const durationMs = Date.now() - startTime;
-    emitToolStart(callbacks, toolUse.name, finalInput, meta);
     callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId,
@@ -718,13 +720,13 @@ export async function executeAuthorizedToolInvocation(
       msg,
       true,
       startTime,
-      refusal(msg, RULE_PROVENANCE),
+      denied,
       rateResult.remaining,
       invocationPermissionContext,
       invocationCategory,
       executionCwd,
     );
-    return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, durationMs });
+    return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, ...(requireSavedHeadlessRule && { hostRefused: true }), durationMs });
   }
 
   const captureOutput = source === "builtin" && hostShellExecutionPlan && toolOutputCaptureFactory
@@ -1502,6 +1504,10 @@ export async function executeAuthorizedToolInvocation(
     if (browserPreview) meta.browserPreview = browserPreview;
     if (isError) terminationReason = "error";
   } else {
+    if (requireSavedHeadlessRule && outcome.reason === "error" && outcome.error instanceof HeadlessHostRuleRequiredError) {
+      permissionResult = headlessHostRuleRefusal(outcome.error);
+      meta.hostDenial = outcome.error.reasonCode;
+    }
     handlerRefused = outcome.reason === "error" && isHostRefusal(outcome.error);
     if (
       outcome.reason === "ceiling" ||
@@ -1933,4 +1939,8 @@ export async function executeAuthorizedToolInvocation(
     if (!outputArtifactDelivered) ownedOutputCapture?.abandon?.();
     releaseOperationLeaseAfterFinalBoundary();
   }
+}
+
+function headlessHostRuleRefusal(error: HeadlessHostRuleRequiredError): PermissionCheckResult {
+  return { ...refusal(error.message, RULE_PROVENANCE), reasonCode: error.reasonCode };
 }

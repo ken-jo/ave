@@ -136,6 +136,7 @@ import {
   holdHostShellSpawnDirectory,
   hostShellPermitDirectoryIdentity,
   HostShellDirectoryHoldError,
+  HeadlessHostRuleRequiredError,
   assertHostShellSpawnDirectory,
   assertHostShellSpawnDirectoryCurrent,
   type HostShellSpawnAuthorization,
@@ -2519,7 +2520,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
   if (control !== undefined && !await control.ready) {
     control.dispose();
     observation?.finish({ kind: "not-run", reason: "denied" });
-    throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
+    throw control.ruleRefusal ?? new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
   }
   return {
     output: JSON.stringify({
@@ -2600,6 +2601,13 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   try {
     result = await shellObservations.run(observationScope, () => execute(validateInputs));
   } catch (error) {
+    if (error instanceof HeadlessHostRuleRequiredError) {
+      if (!observationScope.attemptedObservation && !attempt.disposable) {
+        startShellObservation(attempt.command, attempt.cwd)?.finish({ kind: "not-run", reason: "denied" });
+      }
+      for (const observation of leases) observation.releaseHeldOutput(false);
+      throw error;
+    }
     if (!requiresResultCheck) throw error;
     const prefix = identity.dialect === "powershell" ? "PowerShell " : "";
     result = { output: `${prefix}spawn failed: ${errorMessage(error)}`, isError: true, metadata: {} };
@@ -3293,7 +3301,7 @@ async function spawnWithTimeout(
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
   const { argv, probe } = preparedShellCwdProbe(prepared, prelude);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<SpawnResult> => new Promise((resolve) => {
+  const launch = (): Promise<SpawnResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:bash");
@@ -3394,6 +3402,10 @@ async function spawnWithTimeout(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(outcome);
+      if (control?.ruleRefusal !== undefined) {
+        reject(control.ruleRefusal);
+        return;
+      }
       const formatted = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
@@ -4010,6 +4022,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const startupPinned = isPowerShellStartupPinned(hostShellPlan.platform, hostShellPlan);
     if (!startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof HeadlessHostRuleRequiredError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -4067,6 +4080,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     // start only after the exact one-shot authority was verified and consumed.
     if (startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof HeadlessHostRuleRequiredError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -5203,7 +5217,7 @@ async function spawnPowerShell(
   const executable = verified?.powerShellExecutable ?? resolvePowerShellExecutable();
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "powershell", process.platform);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve) => {
+  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:powershell");
@@ -5244,6 +5258,10 @@ async function spawnPowerShell(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(hostProcessOutcome(child, control, observedShellExit(code, signal, lifetime, failedPin(pin))));
+      if (control?.ruleRefusal !== undefined) {
+        reject(control.ruleRefusal);
+        return;
+      }
       const output = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
