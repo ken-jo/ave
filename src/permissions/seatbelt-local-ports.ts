@@ -4,6 +4,11 @@ import { isTailnetListenerPort, onTailnetListenerPortsChanged, tailnetListenerPo
 // A fixed pool lets new host proxies open while a running shell still uses an immutable profile.
 const PROXY_PORT_POOL_START = 44_000;
 const PROXY_PORT_POOL = Array.from({ length: 256 }, (_, index) => PROXY_PORT_POOL_START + index);
+export interface SeatbeltLocalPortPolicy {
+  readonly proxyPort: number;
+  readonly reservedPorts: readonly number[];
+}
+
 const liveProfiles = new Set<{ readonly deny: ReadonlySet<number>; readonly proxyPort: number }>();
 const listeningProxyPorts = new Map<number, number>();
 let nextProxyPort = 0;
@@ -34,9 +39,14 @@ export function holdSeatbeltLocalPortPolicy(proxyPort: number, sharedProxyPorts:
   const deny = new Set([
     ...tailnetListenerPorts(), ...listeningProxyPorts.keys(), ...pinnedProxyPorts, ...sharedProxyPorts, ...PROXY_PORT_POOL, proxyPort,
   ]);
-  const policy = { deny, proxyPort };
+  const policy: SeatbeltLocalPortPolicy = { proxyPort, reservedPorts: Object.freeze([...deny]) };
+  return { ...policy, release: retainSeatbeltLocalPortPolicy(policy) };
+}
+
+export function retainSeatbeltLocalPortPolicy({ proxyPort, reservedPorts }: SeatbeltLocalPortPolicy): () => void {
+  const policy = { deny: new Set(reservedPorts), proxyPort };
   liveProfiles.add(policy);
-  return { reservedPorts: [...deny], release: () => { liveProfiles.delete(policy); } };
+  return () => { liveProfiles.delete(policy); };
 }
 
 function trackSeatbeltProxyPort(port: number): () => void {

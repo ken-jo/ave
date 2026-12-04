@@ -122,7 +122,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     if (!marked || verifiedExit) return rm(staging, { recursive: true });
   });
   const recordOwner = (pid: number, executable: string): void => {
-    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle);
+    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle, localPorts);
     marked = true;
   };
   // macOS stages the cwd identity its supervisor and workload compare again; Linux stages the request alone, as before.
@@ -215,7 +215,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       // A failed admission throws out of the final check, which withholds the grant.
       const launch = startMxcShellSupervisor(shellStart, input.timeoutMs, lifecycle.signal, revoke, label, undefined,
         async (grant) => {
-          if (input.backgroundable) {
+          if (input.backgroundable || localPorts !== undefined) {
             const pid = launch.child.pid;
             if (pid === undefined) return false;
             recordOwner(pid, process.execPath);

@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { recoverBackgroundShellTranscripts } from "../../boot/steps/sandbox-init.js";
 import { SessionRepository } from "../../memory/session-repository.js";
-import { sweepMxcBackgroundShells } from "../mxc-background-shell-marker.js";
+import { recordMxcBackgroundShell, restoreMxcBackgroundShellPortPolicies, sweepMxcBackgroundShells } from "../mxc-background-shell-marker.js";
+import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
+import { holdSeatbeltLocalPortPolicy } from "../seatbelt-local-ports.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
 
 describe.skipIf(process.platform === "win32")("background shell recovery", () => {
@@ -84,4 +86,31 @@ describe.skipIf(process.platform === "win32")("background shell recovery", () =>
       }
     },
   );
+
+  it("restores the exact listener policy from a retained marker after owner loss", async () => {
+    const cacheHome = realpathSync.native(await mkdtemp(join(tmpdir(), "background-shell-port-recovery-")));
+    const host = { ...currentMxcRuntimeHost(), platform: "darwin" as const, cacheHome,
+      processExists: () => false, processStart: () => "launch-start" };
+    const allowed = 31_982;
+    const refused = 31_983;
+    const policy = holdSeatbeltLocalPortPolicy(31_984, [allowed]);
+    try {
+      const staging = join(establishMxcRuntimeRoot(host), "shell-ABCD12");
+      await mkdir(staging, { mode: 0o700 });
+      recordMxcBackgroundShell(staging, 54321, process.execPath, undefined, policy, host);
+      expect(() => reserveTailnetListenerPort(refused)).toThrow("isolated command block");
+      await sweepMxcBackgroundShells(host);
+
+      // A new host has no in-memory policy until it reads the retained marker.
+      policy.release();
+      reserveTailnetListenerPort(refused)();
+      await restoreMxcBackgroundShellPortPolicies(host);
+      expect(() => reserveTailnetListenerPort(refused)).toThrow("isolated command block");
+      expect(() => reserveTailnetListenerPort(policy.proxyPort)).toThrow("isolated command block");
+      reserveTailnetListenerPort(allowed)();
+    } finally {
+      policy.release();
+      await rm(cacheHome, { recursive: true, force: true });
+    }
+  });
 });

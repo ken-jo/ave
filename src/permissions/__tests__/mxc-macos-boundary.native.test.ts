@@ -509,6 +509,8 @@ describe.runIf(NATIVE)("native product shell launch", () => {
 
   it("protects Tailnet reservations for the lifetime of a shell started with local ports", async () => {
     const latePort = 31_993;
+    const runtimeRoot = establishMxcRuntimeRoot();
+    const before = new Set(readdirSync(runtimeRoot));
     let enabled = true;
     configureSeatbeltLocalPorts(() => enabled);
     startEgressRelayService({ ask: async () => false });
@@ -520,11 +522,18 @@ describe.runIf(NATIVE)("native product shell launch", () => {
         vi.waitFor(() => expect(existsSync(join(project, "listening"))).toBe(true), { timeout: 10_000 }),
         completion.then(exit => { throw new Error(`Shell exited before listening: ${JSON.stringify(exit)}`); }),
       ]);
+      const staging = readdirSync(runtimeRoot).filter(name => !before.has(name) && name.startsWith("shell-"));
+      expect(staging).toHaveLength(1);
+      const marker = join(runtimeRoot, staging[0] ?? "", "background-owner.json");
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({
+        localPorts: { proxyPort: launch.proxyPort, reservedPorts: expect.arrayContaining([launch.proxyPort]) },
+      });
       enabled = false;
       expect(() => reserveTailnetListenerPort(latePort)).toThrow("isolated command block");
       expect((await run(await prepare(bind))).code).toBe(1);
       await leases[0]?.dispose();
       expect(await completion).toMatchObject({ cancelled: true, cleanupUnverified: false });
+      expect(existsSync(marker)).toBe(false);
       reserveTailnetListenerPort(latePort)();
     } finally {
       configureSeatbeltLocalPorts(() => false);

@@ -12,26 +12,34 @@ import { UUID_PATTERN } from "../shared/uuid.js";
 import { removeLinuxLauncherStateDir } from "./mxc-linux-raw-ip.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
 
+import { retainSeatbeltLocalPortPolicy, type SeatbeltLocalPortPolicy } from "./seatbelt-local-ports.js";
+
 const log = createLogger("mxc-background-shell-marker");
 const MARKER_NAME = "background-owner.json";
 const STAGING_NAME = /^shell-[a-zA-Z0-9]{6}$/u;
 const ORPHAN_POLL_MS = 20;
 const ProcessIdentity = z.object({ pid: z.number().int().min(2), start: z.string().min(1) });
 const BackgroundHandle = z.object({ sessionId: z.custom<string>(isValidSessionId), shellId: z.string().regex(UUID_PATTERN) });
+const Port = z.number().int().min(1).max(65_535);
+const LocalPorts = z.object({ proxyPort: Port, reservedPorts: z.array(Port) })
+  .refine(({ proxyPort, reservedPorts }) => reservedPorts.includes(proxyPort));
 const Marker = z.object({
   owner: ProcessIdentity, runner: ProcessIdentity, executable: z.string().startsWith("/"),
   handle: BackgroundHandle.optional(),
+  localPorts: LocalPorts.optional(),
 });
 
-export function recordMxcBackgroundShell(staging: string, pid: number, executable: string, handle?: BackgroundShellHandle): void {
-  const host = currentMxcRuntimeHost();
+export function recordMxcBackgroundShell(
+  staging: string, pid: number, executable: string, handle?: BackgroundShellHandle, localPorts?: SeatbeltLocalPortPolicy,
+  host = currentMxcRuntimeHost(),
+): void {
   const ownerStart = host.processStart(host.pid);
   const runnerStart = host.processStart(pid);
   if (!ownerStart || !runnerStart || !STAGING_NAME.test(basename(staging)) || dirname(staging) !== requireMxcContainerStartRoot(host)) {
     throw new Error("Container background owner could not be proved");
   }
   const marker = Marker.parse({ owner: { pid: host.pid, start: ownerStart }, runner: { pid, start: runnerStart },
-    executable: realpathSync.native(executable), handle });
+    executable: realpathSync.native(executable), handle, localPorts });
   writeUtf8FileAtomicSync(join(staging, MARKER_NAME), JSON.stringify(marker), 0o600);
 }
 
@@ -39,6 +47,26 @@ function privateOwned(path: string, type: "directory" | "file", host: MxcRuntime
   const stats = lstatSync(path);
   return (type === "directory" ? stats.isDirectory() : stats.isFile()) &&
     host.uid !== undefined && stats.uid === host.uid && (stats.mode & 0o077) === 0 && realpathSync.native(path) === path;
+}
+
+/** Restore the exact profile before boot can bind a protected listener. */
+export async function restoreMxcBackgroundShellPortPolicies(host = currentMxcRuntimeHost()): Promise<void> {
+  if (host.platform !== "darwin") return;
+  const existing = mxcRuntimeRootFloorPath(host.cacheHome, host.platform);
+  if (!lstatSync(existing, { throwIfNoEntry: false })) return;
+  const root = establishMxcRuntimeRoot(host);
+  for (const name of await readdir(root)) {
+    if (!STAGING_NAME.test(name)) continue;
+    const staging = join(root, name);
+    const path = join(staging, MARKER_NAME);
+    if (!lstatSync(path, { throwIfNoEntry: false })) continue;
+    if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) {
+      throw new Error("Container background owner marker is not private");
+    }
+    const { localPorts } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+    // A missing owner or supervisor cannot establish native workload exit.
+    if (localPorts !== undefined) retainSeatbeltLocalPortPolicy(localPorts);
+  }
 }
 
 function mayStillBeLive(identity: z.infer<typeof ProcessIdentity>, host: MxcRuntimeHost): boolean {
