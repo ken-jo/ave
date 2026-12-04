@@ -1,12 +1,16 @@
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { powerShellLiteral } from "../../__tests__/support/powershell-ast.js";
+import childProcess, { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 
 import {
   ApprovalGate,
@@ -20,6 +24,7 @@ import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import * as verifiedShell from "../../permissions/verified-shell-command.js";
 import { HookRunner } from "../../hooks/hook-runner.js";
 import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import * as powerShellExecutable from "../../shared/powershell-executable.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, dropSessionApprovals, recordApproval } from "../../permissions/user-approval-store.js";
 import { PermissionManager, type PermissionRule } from "../../permissions/permission-manager.js";
@@ -80,6 +85,7 @@ afterEach(() => {
 
 async function run(input: {
   substrate: Substrate;
+  tool?: BashTool | PowerShellTool;
   conversationHost?: boolean;
   onCard?: (pm: PermissionManager, gate: ApprovalGate, request: ApprovalRequest, answer: (choice: ApprovalChoice) => unknown) => void;
   background?: boolean;
@@ -107,7 +113,7 @@ async function run(input: {
   if (input.conversationHost) pm.setConversationShellRoute("unsandboxed-rules", "host");
   const check = vi.spyOn(pm, "checkDetailed");
   const review = vi.spyOn(pm, "dispatchReviewer");
-  const tool = new BashTool();
+  const tool = input.tool ?? new BashTool();
   const executeTool = tool.execute.bind(tool);
   const execute = vi.spyOn(tool, "execute");
   if (input.mockOutput !== undefined) execute.mockResolvedValue({ output: input.mockOutput, isError: false });
@@ -152,7 +158,7 @@ async function run(input: {
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
   };
   const [result] = await runWithToolExecutionCwd(dir, () => executor.executeAll(
-    [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: "bash", input: toolInput }],
+    [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: tool.name, input: toolInput }],
     { sessionId: "unsandboxed-rules", abortSignal: input.abortSignal, permissionContext: userPermissionContext({
       ...(input.headless ? { headless: true } : {}),
       ...(input.remoteControllerAuthority ? { trustOrigin: "tailnet-surface", remoteControllerAuthority: input.remoteControllerAuthority } : {}),
@@ -443,6 +449,65 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     substrate: "sandbox-active", command: "printf conversation", rules: [],
     executionMode: "default", answer: "allow-once", conversationHost: true,
   } as const;
+
+  it.each([
+    { ShellTool: BashTool, rule: "Bash", command: "touch route-marker" },
+    { ShellTool: PowerShellTool, rule: "PowerShell", command: "Get-Date" },
+  ])("reauthorizes a $rule allow-rule permit invalidated before consumption", async ({ ShellTool, rule, command }) => {
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    pm.setRules([withCurrentShellRuleVersion({ pattern: `${rule}(${command})`, action: "allow" })]);
+    const installation = vi.spyOn(powerShellExecutable, "resolveTrustedPowerShellExecutable").mockReturnValue({
+      executable: "/fixture/pwsh", kind: "pwsh",
+    });
+    onTestFinished(() => { installation.mockRestore(); });
+    const spawn = vi.spyOn(childProcess, "spawn").mockImplementation((_, args) => {
+      expect(args).toEqual(expect.arrayContaining([
+        expect.stringContaining("[System.Management.Automation.Language.Parser]::ParseInput"),
+      ]));
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const child = Object.assign(new ChildProcess(), { stdin, stdout, stderr: new PassThrough() });
+      stdin.on("finish", () => {
+        stdout.write(JSON.stringify({
+          errors: [], redirections: [], unsupported: [],
+          commands: [{ name: command, text: command, arguments: [powerShellLiteral(command)] }],
+        }));
+        child.emit("close", 0);
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    onTestFinished(() => {
+      spawn.mockRestore();
+      syncBuiltinESMExports();
+    });
+    const consumePermit = shellPermit.consumeHostShellExecutionPermitForSpawn;
+    const consume = vi.spyOn(shellPermit, "consumeHostShellExecutionPermitForSpawn").mockImplementationOnce(input => {
+      pm.setConversationShellRoute("unsandboxed-rules", "contained");
+      const authorization = consumePermit(input);
+      // Require a fresh card on retry so neither shell has to launch.
+      pm.setRules([]);
+      return authorization;
+    });
+    onTestFinished(() => { consume.mockRestore(); });
+    const { result, cards, execute } = await run({
+      ...common, pm, tool: new ShellTool(), command, executionMode: "host", answer: "deny-once",
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(consume, result.content).toHaveBeenCalledOnce();
+    expect(consume.mock.calls[0]?.[0].permit).toBeDefined();
+    expect(consume).toHaveReturnedWith(undefined);
+    if (ShellTool === PowerShellTool) {
+      expect(spawn).toHaveBeenCalled();
+      expect(spawn.mock.results.every(call => call.type === "return")).toBe(true);
+    } else {
+      expect(spawn).not.toHaveBeenCalled();
+    }
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.args).toMatchObject({ command });
+    expect(result.is_error).toBe(true);
+    expect(existsSync(join(dir, "route-marker"))).toBe(false);
+  });
 
   it("uses the ordinary host ask and keeps the chosen route in the result", async () => {
     const { result, cards } = await run({ ...common, rules: [] });

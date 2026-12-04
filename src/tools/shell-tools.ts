@@ -2048,6 +2048,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
           : canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories),
       });
       if (spawnAuthorization === undefined) {
+        if (authorizeShellStart(hostShellPlan) === "route-changed") throw new ConversationShellRouteChangedError();
         return {
           output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`,
           isError: true,
@@ -4030,6 +4031,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
             : canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories),
         });
         if (spawnAuthorization === undefined) {
+          if (authorizeShellStart(hostShellPlan) === "route-changed") throw new ConversationShellRouteChangedError();
           throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
         }
         hostSpawnAuthorization = spawnAuthorization;
@@ -4039,6 +4041,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const startupPinned = isPowerShellStartupPinned(hostShellPlan.platform, hostShellPlan);
     if (!startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -4096,6 +4099,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     // start only after the exact one-shot authority was verified and consumed.
     if (startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
