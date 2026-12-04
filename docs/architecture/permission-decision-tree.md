@@ -279,6 +279,11 @@ Notes that are part of the contract:
 - **Windows raw IP evidence:** Card E(ii), “proxy-mode evidence accepted” (owner decision 2026-11-28), allows a container T6 no-route result (`10051` or `10065`) to count as structural `rawIp` evidence even with `S-1-15-3-3` present only when a host lookup confirms no IPv6 route to the T6 target. The same proxy-configured probe must read the proxy's `403` and have the host record the refusal nonce, receive `10013` on the host LAN IPv4 target (TL), and measure no UDP arrival. A route-capable host requires direct T6 refusal for proxy-mode evidence. An unknown host route leaves the proxy-mode exception unavailable.
 - **Launch admission (outside this tree):** starting a confined process can be refused before any tool call reaches this tree. The refusals are a closed list: a backend that rejected the start or is not ready for it; a grant beyond the extension's own roots or its catalog, or one that pierces the sensitive floor or reaches host-only storage; a state directory that is a link or that the process names itself; a restart after an exit that could not be verified; a grant of a volume root, or an admitted root under a denied path; a deny that cannot be resolved or applied; a launcher that is missing or not the pinned build; a proxy that is not loopback, a working directory outside the grants, or an incomplete environment; an Ave home that is a link or cannot be listed; an identity that changed. Each refusal names its cause. A refusal never substitutes another route. Not yet implemented: one stable reason code for every refusal.
 
+Row 13 requires a PID-based post-launch match of the mapped image to the held
+image and verified cleanup, with no claim of pre-launch image-identity proof
+or of name-based denies following an object renamed by a same-user host
+process while the holder lives.
+
 ## Mode behaviour matrix (owner clarification 2026-10-30)
 
 Modes are behaviour, not labels. Each column matches the reference hosts' equivalent mode.

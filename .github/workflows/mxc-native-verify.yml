@@ -1,0 +1,77 @@
+name: Windows native MXC verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-x64:
+    if: github.ref_protected && github.ref_type == 'branch'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Check the immutable source and ordinary build profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          node scripts/release-profile.mjs --event-name "$GITHUB_EVENT_NAME" --ref-name "$GITHUB_REF_NAME" --source-sha "$GITHUB_SHA"
+          test ! -e resources/mxc-release-gate
+      - uses: ./.github/actions/setup-bun
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          bun-version-file: .bun-version
+      - name: Install the pinned path helper toolchain
+        run: node .github/scripts/install-windows-path-kind-rust.mjs x64
+      - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun install --frozen-lockfile
+      - name: Build the ordinary x64 release payload
+        env:
+          AVE_MXC_VERIFICATION_BUILD: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = X64
+          node -e 'if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Windows x64 Node is required")'
+          node scripts/build-installers.mjs --win --dir --skip-code-sign --skip-native-rebuild --publish never
+      - name: Archive the retained payload
+        run: tar -cf release/mxc-payload-x64.tar -C release/win-unpacked .
+      - name: Retain immutable x64 payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mxc-release-payload-x64
+          path: release/mxc-payload-x64.tar
+          if-no-files-found: error
+          compression-level: 0
+      - name: Qualify the hosted desktop, token, install tree and exact MXC request
+        id: qualification
+        run: node scripts/produce-mxc-release-evidence.mjs release/win-unpacked release/mxc-native-evidence
+      - name: Retain the native receipt and x64 summary
+        if: always() && steps.qualification.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mxc-native-evidence-x64
+          path: |
+            release/mxc-native-evidence/receipt.json
+            release/mxc-native-evidence/x64-summary.json
+          if-no-files-found: error
+      - name: Retain the consumable x64 record
+        if: steps.qualification.outputs.status == 'verified'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mxc-release-gate-x64-${{ steps.qualification.outputs.payload_sha256 }}
+          path: resources/mxc-release-gate/x64.json
+          if-no-files-found: error
