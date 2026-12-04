@@ -71,8 +71,8 @@ export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput
   if (input.stagingRoot !== undefined && winPath.dirname(input.home) !== input.stagingRoot) {
     throw new Error("Container HOME must be inside this holder's staging root");
   }
-  // Windows needs directory queries to create its AppContainer temp beneath LOCALAPPDATA.
-  const enumeratePaths = input.stagingRoot === undefined ? [] : [input.home];
+  // AppContainer temp creation needs list access on the write root's parent. Enumerating the write root removes write access.
+  const enumeratePaths = input.stagingRoot === undefined ? [] : [winPath.dirname(input.stagingRoot)];
   const request: ContainerRequest = {
     command,
     containment: { type: "processcontainer", config: { filesystem: { enumeratePaths } } },

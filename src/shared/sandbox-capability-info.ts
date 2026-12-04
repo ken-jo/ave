@@ -395,8 +395,9 @@ export interface SandboxWindowsExtensionPlan {
   readonly hostLoopback: "bidirectional";
   readonly inboundProtection: "host-firewall";
   readonly egressProtocolCoverage: EgressProtocolCoverage;
+  /** Enumeration outside the holder's private staging tree. */
   readonly ancestorAccess: "none";
-  /** Whether Ave grants enumeration of ancestor names. */
+  /** Whether Ave grants listing of names outside the holder's private staging tree via ancestor enumeration. */
   readonly ancestorNameExposure: false;
 }
 

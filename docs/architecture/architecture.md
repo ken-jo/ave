@@ -4198,9 +4198,9 @@ in its directory.
   loopback, the host firewall's role in inbound protection, and the protocol
   limits reported by the plan. It also discloses untrusted
   windows with clipboard and input injection off (D3); ancestor
-  query/enumerate grants that expose names and metadata, cascading into nested
-  folders, including profile and `AVE_HOME` sibling names and other plugin IDs
-  (peer-measured `descendantEnumeration: visible`); the effective temp in the
+  query/enumerate access confined to the holder's private staging parent and
+  its descendants, with no listing grant for the shared staging directory;
+  the effective temp in the
   AppContainer profile under the staging home; DLL search from cwd/PATH and
   holder-writable folders that the host does not harden; Bash hooks refused in
   a container (D4); `NODE_OPTIONS`/`NODE_PATH` configurations refused; and the

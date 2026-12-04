@@ -5,9 +5,9 @@ import type { OwnedMxcExtensionProcess } from "../../permissions/mxc-extension-p
 import type { MxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "./mxc-staging-parent.js";
 
-/** A planner launch with a valid `<staging parent>\<opaque-id>` HOME/temp pair. */
+/** A planner launch with a valid `<staging parent>\<opaque-id>\w` HOME/temp pair. */
 export function nativePluginLaunch(overrides: Partial<MxcPluginChildLaunch> = {}, stagingParent = SYNTHETIC_MXC_STAGING_PARENT): MxcPluginChildLaunch {
-  const staging = winPath.join(stagingParent, "0123456789abcdef0123456789abcdef");
+  const staging = winPath.join(stagingParent, "0123456789abcdef0123456789abcdef", "w");
   return {
     home: winPath.join(staging, "home"), temp: winPath.join(staging, "temp"),
     filesystemOwnership: { readRoots: [], writeRoots: [staging], hostStorageRoots: [] },

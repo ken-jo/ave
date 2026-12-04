@@ -259,8 +259,10 @@ describe("native plugin child quarantine through the runtime", () => {
       expect(spawnNativeChild).toHaveBeenCalledOnce();
       const spec = spawnNativeChild.mock.lastCall?.[0] as MxcConfinedChildSpec;
       const staging = winPath.dirname(spec.home);
-      expect(winPath.dirname(staging)).toBe(stagingParent());
-      expect(winPath.basename(staging)).toMatch(/^[0-9a-f]{32}$/u);
+      const privateParent = winPath.dirname(staging);
+      expect(winPath.dirname(privateParent)).toBe(stagingParent());
+      expect(winPath.basename(privateParent)).toMatch(/^[0-9a-f]{32}$/u);
+      expect(winPath.basename(staging)).toBe("w");
       expect(spec.temp).toBe(winPath.join(staging, "temp"));
       expect(existsSync(spec.home) && existsSync(spec.temp)).toBe(true);
       expect(spec.command).toBe(process.execPath);
@@ -278,7 +280,7 @@ describe("native plugin child quarantine through the runtime", () => {
         .toThrow(/^Admitted plugin request does not/u);
       expect(accountRoute).not.toHaveBeenCalled();
       await runtime.stopAll();
-      await vi.waitFor(() => expect(existsSync(staging)).toBe(false));
+      await vi.waitFor(() => expect(existsSync(privateParent)).toBe(false));
     });
   });
 

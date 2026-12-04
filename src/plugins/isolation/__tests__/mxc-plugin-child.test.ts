@@ -59,7 +59,7 @@ function fixture() {
     dispose: vi.fn(async () => { resolve({ exitCode: 0, timedOut: false }); }),
   };
   const controller = new AbortController();
-  const staging = winPath.join(SYNTHETIC_MXC_STAGING_PARENT, STAGING_ID);
+  const staging = winPath.join(SYNTHETIC_MXC_STAGING_PARENT, STAGING_ID, "w");
   const launch = {
     home: winPath.join(staging, "home"), temp: winPath.join(staging, "temp"),
     filesystemOwnership: { readRoots: [], writeRoots: [staging], hostStorageRoots: [] },

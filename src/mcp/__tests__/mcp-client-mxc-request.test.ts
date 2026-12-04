@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
 // Hoisted: the node:fs mock reads it while the imports above are still loading.
 const NODE = vi.hoisted(() => "C:\\Program Files\\nodejs\\node.exe");
 const SANDBOX = "C:\\ave\\mcp\\fs\\sandbox";
-const STAGING_HOME_PATTERN = new RegExp(String.raw`^${escapeRegExp(SYNTHETIC_MXC_STAGING_PARENT)}\\[0-9a-f]{32}\\home$`, "u");
+const STAGING_HOME_PATTERN = new RegExp(String.raw`^${escapeRegExp(SYNTHETIC_MXC_STAGING_PARENT)}\\[0-9a-f]{32}\\w\\home$`, "u");
 
 /** A server on owned streams answering the legacy handshake. */
 function containedServer() {
@@ -217,7 +217,7 @@ describe("contained MCP request", () => {
     expect(request!.environment!.APPDATA).toBe(request!.environment!.HOME);
     expect(request!.environment!.LOCALAPPDATA).toMatch(STAGING_HOME_PATTERN);
     expect(request!.containment).toEqual({
-      type: "processcontainer", config: { filesystem: { enumeratePaths: [request!.environment!.HOME] } },
+      type: "processcontainer", config: { filesystem: { enumeratePaths: [winPath.dirname(winPath.dirname(request!.environment!.HOME))] } },
     });
     expect(request!.workingDirectory).toBe(SANDBOX);
     expect(request!.inheritDefaultEnvironment).toBe(false);

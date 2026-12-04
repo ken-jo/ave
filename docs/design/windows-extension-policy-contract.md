@@ -54,7 +54,7 @@ them; an MXC parent keeps admitting children after the shell probe settles.
 | `egressIdentity` | `kernel-channel` for the selected MXC endpoint-scoped route; `shared` otherwise. |
 | `proxyOwnerVerified` | False: endpoint scoping does not authenticate the proxy process owner. |
 | `hostLoopback` / `inboundProtection` / `dnsProtection` | Bidirectional loopback request, host firewall for inbound, host resolver for DNS. |
-| `ancestorAccess` / `ancestorNameExposure` | `"none"` / `false`. Ave requests zero ancestor enumeration grants. Windows can still expose filesystem metadata. |
+| `ancestorAccess` / `ancestorNameExposure` | `"none"` / `false`. Ave requests enumeration only inside a holder’s private staging tree. Windows can still expose filesystem metadata. |
 
 The UI, loopback and ancestor fields describe the requested MXC policy for a selected MXC request. The owner accepts the UI and loopback exposures in design decisions D2/D3. Missing endpoint isolation or enumeration capability remains a readiness failure.
 
@@ -97,9 +97,14 @@ into the boot plan.
 
 What the start reports today, per field. Field 5 is the SDK probe's enumeration
 capability. The extension request's explicit `enumeratePaths` list contains only
-the holder's staging HOME when there is a staging write grant. Windows uses
-that HOME as `LOCALAPPDATA` for creating `Packages\<moniker>\AC\Temp`.
-Requests without a staging grant carry an empty list.
+the holder's private staging parent (`<runtime root>\staging\<opaque-id>`) when
+there is a staging write grant. Its sole child `w` is the write root and contains
+`home` and `temp`. Windows uses `home` as `LOCALAPPDATA` and creates
+`Packages\<moniker>\AC\Temp` under it. With SDK 1.1.0 on PSEC, that creation
+needs listing on the parent of the write root. An enumeration entry on a
+write-granted directory removes write access there. An enumeration entry also
+allows recursive descendant listing, so the shared staging directory would
+expose other holders' trees. Requests without a staging grant carry an empty list.
 The supervisor still requires the capability before native creation, so a ready
 frame always reports it true. Field 2 is the SDK probe's tier; the supervisor refuses a non-BaseContainer tier
 before native creation, so a ready frame always reports it true. Fields 1 and 3 are implied by the frame existing:
@@ -523,12 +528,12 @@ storage roots. Every requested write grant and every final ranked readwrite gran
 must lie inside a captured write root, inside or outside plugin namespaces, and
 the holder's HOME and temp must lie inside them too. HOME and temp must not lie
 below the shared private HOME, temp or handoff roots. Holder adapters (rows 3 and 5)
-place them in the dedicated staging tree, `<staging parent>\<opaque-id>`. On
-Windows the parent is `<runtime root>\staging` under the account's local
-application data (see [Runtime root](#runtime-root)). Each holder gets an exact
-grant for its own staging tree. Enumeration is confined to that tree. The
-validator refuses volume roots, the shared staging parent, and ancestors of
-separate grants, including the parent of marketplace MCP data.
+place them in the dedicated staging tree. On Windows the exact write grant is
+`<runtime root>\staging\<opaque-id>\w` under the account's local application data
+(see [Runtime root](#runtime-root)). The validator accepts a single enumeration
+entry at the strict parent of that grant. It refuses enumeration at or beneath
+the write root, the shared staging directory, volume roots, ancestors of
+separate grants, the marketplace MCP data parent, and other volumes.
 Requested grants cannot declare their own ownership. Admission
 rejects grants at or above plugin, cache and private HOME/temp namespace roots,
 another holder's roots,
@@ -595,7 +600,8 @@ Hard requirements for holder adapters (rows 3–5):
   the same workspace (for example two delegated workers on one workspace) cannot
   both be live: the second is refused while the first is owned. Serialize such
   holders, or give each a disjoint root.
-- HOME/temp go in `<staging parent>\<opaque-id>`, inside the holder's captured
+- HOME/temp go in `<staging parent>/<opaque-id>` on POSIX and in
+  `<staging parent>\<opaque-id>\w` on Windows, inside the holder's captured
   write roots. The staging parent is under the [runtime root](#runtime-root),
   outside the Ave home, on every platform. A holder grant at or above the
   runtime root is refused, as one at or above another holder's namespace is.
@@ -752,7 +758,7 @@ check (`assertMxcHolderStaging`) take the staging parent from it.
   - The root is on the read floor (`appOwnedSandboxPrivateRoots`): denied to
     every confined process, a read grant inside it is refused, a plugin may not
     choose a directory inside it, and a container reads only its own
-    `<runtime root>\staging\<opaque-id>`.
+    `<runtime root>\staging\<opaque-id>` tree.
   - Each holder's `<opaque-id>.owner` beside its tree records the process (pid,
     creation time, a per-module nonce) before the tree exists. Removal renames
     the tree to `<opaque-id>.retired`, deletes it without following links, and
@@ -786,9 +792,10 @@ nesting and the lifetime registry stay row 2's.
   no-confinement floor runs on the host under that admission.
 - **Layout.**
   - Each start is a new holder incarnation with its own
-    `<staging parent>\<opaque-id>\{home,temp}`. That staging root is added
-    to the captured write roots. This adapter is the Windows one, whose staging
-    parent is `<runtime root>\staging` (`mxcStagingParent`).
+    `<runtime root>\staging\<opaque-id>\w\{home,temp}`. The `w` directory is added
+    to the captured write roots. Enumeration is granted only on its private
+    parent `<opaque-id>`, which contains only `w`. The owner marker sits beside
+    that parent under the shared staging directory (`mxcStagingParent`).
   - The caller's roots are passed as the holder's own explicit roots, never as
     another holder's plan.
   - The executable's directory is the only added read. A configured cwd must
@@ -797,15 +804,14 @@ nesting and the lifetime registry stay row 2's.
     in its sandbox root, as on the legacy route. Only without a sandbox root
     does the cwd default to the private HOME. Neither the host process cwd nor
     a workspace is ever the default.
-  - The staging parent is refused if it is a link.
-  - After verified termination the staging tree is first renamed to a random
-    `retired-<opaque-id>` sibling, then removed without following links. A
-    link is unlinked itself and never chmod-ed or traversed. A file has its
-    read-only attribute cleared before it is unlinked. An unverified
-    termination keeps the tree.
-  - A partial removal leaves its `retired-*` tree. Each new holder start sweeps
-    those siblings with the same delete, skipping any that a live holder's
-    writable roots reach. A sweep failure only warns and never blocks admission.
+  - The staging directory is refused if it is a link.
+  - After verified termination the whole private parent is renamed to
+    `<opaque-id>.retired`, then removed without following links. A link is
+    unlinked itself and never chmod-ed or traversed. A file has its read-only
+    attribute cleared before it is unlinked. An unverified termination keeps
+    the tree. The owner marker is removed after both tree names are gone.
+  - A partial removal leaves the owner marker for the same sweep used for
+    abandoned trees. A sweep failure warns and admission proceeds.
 - **Executable rule.**
   - A configured command resolves through the caller's PATH, over absolute
     directories only, to a canonical `.exe`.
@@ -854,7 +860,7 @@ nesting and the lifetime registry stay row 2's.
     `<LOCALAPPDATA>\Packages\<sandbox moniker>\AC\Temp`. Under MXC that
     is therefore `<staging home>\Packages\sandbox.{GUID}\AC\Temp`, inside
     the staging tree (peer evidence: Windows 10.0.26300.9818, the row-5 MCP
-    probe). The planned `<opaque-id>\temp` root stays granted, because row 2
+    probe). The planned `<opaque-id>\w\temp` directory stays granted, because row 2
     requires distinct HOME and temp, but it may go unused. Nothing depends on
     writes landing there: rows 2 and 3 only require it admitted, writable and
     private. Staging removal deletes the `home\Packages\…` subtree with the

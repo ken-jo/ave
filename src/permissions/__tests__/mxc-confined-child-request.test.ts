@@ -1,8 +1,9 @@
+import { win32 as winPath } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildMxcConfinedChildRequest, type MxcConfinedChildRequestInput } from "../mxc-confined-child-request.js";
 
 function input(): MxcConfinedChildRequestInput {
-  const stagingRoot = "D:\\mxc-runtime\\staging\\0123456789abcdef0123456789abcdef";
+  const stagingRoot = "D:\\mxc-runtime\\staging\\0123456789abcdef0123456789abcdef\\w";
   return {
     command: "C:\\runtime\\runtime.exe", args: ["D:\\staging\\entry.js", "", "a b", 'a"b', "tail\\"],
     stagingRoot, cwd: stagingRoot, home: stagingRoot + "\\home", temp: stagingRoot + "\\temp",
@@ -14,7 +15,7 @@ function input(): MxcConfinedChildRequestInput {
 
 describe("per-holder native request", () => {
 
-  it("keeps cross-volume content grants and enumerates only the holder's HOME", () => {
+  it("keeps cross-volume content grants and enumerates only the holder's private parent", () => {
     const spec = input();
     const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
     const request = buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory,
@@ -25,7 +26,7 @@ describe("per-holder native request", () => {
       deniedPaths: spec.grants.denied,
       clearPolicyOnExit: true,
     });
-    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [spec.home] } } });
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [winPath.dirname(spec.stagingRoot!)] } } });
   });
 
   it.each([
@@ -109,12 +110,12 @@ describe("per-holder native request", () => {
   it("copies immutable policy arrays and never grants another holder's roots", () => {
     const spec = input();
     const first = buildMxcConfinedChildRequest(spec);
-    const stagingRoot = "E:\\mxc-runtime\\staging\\fedcba9876543210fedcba9876543210";
+    const stagingRoot = "E:\\mxc-runtime\\staging\\fedcba9876543210fedcba9876543210\\w";
     const home = stagingRoot + "\\home";
     const second = buildMxcConfinedChildRequest({ ...spec, stagingRoot, cwd: stagingRoot, home, temp: stagingRoot + "\\temp",
       grants: { ...spec.grants, readwrite: [stagingRoot] } });
     expect(second.filesystem?.readwritePaths).toEqual([stagingRoot]);
-    expect(second.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [home] } } });
+    expect(second.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [winPath.dirname(stagingRoot)] } } });
     first.filesystem!.readwritePaths!.push("D:\\unrelated");
     expect(spec.grants.readwrite).toEqual([spec.stagingRoot]);
   });

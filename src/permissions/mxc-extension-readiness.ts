@@ -30,6 +30,7 @@ export function planWindowsExtensionHolder(input: WindowsExtensionHolderInputs):
     hostLoopback: "bidirectional" as const,
     inboundProtection: "host-firewall" as const,
     egressProtocolCoverage: egressProtocolCoverageFor("none"),
+    // A staged request enumerates only its own private parent, within this holder's tree.
     ancestorAccess: "none" as const,
     ancestorNameExposure: false as const,
   };

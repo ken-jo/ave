@@ -4643,7 +4643,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.windowsExtensionTrustRevokeError": "Windows 확장 신뢰를 취소하지 못했습니다.",
   "permissionsTab.osSandboxWindowsExtensionsNetwork": "각 익스텐션 컨테이너 안의 프로세스는 전용 프록시 엔드포인트를 공유합니다. 엔드포인트의 소유자는 확인되지 않았습니다. 컨테이너는 양방향 루프백을 요청합니다. 인바운드 격리는 확인되지 않았습니다.",
   "permissionsTab.osSandboxWindowsExtensionsWindows": "창: 컨테이너 안 프로세스도 데스크톱에 창을 띄울 수 있으니 신뢰하지 마세요. 클립보드 접근과 입력 주입은 꺼져 있습니다.",
-  "permissionsTab.osSandboxWindowsExtensionsFolderNames": "폴더 이름: Ave는 컨테이너에 허용된 폴더의 상위 경로에 대해 별도의 목록 조회 권한을 부여하지 않습니다. Windows에서 일부 파일 시스템 메타데이터를 제공할 수 있습니다.",
+  "permissionsTab.osSandboxWindowsExtensionsFolderNames": "폴더 이름: Ave는 컨테이너 전용 스테이징 트리 안에서만 별도의 목록 조회 권한을 부여합니다. Windows에서 일부 파일 시스템 메타데이터를 제공할 수 있습니다.",
   "permissionsTab.osSandboxWindowsExtensionsTemp": "임시 파일: Windows 는 컨테이너의 임시 파일을 Ave 데이터 폴더 아래 그 컨테이너 전용 스테이징 폴더 안의 프로필 폴더에 둡니다.",
   "permissionsTab.osSandboxWindowsExtensionsDll": "DLL: 컨테이너 안 프로세스의 작업 폴더·PATH 폴더·쓰기 가능한 폴더에 놓인 DLL 은 그 프로세스가 로드할 수 있습니다. 그 컨테이너 안에 머물지만 Ave 가 막지는 않습니다.",
   "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Ave는 컨테이너에서 실행하도록 선택된 Bash 훅을 거부합니다. 등록된 컨테이너 기록이 없으면 컨테이너 셸 정책에 따라 실행이 허용된 사용자 훅은 해당 경로가 활성 상태인 동안 이미 설정된 샌드박스 계정을 사용할 수 있습니다. 두 격리 경로를 모두 사용할 수 없으면 훅을 시작하지 않습니다. 호스트 실행을 승인받은 사용자 훅은 그 승인에 따라 실행됩니다.",

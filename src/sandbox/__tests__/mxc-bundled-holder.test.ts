@@ -9,7 +9,7 @@ import { assertSandboxWindowsExtensionPlan } from "../../shared/sandbox-capabili
 const HELPER_STATE = "C:\\helper\\sandbox-runtime";
 const STAGING_PATH_PREFIX = `${SYNTHETIC_MXC_STAGING_PARENT}\\`;
 const STAGING_PARENT_PATTERN = escapeRegExp(SYNTHETIC_MXC_STAGING_PARENT);
-const STAGING_ROOT_PATTERN = new RegExp(String.raw`^${STAGING_PARENT_PATTERN}\\[0-9a-f]{32}$`, "u");
+const STAGING_ROOT_PATTERN = new RegExp(String.raw`^${STAGING_PARENT_PATTERN}\\[0-9a-f]{32}\\w$`, "u");
 const STAGING_TREE_PATTERN = new RegExp(String.raw`^${STAGING_PARENT_PATTERN}\\[0-9a-f]{32}`, "u");
 
 const state = vi.hoisted(() => ({
@@ -571,9 +571,11 @@ describe("holder layout", () => {
   it("gives the holder its own staging HOME/temp sibling and its own incarnation, passing host env through", async () => {
     await spawnMxcBundledHolder(input());
     const first = lastSpec();
-    const match = new RegExp(String.raw`^${STAGING_PARENT_PATTERN}\\([0-9a-f]{32})\\home$`, "u").exec(first.home);
+    const match = new RegExp(String.raw`^${STAGING_PARENT_PATTERN}\\([0-9a-f]{32})\\w\\home$`, "u").exec(first.home);
     expect(match).not.toBeNull();
-    const root = winPath.join(SYNTHETIC_MXC_STAGING_PARENT, match![1]);
+    const privateParent = winPath.join(SYNTHETIC_MXC_STAGING_PARENT, match![1]);
+    const root = winPath.join(privateParent, "w");
+    expect([...state.dirs].filter((dir) => winPath.dirname(dir) === privateParent)).toEqual([root]);
     expect(first.temp).toBe(`${root}\\temp`);
     expect(first.allowWrite).toEqual(["C:\\ave\\mcp\\fs\\sandbox", root]);
     expect(first.filesystemOwnership).toEqual({ readRoots: ["C:\\ave\\plugins\\fs\\gen"],
@@ -618,7 +620,7 @@ describe("teardown", () => {
     expect(vi.mocked(forgetIssuedContainerHome).mock.calls.filter(([path]) => path === home)).toHaveLength(1);
     expect(spawned.release).toHaveBeenCalledTimes(1);
     // Removal runs on the retired sibling, so the link is unlinked under that name.
-    expect(state.removed.some((path) => /\\[0-9a-f]{32}\.retired\\temp\\escape$/u.test(path))).toBe(true);
+    expect(state.removed.some((path) => /\\[0-9a-f]{32}\.retired\\w\\temp\\escape$/u.test(path))).toBe(true);
     expect(temp).toMatch(/\\temp$/u);
     expect(state.removed.some((path) => path.startsWith("D:\\work"))).toBe(false);
     expect(state.dirs.has("D:\\work")).toBe(true);
@@ -639,8 +641,8 @@ describe("teardown", () => {
     expect([...state.dirs].some((dir) => STAGING_TREE_PATTERN.test(dir))).toBe(false);
     expect([...state.files].some((file) => file.startsWith(STAGING_PATH_PREFIX))).toBe(false);
     expect([...state.links.keys()].some((link) => link.startsWith(STAGING_PATH_PREFIX))).toBe(false);
-    expect(state.removed.some((path) => /\\[0-9a-f]{32}\.retired\\home\\Packages\\[^\\]+\\AC\\Temp\\escape$/u.test(path))).toBe(true);
-    expect(state.removed.some((path) => /\\[0-9a-f]{32}\.retired\\home\\Packages\\[^\\]+\\LocalState$/u.test(path))).toBe(true);
+    expect(state.removed.some((path) => /\\[0-9a-f]{32}\.retired\\w\\home\\Packages\\[^\\]+\\AC\\Temp\\escape$/u.test(path))).toBe(true);
+    expect(state.removed.some((path) => /\\[0-9a-f]{32}\.retired\\w\\home\\Packages\\[^\\]+\\LocalState$/u.test(path))).toBe(true);
     expect(state.removed.some((path) => path.startsWith("D:\\work"))).toBe(false);
     expect(state.files.has("D:\\work\\tool.exe")).toBe(true);
     expect(state.ops.some((op) => /^chmod .*(?:escape|LocalState)$/u.test(op))).toBe(false);
@@ -648,14 +650,15 @@ describe("teardown", () => {
 
   it("renames the tree to its retired sibling before deleting anything inside it", async () => {
     const holder = await spawnMxcBundledHolder(input());
-    const root = winPath.dirname(lastSpec().home);
-    state.files.add(`${root}\\temp\\scratch.txt`);
+    const writeRoot = winPath.dirname(lastSpec().home);
+    const root = winPath.dirname(writeRoot);
+    state.files.add(`${writeRoot}\\temp\\scratch.txt`);
     await holder.release();
     const rename = state.ops.findIndex((op) => op.startsWith(`rename ${root} -> `));
     expect(rename).toBe(0);
     expect(state.ops[0]).toMatch(new RegExp(String.raw` -> ${STAGING_PARENT_PATTERN}\\[0-9a-f]{32}\.retired$`, "u"));
     expect(state.ops.slice(1).every((op) => !op.includes(root + "\\"))).toBe(true);
-    expect(state.removed.some((path) => /[0-9a-f]{32}\.retired\\temp\\scratch\.txt$/u.test(path))).toBe(true);
+    expect(state.removed.some((path) => /[0-9a-f]{32}\.retired\\w\\temp\\scratch\.txt$/u.test(path))).toBe(true);
     expect([...state.dirs].some((dir) => STAGING_TREE_PATTERN.test(dir))).toBe(false);
   });
 
@@ -696,7 +699,7 @@ describe("teardown", () => {
 
     it("writes a holder's owner marker before its tree and removes it after the tree", async () => {
       const holder = await spawnMxcBundledHolder(input());
-      const root = winPath.dirname(lastSpec().home);
+      const root = winPath.dirname(winPath.dirname(lastSpec().home));
       const owner = JSON.parse(state.contents.get(`${root}.owner`.toLowerCase()) ?? "null") as { pid: number; start: string | null; instance: string };
       expect(owner).toEqual({ pid: process.pid, start: null, instance: expect.stringMatching(/^[0-9a-f]{16}$/u) });
       await holder.release();
