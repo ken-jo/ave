@@ -45,6 +45,7 @@
     "docs/design/model-capability-catalog.md",
     "docs/design/plugin-alerts.md",
     "docs/design/tiled-chat-groups.md",
+    "docs/design/windows-extension-policy-contract.md",
     "docs/development/README.md",
     "docs/development/main-process-bundle.md",
     "docs/development/theme-system.md",
@@ -56,16 +57,31 @@
   ],
   "readers": {
     "docs/architecture/architecture.md": [
-      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts"
-    ],
-    "docs/architecture/permission-decision-tree.md": [
-      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts"
+      "src/marketplace/content/__tests__/mutation-admission-repair.test.ts",
+      "src/permissions/__tests__/permission-vocabulary.contract.test.ts",
+      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts",
+      "src/permissions/mxc-windows.ts",
+      "src/permissions/reviewer/host-risk-inspector.ts",
+      "src/permissions/srt-win-integrity.ts"
     ],
     "docs/architecture/document-observation-engine.md": [
       "src/main/__tests__/document-engine-publication-source.test.ts"
     ],
     "docs/architecture/openai-provider-integration.md": [
       "test/scripts/build-macos-dir-ops.test.ts"
+    ],
+    "docs/architecture/permission-decision-tree.md": [
+      "src/permissions/__tests__/decision-pipeline-cartesian.test.ts",
+      "src/permissions/__tests__/decision-pipeline.test.ts",
+      "src/permissions/__tests__/permission-manager-meta-override.test.ts",
+      "src/permissions/__tests__/permission-manager-pipeline.test.ts",
+      "src/permissions/__tests__/permission-vocabulary.contract.test.ts",
+      "src/permissions/__tests__/powershell-exfiltration.test.ts",
+      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts",
+      "src/permissions/admitted-obligation.ts",
+      "src/permissions/decision-pipeline.ts",
+      "src/permissions/extension-start-consent.ts",
+      "src/permissions/mxc-ranked-holder-filesystem.ts"
     ],
     "docs/design/permission-review-scenario-board-v2.html": [
       "src/permissions/__tests__/permission-review-scenario-board.test.ts"
