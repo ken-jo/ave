@@ -29,7 +29,7 @@ import type {
   TailnetPairedShareAuthorizer,
 } from "../main/tailnet-paired-share-authorizer.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
-import { TAILNET_DEVICE_LABEL_MAX_LENGTH } from "../shared/tailnet-sharing.js";
+import { sanitizeTailnetDeviceLabel, TAILNET_DEVICE_LABEL_MAX_LENGTH } from "../shared/tailnet-sharing.js";
 import type { TailnetShareActorId } from "../main/tailnet-pairing-share-store.js";
 import {
   createTailnetControllerActor,
@@ -2690,12 +2690,12 @@ async function readTailnetPairingClaim(
   if (
     !isRecord(body.value)
     || !hasExactOwnKeys(body.value, allowLabel && Object.hasOwn(body.value, "label") ? ["code", "label"] : ["code"])
-    || (Object.hasOwn(body.value, "label") && typeof body.value.label !== "string")
     || !isPairingInvitationCode(body.value.code)
   ) {
     return { ok: false, status: 400, error: "invalid-pairing-claim" };
   }
-  return { ok: true, code: body.value.code, ...(typeof body.value.label === "string" ? { label: body.value.label } : {}) };
+  const label = sanitizeTailnetDeviceLabel(body.value.label);
+  return { ok: true, code: body.value.code, ...(label === null ? {} : { label }) };
 }
 
 function isPairingInvitationCode(value: unknown): value is string {

@@ -51,10 +51,11 @@ export const TAILNET_DEVICE_LABEL_MAX_LENGTH = 64;
 
 export function sanitizeTailnetDeviceLabel(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const cleaned = value.normalize("NFC")
+  const cleaned = value
     .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
     .replace(/\s+/gu, " ")
-    .trim();
+    .trim()
+    .normalize("NFC");
   return Array.from(cleaned).slice(0, TAILNET_DEVICE_LABEL_MAX_LENGTH).join("").trimEnd() || null;
 }
 

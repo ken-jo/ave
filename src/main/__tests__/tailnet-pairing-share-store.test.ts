@@ -257,6 +257,16 @@ describe("pairing display metadata", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(2);
   });
 
+  it.each([
+    ["e\u200d\u0301", "é"],
+    ["\u0000\u200d", null],
+  ])("accepts a claim with optional display label %j", async (label, expected) => {
+    const { store } = await makeStore({ value: 10_000 });
+    const { code } = await store.createInvitation();
+    expect(await store.claimInvitation(code, ACTOR, label)).not.toBeNull();
+    expect(store.currentPairing(ACTOR)?.label).toBe(expected);
+  });
+
   it("sanitizes a claim label, records guarded activity and erases the metadata on revoke", async () => {
     const now = { value: 10_000 };
     const { store, directory } = await makeStore(now);

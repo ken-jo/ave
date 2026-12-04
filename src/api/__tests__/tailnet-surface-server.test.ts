@@ -1640,7 +1640,11 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(document.status).toBe(404);
   });
 
-  it("renders a code entry page instead of raw JSON and redeems it same-origin", async () => {
+  it.each([
+    ["e\u200d\u0301", "é"],
+    ["\u0000\u200d", undefined],
+    [{ unexpected: true }, undefined],
+  ])("redeems a same-origin claim with optional label %j", async (label, expectedLabel) => {
     const claimInvitation = vi.fn(async () => ({ expiresAt: 4_102_444_800_000 }));
     const sharing = pairedSharing({ observe: false, control: false });
     const { server } = await fixture({
@@ -1703,11 +1707,12 @@ describe("Tailnet Web root and browser pairing", () => {
         ...webSessionHeaders(cookieToken!, csrfToken!, ["pairing"]),
         "content-type": "application/json",
       },
-      body: JSON.stringify({ code: CODE, label: "My phone" }),
+      body: JSON.stringify({ code: CODE, label }),
     });
     expect(accepted.status).toBe(202);
     expect(await accepted.json()).toMatchObject({ ok: true, pending: true });
-    expect(claimInvitation).toHaveBeenCalledWith(CODE, PAIRED_ACTOR_ID, expect.any(Function), "My phone");
+    const labelArgs = expectedLabel === undefined ? [] : [expectedLabel];
+    expect(claimInvitation).toHaveBeenCalledExactlyOnceWith(CODE, PAIRED_ACTOR_ID, expect.any(Function), ...labelArgs);
 
     const nativeFromBrowser = await fetch(url(server, "/tailnet/v2/pairing/claim"), {
       method: "POST",
