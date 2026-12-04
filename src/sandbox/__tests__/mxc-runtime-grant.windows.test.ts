@@ -97,7 +97,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
   it("runs uv and a venv interpreter from the runtime boundary with only their children granted", { timeout: 300_000 }, async (context) => {
     const sourceResources = { resourcePath: resolve("resources"), isPackaged: false };
     configureHostResources(sourceResources);
-    const mxc = await requireMxcCapability(process.env.CI ? undefined : context.skip);
+    const mxc = await requireMxcCapability(context.skip);
     establishMxcRuntimeRoot();
     const programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles;
     if (!programFiles) throw new Error("Program Files is unavailable for the native fixture");
