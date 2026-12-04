@@ -78,8 +78,8 @@ flowchart TD
   K -->|셸| SB{"활성 샌드박스 안 + 미검증·파괴 신호 없음? (3 OS 기본 켜짐)"}
   SB -->|예| AUTO["격리 실행 (contained)"]
   SB -->|"아니오 · 일반 호스트 셸"| VR{"응답할 사람이 있고 검증된 로컬 읽기?"}
-  VR -->|예| ALLOW
-  VR -->|아니오| Q
+  VR -->|"예 · 허용 모드 외"| ALLOW
+  VR -->|"아니오 또는 허용 모드"| Q
   SB -->|"아니오 · 그 외"| Q
   Q{"모드 · 사람"}
   Q -->|허용 모드| ALLOW
@@ -294,7 +294,7 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 | sandboxed shell with an unproven/destructive signal (incl. a command that exceeds the 16-fork cd budget for directory changes: an ask, never a deny; owner decision 2026-11-25) | ask | ask | reviewer | allow (unless 질문†) | Unproven or destructive effects follow the mode unless a human-only floor applies. |
 | PowerShell analysis cannot check a saved PowerShell deny rule | deny | same | same | same | An earlier admission result or conclusive deny takes precedence. Otherwise admission refuses with `shell-analysis-limit` before collecting ask, allow or remembered-rule evidence. |
 | shell command that reaches the analysis-limit floor | ask-human | same | same | same | On contained and host routes the floor offers one-time approval and denies headless. It carries no session waiver or rule pass. The card shows the full command and the unchecked-part notice even when another floor supplies the reason. |
-| verified ordinary host read | allow without a card | allow without a card | allow before review | allow without a card | Verified native command, local inputs and live launch binding. |
+| verified ordinary host read | allow without a card | allow without a card | allow before review | already allowed | Verified native command, local inputs and live launch binding. |
 | sandbox escalation / host shell (sandbox off) / explicit host request on a host whose backend is ready | ask (prefix rule savable) | ask (prefix rule savable) | reviewer | allow (unless 질문†) | Ordinary host-shell asks may save a prefix rule. A saved host rule that exactly matches the command passes an explicit host request. |
 | builtin browser in agent-opened tab | tool use allow; new origin ask (this-site / any-site) | same | same | same | owner decision 2026-11-08; session only, no child inheritance; headless deny |
 | network / web fetch | ask | ask | reviewer | allow | Codex sandbox network off, Claude WebFetch rules |
