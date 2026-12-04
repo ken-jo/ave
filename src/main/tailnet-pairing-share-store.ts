@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../lib/logger.js";
 import { TailnetOwnerIdentityError } from "./tailnet-owner-identity.js";
-import { isTailnetPairingDisplayMetadata, sanitizeTailnetDeviceLabel, type TailnetOwnerIdentityErrorCode, type TailnetPairingDisplayMetadata, type TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
+import { isTailnetPairingDisplayMetadata, normalizeTailnetPairingDisplayTimes, sanitizeTailnetDeviceLabel, type TailnetOwnerIdentityErrorCode, type TailnetPairingDisplayMetadata, type TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
 // Pairing identifies an account without granting transcript or control access; an exact current conversation needs a separate bounded share. Never
 // persist raw logins, invite codes, or conversation IDs.
 import { randomBytes as nodeRandomBytes, randomUUID as nodeRandomUuid } from "node:crypto";
@@ -518,8 +518,11 @@ export class TailnetPairingShareStore {
         throw fail();
       }
       const migrated = migrateStore(parsed);
-      if (!validState(migrated)) throw fail();
-      const pruned = { ...prune(migrated, this.checkedNow()) };
+      const normalized = isRecord(migrated) && Array.isArray(migrated.pairings) && migrated.pairings.length <= MAX_PAIRINGS
+        ? { ...migrated, pairings: migrated.pairings.map(normalizeTailnetPairingDisplayTimes) }
+        : migrated;
+      if (!validState(normalized)) throw fail();
+      const pruned = { ...prune(normalized, this.checkedNow()) };
       pruned.changed ||= migrated !== parsed;
       const owner = this.ownerActorId();
       const invalid = owner === null ? [] : pruned.state.pairings.filter(pairing => (pairing.state === "pending" || pairing.state === "active") && pairing.actorId !== owner);

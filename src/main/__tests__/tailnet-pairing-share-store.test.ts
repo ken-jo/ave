@@ -238,6 +238,23 @@ it("does not report an archived revoked pairing as a current owner mismatch", as
 });
 
 describe("pairing display metadata", () => {
+  it("keeps an active pairing and its share when display times are outside the date range", async () => {
+    const now = { value: 10_000 };
+    const { store, directory } = await makeStore(now);
+    const pairingId = await activePairing(store);
+    await store.createShare(shareInput(pairingId, "observe"));
+    const path = join(directory, "pairing-share.json");
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    saved.pairings[0].claimedAt = Number.MAX_SAFE_INTEGER;
+    saved.pairings[0].lastSeenAt = Number.MAX_SAFE_INTEGER;
+    writeFileSync(path, JSON.stringify(saved));
+
+    const reopened = createTailnetPairingShareStore({ namespace: namespace(directory), getOwnerActorId: () => ACTOR, now: () => now.value });
+    await reopened.open();
+    expect(reopened.currentPairing(ACTOR)).toMatchObject({ id: pairingId, claimedAt: null, lastSeenAt: null });
+    expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")?.pairing.pairingId).toBe(pairingId);
+  });
+
   it("migrates a saved v1 pairing with unknown metadata while preserving its authority", async () => {
     const now = { value: 10_000 };
     const { store, directory } = await makeStore(now);
