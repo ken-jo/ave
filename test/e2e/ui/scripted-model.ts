@@ -18,7 +18,7 @@ export interface ScriptedModel {
  * The step is chosen by how many tool results the request already carries, so a retried or repeated
  * request gets the same answer. Requests that offer no tools (titles, summaries) get a short text.
  */
-export async function startScriptedModel(steps: readonly ScriptedStep[], model = "scripted-e2e-model"): Promise<ScriptedModel> {
+export async function startScriptedModel(steps: readonly (ScriptedStep | Promise<ScriptedStep>)[], model = "scripted-e2e-model"): Promise<ScriptedModel> {
   const toolResults: string[] = [];
   const send = (response: ServerResponse, delta: Record<string, unknown>, finish: string | null) => {
     response.write(`data: ${JSON.stringify({ id: "scripted", object: "chat.completion.chunk", created: 0,
@@ -39,8 +39,8 @@ export async function startScriptedModel(steps: readonly ScriptedStep[], model =
     const results = (body.messages ?? []).filter((message) => message.role === "tool")
       .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    const step: ScriptedStep = !body.tools?.length ? { text: "ok" } : steps[results.length] ?? { text: "Done." };
     if (body.tools?.length && results.length > toolResults.length) toolResults.splice(0, toolResults.length, ...results);
+    const step: ScriptedStep = !body.tools?.length ? { text: "ok" } : await (steps[results.length] ?? { text: "Done." });
     if ("tool" in step) {
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `scripted-call-${results.length}`, type: "function",
         function: { name: step.tool, arguments: JSON.stringify(step.args) } }] }, null);
@@ -51,7 +51,13 @@ export async function startScriptedModel(steps: readonly ScriptedStep[], model =
     }
     response.end("data: [DONE]\n\n");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
   return {
     model,
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
