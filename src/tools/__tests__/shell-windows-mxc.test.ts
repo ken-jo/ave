@@ -126,7 +126,7 @@ import {
   planWindowsSandbox,
   windowsProxyOnlyCapability,
 } from "../../boot/steps/windows-sandbox-plan.js";
-import { __resetShellResolverCache } from "../../lib/shell-resolver.js";
+import * as shellResolver from "../../lib/shell-resolver.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
@@ -405,7 +405,7 @@ describe("builtin shell — Windows MXC containers", () => {
     vi.stubEnv("SystemRoot", "C:\\Windows");
     installationMock.resolve.mockReturnValue({ executable: String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
       kind: "windows-powershell", assertStillValid: () => {} });
-    __resetShellResolverCache();
+    shellResolver.__resetShellResolverCache();
     childProcessMock.execFileSync.mockImplementation((_file, args: readonly string[]) =>
       args.join(" ").includes("AVE_PROBE_RHS") ? "parent\0AB가😀\0" : "__ave_shell_ok__");
     childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
@@ -428,7 +428,7 @@ describe("builtin shell — Windows MXC containers", () => {
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetWindowsSandboxSubstrateForTest();
-    __resetShellResolverCache();
+    shellResolver.__resetShellResolverCache();
     setProcessPlatform(ORIGINAL_PLATFORM);
     childProcessMock.spawn.mockReset();
     childProcessMock.execFileSync.mockReset();
@@ -2045,6 +2045,18 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(log).toHaveBeenCalledWith("[shell-tasks] contained shell resource release failed",
       expect.objectContaining({ label: "tool:powershell:mxc", failures: failure.message }));
     expect(existsSync(container.home())).toBe(false);
+  });
+
+  it("refuses a direct Git Bash host launch without an invocation permit", async () => {
+    bootMxcShells();
+    vi.spyOn(shellResolver, "resolveShell").mockReturnValue({
+      cmd: String.raw`C:\Git\bin\bash.exe`, windowsFlavor: "msys", shellArgs: command => ["-c", command],
+    });
+    const ctx = { ...context("bash-without-permit"), hostShellExecutionPlan: undefined };
+    const result = await new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, ctx);
+    expect(result).toMatchObject({ isError: true, output: expect.stringContaining("one-shot host approval permit") });
+    expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
   });
 
   it("refuses a sandboxed Bash command with the PowerShell guidance instead of running it", async () => {
