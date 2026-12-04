@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import { resolveUvTarget } from "../../../scripts/uv-targets.mjs";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
-import { stageMxcSupervisor } from "../../__tests__/support/mxc-supervisor-install.js";
+import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -98,15 +98,14 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     const sourceResources = { resourcePath: resolve("resources"), isPackaged: false };
     configureHostResources(sourceResources);
     const mxc = await requireMxcCapability(context.skip);
-    establishMxcRuntimeRoot();
-    const programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles;
-    if (!programFiles) throw new Error("Program Files is unavailable for the native fixture");
 
     const created = mkdtempSync(join(tmpdir(), "mxc-runtime-grant-"));
     const executable = process.execPath;
-    let install: string | undefined;
+    let fixture: Awaited<ReturnType<typeof openMxcMachineFixture>> | undefined;
     let unregister: (() => void) | undefined;
     try {
+      fixture = await openMxcMachineFixture("Ave-Runtime-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+      establishMxcRuntimeRoot();
       setFixtureOwner(created);
       const container = realpathSync.native(created);
       const home = join(container, "ave-home");
@@ -141,11 +140,9 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       writeFileSync(requirements, "six==1.16.0\n");
       execFileSync(uv, ["pip", "sync", requirements, "--python", python], { env: uvEnv, windowsHide: true, stdio: "pipe" });
 
-      install = mkdtempSync(join(realpathSync.native(programFiles), "Ave-Runtime-"));
-      const resources = await stageMxcSupervisor(install, process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
-      const node = realpathSync.native(join(install, "node.exe"));
+      const node = fixture.executable;
       process.execPath = node;
-      configureHostResources({ resourcePath: resources, isPackaged: true });
+      configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
       unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
       setWindowsSandboxSubstrate(substrate);
@@ -183,7 +180,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       try {
         await cleanupTmpDir(created);
       } finally {
-        if (install) rmSync(install, { recursive: true, force: true });
+        fixture?.dispose();
       }
     }
   });

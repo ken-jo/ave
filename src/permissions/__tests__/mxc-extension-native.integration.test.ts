@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
-import { stageMxcSupervisor } from "../../__tests__/support/mxc-supervisor-install.js";
+import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -298,11 +298,8 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
     const sourceResources = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
     configureHostResources(sourceResources);
     const mxc = await requireMxcCapability(context.skip);
-    establishMxcRuntimeRoot();
-    const programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles;
-    if (!programFiles) throw new Error("Program Files is unavailable for the native fixture");
-    const install = mkdtempSync(join(realpathSync.native(programFiles), "Ave-Mcp-"));
     const executable = process.execPath;
+    const fixture = await openMxcMachineFixture("Ave-Mcp-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
     const start = vi.mocked(spawnMxcExtensionProcess);
     const lease = vi.mocked(openMxcEgressLease);
     let root: string | undefined;
@@ -310,7 +307,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
     let unregister: (() => void) | undefined;
     let relayStarted = false;
     try {
-      const resources = await stageMxcSupervisor(install, process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+      establishMxcRuntimeRoot();
       root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
       const parent = join(root, "mcp-data");
       const id = "own";
@@ -323,9 +320,9 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       writeFileSync(join(sibling, "known.txt"), "sibling data");
       const entry = join(payload, "entry.cjs");
       writeFileSync(entry, MCP_DATA_SERVER);
-      const command = realpathSync.native(join(install, "node.exe"));
+      const command = fixture.executable;
       process.execPath = command;
-      configureHostResources({ resourcePath: resources, isPackaged: true });
+      configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
       unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
       sandboxCapability.setWindowsSandboxSubstrate(substrate);
@@ -386,7 +383,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         lease.mockClear();
         if (relayStarted) await stopEgressRelayService();
         if (root) rmSync(root, { recursive: true, force: true });
-        rmSync(install, { recursive: true, force: true });
+        fixture.dispose();
       }
     }
   });
