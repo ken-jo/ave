@@ -14,7 +14,7 @@ import { setAppShutdownStarted } from "../../main/app-state.js";
 import { SessionRepository } from "../../memory/session-repository.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses,
-  trackManagedChildProcess } from "../../main/managed-child-processes.js";
+  sealManagedChildProcessAdmission, trackManagedChildProcess } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
@@ -24,6 +24,7 @@ import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.j
 import { BashTool, backgroundShellManager, createBashKillTool, createBashOutputTool, endShellSession } from "../../tools/shell-tools.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
+import { InvocationProxySocketLimitError, MAX_RETAINABLE_PROXY_SOCKETS, openInvocationProxyListener, type InvocationProxyListener } from "../egress-invocation-listener.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability,
@@ -537,6 +538,32 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     expect(reply).toBe("");
     await expect(bindPort(port, host)).rejects.toMatchObject({ code: "EADDRINUSE" });
   }
+
+  it("returns both proxy binds and their budget after supervisor start fails before handoff", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const options = { upstream: () => undefined, retainPort: () => undefined };
+    const reservations: InvocationProxyListener[] = [];
+    try {
+      const prepared = await prepare("/usr/bin/true");
+      await expect(bindPort(prepared.proxyPort, "127.0.0.1")).rejects.toMatchObject({ code: "EADDRINUSE" });
+      await expect(bindPort(prepared.proxyPort, "::1")).rejects.toMatchObject({ code: "EADDRINUSE" });
+      for (let i = 1; i < MAX_RETAINABLE_PROXY_SOCKETS / 2; i++) {
+        reservations.push(await openInvocationProxyListener(options));
+      }
+      await expect(openInvocationProxyListener(options)).rejects.toBeInstanceOf(InvocationProxySocketLimitError);
+
+      sealManagedChildProcessAdmission("test pre-handoff refusal");
+      expect(() => prepared.start("test:pre-handoff", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease))
+        .toThrow(/refusing to spawn/);
+      expect(await prepared.lease.dispose()).toEqual([]);
+      await expect(bindPort(prepared.proxyPort, "127.0.0.1")).resolves.toBeUndefined();
+      await expect(bindPort(prepared.proxyPort, "::1")).resolves.toBeUndefined();
+      reservations.push(await openInvocationProxyListener(options));
+    } finally {
+      __resetManagedChildProcessesForTest();
+      await Promise.all(reservations.map(listener => listener.close()));
+    }
+  });
 
   it("holds both refusing sockets for 30 minutes after verified native exit", async () => {
     startEgressRelayService({ ask: async () => false });

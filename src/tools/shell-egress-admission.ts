@@ -29,8 +29,8 @@ export function openShellEgressAdmission(input: {
   readonly isRouteCurrent: () => boolean;
   /** A platform's own admission check, run after the shared ones. */
   readonly assertPlatform?: () => void;
-  /** Retain the port of a started shell whose profile names it. */
-  readonly proxyPortRetention?: () => "quarantine" | "until-quit";
+  /** Reserve socket budget and decide at disposal whether the shell may still reach this port. */
+  readonly proxyPortRetention?: () => "quarantine" | "until-quit" | undefined;
   /** Release the invocation when the lifecycle is revoked, for a launch whose caller does not. */
   readonly releaseOnRevoke?: true;
 }): ShellEgressAdmission {
@@ -76,7 +76,7 @@ export function openShellEgressAdmission(input: {
       assertAdmission();
       const listener = await openInvocationProxyListener({
         admission,
-        retainPort: proxyPortRetention === undefined ? undefined : () => active ? proxyPortRetention() : undefined,
+        retainPort: proxyPortRetention,
         upstream: () => admission.acceptsConnections()
           ? { host: "127.0.0.1", port: relay.port, proxyAuthorization: relay.proxyAuthorization }
           : undefined,

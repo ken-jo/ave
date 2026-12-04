@@ -20,12 +20,15 @@ export class MxcExtensionChannel {
     this.decoder = new MxcFrameDecoder(generation, key, role === "host" ? "supervisor" : "host", protocol);
   }
 
-  send(payload: MxcFramePayload, admit?: () => void): Promise<void> {
+  /** The callback runs at the write boundary. Only the extension protocol supports retry after admission refusal. */
+  send(payload: MxcFramePayload, beforeWrite?: () => void): Promise<void> {
     if (this.pending >= 4 || this.closed || this.output.destroyed) return Promise.reject(new MxcProcessContractError("Supervisor send is not available"));
-    if (this.protocol === "windows-extension") return this.sendWindowsExtensionFrame(payload, admit);
+    if (this.protocol === "windows-extension") return this.sendWindowsExtensionFrame(payload, beforeWrite);
     const frame = encodeMxcFrame({ ...payload, version: 1, generation: this.generation, sequence: this.sequence++ } as MxcStreamFrame, this.key, this.role);
     this.pending += 1;
     const sent = this.tail.then(() => new Promise<void>((resolve, reject) => {
+      if (this.output.destroyed) { reject(new MxcProcessContractError("Supervisor send is not available")); return; }
+      beforeWrite?.();
       this.output.write(frame, (error) => error ? reject(error) : resolve());
     })).finally(() => { this.pending -= 1; });
     this.tail = sent;

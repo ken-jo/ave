@@ -45,12 +45,16 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   if (capability?.platform !== "darwin" && capability?.platform !== "linux") throw new Error("POSIX container shell route is unavailable");
   const linux = capability.platform === "linux";
   const runtimeRoot = requireMxcContainerStartRoot();
+  let requestHandedOff = false;
   let verifiedExit = false;
   const egress = openShellEgressAdmission({
     token: input.egressToken, lifecycle,
     isRouteCurrent: () => detectMxcShellCapability() === capability,
     assertPlatform: () => { requireMxcContainerStartRoot(); },
-    proxyPortRetention: linux ? undefined : () => verifiedExit ? "quarantine" : "until-quit",
+    proxyPortRetention: linux ? undefined : () => {
+      if (!requestHandedOff) return undefined;
+      return verifiedExit ? "quarantine" : "until-quit";
+    },
   });
   const { assertAdmission } = egress;
   assertAdmission();
@@ -221,7 +225,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
             assertAdmission();
             return grant();
           });
-        });
+        }, () => { requestHandedOff = true; });
       const completion = launch.completion.then((exit) => {
         verifiedExit = !exit.cleanupUnverified;
         return exit;

@@ -61,7 +61,21 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("refuses another launch when quarantined socket pairs fill the budget", async () => {
+it.each([
+  { bindFact: "paired binds", ipv6Available: true, capacity: MAX_RETAINABLE_PROXY_SOCKETS / 2 },
+  { bindFact: "IPv4-only binds", ipv6Available: false, capacity: MAX_RETAINABLE_PROXY_SOCKETS - 1 },
+])("refuses another launch when quarantined $bindFact exhaust admission headroom", async ({ ipv6Available, capacity }) => {
+  const listen = net.Server.prototype.listen;
+  const peerBinds = vi.fn();
+  vi.spyOn(net.Server.prototype, "listen").mockImplementation(function (this: net.Server, ...args: unknown[]) {
+    const [target, callback] = args as [net.ListenOptions | number, () => void];
+    if (typeof target !== "object" || target.host !== "::1") return Reflect.apply(listen, this, args);
+    peerBinds();
+    // Use a second real socket without requiring the host to provide IPv6 loopback.
+    if (ipv6Available) return listen.call(this, { host: "127.0.0.1", port: 0 }, callback);
+    queueMicrotask(() => this.emit("error", Object.assign(new Error("IPv6 loopback unavailable"), { code: "EADDRNOTAVAIL" })));
+    return this;
+  });
   const options = {
     upstream: () => undefined,
     retainPort: () => "quarantine" as const,
@@ -70,11 +84,13 @@ it("refuses another launch when quarantined socket pairs fill the budget", async
   try {
     const first = await openInvocationProxyListener(options);
     await first.close();
-    for (let i = 1; i < MAX_RETAINABLE_PROXY_SOCKETS / 2; i++) {
+    // Even on an IPv4-only host the next launch must reserve two slots before attempting its binds.
+    for (let i = 1; i < capacity; i++) {
       const listener = await openInvocationProxyListener(options);
       await listener.close();
     }
     await expect(openInvocationProxyListener(options)).rejects.toBeInstanceOf(InvocationProxySocketLimitError);
+    expect(peerBinds).toHaveBeenCalledTimes(capacity);
     await new Promise<void>((resolve, reject) => {
       const socket = net.connect(first.port, "127.0.0.1", () => { socket.destroy(); resolve(); });
       socket.once("error", reject);

@@ -252,6 +252,7 @@ function takeShellSupervisor(location: ShellSupervisorLocation, label: string): 
 export function startMxcShellSupervisor(
   request: ShellStart, timeoutMs: number, signal: AbortSignal | undefined, revoke: () => void,
   label: string, location = mxcShellSupervisorLocation(), authorize: MxcShellRunAuthorizer = AUTHORIZE_CWD_ONLY,
+  onRequestHandoff?: () => void,
 ) {
   const cwdIdentity = stagedCwdIdentity(request);
   signal?.throwIfAborted();
@@ -356,7 +357,8 @@ export function startMxcShellSupervisor(
     });
     return { ...result, grantSent };
   })();
-  if (supervisor.failed) handleFailure();
-  void channel.send(request).catch(handleFailure);
+  // Return completion to the caller before failure can revoke its lifecycle.
+  if (supervisor.failed) queueMicrotask(handleFailure);
+  else void channel.send(request, onRequestHandoff).catch(handleFailure);
   return { child, completion, readiness };
 }
