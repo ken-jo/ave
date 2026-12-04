@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { win32 } from "node:path";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
+import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
+import { createNoopHostApiForTests } from "../../plugins/runtime.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
@@ -51,6 +55,7 @@ const state = vi.hoisted(() => ({
   supervisorArtifactMissing: false,
   useRealConsent: false,
   spawnBundledHolder: vi.fn(),
+  spawnPluginChild: vi.fn(),
   startHostJob: vi.fn(),
   spawn: vi.fn(), close: vi.fn(), admit: vi.fn(), validate: vi.fn(), allowed: vi.fn(), lease: vi.fn(),
   pierceNotices: vi.fn(() => []),
@@ -97,6 +102,11 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
   isMxcExtensionBackendSelected: () => state.plan.selectedBackend === "mxc",
   spawnMxcBundledHolder: (...args: unknown[]) => state.spawnBundledHolder(...args),
 }));
+vi.mock("../../plugins/isolation/mxc-plugin-child.js", async original => {
+  const actual = await original<typeof import("../../plugins/isolation/mxc-plugin-child.js")>();
+  return { ...actual, spawnMxcPluginChild: (...args: Parameters<typeof actual.spawnMxcPluginChild>) =>
+    state.spawnPluginChild.getMockImplementation() ? state.spawnPluginChild(...args) : actual.spawnMxcPluginChild(...args) };
+});
 vi.mock("../sandbox-capability.js", async (original) => {
   const actual = await original<typeof import("../sandbox-capability.js")>();
   return { ...actual, getExtensionBackendPlan: () => state.realPlan ? actual.getExtensionBackendPlan() : state.plan,
@@ -614,7 +624,6 @@ describe("native confined holder admission", () => {
     const launch = spec();
     if (scenario === "working directory missing") state.missing.add(launch.cwd);
     const component = egressOwner.role === "mcp-server" ? "mcp-stdio" : egressOwner.role === "hook" ? "plugin-hook" : "plugin-child";
-    const attempt = openWindowsExtensionAttempt(windowsExtensionKey(component, "fixture", `preflight-${scenario}`));
     const surface = {};
     state.useRealConsent = true;
     configureWindowsExtensionDesktop({
@@ -635,36 +644,95 @@ describe("native confined holder admission", () => {
         ...(scenario === "oversized supervisor frame" ? { holderEnv: { TEST: "x".repeat(66_000) } } : {}),
         ...(scenario === "caller request mismatch" ? { assertRequest: () => { throw new Error(message); } } : {}),
       };
-      const failure = await runWithWindowsExtensionDesktopOwner("fixture", undefined, () =>
-        startWindowsExtension({
-          kind: component, componentId: "fixture", attempt, assertCurrent() {},
-          ...(component === "plugin-hook" ? { hookInvocation: { sessionId: "fixture", environmentConfiguration: {} } } : {}),
-        }, {
-          mxcSelected: () => true,
-          ordinary: async () => { throw new Error("Fixture routed away from MXC"); },
-          managed: start => start({
-            mxc: async admission => {
-              if (scenario !== "configured loader environment") {
-                return spawnMxcConfinedChild({ ...input, allowProtectedNameLimitation: admission.allowProtectedNameLimitation });
-              }
-              const baseEnv = { ...input.baseEnv, NODE_OPTIONS: "--trace-warnings" };
-              if (egressOwner.role === "plugin-child") {
-                const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
-                return prepareMxcPluginChildLaunch({
-                  pluginId: egressOwner.pluginId, command: input.command, cwd: input.cwd, baseEnv,
-                  pluginDataDir: input.cwd, envelope: { read: [], write: [input.cwd] },
-                });
-              }
-              const { spawnMxcBundledHolder } =
-                await vi.importActual<typeof import("../../sandbox/wrap-bundled-command.js")>("../../sandbox/wrap-bundled-command.js");
-              return spawnMxcBundledHolder({
-                ...input, baseEnv, holderEnv: {}, egressOwner, allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [],
-                ownedReadRoots: [], allowProtectedNameLimitation: admission.allowProtectedNameLimitation,
-              });
+      const atMxcBoundary = async (allowProtectedNameLimitation: boolean) => {
+        if (scenario !== "configured loader environment") {
+          return spawnMxcConfinedChild({ ...input, allowProtectedNameLimitation });
+        }
+        const baseEnv = { ...input.baseEnv, NODE_OPTIONS: "--trace-warnings" };
+        if (egressOwner.role === "plugin-child") {
+          const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
+          return prepareMxcPluginChildLaunch({
+            pluginId: egressOwner.pluginId, command: input.command, cwd: input.cwd, baseEnv,
+            pluginDataDir: input.cwd, envelope: { read: [], write: [input.cwd] },
+          });
+        }
+        const { spawnMxcBundledHolder } =
+          await vi.importActual<typeof import("../../sandbox/wrap-bundled-command.js")>("../../sandbox/wrap-bundled-command.js");
+        return spawnMxcBundledHolder({
+          ...input, baseEnv, holderEnv: {}, egressOwner, allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [],
+          ownedReadRoots: [], allowProtectedNameLimitation,
+        });
+      };
+      const startFixture = async () => {
+        if (ORIGINAL_PLATFORM === "win32" && (egressOwner.role === "mcp-server" || egressOwner.role === "hook")) {
+          state.spawnBundledHolder.mockImplementation((holder: Parameters<typeof spawnMxcBundledHolder>[0]) =>
+            atMxcBoundary(holder.allowProtectedNameLimitation === true));
+          if (egressOwner.role === "mcp-server") {
+            const id = `f-preflight-${scenario}`;
+            const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, input.command)]));
+            const client = new McpClient({ id, transport: "stdio", command: input.command, cwd: input.cwd },
+              governance, new ToolRegistry(), unusedNetworkFetch);
+            try { return await client.connect(); }
+            finally { await client.disconnect(); }
+          }
+          const root = mkdtempSync(join(tmpdir(), "ave-f-hook-"));
+          try {
+            const result = await runOneHookScript({
+              id: "f-preflight-hook", hookType: "pre", command: [input.command], hookPath: input.command,
+              configDir: root, source: "config",
+              confinement: { kind: "bundled", pluginId: "sample", generationRoot: root, dataDir: root },
+            }, { hookType: "pre", toolName: "fs_write", source: "builtin", category: "write", input: {},
+              sessionId: "fixture", trustOrigin: "user-keyboard" }, { cwd: root });
+            expect(result.decision).toBe("deny");
+            return { message: result.reason };
+          } finally {
+            await cleanupTmpDir(root);
+          }
+        }
+        if (ORIGINAL_PLATFORM === "win32") {
+          const root = mkdtempSync(win32.join(tmpdir(), "ave-f-child-"));
+          const pluginId = "f-preflight-child";
+          const manifest = { id: pluginId, name: pluginId, version: "1.0.0", entry: "plugin.mjs", description: "Preflight fixture",
+            requires: { hostProtocol: "5" }, tools: [] };
+          state.spawnPluginChild.mockImplementation((...args: Parameters<typeof spawnMxcPluginChild>) =>
+            atMxcBoundary(args[3]?.allowProtectedNameLimitation === true));
+          const factory = createOutOfProcessPluginFactory({
+            manifest, launch: { kind: "entry", entryPath: win32.join(root, "plugin.mjs") },
+            prepareMxcChild: async () => {
+              if (scenario === "configured loader environment") await atMxcBoundary(false);
+              return nativePluginLaunch();
             },
-            readDefinition: () => { throw new Error("Fixture reached trusted definition capture"); },
-          }),
-        })).catch((error: unknown) => error);
+            registerSandboxEnvelope: () => ({ assertCurrent() {}, dispose() {}, quarantine() {}, terminating() {} }),
+          });
+          try {
+            const instance = await factory({
+              pluginId, pluginRoot: root, hostRoot: root, pluginDataDir: root, pluginSocketDir: win32.join(root, "sockets"),
+              userHome: root, aveHome: root, config: {}, hostApi: createNoopHostApiForTests(pluginId, manifest, root),
+            });
+            await instance.stop?.();
+            return instance;
+          } finally {
+            await cleanupTmpDir(root);
+          }
+        }
+        const attempt = openWindowsExtensionAttempt(windowsExtensionKey(component, "fixture", `preflight-${scenario}`));
+        try {
+          return await startWindowsExtension({
+            kind: component, componentId: "fixture", attempt, assertCurrent() {},
+            ...(component === "plugin-hook" ? { hookInvocation: { sessionId: "fixture", environmentConfiguration: {} } } : {}),
+          }, {
+            mxcSelected: () => true,
+            ordinary: async () => { throw new Error("Fixture routed away from MXC"); },
+            managed: start => start({
+              mxc: admission => atMxcBoundary(admission.allowProtectedNameLimitation === true),
+              readDefinition: () => { throw new Error("Fixture reached trusted definition capture"); },
+            }),
+          });
+        } finally {
+          attempt.abandon();
+        }
+      };
+      const failure = await runWithWindowsExtensionDesktopOwner("fixture", undefined, startFixture).catch((error: unknown) => error);
       expect(failure).not.toBeInstanceOf(MxcProtectedNameLimitationError);
       expect(failure).toMatchObject({ message: expect.stringContaining(message) });
       expect(liveEgressInvocationCount()).toBe(egressBefore);
@@ -674,7 +742,8 @@ describe("native confined holder admission", () => {
       expect(state.startHostJob).not.toHaveBeenCalled();
       if (scenario === "configured loader environment") expect(state.admit).not.toHaveBeenCalled();
     } finally {
-      attempt.abandon();
+      state.spawnBundledHolder.mockReset();
+      state.spawnPluginChild.mockReset();
       setExtensionStartAsker(undefined);
       state.resolveSupervisor.mockReset();
       vi.unstubAllEnvs();
