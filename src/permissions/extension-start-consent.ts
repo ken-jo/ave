@@ -518,7 +518,7 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
   const takeovers: Entry[] = [];
   // Sort every ordinary start before awaiting any retry or card.
   for (const waiting of [...entries.values()]) {
-    if (entries.get(waiting.key) !== waiting || asking.has(waiting.key)) continue;
+    if (asking.has(waiting.key)) continue;
     if (waiting.trustedWindowsTakeover !== undefined) {
       takeovers.push(waiting);
       continue;

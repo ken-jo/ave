@@ -1019,15 +1019,8 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
   ]);
   const requiredWrites = new Set(mandatory.windowsRequiredWriteDenies);
   // Only the mandatory floor's own copy of a required row gives way to it; sensitive and configured denies keep their outcome.
-  const sensitiveWriteFloor = literalDenies(sensitiveWriteDenies, true);
-  const callerWriteDenies = literalDenies(filesystem.denyWrite ?? [], true);
-  const configuredWriteDenies = literalDenies(_baseTrustedSettings?.denyWrite ?? [], true);
-  const writeFloor = [...new Set([
-    ...sensitiveWriteFloor,
-    ...callerWriteDenies,
-    ...configuredWriteDenies,
-    ...literalDenies(mandatory.denyWrite.filter(entry => !requiredWrites.has(typeof entry === "string" ? entry : entry.path)), true),
-  ])];
+  const writeFloor = literalDenies([...sensitiveWriteDenies, ...admitted.denyWrite,
+    ...mandatory.denyWrite.filter(entry => !requiredWrites.has(typeof entry === "string" ? entry : entry.path))], true);
   const model = buildPolicyModel({
     floors: [
       ...readDenies.map((path) => policyFloorRow(path, "denied", "read-boundary", true)),
@@ -1057,7 +1050,10 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
     assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot);
   });
   assertStillValid();
-  return { model, configuredWriteDenies, assertStillValid };
+  return {
+    model, assertStillValid,
+    get configuredWriteDenies() { return literalDenies(_baseTrustedSettings?.denyWrite ?? [], true); },
+  };
 }
 
 export function buildPerCommandSandboxCustomConfig(

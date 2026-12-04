@@ -365,11 +365,10 @@ export async function runOneHookScript(
   if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute && !provisionedHookRoute) {
     return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
   }
-  const assertMxcShellFlavor = () => assertMxcHolderNotBashForm(spawnCmd, shellFlavor);
   if (containedRoute && process.platform === "win32") {
     // Git Bash cannot start in a Windows container; refuse before admission, never switch this hook to another backend.
     try {
-      assertMxcShellFlavor();
+      assertMxcHolderNotBashForm(spawnCmd, shellFlavor);
     } catch (error) {
       if (!(error instanceof MxcBashIncompatibleError)) throw error;
       return deny(`sandbox unavailable: ${error.message}`);
@@ -950,8 +949,7 @@ async function runContainedHook(input: {
   });
   let timedOut = false;
   let cancelled = false;
-  const releaseHolder = holder.release;
-  const stop = (): void => { void releaseHolder().catch(() => {}); };
+  const stop = (): void => { void holder.release().catch(() => {}); };
   const timer = setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs);
   const onAbort = (): void => { cancelled = true; stop(); };
   input.abortSignal?.addEventListener("abort", onAbort, { once: true });
@@ -991,7 +989,7 @@ async function runContainedHook(input: {
   }
   await Promise.race([stdoutEnded, new Promise<void>((resolveLate) => setTimeout(resolveLate, 1_000).unref())]);
   try {
-    await releaseHolder();
+    await holder.release();
   } catch (error) {
     return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }),
       { rawStdout: stdout.text(), timedOut });

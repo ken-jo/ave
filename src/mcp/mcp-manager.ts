@@ -271,8 +271,6 @@ export class McpManager {
     return withAveHomeAuthorityLock(this.configLockPath, fn);
   }
 
-  private readonly bundledSecrets: BundledSecretStore | undefined;
-
   constructor(
     private readonly governance: McpGovernance,
     private readonly toolRegistry: ToolRegistry,
@@ -281,10 +279,9 @@ export class McpManager {
     private readonly inputResolverFactory?: (serverId: string) => McpInputRequestResolver,
     /** Emit once for permanent retirement, never reconnect; consumers disable cards and clear partitions. */
     private readonly onServerDisconnected?: (serverId: string) => void,
-    bundledSecrets?: BundledSecretStore,
+    private readonly bundledSecrets?: BundledSecretStore,
     private readonly oauthPresentation?: Omit<McpOAuthDependencies, "networkFetch">,
   ) {
-    this.bundledSecrets = bundledSecrets;
     this.configPath = configPath ?? defaultConfigPath();
     this.configLockPath = `${this.configPath}.guard`;
     this.configFiles = bindAveHomeFiles(this.configPath);
@@ -1531,13 +1528,11 @@ export class McpManager {
         }
         let credential: string | null = null;
         if (projection.config.auth === "api-key") {
-          const secrets = this.bundledSecrets;
-          if (!secrets) throw new Error("bundled MCP credential store is unavailable");
+          if (!this.bundledSecrets) throw new Error("bundled MCP credential store is unavailable");
           const bundled = projection.approval.bundled;
           if (!bundled) throw new Error("bundled MCP approval is missing its package identity");
           const packageRef = this.packageRefFromApproval(bundled.package);
-          const key = bundledCredentialKey(packageRef, bundled.server);
-          const stored = await secrets.getSecret(key);
+          const stored = await this.bundledSecrets.getSecret(bundledCredentialKey(packageRef, bundled.server));
           const bound = packageRef.kind !== "plugin" ? readBoundBundledCredential(stored) : null;
           credential = packageRef.kind !== "plugin"
             ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution ? projection.approvalDigest ?? undefined : undefined)

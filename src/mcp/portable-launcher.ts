@@ -5,19 +5,10 @@ const UVX_TARGET = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?(?:\[[A-Za-z0-9._
 const BARE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const IMAGE = /^[a-z0-9][a-z0-9._-]*(?::\d+)?(?:\/[a-z0-9][a-z0-9._-]*)*(?::(?!latest$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$/u;
 
-export function explicitMcpScriptArgument(args: readonly string[], form: "portable" | "windows-runtime"): string | undefined {
-  const script = args[0];
-  if (script?.startsWith("./")) return script;
-  if (form === "portable" ? script?.startsWith("${PLUGIN_ROOT}/") : script && /^[A-Za-z]:[\\/]/u.test(script)) {
-    return script;
-  }
-  return undefined;
-}
-
 export function portableLauncherLiteralIndexes(name: string, command: string, args: readonly string[]): readonly number[] {
   const refuse = (): never => { throw new Error(`mcpServers.${name} has an unpinned or unsupported launcher`); };
   if (command === "node" || command === "bun") {
-    if (!explicitMcpScriptArgument(args, "portable")) refuse();
+    if (!args[0] || !(args[0].startsWith("./") || args[0].startsWith("${PLUGIN_ROOT}/"))) refuse();
     return [];
   }
   if (command.startsWith("./")) return [];

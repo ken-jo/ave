@@ -636,27 +636,7 @@ function assertNoLiveWorkspaceWriter(allowWrite: readonly string[], workspaceRoo
   throw new MxcHolderWorkspaceBusyError(busy.some((live) => staging.some((root) => atOrUnderOnHost(live, root))));
 }
 
-interface HolderStaging {
-  readonly root: string;
-  readonly home: string;
-  readonly temp: string;
-  readonly owner: Readonly<StagingOwner>;
-  readonly directories: readonly { path: string; identity: StagingDirectoryIdentity | undefined }[];
-}
-
-type StagingDirectoryIdentity = { readonly dev: bigint; readonly ino: bigint };
-
-function readStagingDirectoryIdentity(path: string): StagingDirectoryIdentity | undefined {
-  try {
-    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    if (entry?.isDirectory() && !entry.isSymbolicLink() && entry.ino !== 0n) {
-      return { dev: entry.dev, ino: entry.ino };
-    }
-  } catch {
-    // A directory without a proven identity cannot back a retained preflight.
-  }
-  return undefined;
-}
+interface HolderStaging { readonly root: string; readonly home: string; readonly temp: string }
 
 /** Resolve the staging parent again, which re-reads the runtime root's path, and refuse one that is no longer `parent`. */
 function assertSameStagingParent(parent: string): void {
@@ -697,13 +677,9 @@ function createHolderStaging(): HolderStaging {
   assertSameStagingParent(parent);
   writeFileSync(`${root}${STAGING_OWNER_SUFFIX}`, JSON.stringify(owner), { flag: "wx" });
   liveStaging.add(root);
-  const directories: HolderStaging["directories"][number][] = [];
   try {
     // Exclusive: an existing entry under a fresh random name is not this holder's.
-    for (const path of [root, home, temp]) {
-      mkdirSync(path);
-      if (windowsHost()) directories.push({ path, identity: readStagingDirectoryIdentity(path) });
-    }
+    for (const directory of [root, home, temp]) mkdirSync(directory);
     // Ave owns this fresh staging directory and can prepare the carrier here. Windows denies the absent name instead, so
     // no writable directory sits between the staging root and a protected .ave child (confined-child.ts).
     if (!windowsHost()) mkdirSync(hostPath().join(root, ".ave"));
@@ -722,7 +698,7 @@ function createHolderStaging(): HolderStaging {
   }
   // The one directory under the runtime root this holder may use as its working directory.
   recordIssuedContainerHome(home, hostPath().dirname(parent));
-  return Object.freeze({ root, home, temp, owner: Object.freeze(owner), directories: Object.freeze(directories) });
+  return Object.freeze({ root, home, temp });
 }
 
 /** Delete a tree without following links: a confined child may have planted a junction there, and a recursive removal
@@ -933,81 +909,48 @@ export function prepareMxcHolderStart(input: {
   readonly root: string;
   readonly home: string;
   readonly temp: string;
-  assertCurrent(): void;
   /** Only after verified termination, or for a start that never reached native creation. */
   release(): Promise<void>;
 } {
-  const assertAdapterAdmission = (): string => {
-    if (!isMxcExtensionBackendSelected()) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
-    assertHolderEnvironmentAdmissible(input.baseEnv);
-    // macOS has no build-time release record; its readiness is the boot check's proof.
-    if (windowsHost()) assertMxcReleaseGateEvidence();
-    const executable = resolveHolderExecutable(input.executable, {});
-    if (windowsHost()) assertMxcHolderNotBashForm(executable);
-    assertExecutableAdmissible(executable, input.allowWrite, []);
-    for (const file of input.interpretedFiles ?? []) assertExecutableAdmissible(file, input.allowWrite, []);
-    assertNoLiveWorkspaceWriter(input.allowWrite, []);
-    assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
-    return executable;
-  };
-  const executable = assertAdapterAdmission();
+  if (!isMxcExtensionBackendSelected()) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
+  assertHolderEnvironmentAdmissible(input.baseEnv);
+  // macOS has no build-time release record; its readiness is the boot check's proof (lead decision L2).
+  if (windowsHost()) assertMxcReleaseGateEvidence();
+  const executable = resolveHolderExecutable(input.executable, {});
+  if (windowsHost()) assertMxcHolderNotBashForm(executable);
+  assertExecutableAdmissible(executable, input.allowWrite, []);
+  for (const file of input.interpretedFiles ?? []) assertExecutableAdmissible(file, input.allowWrite, []);
+  assertNoLiveWorkspaceWriter(input.allowWrite, []);
+  // Caller writes only, before this holder's own staging root, which the state root holds, joins them.
+  assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
   const staging = createHolderStaging();
-  return {
-    root: staging.root, home: staging.home, temp: staging.temp,
-    assertCurrent: () => {
-      if (assertAdapterAdmission() !== executable) throw new MxcProcessContractError("Container executable resolution changed before creation");
-      assertHolderStagingCurrent(staging);
-    },
-    release: () => removeHolderStaging(staging.root),
-  };
-}
-
-function assertHolderStagingCurrent(staging: HolderStaging): void {
-  const { root, home, temp, owner, directories } = staging;
-  const marker = readStagingOwner(`${root}${STAGING_OWNER_SUFFIX}`);
-  if (!liveStaging.has(staging.root)
-    || assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home, temp }) !== root
-    || marker?.pid !== owner.pid || marker.start !== owner.start || marker.instance !== owner.instance
-    || directories.some(({ path, identity }) => {
-      const current = readStagingDirectoryIdentity(path);
-      return identity === undefined || current?.dev !== identity.dev || current.ino !== identity.ino;
-    })
-    || [root, home, temp].some(path => !lstatSync(path, { throwIfNoEntry: false })?.isDirectory())) {
-    throw new MxcProcessContractError("Container staging is no longer admitted");
-  }
+  return { root: staging.root, home: staging.home, temp: staging.temp, release: () => removeHolderStaging(staging.root) };
 }
 
 /** One holder incarnation per call: its own sibling roots and staging, never the caller's plan passed through. */
 export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promise<MxcBundledHolder> {
+  if (!isHolderStartRouted(input.egressOwner)) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
+  // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
+  if (windowsHost()) assertMxcHolderNotBashForm(input.command);
+  assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
+  // Before any staging: row 2 checks it again when it mints the receipt. macOS has no build-time record (L2).
+  if (windowsHost()) assertMxcReleaseGateEvidence();
+  const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
+  const executable = posixLaunch?.command ?? resolveHolderExecutable(input.command, input.baseEnv);
+  if (windowsHost()) assertMxcHolderNotBashForm(executable);
   const workspaceRoots = input.workspaceRoots ?? [];
-  const admitAdapter = () => {
-    if (!isHolderStartRouted(input.egressOwner)) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
-    // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
-    if (windowsHost()) assertMxcHolderNotBashForm(input.command);
-    assertHolderEnvironmentAdmissible(input.baseEnv, input.holderEnv);
-    // Before any staging: row 2 checks it again when it mints the receipt. macOS has no build-time record.
-    if (windowsHost()) assertMxcReleaseGateEvidence();
-    const posixLaunch = windowsHost() ? undefined : resolvePosixHolderLaunch(input.command, input.baseEnv);
-    const executable = posixLaunch?.command ?? resolveHolderExecutable(input.command, input.baseEnv);
-    if (windowsHost()) assertMxcHolderNotBashForm(executable);
-    for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
-    assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
-    assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
-    return { executable, posixLaunch };
-  };
-  const { executable, posixLaunch } = admitAdapter();
+  for (const file of posixLaunch?.files ?? [executable]) assertExecutableAdmissible(file, input.allowWrite, workspaceRoots);
+  assertNoLiveWorkspaceWriter(input.allowWrite, workspaceRoots);
+  assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());
   const staging = createHolderStaging();
   const allowWrite = [...new Set([...input.allowWrite, staging.root])];
   const allowRead = [...new Set([...input.allowRead, ...(posixLaunch?.files.map(file => posixExecutableReadRoot(file)) ?? [hostPath().dirname(executable)])])];
   const cwd = input.cwd ?? staging.home;
-  const assertCwdInGrants = () => {
+  let spawned: Awaited<ReturnType<typeof spawnMxcConfinedChild>>;
+  try {
     if (![...allowRead, ...allowWrite].some((root) => atOrUnderOnHost(cwd, root))) {
       throw new MxcProcessContractError(`${input.label}: the working directory is outside this process's admitted folders`);
     }
-  };
-  let spawned: Awaited<ReturnType<typeof spawnMxcConfinedChild>>;
-  try {
-    assertCwdInGrants();
     spawned = await spawnMxcConfinedChild({
       label: input.label,
       command: executable,

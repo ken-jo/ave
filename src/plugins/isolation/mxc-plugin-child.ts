@@ -33,7 +33,7 @@ export interface MxcPluginChildLaunch {
    * envelope write root, or row-2 admission refuses the spawn. */
   readonly filesystemOwnership: MxcExtensionFilesystemOwnership;
   readonly signal: AbortSignal;
-  assertCurrent(phase?: "create"): void;
+  assertCurrent(): void;
   /** Release the planner's own state (staging tree, ownership capture) only after verified termination. */
   release(): void | Promise<void>;
 }
@@ -206,14 +206,11 @@ export async function spawnMxcPluginChild(
   admission?: WindowsExtensionMxcAdmission & { readonly attempt: WindowsExtensionAttempt },
 ): Promise<MxcPluginChild> {
   const admitStart = bindAveHomeAuthority();
-  const assertEntryAdmission = () => {
-    launch.assertCurrent();
-    if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
-    return assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home: launch.home, temp: launch.temp });
-  };
   let admitted: MxcConfinedChildSpawn;
   try {
-    const staging = assertEntryAdmission();
+    launch.assertCurrent();
+    if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
+    const staging = assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home: launch.home, temp: launch.temp });
     const args = Object.freeze([...intent.args]);
     const allowRead = pluginChildReadRoots(intent.envelope.read, intent.command, intent.processEnv ? undefined : args[0]);
     const interpretedFiles = Object.freeze([...(intent.interpretedFiles ?? [])]);
@@ -236,8 +233,8 @@ export async function spawnMxcPluginChild(
       baseEnv: intent.baseEnv,
       ...(intent.processEnv ? { holderEnv: intent.processEnv } : {}),
       signal: launch.signal,
-      assertStillValid: (phase) => {
-        launch.assertCurrent(phase);
+      assertStillValid: () => {
+        launch.assertCurrent();
         if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
         admitStart();
       },

@@ -1029,7 +1029,7 @@ export function createOutOfProcessPluginFactory(
         // Whoever starts termination (teardown, a transport fault, revocation or the child's own exit), the
         // registration learns at once, and an unverified result quarantines it without waiting for onClosed,
         // which a fault-driven termination never reaches.
-        void native.waitForExit().catch((cleanupError: unknown) => {
+        native.waitForExit().catch((cleanupError: unknown) => {
           registration?.quarantine(new PluginChildTerminationUnverifiedError(pluginId, { cause: cleanupError }).message);
         });
       } else child = await spawnConfinedPluginChild({
