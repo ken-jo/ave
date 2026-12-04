@@ -1734,8 +1734,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
     };
     const deleteOne = async (sessionId: string) => {
       const holder = groupHolding(sessionId);
-      if (!holder) return await deleteConversation(sessionId, false);
-      const mutation = holder.turns.trackSessionMutation(() => deleteConversation(sessionId, true));
+      const loop = holder?.loop ?? conversationLoop;
+      if (loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined)) return { ok: false as const, error: STREAMING_ACTIVE };
+      const remove = () => memoryManager.sessions.tryTrackSessionDeletion(sessionId, () => deleteConversation(sessionId, holder !== undefined));
+      const mutation = holder ? holder.turns.trackSessionMutation(remove) : remove();
       return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
     };
     if (!bulk) return await deleteOne(firstId);

@@ -259,7 +259,7 @@ export interface ConversationLoopDeps {
   rationaleCoordinatorFactory?: RationaleCoordinatorFactory;
   closeRationaleSession?: (sessionId: string) => void;
   // One loop may own a session file; simultaneous owners would overwrite each other on save.
-  sessionHeldElsewhere?: (sessionId: string) => boolean;
+  sessionHeldElsewhere?: (sessionId: string, includeSelf?: boolean) => boolean;
   // Ignore this override outside exact test NODE_ENV.
   enableDormantRationaleForTesting?: boolean;
   // Background parent delivery requires explicit host capability.

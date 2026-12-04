@@ -16,6 +16,13 @@ import { buildHostShellExecutionPermitBinding, mintHostShellExecutionPermit, rec
 import { getHostShellExecutionPlan } from "../../../permissions/sandbox-capability.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 
+import { MemoryManager } from "../../../memory/memory-manager.js";
+import { RoutineEngine } from "../../../routines/routine-engine.js";
+import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import { makeBasicConversationLoopDeps } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { sessionHeldByOtherLoop } from "../../../boot/steps/conversation-wiring.js";
+import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
+
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => { handlers.set(channel, fn); }) },
@@ -32,7 +39,7 @@ withSourceHostResources();
 const DELETED = "66666666-6666-4666-8666-666666666666";
 
 describe("ave:chat:sessionDelete", () => {
-  async function setup(loadedSession = OPEN) {
+  async function setup(loadedSession = OPEN, options?: { memory?: MemoryManager; heldElsewhere?: (id: string) => boolean }) {
     const { registerChatHandlers } = await import("../chat.js");
     await installNativeChatWindow();
     const deleteSession = vi.fn(async (id: string, afterDelete: (id: string) => Promise<void>) => { await afterDelete(id); });
@@ -42,6 +49,7 @@ describe("ave:chat:sessionDelete", () => {
     const surface = createConversationSurfaceRuntime();
     registerChatHandlers({
       conversationLoop: {
+        deps: { sessionHeldElsewhere: options?.heldElsewhere },
         getSessionId: () => loadedSession,
         getSessionKind: () => "main",
         hasProvider: () => true,
@@ -52,10 +60,11 @@ describe("ave:chat:sessionDelete", () => {
       conversationSurfaceRuntime: surface,
       settingsService: { get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})), patch: vi.fn(async () => undefined) },
       memoryManager: {
-        sessions: {
+        sessions: options?.memory?.sessions ?? {
           loadMainActiveSessionState: vi.fn(() => null),
           markMainActiveFresh: vi.fn(async () => undefined),
           saveSessionMetadata: vi.fn(async () => undefined),
+          tryTrackSessionDeletion: (_id: string, remove: () => Promise<unknown>) => remove(),
           deleteSession,
         },
       },
@@ -66,6 +75,44 @@ describe("ave:chat:sessionDelete", () => {
       invokeNativeChatHandler<Promise<unknown>>(handlers, CHANNELS.chat.sessionDelete, payload);
     return { deleteSession, handleChatDeleted, list, activity: surface.activity, remove };
   }
+
+  it("refuses deletion while a headless scheduled turn is writing the chat", withRoutinesStore(async ({ dir }) => {
+    const memory = new MemoryManager({ aveDir: dir });
+    await memory.sessions.saveSession(DELETED, []);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ memoryManager: memory, headless: true }));
+    const provider = {
+      vendor: "openai" as const,
+      async *streamTurn() {
+        entered.resolve();
+        await release.promise;
+        yield { type: "text_delta" as const, text: "Scheduled result" };
+        yield { type: "message_complete" as const };
+      },
+    };
+    Object.assign(loop, { provider });
+    const engine = new RoutineEngine({ createConversationLoop: () => loop });
+    const { remove } = await setup(OPEN, { memory, heldElsewhere: sessionHeldByOtherLoop(() => engine.liveLoops(), () => undefined) });
+    const running = engine.runRoutine({ id: "schedule", trigger: "schedule", targetSessionId: DELETED, prePrompt: "Check the build" });
+    try {
+      await Promise.race([entered.promise, running.then(() => { throw new Error("Routine ended before streaming"); })]);
+      await expect(remove()).resolves.toEqual({ ok: false, error: "streaming-active" });
+      release.resolve();
+      await running;
+      expect(memory.sessions.loadSession(DELETED)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: "assistant", content: "Scheduled result" }),
+      ]));
+      await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: false });
+      await expect(memory.sessions.saveSession(DELETED, [])).rejects.toThrow("Conversation was deleted");
+      await expect(memory.sessions.appendSessionProgress(DELETED, [])).rejects.toThrow("Conversation was deleted");
+      expect(memory.sessions.hasSessionTranscript(DELETED)).toBe(false);
+    } finally {
+      release.resolve();
+      await running;
+      memory.sessions.closeSearchIndex();
+    }
+  }));
 
   it("reports the deleted chat when schedule cleanup fails", async () => {
     const { deleteSession, handleChatDeleted, remove } = await setup();

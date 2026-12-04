@@ -179,7 +179,7 @@ export class WindowsSessionRepository extends SessionRepository {
           removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
         }
       }, messages);
-    });
+    }, { createTarget: false });
   }
 
   override async appendSessionProgress(
@@ -191,6 +191,7 @@ export class WindowsSessionRepository extends SessionRepository {
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
     return withFileLock(targetPath, async () => {
+      this.assertSessionWritable(sessionId);
       const onDisk = await stat(targetPath).catch((err: unknown) => {
         if (isMissingPathError(err)) return null;
         throw err;
@@ -219,7 +220,7 @@ export class WindowsSessionRepository extends SessionRepository {
       this.markSearchSourceChanged();
       this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
       return "rewritten";
-    });
+    }, { createTarget: false });
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -575,6 +576,7 @@ export class WindowsSessionRepository extends SessionRepository {
       ? this.projectRootGeneration(guardedProjectKey)
       : undefined;
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      this.assertSessionWritable(sessionId);
       // A metadata update must not replace an unreadable sidecar with default scope.
       readSessionMetadataObject(targetPath);
       const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId);
@@ -708,6 +710,7 @@ export class WindowsSessionRepository extends SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`touchSessionTranscript: invalid sessionId "${sessionId}"`);
     }
+    this.assertSessionWritable(sessionId);
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     try {
       writeFileSync(path, "", { encoding: "utf-8", flag: "wx" });
@@ -817,6 +820,7 @@ export class WindowsSessionRepository extends SessionRepository {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       this.detachedProjectRootsBySession.delete(sessionId);
       await deleteCodeCheckpoints(sessionId);
+      this.refuseDeletedSessionWrites(sessionId);
       this.detachedWireTerminalTombstones.delete(sessionId);
       this.mutateSessionSearchSource(sessionId, () => {
         const jsonlPath = join(this.sessionsDir, `${sessionId}.jsonl`);

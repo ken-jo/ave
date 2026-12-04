@@ -149,7 +149,7 @@ export interface ConversationDeps {
   rationaleCoordinatorFactory?: RationaleCoordinatorFactory;
   closeRationaleSession?: (sessionId: string) => void;
   /** See ConversationLoopDeps.sessionHeldElsewhere — supplied by the host that owns every loop. */
-  sessionHeldElsewhere?: (sessionId: string) => boolean;
+  sessionHeldElsewhere?: (sessionId: string, includeSelf?: boolean) => boolean;
   /** Factories copy dependencies by name; callers’ spread keys can otherwise disappear silently. */
   tracer?: import("@opentelemetry/api").Tracer;
   /** Host-owned capability; defaults false when omitted. */
