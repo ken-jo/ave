@@ -36,7 +36,7 @@ import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExt
 import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import { getWindowsContainerBackendLossEpoch, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
+import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
@@ -1804,6 +1804,33 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     });
     await expect(begin()).rejects.toThrow("Trusted Windows extension start was refused");
     expect(runtime.account.refresh).not.toHaveBeenCalled();
+    expect(createTarget).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed probe", "superseded receipt"] as const)("refuses a host start after approval with a %s", async loss => {
+    runtime.realEvidence = true;
+    const createTarget = vi.fn();
+    const onApproval = vi.fn(() => {
+      if (loss === "failed probe") runtime.probeContainer.mockRejectedValueOnce(new Error("Fixture probe failed"));
+    });
+    answer("yes", onApproval);
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      expect(runtime.probeContainer).toHaveBeenCalledTimes(2);
+      if (loss === "superseded receipt") {
+        const replacement = await WINDOWS_BACKEND_EVIDENCE.container.refresh();
+        expect(replacement).toMatchObject({ state: "absent", platformIncompatibility: "mxc-base-container-unavailable" });
+        expect(replacement && WINDOWS_BACKEND_EVIDENCE.container.isCurrent(replacement)).toBe(true);
+      }
+      expect(windowsExtensionPlatformCandidate()).toBe(true);
+      admission.assertCreate();
+      createTarget();
+      throw new Error("Fixture received create instruction");
+    });
+
+    await expect(begin()).rejects.toThrow("Trusted Windows extension start was refused");
+    expect(onApproval).toHaveBeenCalledOnce();
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(runtime.probeContainer).toHaveBeenCalledTimes(loss === "failed probe" ? 2 : 3);
     expect(createTarget).not.toHaveBeenCalled();
   });
 
