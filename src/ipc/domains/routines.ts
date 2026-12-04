@@ -76,9 +76,12 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     const projectRoot = projectRootFilter(filter);
     const query = filter as { targetSessionId?: unknown; includeCompletedConnected?: unknown } | undefined;
     if (query?.targetSessionId !== undefined) {
-      if (!isValidSessionId(query.targetSessionId)) return { routines: [], invalid: [] } satisfies RoutineListResult;
-      const routines = routinesStore.list().filter((routine) => routine.targetSessionId === query.targetSessionId).map((routine) => {
-        const runs = (routine.runs ?? []).filter((run) => run.owningChatId === query.targetSessionId);
+      const { targetSessionId } = query;
+      if (!isValidSessionId(targetSessionId)) return { routines: [], invalid: [] } satisfies RoutineListResult;
+      const routines = routinesStore.list().filter((routine) => routine.targetSessionId === targetSessionId).map((routine) => {
+        // Pre-upgrade connected runs recorded the chat in sessionId. An explicit null means unowned.
+        const runs = (routine.runs ?? []).filter(({ owningChatId, sessionId }) =>
+          (owningChatId === undefined ? sessionId : owningChatId) === targetSessionId);
         const ownsLatestFire = runs.some(({ firedAt }) => firedAt === routine.lastFiredAt);
         const ownsFailure = runs.some(({ firedAt }) => firedAt === routine.lastFailure?.firedAt);
         const { lastFiredAt, lastSkippedReason, lastRoutineSessionId, lastFailure, ...details } = routine;

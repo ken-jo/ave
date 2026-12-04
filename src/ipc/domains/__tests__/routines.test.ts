@@ -1,8 +1,11 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { futureIso, TEST_OWNER } from "../../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
 import { RoutinesScheduler } from "../../../main/routines-scheduler.js";
+import { RoutinesStore } from "../../../main/routines-store.js";
 import { scheduleRunKey } from "../../../shared/routines-types.js";
 import type { IpcDeps } from "../../types.js";
 
@@ -500,6 +503,43 @@ it("reads only the requested main transcript through authenticated renderer IPC"
   await expect(invoke(ROUTINES.listChatRecords, sessionId)).resolves.toEqual({ ok: true, records: [], runnableRoutineIds: [] });
   expect(list.listScheduleRunRecords).toHaveBeenCalledExactlyOnceWith(sessionId);
 });
+
+it.each([
+  { label: "one-shot", repeat: undefined },
+  { label: "repeating", repeat: { kind: "daily" } as const },
+])("keeps the reopened pre-upgrade $label result in its recorded chat", ({ repeat }) => withRoutinesStore(async ({ store, dir }) => {
+  const chat = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaa1";
+  const otherChat = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbb2";
+  const item = await store.add({
+    ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Check the build",
+    targetSessionId: chat, schedule: { at: futureIso(), ...(repeat ? { repeat } : {}) },
+  });
+  const firedAt = requiredFixture((await store.markFired(item.id))?.lastFiredAt);
+  await store.recordRunOutcome(item.id, firedAt, { ok: true }, undefined, chat);
+  const file = join(dir, "routines.json");
+  const raw = JSON.parse(await readFile(file, "utf8"));
+  const [legacyRun] = raw.routines[0].runs;
+  delete legacyRun.owningChatId;
+  raw.routines[0].runs.unshift(
+    { routineId: item.id, status: "done", firedAt: new Date(Date.parse(firedAt) - 2_000).toISOString() },
+    { ...legacyRun, firedAt: new Date(Date.parse(firedAt) - 1_000).toISOString(), sessionId: otherChat, owningChatId: null },
+  );
+  await writeFile(file, JSON.stringify(raw));
+  const reopened = new RoutinesStore(file);
+  await reopened.load();
+  const { registerRoutineHandlers } = await import("../routines.js");
+  registerRoutineHandlers({ ...makeDeps([]), routinesStore: reopened } as unknown as IpcDeps);
+  expect(await invoke(ROUTINES.list, { targetSessionId: chat })).toMatchObject({
+    routines: [{ id: item.id, lastFiredAt: firedAt, runs: [{ sessionId: chat, firedAt, status: "done" }] }],
+  });
+  if (repeat) {
+    expect(await reopened.edit(item.id, { targetSessionId: otherChat })).toMatchObject({ targetSessionId: otherChat });
+    expect(await invoke(ROUTINES.list, { targetSessionId: chat })).toMatchObject({ routines: [] });
+    const relinked = await invoke(ROUTINES.list, { targetSessionId: otherChat });
+    expect(relinked).toMatchObject({ routines: [{ id: item.id, runs: [] }] });
+    expect(relinked).not.toMatchObject({ routines: [{ lastFiredAt: firedAt }] });
+  }
+})());
 
 it.each([{ installed: [] }, { installed: ["required-plugin"] }])("keeps run ownership local when relinking between chats (installed: $installed)", ({ installed }) => withRoutinesStore(async ({ store }) => {
   const chatA = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaa1";

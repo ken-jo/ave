@@ -188,10 +188,10 @@ export interface ScheduleRunRecord
 }
 
 /** Merge by recording time while retaining transcript order and contiguous tool results. */
-export function mergeScheduleRunRecords<T, R>(
+export function mergeScheduleRunRecords<T, S extends ScheduleRunRecord, R>(
   messages: readonly T[],
-  records: readonly ScheduleRunRecord[],
-  project: (record: ScheduleRunRecord) => R,
+  records: readonly S[],
+  project: (record: S) => R,
 ): (T | R)[] {
   const rows: (T | R)[] = [];
   let next = 0;

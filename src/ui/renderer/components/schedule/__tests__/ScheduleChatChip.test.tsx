@@ -198,6 +198,10 @@ describe("connected schedule results", () => {
   const run = { routineId: "build", firedAt };
   const cases: Array<[string, Partial<RoutineRecord>, boolean, RegExp]> = [
     ["success", { runs: [{ ...run, status: "done" }] }, false, /완료/],
+    ["completed pre-upgrade one-shot", {
+      schedule: { at: firedAt }, dismissedAt: firedAt, lastFiredAt: firedAt,
+      runs: [{ ...run, status: "done", sessionId: CHAT }],
+    }, false, /완료/],
     ["failure", { runs: [{ ...run, status: "failed", reason: "429" }], lastFailure: { kind: "error", firedAt, at: firedAt, reason: "429" } }, false, /최근 실행 실패: 429/],
     ["skip", { runs: [{ ...run, status: "skipped", reason: { code: "chat-busy" } }] }, false, /건너뛰었습니다/],
     ["running", {}, true, /이 대화에서 실행 중/],
