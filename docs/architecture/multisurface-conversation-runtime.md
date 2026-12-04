@@ -209,12 +209,9 @@ returned an error, the host refuses the retry until it can establish the outcome
 A failed push still needs a new request and gate approval. The host does not
 replay pending execution after restart.
 
-The conversation document requires an authorized observer identity plus an active
-P2 observe share. On a verified owner's first visit, the host creates a pending
-pairing and shows the approval page. Saved own-device admission can activate the
-pairing automatically. An active pairing without a share sees sharing guidance.
-The invitation-code page is available when no pairing exists. These pages use
-a share-less session, with a cookie and CSRF pair that can only be presented to
+The document requires an authorized observer identity plus an active P2 observe
+share. Without that share it serves the invitation-code page rather than raw
+JSON, backed by a share-less cookie and CSRF pair that can only be presented to
 `POST /tailnet/v2/web/pairing/claim` — a second path to pairing behind the full
 same-origin Web boundary, not a relaxation of the native route's browser
 refusal. It accepts only a top-level browser document navigation with Fetch

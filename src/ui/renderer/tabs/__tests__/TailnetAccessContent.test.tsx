@@ -120,6 +120,7 @@ function makeApi(options: { observerUnavailable?: boolean; sharingDisabled?: boo
           : { ok: true as const, snapshot: options.setupNeeded ? observerSnapshot() : configuredObserver() },
       ),
       apply: vi.fn(async () => ({ ok: true as const, outcome: "applied" as const, restartNeeded: false })),
+      setOwnDeviceAdmission: vi.fn(async () => ({ ok: true as const })),
       configureServe: vi.fn(async () => ({
         ok: true as const,
         url: "https://" + OBSERVER_DNS_NAME + "/",
@@ -341,6 +342,39 @@ describe("TailnetAccessContent", () => {
     const warning = await screen.findByTestId("tailnet-access-identity-warning");
     expect(warning).toHaveAttribute("role", "alert");
     expect(warning).toHaveTextContent(t(messageKey));
+  });
+
+  it("allows releasing saved own-device admission while owner verification is unavailable", async () => {
+    const { api, snapshot } = makeApi();
+    const observer = configuredObserver();
+    let ownDeviceAdmission = true;
+    const setOwnDeviceAdmission = vi.mocked(api.tailnetObserver.setOwnDeviceAdmission);
+    setOwnDeviceAdmission.mockImplementation(async enabled => {
+      ownDeviceAdmission = enabled;
+      return { ok: true };
+    });
+    vi.mocked(api.tailnetObserver.snapshot).mockImplementation(async () => ({
+      ok: true,
+      snapshot: { ...observer, ownDeviceAdmission },
+    }));
+    snapshot.mockResolvedValue({
+      ok: true,
+      snapshot: { ...SAFE_SNAPSHOT, ownerIdentityError: "tailnet-owner-identity-unavailable" },
+    });
+
+    render(<TailnetAccessContent api={api} />);
+    const warning = await screen.findByTestId("tailnet-access-identity-warning");
+    const release = await screen.findByTestId("tailnet-own-device-admission-release");
+    expect(warning).toBeVisible();
+    expect(release).toBeEnabled();
+    expect(screen.queryByTestId("tailnet-access-create-invitation")).toBeNull();
+    expect(screen.queryByTestId("tailnet-access-create-share")).toBeNull();
+
+    fireEvent.click(release);
+    expect(setOwnDeviceAdmission).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(release).not.toBeInTheDocument());
+    expect(screen.queryByTestId("tailnet-own-device-admission-allow")).toBeNull();
+    expect(warning).toBeVisible();
   });
 
   it.each([

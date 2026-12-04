@@ -1,7 +1,7 @@
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +67,37 @@ async function fixture(getOwnerLogin: () => string | null | Promise<string | nul
 }
 
 describe("TailnetSharingOwnerService", () => {
+  it("starts with an existing v1 share when the store writer is unavailable", async () => {
+    const login = "remote-owner@example.test";
+    const f = await fixture(() => login);
+    const actor = f.runtime.authorizer.actorIdFor(login);
+    assert(actor);
+    const invitation = await f.owner.createInvitation();
+    const claim = await f.runtime.store.claimInvitation(invitation.code, actor);
+    assert(claim);
+    const pairingId = claim.pairingId;
+    expect(await f.owner.activatePairing(pairingId)).toBe(true);
+    expect(await f.owner.createCurrentConversationShare(pairingId, "observe")).toBe(true);
+
+    const path = join(f.storage.dir, "pairing-share.json");
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    const { label: _label, lastSeenAt: _lastSeenAt, claimedAt: _claimedAt, ...legacyPairing } = saved.pairings[0];
+    const legacy = JSON.stringify({ ...saved, version: 1, pairings: [legacyPairing] });
+    writeFileSync(path, legacy);
+    const writeJson = vi.spyOn(f.storage, "writeJson").mockRejectedValue(new Error("Writer unavailable"));
+
+    const restored = await createTailnetPairedSharingRuntime({
+      getOwnerLogin: () => login,
+      getCurrentConversationId: () => f.current.id,
+      encryption: unavailableSecretEncryption,
+      secretStore: f.secrets,
+      storeOptions: { namespace: f.storage, now: () => f.now.value },
+    });
+    expect(restored.store.resolveActiveShare(actor, f.current.id, "observe")?.pairing.pairingId).toBe(pairingId);
+    expect(writeJson).not.toHaveBeenCalled();
+    expect(readFileSync(path, "utf8")).toBe(legacy);
+  });
+
   it("shows only a safe owner projection and creates a share for the live conversation", async () => {
     const f = await fixture();
     const invitation = await f.owner.createInvitation("10m");

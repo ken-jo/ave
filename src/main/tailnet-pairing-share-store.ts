@@ -517,13 +517,13 @@ export class TailnetPairingShareStore {
       } catch {
         throw fail();
       }
+      // Display metadata is normalized in memory and saved with the next authority write.
       const migrated = migrateStore(parsed);
       const normalized = isRecord(migrated) && Array.isArray(migrated.pairings) && migrated.pairings.length <= MAX_PAIRINGS
         ? { ...migrated, pairings: migrated.pairings.map(normalizeTailnetPairingDisplayTimes) }
         : migrated;
       if (!validState(normalized)) throw fail();
       const pruned = { ...prune(normalized, this.checkedNow()) };
-      pruned.changed ||= migrated !== parsed;
       const owner = this.ownerActorId();
       const invalid = owner === null ? [] : pruned.state.pairings.filter(pairing => (pairing.state === "pending" || pairing.state === "active") && pairing.actorId !== owner);
       if (invalid.length > 0) {

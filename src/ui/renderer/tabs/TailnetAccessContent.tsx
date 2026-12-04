@@ -361,7 +361,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               api={api}
               onSnapshot={handleObserverSnapshot}
               refreshVersion={refreshVersion}
-              admissionTarget={steps.sharingBlock ? null : admissionTarget}
+              admissionTarget={admissionTarget}
+              canGrantOwnDeviceAdmission={steps.sharingBlock === null}
               onCreateInvitation={focusInvitationControl}
               {...(onCompleted ? { onSetupClosed: onCompleted } : {})}
             />

@@ -22,6 +22,7 @@ export interface TailnetSetupCardProps {
   onSnapshot?: (snapshot: TailnetObserverSnapshot | null) => void;
   refreshVersion?: number;
   admissionTarget?: HTMLElement | null;
+  canGrantOwnDeviceAdmission?: boolean;
   /**
    * Move the reader to the invitation control in the surrounding tab.
    *
@@ -79,7 +80,7 @@ function isConfigured(snapshot: TailnetObserverSnapshot | null): boolean {
   return snapshot !== null && snapshot.effective.enabled && snapshot.listeningPort !== null;
 }
 
-export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSnapshot, refreshVersion, admissionTarget }: TailnetSetupCardProps) {
+export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSnapshot, refreshVersion, admissionTarget, canGrantOwnDeviceAdmission = true }: TailnetSetupCardProps) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<TailnetObserverSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -271,7 +272,8 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
    * is no pairing to waive an approval for, and a control that cannot act is
    * worse than an absent one.
    */
-  const ownDeviceAdmissionControl = snapshot.effective.pairedSharingEnabled ? (
+  const ownDeviceAdmissionControl = snapshot.effective.pairedSharingEnabled
+    && (snapshot.ownDeviceAdmission || canGrantOwnDeviceAdmission) ? (
     <div className="min-w-0 space-y-1" data-testid="tailnet-own-device-admission">
       <div className="flex flex-wrap items-center gap-2">
         {snapshot.ownDeviceAdmission ? (

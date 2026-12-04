@@ -263,7 +263,8 @@ describe("pairing display metadata", () => {
     const path = join(directory, "pairing-share.json");
     const saved = JSON.parse(readFileSync(path, "utf8"));
     const { label: _label, claimedAt: _claimedAt, lastSeenAt: _lastSeenAt, ...legacyPairing } = saved.pairings[0];
-    writeFileSync(path, JSON.stringify({ ...saved, version: 1, pairings: [legacyPairing] }));
+    const legacy = JSON.stringify({ ...saved, version: 1, pairings: [legacyPairing] });
+    writeFileSync(path, legacy);
 
     const reopened = createTailnetPairingShareStore({ namespace: namespace(directory), getOwnerActorId: () => ACTOR, now: () => now.value });
     await reopened.open();
@@ -271,7 +272,13 @@ describe("pairing display metadata", () => {
       expect.objectContaining({ id: pairingId, label: null, claimedAt: null, lastSeenAt: null }),
     ]);
     expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")?.pairing.pairingId).toBe(pairingId);
-    expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(2);
+    expect(readFileSync(path, "utf8")).toBe(legacy);
+    await reopened.createInvitation();
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
+      version: 2,
+      pairings: [{ id: pairingId, label: null, claimedAt: null, lastSeenAt: null }],
+      shares: saved.shares,
+    });
   });
 
   it.each([
