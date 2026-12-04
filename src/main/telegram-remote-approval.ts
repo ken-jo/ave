@@ -30,6 +30,7 @@ const CALLBACK_TOKEN_BYTES = 16;
 const CARD_TEXT = Object.freeze({
   prompt: (tool: string) =>
     `Ave: tool ${tool} is waiting for approval. This decides this run only.`,
+  promptConversation: (tool: string) => `Ave: tool ${tool} is waiting for approval.`,
   // One of several starts waiting on the same desk card, numbered in that card's order.
   promptRow: (tool: string, position: number, total: number) =>
     `Ave: tool ${tool} is waiting for approval (${position} of ${total}). This decides this run only.`,
@@ -37,6 +38,7 @@ const CARD_TEXT = Object.freeze({
   promptRowLast: (tool: string, position: number, total: number, deskOnly: number) =>
     `Ave: tool ${tool} is waiting for approval (${position} of ${total}). ${deskOnly} more can only be answered on the desktop. This decides this run only.`,
   approved: (tool: string) => `Ave: tool ${tool} approved for this run`,
+  approvedConversation: (tool: string) => `Ave: tool ${tool} approved for this conversation`,
   denied: (tool: string) => `Ave: tool ${tool} denied`,
   expired: (tool: string) => `Ave: the approval for tool ${tool} is no longer active`,
   approveButton: "Approve once",
@@ -47,6 +49,7 @@ const CARD_TEXT = Object.freeze({
   ackRowAllowed: "Recorded. It starts once the other starts on this card are answered.",
   ackRowDeclined: "Recorded. It will not start.",
   ackApproved: "Approved for this run",
+  ackApprovedConversation: "Approved for this conversation",
   ackDenied: "Denied",
   ackStale: "This approval is no longer active",
 });
@@ -92,18 +95,17 @@ export interface CreateTelegramRemoteApprovalCoordinatorOptions {
   readonly log?: (message: string) => void;
 }
 
+type RemoteApprovalChoice = "allow-once" | "allow-session" | "deny-once";
+
 // What the single remote-approval policy offers for one parked approval, or null for "not remotely decidable".
 interface RemoteApprovalOffer {
   readonly conversationId: string;
   readonly toolIdentifier: string;
-  // The ONLY choices a remote press can produce.
-  readonly approveChoice: "allow-once";
-  readonly denyChoice: "deny-once";
+  readonly conversationAllowed: boolean;
   // An extension-start ask: one remote card per waiting start, each answering its own row. Undefined for every other ask.
   readonly rows?: readonly string[];
 }
 
-// Remote approval is one-shot only; offer allow-once/deny-once and retain the gate’s allowed-choice validation.
 function remoteApprovalOffer(view: PendingApprovalView): RemoteApprovalOffer | null {
   // Only an ordinary tool ask. Directory-scope grants, plugin agent actions, and rationale cards are desk-only decisions.
   if (view.category !== "tool") return null;
@@ -128,8 +130,7 @@ function remoteApprovalOffer(view: PendingApprovalView): RemoteApprovalOffer | n
   return {
     conversationId: view.sessionId,
     toolIdentifier,
-    approveChoice: "allow-once",
-    denyChoice: "deny-once",
+    conversationAllowed: rows === undefined && view.allowedChoices?.includes("allow-session") === true,
     ...(rows === undefined ? {} : { rows }),
   };
 }
@@ -145,8 +146,7 @@ interface RemoteApprovalCard {
   // Echo material for the shared resolve chokepoint; never leaves the host.
   readonly echoNonce: string;
   readonly echoHmac: string;
-  readonly approveToken: string;
-  readonly denyToken: string;
+  readonly tokens: readonly string[];
   // Learned from the send result; edits are impossible before it arrives.
   messageId?: number;
   // Set at settlement; applied as soon as a message id exists.
@@ -176,10 +176,9 @@ export function createTelegramRemoteApprovalCoordinator(
     const cards = cardsByRequest.get(card.requestId);
     cards?.delete(card);
     if (cards?.size === 0) cardsByRequest.delete(card.requestId);
-    cardsByToken.delete(card.approveToken);
-    cardsByToken.delete(card.denyToken);
+    for (const token of card.tokens) cardsByToken.delete(token);
   };
-  const cardsByToken = new Map<string, { card: RemoteApprovalCard; choice: "allow-once" | "deny-once" }>();
+  const cardsByToken = new Map<string, { card: RemoteApprovalCard; choice: RemoteApprovalChoice }>();
   let disposed = false;
 
   const editCard = (card: RemoteApprovalCard): void => {
@@ -215,6 +214,7 @@ export function createTelegramRemoteApprovalCoordinator(
     // A row card shows its own start's answer. An answer that names no row is for the whole ask: a dismissed desk card, or the one start of a one-start card.
     const rowAnswer = card.row === undefined ? undefined : decision.extensionStartChoices?.[card.row];
     const approved = rowAnswer === undefined ? answer?.decision === "allow" : rowAnswer === "yes";
+    if (answer?.choice === "allow-session") return CARD_TEXT.approvedConversation(card.toolIdentifier);
     return approved
       ? CARD_TEXT.approved(card.toolIdentifier)
       : CARD_TEXT.denied(card.toolIdentifier);
@@ -243,7 +243,21 @@ export function createTelegramRemoteApprovalCoordinator(
       // were shown, and the last card says how many were not.
       const shown = Math.min(rows.length, Math.max(0, MAX_ACTIVE_CARDS - activeCardCount()));
       if (shown < rows.length) log?.("[telegram-remote-approval] card skipped: active card bound reached");
+      const choices: readonly { choice: RemoteApprovalChoice; label: string }[] = offer.conversationAllowed
+        ? [
+          { choice: "allow-once", label: "Allow once" },
+          { choice: "allow-session", label: "Allow for this conversation" },
+          { choice: "deny-once", label: CARD_TEXT.denyButton },
+        ]
+        : [
+          { choice: "allow-once", label: CARD_TEXT.approveButton },
+          { choice: "deny-once", label: CARD_TEXT.denyButton },
+        ];
       for (const [index, row] of rows.slice(0, shown).entries()) {
+        const offered = choices.map(({ choice, label }) => ({
+          choice,
+          button: { label, callbackData: randomBytes(CALLBACK_TOKEN_BYTES).toString("base64url") },
+        }));
         const card: RemoteApprovalCard = {
           requestId: view.requestId,
           toolName: view.toolName,
@@ -253,23 +267,22 @@ export function createTelegramRemoteApprovalCoordinator(
           chatId,
           echoNonce: view.nonce,
           echoHmac: view.hmac,
-          approveToken: randomBytes(CALLBACK_TOKEN_BYTES).toString("base64url"),
-          denyToken: randomBytes(CALLBACK_TOKEN_BYTES).toString("base64url"),
+          tokens: offered.map(({ button }) => button.callbackData),
         };
         const cards = cardsByRequest.get(card.requestId) ?? new Set<RemoteApprovalCard>();
         cards.add(card);
         cardsByRequest.set(card.requestId, cards);
-        cardsByToken.set(card.approveToken, { card, choice: offer.approveChoice });
-        cardsByToken.set(card.denyToken, { card, choice: offer.denyChoice });
-        const buttons: readonly TelegramDecisionButton[] = [
-          { label: CARD_TEXT.approveButton, callbackData: card.approveToken },
-          { label: CARD_TEXT.denyButton, callbackData: card.denyToken },
-        ];
-        const prompt = row === undefined || rows.length === 1
-          ? CARD_TEXT.prompt(card.toolIdentifier)
-          : shown < rows.length && index === shown - 1
-            ? CARD_TEXT.promptRowLast(card.toolIdentifier, index + 1, rows.length, rows.length - shown)
-            : CARD_TEXT.promptRow(card.toolIdentifier, index + 1, rows.length);
+        for (const { choice, button } of offered) {
+          cardsByToken.set(button.callbackData, { card, choice });
+        }
+        const buttons: TelegramDecisionButton[] = offered.map(({ button }) => button);
+        const prompt = offer.conversationAllowed
+          ? CARD_TEXT.promptConversation(card.toolIdentifier)
+          : row === undefined || rows.length === 1
+            ? CARD_TEXT.prompt(card.toolIdentifier)
+            : shown < rows.length && index === shown - 1
+              ? CARD_TEXT.promptRowLast(card.toolIdentifier, index + 1, rows.length, rows.length - shown)
+              : CARD_TEXT.promptRow(card.toolIdentifier, index + 1, rows.length);
         const sent = presentRemoteApprovalCard(client, card.chatId, prompt, buttons);
         if (!sent) {
           forgetCard(card);
@@ -361,6 +374,10 @@ export function createTelegramRemoteApprovalCoordinator(
         const allowed = answer?.choice === "allow-once";
         retireCard(binding.card, allowed ? CARD_TEXT.rowAllowed(binding.card.toolIdentifier) : CARD_TEXT.rowDeclined(binding.card.toolIdentifier));
         await acknowledge(callback.callbackQueryId, allowed ? CARD_TEXT.ackRowAllowed : CARD_TEXT.ackRowDeclined);
+        return;
+      }
+      if (answer?.choice === "allow-session") {
+        await acknowledge(callback.callbackQueryId, CARD_TEXT.ackApprovedConversation);
         return;
       }
       await acknowledge(
