@@ -31,5 +31,13 @@ it("states the Windows trusted host lifecycle limits verbatim", () => {
 it("documents the approval-to-create window once", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const limits = tree.split("**Windows trusted host extension starts**")[1]?.split("\n- 질문†")[0] ?? "";
-  expect(limits).toContain("Approval binds the exact launch definition, which must still match at creation. A change requires a fresh decision. Admission conditions are evaluated at the time of admission and can change before creation. [Check/use timing guidance](https://cwe.mitre.org/data/definitions/367.html)");
+  const note = "Approval binds the exact launch definition, which must still match at creation. A change requires a fresh decision. Admission conditions are evaluated at the time of admission and can change before creation. [Check/use timing guidance](https://cwe.mitre.org/data/definitions/367.html)";
+  expect(limits).toContain(note);
+  expect(tree.split(note)).toHaveLength(2);
+});
+
+it("documents the external image decision once", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const sentence = "Under owner decision 2026-12-04, a PATH-resolved executable outside the Ave install that MXC refuses with `image-path-unverified` qualifies for the existing one-start trusted-host card only on an attended local desktop and after all other pre-allocation refusals have been evaluated in tree order, with the resolved absolute image path shown on the card.";
+  expect(tree.split(sentence)).toHaveLength(2);
 });
