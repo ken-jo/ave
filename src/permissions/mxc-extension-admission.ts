@@ -13,7 +13,6 @@ export {
   assertMxcReleaseGateEvidence,
   configureWindowsNoRecordPolicy,
   getMxcReleaseGateGeneration,
-  getMxcReleaseGateState,
   getWindowsNoRecordPolicy,
   hasMxcReleaseGateEvidence,
   onMxcReleaseGateChanged,

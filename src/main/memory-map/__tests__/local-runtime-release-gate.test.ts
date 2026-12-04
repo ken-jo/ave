@@ -225,7 +225,9 @@ describe('Windows local inference release gate', () => {
   it('keeps both background switches with typed absence and residual account artifacts', async () => {
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.confined = true;
-    state.substrate = { ...state.substrate!, shells: 'approved-host' };
+    const { substrate } = state;
+    if (!substrate) throw new Error('Expected a Windows sandbox substrate');
+    state.substrate = { ...substrate, shells: 'approved-host' };
     state.accountInventory.mockRejectedValue(new Error('inventory unavailable'));
     expect(await switches()).toBe(true);
     expect(await runtime()).toBe('unconfined');

@@ -70,7 +70,6 @@ const accountRoute = {
 };
 vi.mock("../windows-acl-grant-holder.js", () => ({
   startWindowsAclGrantHolder: () => accountRoute.startWindowsAclGrantHolder(),
-  stopWindowsAclGrantHolder: () => {},
   terminateChildBestEffort: () => {},
 }));
 vi.mock("../confined-child.js", () => ({ spawnConfinedChild: () => accountRoute.spawnConfinedChild(), assertMxcDescendantOutsideParent: () => {} }));

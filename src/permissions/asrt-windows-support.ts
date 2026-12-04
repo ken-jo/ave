@@ -1,10 +1,7 @@
-// Keep version-sensitive calls in this adapter. Incomplete machine credentials leave confinement inactive until idempotent installation repairs them; installation also seals ambient writable roots. Every helper needs the explicit verified binary descriptor, and status/install probes stay async so elevation cannot freeze the UI.
+// Status probes use the verified binary descriptor and run asynchronously to keep the main process responsive.
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
-import type {
-  SandboxWindowsInstallResult,
-  SandboxWindowsStatusInfo,
-} from "../shared/sandbox-capability-info.js";
+import type { SandboxWindowsStatusInfo } from "../shared/sandbox-capability-info.js";
 import type { SrtWinSpawn } from "@anthropic-ai/sandbox-runtime";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -17,9 +14,6 @@ import {
   getVendoredSrtWinExePath,
   rewriteAsarPathToUnpacked,
 } from "./asrt-sandbox.js";
-import { createLogger } from "../lib/logger.js";
-
-const log = createLogger("asrt-windows-support");
 
 type WindowsUserState = NonNullable<SandboxWindowsStatusInfo["userState"]>;
 type WindowsWfpState = NonNullable<SandboxWindowsStatusInfo["wfpState"]>;
@@ -43,12 +37,6 @@ type VerifyWindowsWfpEgressFn = (opts?: {
   readonly srtWin?: SrtWinSpawn;
 }) => Promise<unknown>;
 
-// ASRT 0.0.80: the install is ASYNC (installWindowsSandboxAsync) and takes an explicit srt-win spawn descriptor. Keeping it async is what unfreezes the main process during the modal UAC wait (class).
-type InstallWindowsSandboxAsyncFn = (opts: {
-  readonly proxyPortRange: readonly [number, number];
-  readonly srtWin?: SrtWinSpawn;
-}) => Promise<AsrtWindowsInstallCancelledLike | AsrtWindowsInstallSuccessLike>;
-
 interface ExecFileOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly windowsHide?: boolean;
@@ -61,33 +49,12 @@ type ExecFileFn = (
   callback: (error: Error | null) => void,
 ) => unknown;
 
-interface AsrtWindowsInstallRuntimeLike {
-  readonly installWindowsSandboxAsync: InstallWindowsSandboxAsyncFn;
-  readonly verifyWindowsWfpEgress: VerifyWindowsWfpEgressFn;
-}
-
-interface AsrtWindowsInstallDependencies {
-  readonly loadRuntime?: () => Promise<AsrtWindowsInstallRuntimeLike>;
-  readonly grantBackendAcl?: () => Promise<void>;
-  // The pre-install status read (default readAsrtWindowsStatus).
-  readonly readStatus?: () => Promise<SandboxWindowsStatusInfo>;
-}
-
 interface AsrtWindowsAclDependencies {
   readonly execFile?: ExecFileFn;
   readonly pathExists?: (path: string) => boolean;
   readonly resolvePackageRoot?: () => string;
   readonly systemRoot?: string;
   readonly warn?: (message: string, error: unknown) => void;
-}
-
-interface AsrtWindowsInstallCancelledLike {
-  readonly cancelled: true;
-}
-
-interface AsrtWindowsInstallSuccessLike {
-  readonly user: AsrtWindowsSandboxUserStatusLike;
-  readonly wfp: AsrtWindowsWfpStatusLike;
 }
 
 function resolveAsrtPackageRoot(): string {
@@ -374,88 +341,4 @@ export async function readAsrtWindowsStatus(): Promise<SandboxWindowsStatusInfo>
     instructions: mod.windowsInstallInstructions(undefined),
     profileReadDenyWarnings,
   };
-}
-
-export async function installAsrtWindowsSandbox(
-  dependencies: AsrtWindowsInstallDependencies = {},
-): Promise<SandboxWindowsInstallResult> {
-  // Status is read HERE, after the IPC handler has validated the click's gesture intent, and not in the renderer before it calls this: a status read can take ~45 s (15 s srt-win status + 30 s WFP egress verify), and the renderer's transient user activation lapses after ~5 s, so an install invoked after a renderer-side read is refused as `user-keyboard-required` on exactly the machines that need the repair. Already ready → no UAC. A status read that fails does not block the repair: the install is the way out of it.
-  try {
-    const before = await (dependencies.readStatus ?? readAsrtWindowsStatus)();
-    if (before.applicable && before.ready) {
-      return {
-        outcome: "already-ready",
-        userState: before.userState ?? undefined,
-        wfpState: before.wfpState ?? undefined,
-        ready: true,
-      };
-    }
-  } catch (error) {
-    log.warn({ err: error }, "Windows sandbox status could not be read before install; installing anyway");
-  }
-
-  // Resolve the real module (for the explicit srt-win descriptor + the WindowsSandboxError class) once; the install/verify functions may be overridden by the DI seam for tests.
-  let mod: typeof import("@anthropic-ai/sandbox-runtime");
-  let srtWin: SrtWinSpawn;
-  let runtime: AsrtWindowsInstallRuntimeLike;
-  try {
-    ({ mod, srtWin } = await loadSrtWin());
-    runtime = dependencies.loadRuntime ? await dependencies.loadRuntime() : mod;
-  } catch (error) {
-    return failedInstall(error, error instanceof SrtWinIntegrityError ? error.code : "unexpected");
-  }
-
-  // ASRT 0.0.80: the install is ASYNC — the modal UAC prompt is still shown, but the main-process event loop stays live (spinners/timers keep running) rather than freezing for the full consent wait (class). The srt-win descriptor is explicit (no implicit vendored fallback since 0.0.67).
-  let result: AsrtWindowsInstallCancelledLike | AsrtWindowsInstallSuccessLike;
-  try {
-    result = await runtime.installWindowsSandboxAsync({
-      proxyPortRange: DEFAULT_WINDOWS_PROXY_PORT_RANGE,
-      srtWin,
-    });
-  } catch (error) {
-    if (error instanceof mod.WindowsSandboxError) {
-      if (error.code === "install_timeout") {
-        // The self-elevating install subprocess was killed by the 120 s spawn timeout. The elevation prompt may still be open, or setup may have started already; this does not prove rollback or an unchanged host.
-        log.warn({ errorCode: error.code, err: error }, "Windows sandbox install timed out; result unconfirmed");
-        return { outcome: "timed-out" };
-      }
-      // install_ambient_failed (ASRT 0.0.80 exit 17) lands here too: the WFP filters and the sandbox user may both be in place, but the ambient write-deny stamps on the stock world-writable system directories did not. Treating that as installed would be dishonest in the dangerous direction — the filesystem confinement Ave publishes for win32 (`sandboxConfinementForPlatform` → `filesystem: true`) assumes those stamps exist — so it is a failure like any other ASRT code.
-      return failedInstall(error, error.code);
-    }
-    return failedInstall(error, "unexpected");
-  }
-
-  if ((result as AsrtWindowsInstallCancelledLike | undefined)?.cancelled) {
-    return { outcome: "cancelled", cancelled: true };
-  }
-
-  try {
-    await (dependencies.grantBackendAcl ?? grantAsrtWindowsBackendAcl)();
-  } catch (error) {
-    // The default grant never throws: it is best-effort and logs its own failures. This catch only keeps this function's never-throw contract against an injected implementation (tests / DI).
-    return failedInstall(error, "unexpected");
-  }
-
-  // A result without user/wfp (an unexpected ASRT shape) normalizes to absent → not ready → `installed-unverified`: what Ave can claim, no more.
-  const success = (result ?? {}) as Partial<AsrtWindowsInstallSuccessLike>;
-  const userState = normalizeAsrtWindowsUserState(success.user ?? {});
-  const wfpState = normalizeAsrtWindowsWfpState(success.wfp ?? {});
-  const ready = await resolveAsrtWindowsReady(
-    userState,
-    wfpState,
-    runtime.verifyWindowsWfpEgress,
-    srtWin,
-  );
-  return {
-    outcome: ready ? "ready" : "installed-unverified",
-    userState,
-    wfpState,
-    ready,
-  };
-}
-
-// The failure the panel sees is the stable code only. ASRT's message carries srt-win stdout/stderr and local paths (the user profile among them), so it is logged here, in the main process, and never sent to the renderer.
-function failedInstall(error: unknown, errorCode: string): SandboxWindowsInstallResult {
-  log.warn({ errorCode, err: error }, "Windows sandbox install failed");
-  return { outcome: "failed", errorCode };
 }
