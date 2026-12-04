@@ -2,7 +2,7 @@
 import { captureRoutineRun } from "../../engine/routine-run-metrics.js";
 import { runWithScheduledSkillEvidence, type ScheduledEvidence } from "../../memory/skill-memory-service.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { ROUTINES } from "../../shared/ipc-channels.js";
+import { PERMISSIONS, ROUTINES } from "../../shared/ipc-channels.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
@@ -58,9 +58,11 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
   const runConnected = async (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {
     const release = withholdSessionAuthorityFor(targetSessionId);
     try {
+      fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
       return await wakeConnected(routine, targetSessionId, firedAt, title);
     } finally {
       release();
+      fanOutToAllWindows(appWindows(), PERMISSIONS.configChanged, {});
     }
   };
   const wakeConnected = (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {

@@ -1,4 +1,5 @@
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { RoutineEngine, type Routine } from "../../../routines/routine-engine.js";
@@ -12,7 +13,7 @@ import type { StreamEvent } from "../../../engine/llm/types.js";
 /** Create and promote the Suggestions conversation before sending scheduled routine cards. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { wireRoutinesScheduler } from "../routines-wiring.js";
-import { ROUTINES } from "../../../shared/ipc-channels.js";
+import { PERMISSIONS, ROUTINES } from "../../../shared/ipc-channels.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 import type { BootContext } from "../../context.js";
 import { setRoutineChatWaker, type RoutineChatWakeResult } from "../../../main/app-state.js";
@@ -28,6 +29,8 @@ import { aveHome } from "../../../shared/ave-home.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { ChangeSignal } from "../../../lib/change-signal.js";
 import { mintHostDecisionProof } from "../../../main/workflow-template-decision.js";
+
+withSourceHostResources();
 
 type Handler = (event: { routine: Record<string, unknown> }) => void;
 
@@ -212,6 +215,23 @@ describe("a schedule connected to a chat", () => {
   const TARGET = "22222222-2222-4222-8222-222222222222";
   const connected = { ...routine, trigger: "schedule", prePrompt: "check the build", targetSessionId: TARGET };
   afterEach(() => setRoutineChatWaker(null));
+
+  it("refreshes the shell route status as a connected wake withholds and releases session authority", async () => {
+    const finish = deferred<RoutineChatWakeResult>();
+    setRoutineChatWaker(() => finish.promise);
+    const { handlers, send } = wire(async () => ({ summary: "" }), { [TARGET]: {} });
+    const observed: boolean[] = [];
+    send.mockImplementation((channel) => {
+      if (channel === PERMISSIONS.configChanged) observed.push(sessionAuthorityWithheld(TARGET));
+    });
+    try {
+      requiredFixture(handlers.llm)({ routine: connected });
+      await vi.waitFor(() => expect(observed).toEqual([true]));
+    } finally {
+      finish.resolve({ status: "ran" });
+    }
+    await vi.waitFor(() => expect(observed).toEqual([true, false]));
+  });
 
   it("runs in the open chat as a marked turn that withholds the chat's session allows", async () => {
     const wakes: Array<{ sessionId: string; input: string; displayText: string; withheld: boolean }> = [];
