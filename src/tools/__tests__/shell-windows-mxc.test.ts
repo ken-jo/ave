@@ -13,9 +13,11 @@ import * as backendEvidence from "../../permissions/windows-confinement-evidence
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, win32 } from "node:path";
+import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
-import { configureHostResources } from "../../main/host-resources.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
+import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { consumeMxcExtensionAdmission, createMxcExtensionAdmission, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
@@ -85,7 +87,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 
 import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
-import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
+import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
 import type { ToolExecutionContext } from "../types.js";
 import { MXC_BASH_UNAVAILABLE_MESSAGE } from "../../permissions/mxc-windows.js";
@@ -214,6 +216,8 @@ const endMxcRoute = (): void => __resetWindowsSandboxSubstrateForTest();
 function executePowerShell(toolContext: ToolExecutionContext, command = "Write-Output hi") {
   return new PowerShellTool().execute({ command, timeoutSeconds: 7 }, toolContext);
 }
+
+withSourceHostResources();
 
 describe("builtin shell — Windows MXC containers", () => {
   it.runIf(ORIGINAL_PLATFORM === "win32").each([1, 2])(
@@ -398,7 +402,6 @@ describe("builtin shell — Windows MXC containers", () => {
       stdio: identity === undefined ? undefined : ["pipe", "pipe", "pipe", "pipe", "pipe"],
       bind: () => undefined, dispose() {},
     }));
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     vi.stubEnv("SystemRoot", "C:\\Windows");
     installationMock.resolve.mockReturnValue({ executable: String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
       kind: "windows-powershell", assertStillValid: () => {} });
@@ -525,25 +528,35 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(records.slice(0, stages.length)).toEqual(stages.map(stage => ({ id: expect.any(Number), stage, elapsedMs: expect.any(Number) })));
   });
 
-  it("observes only the approved command container and excludes its internal parser", async () => {
+  it.each([false, true])("observes only the caller command when launch admission fails: %s", async (refused) => {
     bootMxcShells();
     const write = vi.fn();
     const finish = vi.fn();
     const bindEgress = vi.fn();
-    const start = vi.fn(() => ({ signal: new AbortController().signal, write, finish, bindEgress, releaseHeldOutput: vi.fn(), revoke: vi.fn() }));
+    const start = vi.fn<AgentTerminalObservationSink["start"]>(() => {
+      if (refused) endMxcRoute();
+      return { signal: new AbortController().signal, write, finish, bindEgress, releaseHeldOutput: vi.fn(), revoke: vi.fn() };
+    });
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-observed" };
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-observed-")));
     try {
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(
           { ...context(identity.toolUseId), cwd, metadata: { ...context(identity.toolUseId).metadata, sessionId: identity.sessionId } })));
-      expect(result.isError).toBe(false);
+      expect(result.isError).toBe(refused);
       expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(2);
       expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ kind: "shell", command: "Write-Output hi", cwd,
-        sandbox: { mode: "isolated", detail: "filesystem/process confinement" } }));
-      expect(write.mock.calls.map((call) => call[0]).join("")).toBe(`${CONTAINER_OUTPUT}\n`);
-      expect(finish).toHaveBeenCalledExactlyOnceWith(0, undefined);
+        sandbox: { mode: "isolated", detail: "filesystem/process confinement" },
+        route: { kind: "contained", backend: "process-container" } }));
+      if (refused) {
+        expect(childProcessMock.spawn.mock.calls.filter(([file]) => file === WXC_EXEC)).toHaveLength(1);
+        expect(write).not.toHaveBeenCalled();
+        expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+      } else {
+        expect(write.mock.calls.map((call) => call[0]).join("")).toBe(`${CONTAINER_OUTPUT}\n`);
+        expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 0 });
+      }
       expect(bindEgress).toHaveBeenCalledExactlyOnceWith(mxcLaunchMock.prepare.mock.calls[1][0].egressToken);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
@@ -982,6 +995,11 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("drops a launcher start failure that newer evidence has outlived", async () => {
     const { owner, lossEpoch } = await issuedContainerEvidence();
+    const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-mxc-stale-start-failure" };
+    const commands = captureTerminalCommands(identity.sessionId);
+    const plan = getHostShellExecutionPlan();
+    const ctx = { ...context(identity.toolUseId), hostShellExecutionPlan: plan };
+    const { route: selectedRoute } = getHostShellExecutionPlanAuditProjection(plan);
     let reissued: ReturnType<typeof owner.refresh> | undefined;
     childProcessMock.spawn.mockImplementation((command: string, args: readonly string[], options?: { stdio?: unknown }) => {
       if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
@@ -989,7 +1007,12 @@ describe("builtin shell — Windows MXC containers", () => {
       reissued = owner.refresh();
       return childWithSpawnError(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
     });
-    expect((await executePowerShell(context("ps-mxc-stale-start-failure"))).isError).toBe(true);
+    expect((await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+      () => executePowerShell(ctx)))).isError).toBe(true);
+    await vi.waitFor(() => expect(commands()).toMatchObject([{
+      toolUseId: identity.toolUseId, status: "not-run", exitCode: null,
+      route: { kind: "not-run", reason: "container-refused", selectedRoute },
+    }]));
     const newer = await reissued;
     if (newer === undefined) throw new Error("Container evidence was not reissued");
     expect.soft(backendEvidence.getWindowsContainerBackendLossEpoch()).toBe(lossEpoch);
@@ -1026,6 +1049,11 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("reports a held launcher that never starts as an unconfirmed container spawn failure", async () => {
     bootMxcShells();
+    const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "held-launcher-spawn-error" };
+    const commands = captureTerminalCommands(identity.sessionId);
+    const plan = getHostShellExecutionPlan();
+    const ctx = { ...context(identity.toolUseId), hostShellExecutionPlan: plan };
+    const { route: selectedRoute } = getHostShellExecutionPlanAuditProjection(plan);
     const verdict = deferred<WindowsHoldVerdict>();
     const hold = vi.mocked(holdHostShellSpawnDirectory);
     const holdDirectory = hold.getMockImplementation();
@@ -1041,10 +1069,15 @@ describe("builtin shell — Windows MXC containers", () => {
     childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
       args.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : childWithSpawnError(Object.assign(new Error("spawn failed"), { code: "ENOENT" })));
 
-    const result = await executePowerShell(context("held-launcher-spawn-error"));
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+      () => executePowerShell(ctx)));
     expect(result).toMatchObject({ isError: true, metadata: UNAVAILABLE, notice: expect.stringContaining("cwd-pin-unconfirmed") });
     expect(result.output).toMatch(/^PowerShell spawn failed: container launcher error ENOENT\ncwd-pin-unconfirmed:/u);
     expect(mxcLaunchMock.release).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(commands()).toMatchObject([{
+      toolUseId: identity.toolUseId, status: "not-run", exitCode: null,
+      route: { kind: "not-run", reason: "container-refused", selectedRoute },
+    }]));
   });
 
   it.each(["parser", "command"] as const)("uses the held policy mode for the %s and binds the reported reader PID", async (phase) => {
@@ -1735,7 +1768,7 @@ describe("builtin shell — Windows MXC containers", () => {
     setAgentTerminalObservationSink({ start: () => { throw setupError; }, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-mxc-observation-start-fails" };
     try {
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(context(identity.toolUseId))));
       expect(sandboxHomeMock.onCleanup).toHaveBeenCalledWith(container.home());
       expect(mxcLaunchMock.release).toHaveBeenCalledTimes(2);
@@ -1793,7 +1826,7 @@ describe("builtin shell — Windows MXC containers", () => {
         });
       }
 
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(context(identity.toolUseId))));
       expect(result.isError).toBe(true);
       expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(500);
@@ -2016,7 +2049,17 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("refuses a sandboxed Bash command with the PowerShell guidance instead of running it", async () => {
     bootMxcShells();
-    const result = await new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, context("bash-mxc"));
+    const finish = vi.fn();
+    const start = vi.fn(() => ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn() }));
+    setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
+    const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "bash-mxc" };
+    const ctx = { ...context(identity.toolUseId), metadata: { ...identity } };
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+      () => new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, ctx)));
+    expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({
+      command: "echo hi", route: { kind: "contained", backend: "process-container" },
+    }));
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
     expect(result).toMatchObject({ isError: true, output: MXC_BASH_UNAVAILABLE_MESSAGE, metadata: { sandboxed: false } });
     expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
     expect(childProcessMock.spawn.mock.calls.some((call) => call[0] === WXC_EXEC)).toBe(false);

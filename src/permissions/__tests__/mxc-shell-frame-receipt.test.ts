@@ -23,6 +23,7 @@ const BACKEND_LOSS = { type: "error", code: "capability-unavailable", backendLos
 function launchShell(options: {
   readonly authorize?: (grant: () => boolean) => Promise<boolean>;
   readonly cwdIdentity?: { realpath: string; dev: string; ino: string };
+  readonly signal?: AbortSignal;
 } = {}) {
   const owner = new PassThrough();
   const written: Buffer[] = [];
@@ -41,14 +42,14 @@ function launchShell(options: {
   const revoke = vi.fn();
   const { completion } = startMxcShellSupervisor(
     { type: "shell-start", requestPath: process.cwd(), requestSha256: "a".repeat(64), cwdIdentity: options.cwdIdentity ?? { realpath: process.cwd(), dev: "1", ino: "2" } },
-    5_000, undefined, revoke, "test:shell-receipt", { entry: "unit-entry", nodeModules: "unit-modules", isPackaged: false }, options.authorize,
+    5_000, options.signal, revoke, "test:shell-receipt", { entry: "unit-entry", nodeModules: "unit-modules", isPackaged: false }, options.authorize,
   );
   const args = mockSpawn.mock.calls[0]?.[1];
   const generation = Array.isArray(args) ? args[2] : undefined;
   if (typeof generation !== "string") throw new Error("Shell supervisor generation was not supplied");
   const key = owner.read() as Buffer;
-  const finish = (packet: Buffer) => {
-    control.push(packet);
+  const finish = (packet?: Buffer) => {
+    if (packet !== undefined) control.push(packet);
     control.push(null);
     stdout.end().resume();
     stderr.end().resume();
@@ -86,7 +87,7 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
     await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
     control.push(encodeMxcFrame({ ...header, sequence: 1, type: "shell-ready", id: 7 }, key, "supervisor"));
     const exit = encodeMxcFrame({ ...header, sequence: 2, type: "exit", exitCode: 197, timedOut: false }, key, "supervisor");
-    expect(await finish(exit)).toEqual({ code: 197, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false });
+    expect(await finish(exit)).toEqual({ code: 197, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false, grantSent: true });
     expect(authorize).toHaveBeenCalledOnce();
   });
 
@@ -117,9 +118,40 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
     expect(outcome).not.toHaveProperty("grantWithheld");
     expect(outcome).not.toMatchObject({ rejected: true });
   });
+
+  it("reports channel loss after the grant and before ready", async () => {
+    const { header, key, control, hostFrames, finish } = launchShell({ cwdIdentity: ownCwdIdentity() });
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
+    expect(await finish()).toMatchObject({ code: null, startFailed: true, rejected: false, grantSent: true });
+  });
+
+  it("reports a contract stop receipt after the grant and before ready", async () => {
+    const { header, key, control, hostFrames, finish } = launchShell({ cwdIdentity: ownCwdIdentity() });
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
+    const failure = { type: "error", code: "contract", message: "Control channel failed" } as const;
+    const stopped = encodeMxcFrame({ ...header, sequence: 1, ...failure }, key, "supervisor");
+    expect(await finish(stopped)).toMatchObject({ code: null, rejected: true, grantSent: true, failure });
+  });
 });
 
 describe("macOS shell frame order", () => {
+  it("reports channel loss before the grant", async () => {
+    const { hostFrames, finish } = launchShell();
+    await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start"]));
+    expect(await finish()).toMatchObject({ code: null, startFailed: true, rejected: false, grantSent: false });
+  });
+
+  it("reports a confirmed cancellation before the grant", async () => {
+    const controller = new AbortController();
+    const { header, key, hostFrames, finish } = launchShell({ signal: controller.signal });
+    controller.abort();
+    await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "stop"]));
+    const stopped = encodeMxcFrame({ ...header, type: "stopped", spawnPendingAtCancellation: false }, key, "supervisor");
+    expect(await finish(stopped)).toMatchObject({ code: null, cancelled: true, rejected: false, grantSent: false, cleanupUnverified: false });
+  });
+
   it("refuses a ready frame before the workload's verified cwd as a protocol failure", async () => {
     const { header, key, finish, revoke } = launchShell();
     const ready = encodeMxcFrame({ ...header, type: "shell-ready", id: 7 }, key, "supervisor");
@@ -133,7 +165,7 @@ describe("macOS shell receipts", () => {
     const { header, key, finish, revoke } = launchShell();
     const packet = encodeMxcFrame({ ...header, ...BACKEND_LOSS }, key, "supervisor", "windows-extension");
     const result = await finish(packet);
-    expect(result).toEqual({ code: null, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: true, startFailed: true });
+    expect(result).toEqual({ code: null, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: true, startFailed: true, grantSent: false });
     expect(revoke).toHaveBeenCalled();
   });
 

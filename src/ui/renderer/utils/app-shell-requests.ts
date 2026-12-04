@@ -1,11 +1,12 @@
 /** Requests a view deep in the tree makes to the app shell, which owns panes and surfaces. The shell registers the one
  * handler; a request made while no shell is mounted is refused (false), never queued. */
-export interface TerminalAtRequest {
+export type TerminalAtRequest = {
   /** The folder the terminal starts in. */
   dir: string;
-  /** The project the terminal belongs to. */
-  projectRoot: string;
-}
+} & (
+  | { projectRoot: string; command?: never }
+  | { projectRoot?: never; command: string }
+);
 
 let terminalAtHandler: ((request: TerminalAtRequest) => void) | null = null;
 

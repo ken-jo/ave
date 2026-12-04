@@ -803,6 +803,11 @@ export function TranscriptRenderer({
     pushSideEntry(entry, idx, ringCls);
     i++;
   }
+  const refusedCommands = terminalObservation.commands.filter((command) =>
+    command.route?.kind === "not-run" && !toolUseIdsWithRow.has(command.toolUseId));
+  if (refusedCommands.length > 0 || terminalObservation.error) {
+    rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
+  }
   return rendered;
   // Dependency array preserves the original per-field memoization granularity
   // (flat primitives, NOT the cluster objects) so main-path perf is unchanged:
@@ -843,7 +848,7 @@ export function TranscriptRenderer({
     terminalObservation,
   ]);
 
-  return <>{rendered}{terminalObservation.error ? <TerminalObservationCommands observation={terminalObservation} /> : null}</>;
+  return <>{rendered}</>;
 }
 
 function renderUserMessageText(text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void): React.ReactNode {

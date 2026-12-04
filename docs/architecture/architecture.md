@@ -410,10 +410,48 @@ Terminal events use the same envelope with `source: "terminal"`. A `snapshot`
 replaces the session's bounded `commands` list; `status` carries
 `observation-error` or `resync-required`. Each command includes its host-issued
 identity, turn/tool identity, command line, directory, start time, duration,
-running/completed/failed/cancelled/interrupted state, known exit code or `null`,
+running/completed/failed/cancelled/interrupted/not-run state, known exit code or `null`,
 bounded output tail and truncation flag, chosen sandbox mode and egress
 decisions. Terminal commands also carry an internal terminal identity and session incarnation;
 for isolated PTYs this identity is not a workspace tab binding.
+The invocation issues one shell selection from its admitted native or disposable
+route. The approval card, command block and tool row use the same label for
+that selection. The observation lease binds the selection at creation and requires an
+outcome at settlement. A `not-run` outcome carries a typed refusal or cancellation
+reason alongside the issued selection. A `ran` outcome records a handoff and
+carries any reported exit code, timeout or known signal. Without an exit
+report, the block shows “exit unknown”.
+
+| Not-run producer | Evidence before command handoff |
+| --- | --- |
+| [Shell process outcome](../../src/tools/shell-tools.ts#L196) | Spawn failed or returned no child PID. |
+| [Host process outcome](../../src/tools/shell-tools.ts#L203) | The host control channel did not grant execution to the prelude. |
+| [Bash interactive preflight](../../src/tools/shell-tools.ts#L1889) | Preflight refused the command before launch. |
+| [Windows contained Bash](../../src/tools/shell-tools.ts#L2070) | The host refused an unsupported route before spawning. |
+| [Broker shell failure](../../src/tools/shell-tools.ts#L2288) | The shell request was never successfully written to the broker. |
+| [Background host shell](../../src/tools/shell-tools.ts#L2515) | The prelude closed without granting execution. |
+| [Checked shell result](../../src/tools/shell-tools.ts#L2594) | The attempt failed before observation opened. Every local launch opens observation before spawn. |
+| [POSIX container completion](../../src/tools/shell-tools.ts#L2942) | The Linux launcher reported a start refusal. On macOS, the host had sent no grant when the supervisor reported rejection, lost its channel before readiness, or confirmed cancellation. |
+| [POSIX container unwind](../../src/tools/shell-tools.ts#L2997) | An error or cancellation occurred before a child PID was obtained. |
+| [Foreground Bash spawn](../../src/tools/shell-tools.ts#L3298) | The spawn call threw. |
+| [Windows container unwind](../../src/tools/shell-tools.ts#L4976) | An error or cancellation occurred before a launcher PID was obtained. |
+| [Foreground PowerShell spawn](../../src/tools/shell-tools.ts#L5199) | The spawn call threw. |
+| [Invocation refusal](../../src/tools/invocation-runner.ts#L546) | Admission denied or cancelled the invocation before execution. |
+
+A command that never started after handoff can show “exit unknown” because
+the host cannot prove non-start after losing the channel.
+
+Bash publishes the next working directory after a successful foreground
+command changes the session directory. The block
+continues to show the directory where the command started.
+
+A local user can open an ended shell block in a fresh manual terminal at the
+block's starting directory. The terminal view uses its existing paste path
+at the first prompt and leaves execution to the user. Command and directory
+text must survive observation redaction and length limits intact. A multiline
+draft requires bracketed paste. The terminal starts without any agent lease
+or approval transferred from the invocation.
+
 Commands, directories, output and decision details pass through the existing
 credential-redaction rules before retention or delivery. Split output cannot
 bypass masking; raw pending fragments are bounded independently of the
@@ -4249,6 +4287,14 @@ grants, use their own writers, and those writers refuse a terminal row. They
 also refuse any deny that is not a plugin operation record. The one exception
 has its own writer: the quit's refusal of a permission mode change, which
 belongs to no invocation.
+
+The invocation runner obtains the public native execution-plan projection and
+issues the command's display selection before permission routing. A disposable
+route supplies its own selection. The terminal outcome records whether the
+invocation was refused or cancelled. The runner can publish a command block
+using the active turn's identity. The refusal carries the selected route and
+the pre-start outcome, which the transcript tool card and command block display
+together. A refused block has no effect observation scope and no terminal permit.
 
 Every deny row has a terminal kind, `denied` or `cancelled`. The writer that
 builds the row sets the kind, and the row type will not accept a deny without

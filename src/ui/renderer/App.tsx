@@ -50,6 +50,7 @@ import { connectBrowserObservations } from "./preview/browser-observation-bridge
 import { AgentBrowserPipLayer } from "./preview/AgentBrowserPipLayer.js";
 import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
+import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
 import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { getWebSurfaces } from "./preview/web-surfaces.js";
@@ -1124,14 +1125,17 @@ export function App() {
 
   // A file explorer outside the main area (the side panel's tree) asks for a terminal in a folder: it opens beside the
   // focused pane when the canvas has room, otherwise in that pane, as the folder view's own "open terminal here" does.
-  useEffect(() => handleTerminalAtRequests(({ dir, projectRoot }) => {
+  useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command }) => {
+    const projectRoot = requestedProjectRoot ?? surfaceProjectRoot();
+    if (!projectRoot) return;
     const terminal = mainSurfaces.create("terminal", { cwd: dir, projectRoot });
+    if (command !== undefined) stageTerminalCommand(terminal.tabId, command);
     const location: ViewLocation = { view: "terminal", surface: terminal.tabId };
     const paneId = chatGroups.focusedId;
     const beside = chatGroups.canSplit && chatGroups.splitFits(paneId, "row", measuredCanvasSize(chatGroupCanvasRef.current))
       ? chatGroups.placeOnEdge(paneId, "right", location) : null;
     if (beside === null) chatGroups.setPaneContent(paneId, location);
-  }), [chatGroups, mainSurfaces]);
+  }), [chatGroups, mainSurfaces, surfaceProjectRoot]);
 
   // A view that names a project file (the side panel's tree) asks to see it in a folder view: a new one, opened where the
   // terminal request above opens, that walks to the path as a restored view walks back to where it was.

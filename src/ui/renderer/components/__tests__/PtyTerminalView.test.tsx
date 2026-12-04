@@ -15,7 +15,7 @@ import { useWorkspaceTabs } from "../../preview/workspace-tabs.js";
 import { t } from "../../../../i18n/index.js";
 import { resetMainLayoutRestoreForTest, stageRestoredLayout, terminalCwd } from "../../preview/main-layout-restore.js";
 import { surfaceMountLocation } from "../../preview/surface-mounts.js";
-import { disposeLiveTerminal, requestTerminalFocus } from "../../preview/live-terminal-registry.js";
+import { disposeLiveTerminal, requestTerminalFocus, stageTerminalCommand } from "../../preview/live-terminal-registry.js";
 import { useMainSurfaces } from "../../preview/main-surfaces.js";
 import { terminalClipboardAction } from "../terminal-keys.js";
 import { ThemeProvider, useTheme } from "../../theme/ThemeProvider.js";
@@ -44,6 +44,7 @@ interface FakeTerminal {
   keyHandler: ((event: KeyboardEvent) => boolean) | null;
   selection: string;
   pasted: string[];
+  modes: { bracketedPasteMode: boolean };
   selectedAll: number;
   clears: number;
   rowText: Map<number, string>;
@@ -147,6 +148,10 @@ vi.mock("@xterm/xterm", () => ({
     written: string[] = [];
     write(text: string, done?: () => void) {
       this.written.push(text);
+      for (const sequence of text.split("\x1b]133;").slice(1)) {
+        const end = sequence.indexOf("\x07");
+        if (end !== -1) this.oscHandlers.get(133)?.(sequence.slice(0, end));
+      }
       done?.();
     }
     disposed = false;
@@ -158,7 +163,13 @@ vi.mock("@xterm/xterm", () => ({
     getSelection() { return this.selection; }
     clearSelection() { this.selection = ""; }
     pasted: string[] = [];
-    paste(text: string) { this.pasted.push(text); }
+    modes = { bracketedPasteMode: false };
+    paste(text: string) {
+      this.pasted.push(text);
+      const payload = text.replace(/\r?\n/g, "\r");
+      this.userInputListener?.();
+      this.dataHandler?.(this.modes.bracketedPasteMode ? `\x1b[200~${payload}\x1b[201~` : payload);
+    }
   },
 }));
 /** What the fit addon measures the host to hold; undefined while the host is not laid out. */
@@ -221,9 +232,9 @@ afterEach(() => {
   webLinks.length = 0;
 });
 
-function terminalApi() {
+function terminalApi(shellIntegration = false) {
   return {
-    spawn: vi.fn(async (payload: TerminalSpawnRequest) => ({ ok: true as const, tabId: payload.tabId, replayed: false, session: { ...terminalSessionFixture(payload.tabId, payload.lane), initialCwd: payload.cwd ?? "/workspace" }, blockMarkerToken: "view-token" })),
+    spawn: vi.fn(async (payload: TerminalSpawnRequest) => ({ ok: true as const, tabId: payload.tabId, replayed: false, session: { ...terminalSessionFixture(payload.tabId, payload.lane), initialCwd: payload.cwd ?? "/workspace", shellIntegration }, blockMarkerToken: "view-token" })),
     input: vi.fn(async () => ({ ok: true as const })),
     resize: vi.fn(async () => ({ ok: true as const })),
     keep: vi.fn(async () => ({ ok: true as const })),
@@ -237,6 +248,49 @@ function terminalApi() {
     getBlock: vi.fn(async (_session: TerminalSessionInfo, _id: number) => ({ ok: false as const, error: "block-not-found" })),
   };
 }
+
+it("keeps a draft until the first live prompt when integration is still starting", async () => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi();
+  const tabId = "terminal:109";
+  const draft = "printf hello";
+  stageTerminalCommand(tabId, draft);
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="side-panel" tabId={tabId} tabLabel="Terminal" initialCwd="/workspace/sub" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  expect(terminal.spawn).toHaveBeenCalledWith(expect.objectContaining({ lane: "manual", cwd: "/workspace/sub" }));
+  const xterm = terminals.at(-1);
+  if (!xterm) throw new Error("Terminal view did not mount");
+  expect(xterm.pasted).toEqual([]);
+  const deliver = terminal.onData.mock.calls.at(-1)?.[0];
+  if (!deliver) throw new Error("The terminal subscribed to no output");
+  const output = { ...terminalSessionFixture(tabId, "manual"), chunk: "\x1b]133;A\x07$ \x1b]133;B\x07" };
+  await act(async () => deliver(output));
+  await act(async () => deliver(output));
+  expect(xterm.pasted).toEqual([draft]);
+  expect(terminal.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId, lane: "manual" }), draft);
+});
+
+it.each([
+  { name: "single line", draft: "printf hello", bracketed: false, payload: "printf hello" },
+  { name: "multiple lines with bracketed paste", draft: "printf hello\nprintf world", bracketed: true, payload: "\x1b[200~printf hello\rprintf world\x1b[201~" },
+  { name: "multiple lines without bracketed paste", draft: "printf hello\nprintf world", bracketed: false, payload: null },
+  { name: "a trailing newline with bracketed paste", draft: "printf hello\n", bracketed: true, payload: "\x1b[200~printf hello\x1b[201~" },
+  { name: "a trailing newline without bracketed paste", draft: "printf hello\n", bracketed: false, payload: "printf hello" },
+])("delivers safe draft bytes for $name", async ({ draft, bracketed, payload }) => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:110";
+  stageTerminalCommand(tabId, draft);
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="side-panel" tabId={tabId} tabLabel="Terminal" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  const xterm = fakeTerm();
+  xterm.modes.bracketedPasteMode = bracketed;
+  await act(async () => { osc133(xterm, "B"); });
+  if (payload === null) expect(terminal.input).not.toHaveBeenCalled();
+  else expect(terminal.input).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ tabId, lane: "manual" }), payload,
+  );
+});
 
 describe("PtyTerminalView theme", () => {
   it("requires an applied theme provider", () => {
@@ -1884,9 +1938,9 @@ describe("copy and paste keys off macOS", () => {
       expect(writeText).toHaveBeenCalledExactlyOnceWith("selected output");
       expect(xterm.selection).toBe("");
       expect(press("v")).toMatchObject({ handled: false, event: { defaultPrevented: true } });
-      await waitFor(() => expect(xterm.pasted).toEqual(["pasted text"]));
-      // Nothing was written to the PTY by the key itself.
-      expect(terminal.input).not.toHaveBeenCalled();
+      await waitFor(() => expect(terminal.input).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ tabId: "terminal:71", lane: "manual" }), "pasted text",
+      ));
     } finally { vi.unstubAllGlobals(); }
   });
 });

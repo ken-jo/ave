@@ -12,6 +12,7 @@ import {
   __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
   setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { prepareVerifiedShellCommand, verifiedShellExecution, type VerifiedShellCommand } from "../../permissions/verified-shell-command.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
@@ -529,15 +530,17 @@ it.each((["bash", "powershell"] as const).flatMap((dialect) => [false, true].fla
       return completedChild(JSON.stringify(parsedCommandResponse(command, ["git", "log", "HEAD"])));
     }
     started = true;
-    return completedChild("checked private log\n", () => {
+    const child = completedChild("checked private log\n", () => {
       if (changed) writeFileSync(join(cwd, ".git", "config"), "[core]\n bare = true\n");
       snapshotsAtClose.push(JSON.stringify(delivered));
     });
+    return Object.assign(child, { pid: 2_147_483_647 });
   });
   const owner = { sessionId: "checked-observation", turnId: "checked-turn", toolUseId: "checked-tool" };
   const tool = dialect === "bash" ? new BashTool() : new PowerShellTool();
   try {
-    const result = await runWithAgentObservationTurn(owner, () => runWithAgentObservationInvocation(owner, () => tool.execute({ command, timeoutSeconds: 5 }, {
+    const { route: commandRoute } = getHostShellExecutionPlanAuditProjection(identity.plan);
+    const result = await runWithAgentObservationTurn(owner, () => runWithAgentObservationInvocation({ ...owner, commandRoute }, () => tool.execute({ command, timeoutSeconds: 5 }, {
       cwd, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: identity.plan, verifiedShellCommand,
     })));
     await vi.waitFor(() => {

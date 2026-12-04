@@ -245,7 +245,7 @@ function stopTerminalObservation(session: TerminalSession, options?: { flushPend
   const observation = session.observation;
   if (options?.flushPending) observation?.subscription?.flush();
   observation?.stop();
-  observation?.lease.finish(null, "interrupted");
+  observation?.lease.finish({ kind: "ran", exitCode: null, status: "interrupted" });
 }
 
 /** Read only the host-bound authenticated block; neither lane nor timing attributes output. */
@@ -271,7 +271,7 @@ function refreshTerminalObservation(session: TerminalSession): void {
   const block = terminalObservationBlock(session);
   if (observation && block?.status === "done") {
     observation.stop();
-    observation.lease.finish(block.exitCode, block.exitCode === null ? "interrupted" : undefined);
+    observation.lease.finish({ kind: "ran", exitCode: block.exitCode, status: block.exitCode === null ? "interrupted" : undefined });
   }
 }
 
@@ -1642,7 +1642,7 @@ export async function typeAgentTerminalCommand(
         // egress credentials, or may reopen the terminal by path later; no process-table reading rules that out. Such a terminal still shows the agent's
         // command, directory, exit code and duration, but neither its output nor its network decisions.
         const withheld = session.blocks.userInputGeneration() !== 0;
-        const lease = beginAgentTerminalObservation({ kind: "terminal", command: line, cwd: expectedCwd,
+        const lease = beginAgentTerminalObservation({ kind: "terminal", command: line, cwd: expectedCwd, route: undefined,
           tabId: ref.tabId, terminalSessionId: ref.terminalSessionId,
           sandbox: { mode: "isolated", detail: session.info.substrate },
           ...(withheld ? { outputAvailability: "withheld-user-input" as const } : {}) });

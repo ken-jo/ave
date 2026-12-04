@@ -421,6 +421,7 @@ export async function executeBrokeredWorkloadRequest<K extends WorkloadToolOpera
   payload: WorkloadOperationPayloads[K],
   authority: WorkloadBrokerOperationAuthority,
   signal?: AbortSignal,
+  onSent?: () => void,
 ): Promise<BrokeredWorkloadExecutionResult<K>> {
   try {
     const state = requireCapabilityState(capability);
@@ -443,6 +444,7 @@ export async function executeBrokeredWorkloadRequest<K extends WorkloadToolOpera
       payload,
       signal,
       correlation,
+      onSent,
     );
   } catch (error) {
     return errorResult(error);

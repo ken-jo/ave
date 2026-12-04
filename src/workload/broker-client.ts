@@ -101,6 +101,7 @@ async function exchangeOneLine(
   maxResponseBytes: number,
   deadlineMs: number,
   signal?: AbortSignal,
+  onSent?: () => void,
 ): Promise<Buffer> {
   if (signal?.aborted) fail("request-aborted");
   return await new Promise<Buffer>((resolve, reject) => {
@@ -126,9 +127,12 @@ async function exchangeOneLine(
     timer.unref();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      socket = createConnection({ path: socketPath });
+      const connection = createConnection({ path: socketPath });
+      socket = connection;
       // Keep writes open until reply; client EOF means cancellation, so aborts destroy the one-request socket.
-      socket.on("connect", () => socket?.write(request));
+      connection.on("connect", () => connection.write(request, (error) => {
+        if (!error) onSent?.();
+      }));
       socket.on("data", (chunk: Buffer) => {
         total += chunk.byteLength;
         if (total > maxResponseBytes) {
@@ -156,6 +160,7 @@ export async function sendWorkloadBrokerRequest<K extends WorkloadBrokerOperatio
   payload: WorkloadOperationPayloads[K],
   signal?: AbortSignal,
   correlation?: WorkloadBrokerCorrelation,
+  onSent?: () => void,
 ): Promise<WorkloadBrokerSuccessResults[K]> {
   if (Date.parse(document.expiresAt) <= Date.now()) fail("capability-expired");
   if (!document.allowedOperations.includes(operation)) fail("operation-not-allowed");
@@ -183,6 +188,7 @@ export async function sendWorkloadBrokerRequest<K extends WorkloadBrokerOperatio
     document.maxResponseBytes,
     operationDeadlineMs(operation, parsedPayload.data),
     signal,
+    onSent,
   );
   const rawResponse = parseNdjsonResponse(responseBytes, document.maxResponseBytes);
   const response = WorkloadBrokerResponseSchema.safeParse(rawResponse);

@@ -111,7 +111,7 @@ describe("document panel opening", () => {
     const observe = vi.spyOn(observations, "observeAgentOpenedDocument").mockReturnValueOnce(baselineReady);
     let settled = false;
     const result = runWithAgentObservationTurn({ sessionId: "session-one", turnId: "turn-one" }, () =>
-      runWithAgentObservationInvocation({ sessionId: "session-one", toolUseId: "open-one" }, () =>
+      runWithAgentObservationInvocation({ sessionId: "session-one", toolUseId: "open-one", commandRoute: undefined }, () =>
         openDocumentForSession("/workspace/book.xlsx", context()))).then((value) => { settled = true; return value; });
     expect(await acknowledge({ ...request(), opened: true })).toEqual({ ok: true });
     expect(observe).toHaveBeenCalledWith({ sessionId: "session-one", turnId: "turn-one", toolUseId: "open-one" },
@@ -127,7 +127,7 @@ describe("document panel opening", () => {
     const baselineReady = new Promise<boolean>((resolve) => { rendered = resolve; });
     const observe = vi.spyOn(observations, "observeAgentOpenedDocument").mockReturnValueOnce(baselineReady);
     const result = runWithAgentObservationTurn({ sessionId: "session-one", turnId: "turn-one" }, () =>
-      runWithAgentObservationInvocation({ sessionId: "session-one", toolUseId: "open-one" }, () =>
+      runWithAgentObservationInvocation({ sessionId: "session-one", toolUseId: "open-one", commandRoute: undefined }, () =>
         openDocumentForSession("/workspace/book.xlsx", context())));
     expect(await acknowledge({ ...request(), opened: true })).toEqual({ ok: true });
     vi.setSystemTime(Date.now() + TOOL_TIMEOUT_POLICY.documentPanelAckMs + 1);

@@ -3,10 +3,17 @@
 /** PR2 finding b; ToolApprovalContent confines honesty. The always-visible security-isolation summary must reflect per-dimension confines. Before the fix, the confines-BLIND `isWeakSandbox` printed a blanket "OS 격리 활성" for ANY verified non-none ASRT; so a write/shell tool on Windows (partial srt-win, process not confined)
  * wrongly read as fully isolated. Now a non-full confinement renders the partial-isolation qualifier with the per-dimension breakdown. Display-only; the relaxation control (sandboxRelaxesCategory) is untouched. Locale is pinned to Korean for renderer tests (vitest-ambient-intl.ts), so the assertions match the Korean catalog. */
 import "../../../../../test/renderer/setup.js";
+import { render, screen } from "@testing-library/react";
+import { TerminalObservationCommands } from "../TerminalObservationContent.js";
+import { commandRouteLabel } from "../../../../shared/shell-execution-environment.js";
+import { t } from "../../../../i18n/runtime.js";
+import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
 import { afterEach, describe, it, expect } from "vitest";
 import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import { renderApproval } from "./support/render-approval.js";
 import type { ApprovalRequest } from "../../types.js";
+
+const BACKEND_NAMES = /seatbelt|bubblewrap|bwrap|process-container|\bmxc\b|\bsrt\b|\basrt\b|landlock/i;
 
 function makeRequest(
   sandboxCapability: ApprovalRequest["sandboxCapability"],
@@ -39,58 +46,101 @@ describe("ToolApprovalContent sandbox confines label", () => {
   const originalLocale = getLocale();
   afterEach(() => setLocale(originalLocale));
 
-  describe.each([
-    { locale: "en", activeLabel: "OS isolation active" },
-    { locale: "ko", activeLabel: "OS 격리 활성" },
-  ] as const)("$locale execution plan", ({ locale, activeLabel }) => {
-    it.each([
-      { platform: "win32", substrate: "mxc", backend: "MXC" },
-      { platform: "darwin", substrate: "mxc", backend: "Seatbelt" },
-      { platform: "darwin", substrate: "asrt", backend: "Seatbelt" },
-      { platform: "linux", substrate: "mxc", backend: "bubblewrap (bwrap)" },
-      { platform: "linux", substrate: "asrt", backend: "bubblewrap (bwrap)" },
-      { platform: "win32", substrate: "asrt", backend: "srt" },
-    ] as const)("names $backend for $platform/$substrate", ({ platform, substrate, backend }) => {
-      setLocale(locale);
-      const request = makeRequest(undefined);
-      request.executionPlan = {
-        version: "host-shell-execution-plan/v4",
-        identity: `host-shell-execution-plan/v4:${platform}:${substrate}`,
-        platform,
-        requestedSandbox: true,
-        executionRequest: "default",
-        mode: "asrt",
-        sandboxed: true,
-        substrate,
-        fallbackReason: "none",
-        requiresExplicitUserApproval: false,
-        capability: {
-          kind: "asrt",
-          confidence: "verified",
-          platform,
-          confines: { filesystem: true, process: true, network: true },
-        },
-      };
+  describe.each(["en", "ko"] as const)("%s card route labels", (locale) => {
+    const backends = [
+      { backend: "seatbelt", platform: "darwin" }, { backend: "bubblewrap", platform: "linux" },
+      { backend: "process-container", platform: "win32" },
+    ] as const;
+    const variants = [
+      { name: "exact", request: { kind: "tool" } },
+      { name: "shell", request: { shellRule: {
+        dialect: "bash", projectCwd: "/work", projectRoot: "/work", denyRule: null, denyAllowed: false,
+        exactRule: null, sessionAllowed: false, persistentAllowed: false,
+      } } },
+      { name: "one-shot", request: { requireExplicit: true, allowedChoices: ["allow-once", "deny-once"] } },
+      { name: "path-grant", request: { kind: "out-of-allowed-dir", outOfAllowedDir: {
+        candidatePath: "/work/sub", suggestedParent: "/work", currentAllowed: [], adjacencyWarnings: [],
+      } } },
+    ] as const;
+    it.each(variants.flatMap(variant => backends.map(entry => ({ variant, ...entry }))))(
+      "$variant.name shows $backend only in the tooltip", ({ variant, backend, platform }) => {
+        setLocale(locale);
+        const commandRoute = { kind: "contained", backend } as const;
+        const executionPlan = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+          platform, requestedSandbox: true,
+          activeCapability: { kind: "asrt", confidence: "verified", platform, reason: "fixture",
+            confines: { filesystem: true, process: true, network: true } },
+        }));
+        const { container, summary } = renderSandboxSummary({ ...makeRequest(undefined), ...variant.request, executionPlan, commandRoute });
+        expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", variant.name);
+        expect(summary?.textContent).toBe(commandRouteLabel(commandRoute, t));
+        expect(summary).toHaveAttribute("title", t("commandRoute.backend", { backend }));
+        expect(container.textContent).not.toMatch(BACKEND_NAMES);
+      },
+    );
 
-      const { summary } = renderSandboxSummary(request);
-      expect(summary).toHaveAttribute("data-testid", "tool-approval-execution-plan");
-      expect(summary).toHaveTextContent(`${activeLabel} (${backend})`);
+    it("keeps backend names out of the network card", () => {
+      setLocale(locale);
+      const { container, summary } = renderSandboxSummary({
+        ...makeRequest(undefined), kind: "egress-host", toolCategory: "network",
+        egressHost: { host: "example.test", port: 443, rule: null, network: "public", scopes: ["once", "session"] },
+      });
+      expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "network");
+      expect(summary).toBeNull();
+      expect(container.textContent).not.toMatch(BACKEND_NAMES);
     });
   });
 
-  it("names the broker guest instead of calling it partial isolation", () => {
-    const { summary } = renderSandboxSummary(
-      makeRequest({
-        kind: "disposable-container",
-        confidence: "verified",
-        platform: "linux",
-        reason: "disposable guest via workload broker",
+  it.each([
+    [{}, { kind: "contained", backend: "seatbelt" }],
+    [{ executionMode: "host" }, { kind: "host", reason: "explicit-host" }],
+    [{ requestedSandbox: false }, { kind: "host", reason: "sandbox-off" }],
+    [{ requestedSandbox: false, unconfinedShellDenied: true }, { kind: "not-run", reason: "denied" }],
+  ] as const)("shows the same card and block route for %j", (options, expected) => {
+    const projection = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+      platform: "darwin", requestedSandbox: true,
+      activeCapability: { platform: "darwin", kind: "asrt", confidence: "verified", reason: "fixture",
+        confines: { filesystem: true, process: true, network: true } },
+      ...options,
+    }));
+    expect(projection.route).toEqual(expected);
+    const { container } = renderSandboxSummary({ ...makeRequest(undefined), executionPlan: projection, commandRoute: projection.route });
+    render(<TerminalObservationCommands observation={{ sessionId: "session", error: undefined, commands: [{
+      id: "command", toolUseId: "tool", turnId: "turn", kind: "shell", cwd: "/workspace", command: "pwd",
+      route: projection.route, startedAt: 0, finishedAt: 1, durationMs: 1, status: "completed", exitCode: null,
+      outputTail: "", outputTruncated: false, outputAvailability: "streaming", decisions: [],
+      sandbox: { mode: projection.route.kind === "contained" ? "isolated" : "unconfined", detail: "" },
+    }] }} />);
+    const line = commandRouteLabel(projection.route, t);
+    const cardRoute = container.querySelector('[data-testid="tool-approval-execution-plan"]');
+    const blockRoute = screen.getByText(line, { selector: "span" });
+    expect(cardRoute?.textContent).toBe(line);
+    expect(blockRoute).toBeInTheDocument();
+    if (projection.route.kind === "contained") {
+      expect(line).toBe("에이전트 (격리)");
+      for (const element of [cardRoute, blockRoute]) expect(element).toHaveAttribute("title", "격리 백엔드: seatbelt");
+    }
+  });
+
+  it("uses the issued guest route on a directory card", () => {
+    const commandRoute = { kind: "disposable", authority: "workload-broker" } as const;
+    const executionPlan = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+      platform: "darwin", requestedSandbox: false, executionMode: "host",
+      activeCapability: { kind: "none", platform: "darwin", confidence: "verified", reason: "fixture" },
+    }));
+    const { container, summary } = renderSandboxSummary({
+      ...makeRequest({
+        kind: "disposable-container", confidence: "verified", platform: "linux", reason: "fixture",
         confines: { filesystem: true, process: true, network: false },
       }),
-    );
-    expect(summary?.textContent).toContain("일회용 게스트");
-    expect(summary?.textContent).not.toContain("부분적");
+      executionPlan, commandRoute,
+      kind: "out-of-allowed-dir",
+      outOfAllowedDir: { candidatePath: "/work/sub", suggestedParent: "/work", currentAllowed: [], adjacencyWarnings: [] },
+    });
+    expect(summary?.textContent).toBe(commandRouteLabel(commandRoute, t));
+    expect(container.querySelector('[data-testid="tool-approval-shell-environment"], [data-testid="tool-approval-host-execution"]')).toBeNull();
   });
+
 
   it("shows the partial breakdown for a win32 partial ASRT (process not confined)", () => {
     const { summary } = renderSandboxSummary(

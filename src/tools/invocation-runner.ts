@@ -1,3 +1,5 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
+import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -481,6 +483,7 @@ async function runToolInvocationAttempt(
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
+    let commandRoute: CommandRoute | undefined;
     let hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
     let executionRouteAudit: ExecutionPlanAuditProjection | undefined;
     let executionRoutePlan: ExecutionPlan | undefined;
@@ -535,6 +538,19 @@ async function runToolInvocationAttempt(
           }
         : {}),
     });
+    const observeShellRefusal = (input: Record<string, unknown>, kind: TerminalDenyKind): void => {
+      if (commandRoute === undefined) return;
+      const shell = parseHostShellExecutionInput(input);
+      if (shell === undefined) return;
+      try {
+        observeRefusedShellCommand(sessionId, toolUse.id, {
+          command: shell.command, cwd: isBrokerGuestRoutePlan(executionRoutePlan)
+            ? executionRoutePlan.cwd : resolveHostShellWorkingDirectory(executionCwd, shell.cwd),
+        }, commandRoute, kind === "cancelled" ? "cancelled-before-start" : "denied");
+      } catch (error) {
+        log.warn("refused shell observation failed: %s", errorMessage(error));
+      }
+    };
     let denialRecorded = false;
     // The invocation's own row writers, one per kind a deny row records: its permission denials, and the
     // cancellations (a user abort or the host's stop of a call no permission refused).
@@ -551,6 +567,9 @@ async function runToolInvocationAttempt(
       if (before !== "open" || terminal.state === "open") return written;
       written.catch(() => {});
       const denied = args[8];
+      if (terminal.denyKind !== undefined && args[14] !== "user-abort" && args[14] !== "host-shutdown") {
+        observeShellRefusal(args[4], terminal.denyKind);
+      }
       const history = services.permissionManager?.getRecentlyDenied();
       if (terminal.denyKind === "denied" && denied?.decision === "deny" && history && !denialRecorded) {
         denialRecorded = true;
@@ -841,6 +860,7 @@ async function runToolInvocationAttempt(
       abortSignal,
       audit: currentAuditMetadata(input),
       terminal: services.invocationTerminal,
+      onCancelled: () => observeShellRefusal(input, "cancelled"),
     });
 
     if (abortSignal?.aborted) {
@@ -1161,12 +1181,12 @@ async function runToolInvocationAttempt(
       hostShellInput !== undefined
         ? getHostShellExecutionPlan(hostShellInput.executionMode)
         : undefined;
-    hostShellExecutionPlanAudit = hostShellExecutionPlan === undefined
+    const shellPlanProjection = hostShellExecutionPlan === undefined
       ? undefined
       : getHostShellExecutionPlanAuditProjection(hostShellExecutionPlan);
-    if (hostShellExecutionPlanAudit !== undefined) {
-      // Reuse the exact immutable safe projection for tool lifecycle events.
-      meta.executionPlan = hostShellExecutionPlanAudit;
+    hostShellExecutionPlanAudit = shellPlanProjection;
+    if (shellPlanProjection !== undefined) {
+      meta.executionPlan = shellPlanProjection;
     }
     const canonicalFileTool =
       toolUse.name === tool.name && isCanonicalFileTool(tool)
@@ -1186,7 +1206,7 @@ async function runToolInvocationAttempt(
       unresolvedRequirementKind?: "dynamic-path" | "recursive-traversal",
     ): Promise<void> => {
       if (
-        hostShellExecutionPlan === undefined ||
+        hostShellExecutionPlan === undefined || shellPlanProjection === undefined ||
         hostShellInput === undefined ||
         hostShellToolName === undefined
       ) {
@@ -1221,6 +1241,14 @@ async function runToolInvocationAttempt(
           ? {}
           : { brokeredWorkloadCapability }),
       });
+      const authority = route.plan.route === "disposable-container" ? route.plan.disposableCapability?.kind : undefined;
+      if (route.plan.route === "disposable-container" && authority === undefined) throw new Error("Disposable shell route has no authority.");
+      if (commandRoute === undefined) {
+        commandRoute = authority === undefined ? shellPlanProjection.route : Object.freeze({ kind: "disposable", authority });
+      } else if ((commandRoute.kind === "disposable" ? commandRoute.authority : undefined) !== authority) {
+        if (executionRoutePathPolicyRelaxations !== undefined) router.assertDecidedPathPolicyRelaxations(route.plan, executionRoutePathPolicyRelaxations);
+        throw new Error("Shell execution selection changed after issuance.");
+      }
       executionRouteRequirementKind = unresolvedRequirementKind;
       executionRoutePlan = route.plan;
       executionRoutePathPolicyRelaxations = router.executionPlanPathPolicyRelaxations(route.plan);
@@ -1903,6 +1931,7 @@ async function runToolInvocationAttempt(
         const denyCardGrant = (reason?: string) => denyDirectoryGrant(directorySignal, reason ?? (!cwdCurrent()
           ? "The shell working directory changed or could not be verified. Request authorization again." : undefined));
         const approvalRequest = {
+          ...(commandRoute === undefined ? {} : { commandRoute }),
           id: directoryRequestId,
           invocationToolUseId: toolUse.id,
           ...(behavior === undefined ? {} : { onSettled: (answer: ApprovalDecision) => {
@@ -1939,10 +1968,6 @@ async function runToolInvocationAttempt(
           ownerUnattended: invocationPermissionContext.ownerUnattended,
           ...(dirLayerResult.forceModal === true ? { forceExplicit: true as const } : {}),
           sensitivePathPattern: requestSensitivePathPattern,
-          // Canonical host shells carry the sealed renderer-safe projection;
-          // every other execution route — including a shell the executor
-          // routed to the broker guest, whose host plan describes a child
-          // that never spawns — carries the capability the reviewer graded.
           ...(hostShellExecutionPlanAudit === undefined ||
               invocationPermissionContext.disposableSubstrate !== undefined
             ? {
@@ -2950,6 +2975,7 @@ async function runToolInvocationAttempt(
       hostShellRequiresExplicitApproval,
       hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
       hostShellExecutionPlanAudit,
+      commandRoute,
       hostShellPathPolicyRelaxations: executionRoutePathPolicyRelaxations,
       hostShellExecutionPermitBinding,
       answerUses: answerUses(),
@@ -3091,6 +3117,7 @@ async function runToolInvocationAttempt(
       sensitivePathPattern,
       invocationAllowedScope,
       hostShellExecutionPlanAudit,
+      commandRoute,
       finalInput,
       sessionId,
       invocationPermissionContext,

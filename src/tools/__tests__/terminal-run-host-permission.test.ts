@@ -2,11 +2,11 @@ import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-g
 /** terminal_run into a pane chat's own host terminal uses its native session surface choice through the real ToolExecutor and PermissionManager.
  * The physical directory, current user turn and final route remain independently enforced.
  * Lease regressions use the production PTY protocol against an in-memory editor. */
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { configureHostResources } from "../../main/host-resources.js";
+import { join } from "node:path";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, markMcpServerWrapped, setActiveSandboxCapability, setShellSandboxRequestedAtBoot,
@@ -37,7 +37,7 @@ import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
 import {
   __resetTerminalsForTest, controlTerminal, hostTerminalControlState, spawnTerminal, typeHostTerminalCommand,
-  verifyHostTerminalShell, waitForHostTerminalDisclosure,
+  verifyHostTerminalShell, waitForHostTerminalDisclosure, writeTerminal,
 } from "../../main/terminal/pty-manager.js";
 import { TERMINAL_EDIT_LINE_QUERY } from "../../main/terminal/shell-integration.js";
 import type { TerminalSessionInfo } from "../../shared/terminal-session.js";
@@ -121,7 +121,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function hostEditor(typed: string[]) {
+function hostEditor(typed: string[], afterAgentOutput?: (emit: (data: string) => void) => void) {
   let emitData: (data: string) => void = () => {};
   let prompts = 0;
   let token = "";
@@ -148,6 +148,7 @@ function hostEditor(typed: string[]) {
         typed.push(line);
         queueMicrotask(() => {
           emitData(`${mark(`C;cmdline_url=${encodeURIComponent(line)}`)}done\r\n`);
+          afterAgentOutput?.(emitData);
           prompt();
         });
         return;
@@ -178,11 +179,12 @@ async function run(command: string, options: {
   onToolResult?: (result: ToolResult) => void;
   logicalReview?: () => Promise<{ consistent: boolean; reason: string }>;
   useHostPty?: boolean;
+  afterAgentOutput?: (session: TerminalSessionInfo, emit: (data: string) => void) => void;
   beforeWriteFence?: (bytes: readonly string[]) => void;
 } = {}) {
   const sessionId = options.sessionId ?? "pane";
   const typed: string[] = [];
-  const editor = options.useHostPty ? hostEditor(typed) : undefined;
+  const editor = options.useHostPty ? hostEditor(typed, (emit) => options.afterAgentOutput?.(session, emit)) : undefined;
   let session: TerminalSessionInfo;
   if (editor) {
     pty = editor;
@@ -322,7 +324,7 @@ async function run(command: string, options: {
 const hostRule = (command: string): string => formatRuleSpecifier({ kind: "bash", wildcard: false, tokens: command.split(" ") });
 
 // Windows host shell cwds are pinned through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 
 describe("terminal_run host permission", () => {
   it("never treats the parent process environment as the user's terminal environment", async () => {
@@ -372,6 +374,27 @@ describe("terminal_run host permission", () => {
     });
     const { request } = await run("printf ready");
     expect(request?.sandboxCapability).toMatchObject({ kind: "none", confines: { filesystem: false, process: false, network: false } });
+  });
+
+  it.runIf(ORIGINAL_PLATFORM !== "win32")("returns only the approved command's agent period after the user takes over", async () => {
+    const afterAgentOutput = vi.fn((session: TerminalSessionInfo, emit: (data: string) => void) => {
+      expect(controlTerminal(session, WINDOW, "take-over")).toMatchObject({ ok: true, control: { mode: "taken-over" } });
+      writeTerminal(session, "user-input");
+      emit("user-period-output\r\n");
+    });
+    const result = await run("printf done", { choice: "allow-once", useHostPty: true, afterAgentOutput });
+    expect(result.requestAndWait).toHaveBeenCalledOnce();
+    expect(result.request?.userOwnedSurface).toBe("host-terminal");
+    expect(afterAgentOutput).toHaveBeenCalledOnce();
+    expect(result.typed).toEqual(["printf done"]);
+    expect(result.bytes).toContain("user-input");
+    const payload = result.result.content.split("\n").at(-2);
+    if (payload === undefined) throw new Error("Expected a fenced terminal result.");
+    expect(JSON.parse(payload)).toMatchObject({
+      finished: false, interrupted: "take-over", block: { output: "done\n", status: "interrupted" },
+    });
+    expect(result.result.content).not.toContain("user-period-output");
+    expect(result.result.content).not.toContain("user-input");
   });
 
   it("does not let shell allow rules bypass the initial surface choice", async () => {
