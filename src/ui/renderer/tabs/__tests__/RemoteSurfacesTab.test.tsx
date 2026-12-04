@@ -73,6 +73,7 @@ function observerSnapshot() {
       detail: null,
     },
     derivedWebOrigin: `https://${DNS_NAME}`,
+    verifiedWebOrigin: null,
     serveCommand: null,
     configFileError: null,
   };

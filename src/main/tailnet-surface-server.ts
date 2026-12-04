@@ -1,3 +1,6 @@
+import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
+import { getTailnetPairingDisplayStore } from "./tailnet-pairing-display-store.js";
+import { createLogger } from "../lib/logger.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
 import { runTailscaleCommand, tailscaleCliPath, type TailscaleCommandRunner } from "./tailnet-cli.js";
@@ -16,7 +19,6 @@ import {
 } from "../api/tailnet-controller-receipt-store.js";
 import {
   startTailnetSurfaceServer,
-  isTailnetWebOrigin,
   type TailnetPairingDeviceStatus,
   type TailnetSurfaceServer,
 } from "../api/tailnet-surface-server.js";
@@ -99,6 +101,7 @@ export interface TailnetObserverConfigFile {
   readonly webOrigin?: string;
 }
 
+const log = createLogger("tailnet-surface-server");
 const TAILNET_FEATURE_NAMESPACE = "tailnet";
 const TAILNET_OBSERVER_CONFIG_FILE = "observer.json";
 const TAILNET_OWN_DEVICE_ADMISSION_FILE = "own-device-admission.json";
@@ -644,6 +647,14 @@ async function startForBoot(
     : undefined;
 
   const identityPolicy = pairedSharingRuntime?.authorizer ?? createTailnetOwnerIdentityPolicy();
+  const recordPairingDisplay = (record: (store: ReturnType<typeof getTailnetPairingDisplayStore>) => void) => {
+    if (pairedSharingRuntime === undefined) return;
+    try {
+      record(getTailnetPairingDisplayStore(pairedSharingRuntime.store));
+    } catch {
+      log.warn("tailnet-pairing-display-update-failed");
+    }
+  };
   const { webOrigin } = config;
   const server = await resolved.startServer({
     host: "127.0.0.1",
@@ -654,21 +665,39 @@ async function startForBoot(
     projectionStore: options.conversationSurfaceRuntime.sharedProjection,
     getCurrentConversationId: options.getCurrentConversationId,
     isConversationBusy: options.isConversationBusy,
-    ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: pairedSharingRuntime.authorizer }),
+    ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: {
+      ...pairedSharingRuntime.authorizer,
+      authorize: (...args) => {
+        const result = pairedSharingRuntime.authorizer.authorize(...args);
+        if (result !== null) recordPairingDisplay(store => store.touch(result.pairedShare.pairingId, Date.now()));
+        return result;
+      },
+    } }),
     ...(pairedSharingRuntime === undefined
       ? {}
       : {
           pairing: {
-            claimInvitation: (code, actorId, assertIdentity) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId)),
-            deviceStatus: (login: string, actorId: TailnetShareActorId, assertIdentity: () => void) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => resolveTailnetDeviceStatus({
-              store: pairedSharingRuntime.store,
-              namespace: resolved.openTailnetNamespace(),
-              audit: ownDeviceAdmissionAudit(),
-              assertIdentity,
-              getOwnerLogin: pairedSharingRuntime.authorizer.currentOwnerLogin,
-              login,
-              actorId,
-            })),
+            claimInvitation: async (code, actorId, assertIdentity, label) => {
+              const result = await pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId));
+              if (result !== null && label !== undefined) recordPairingDisplay(store => store.setLabel(result.pairingId, label));
+              return result;
+            },
+            deviceStatus: async (login, actorId, assertIdentity) => {
+              const result = await pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => resolveTailnetDeviceStatus({
+                store: pairedSharingRuntime.store,
+                namespace: resolved.openTailnetNamespace(),
+                audit: ownDeviceAdmissionAudit(),
+                assertIdentity,
+                getOwnerLogin: pairedSharingRuntime.authorizer.currentOwnerLogin,
+                login,
+                actorId,
+              }));
+              if (result.pairing !== "none") recordPairingDisplay(store => {
+                const pairing = pairedSharingRuntime.store.currentPairing(actorId);
+                if (pairing !== null) store.touch(pairing.id, Date.now());
+              });
+              return result;
+            },
           },
         }),
     ...(config.controllerEnabled
@@ -865,6 +894,7 @@ const TAILSCALE_DETAIL_MAX_CHARS = 2_000;
 // The probe's own view plus the binary it spoke to, which never leaves main.
 export interface TailscaleEnvironment extends TailscaleEnvironmentView {
   readonly cliPath: string | null;
+  readonly privateServePort: number | null;
 }
 
 // Trim CLI output to what a person can read, without rewording it.
@@ -882,6 +912,7 @@ function environmentOf(
   return Object.freeze({
     state: partial.state,
     cliPath: partial.cliPath ?? null,
+    privateServePort: partial.privateServePort ?? null,
     login: partial.login ?? null,
     dnsName: partial.dnsName ?? null,
     tailnetName: partial.tailnetName ?? null,
@@ -1005,10 +1036,19 @@ export async function probeTailscaleEnvironment(options: {
   }
 
   const serve = await run(cliPath, ["serve", "status", "--json"]);
+  const dnsName = selfDnsName(parsed);
+  const origin = tailnetWebOriginFor(dnsName);
+  let privateServePort: number | null = null;
   let serveStatus = { configured: false, targetPort: null as number | null };
   if (serve.kind === "ran" && serve.code === 0) {
     try {
-      serveStatus = readServeStatus(JSON.parse(serve.stdout));
+      const serveConfig: unknown = JSON.parse(serve.stdout);
+      serveStatus = readServeStatus(serveConfig);
+      if (origin !== null && isRecord(serveConfig) && isRecord(serveConfig.Web)) {
+        const root = serveWebHandlers(serveConfig.Web).find(handler => handler.hostPort === `${new URL(origin).hostname}:443` && handler.mount === "/");
+        const port = root?.proxy === undefined ? null : loopbackProxyPort(root.proxy);
+        if (port !== null && isPrivateServeTarget(serveConfig, origin, port)) privateServePort = port;
+      }
     } catch {
       // Serve reports "nothing configured" as output this app cannot parse on some versions. That is not a reason to call the node unusable, and it stays
       // visible: `serveConfigured` remains false until Serve says so.
@@ -1020,7 +1060,8 @@ export async function probeTailscaleEnvironment(options: {
     state: "ready",
     cliPath,
     login: selfLogin(parsed),
-    dnsName: selfDnsName(parsed),
+    dnsName,
+    privateServePort,
     tailnetName: currentTailnetName(parsed),
     serveConfigured: serveStatus.configured,
     serveTargetPort: serveStatus.targetPort,
