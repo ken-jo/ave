@@ -189,7 +189,7 @@ function client(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   setProcessPlatform("win32");
   for (const [name, value] of Object.entries(RUNTIME_ENV)) { savedEnv[name] = process.env[name]; process.env[name] = value; }
-  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
+  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
   state.requests = [];
   state.nativeStarts = 0;
   __resetWrappedMcpServersForTest();

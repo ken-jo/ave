@@ -192,8 +192,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
 `);
       const args = [entry];
       const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
-      const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-        fallback: { version: "", ready: false } });
+      const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
       const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
       const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       let release: (() => Promise<void>) | undefined;

@@ -163,9 +163,8 @@ import {
 } from "../sandbox-capability.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { startFakeRelayPeer } from "../../__tests__/support/fake-relay-peer.js";
 import { installProgramsOnPath, withPlantedProgram } from "../../__tests__/support/planted-program.js";
-import { resolvePluginChildEntryPath, type MxcConfinedChildSpawn } from "../confined-child.js";
+import type { MxcConfinedChildSpawn } from "../confined-child.js";
 import { registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 import { HostApiDispatcher, HOSTAPI_DISPATCH_TABLE, defineHostApiPath } from "../../plugins/isolation/host-api-dispatcher.js";
 import { PluginHostApiError } from "../../plugins/isolation/host-api-wire.js";
@@ -187,21 +186,6 @@ class StubWorkerChild extends EventEmitter {
     this.killed = true;
     return true;
   }
-}
-
-function setEnvForTest(values: Record<string, string | undefined>): () => void {
-  const prior = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(values)) {
-    prior.set(key, process.env[key]);
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  return () => {
-    for (const [key, value] of prior) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
 }
 
 const REAL_PLATFORM = process.platform;

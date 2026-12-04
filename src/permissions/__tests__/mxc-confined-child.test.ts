@@ -323,8 +323,7 @@ beforeEach(() => {
   state.supervisorStateObstructed = false;
   state.supervisorArtifactMissing = false;
   state.useRealConsent = false;
-  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-    fallback: { version: "0.0.80", ready: false } });
+  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
   // Contract fields 8-13: the install's release-gate record, which no start gathers.
   unregisterReleaseGate = registerMxcReleaseGateEvidence({ ownProxySucceeded: true, otherListenerRefused: true,
     directEgressRefused: true, forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true });

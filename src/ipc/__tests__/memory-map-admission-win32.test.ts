@@ -25,8 +25,6 @@ import type { IpcDeps } from '../types.js';
 
 const state = vi.hoisted(() => ({
   root: '',
-  account: false,
-  operational: true,
   plan: undefined as Partial<SandboxWindowsExtensionPlan> | undefined,
   substrate: null as Partial<SandboxWindowsSubstrateInfo> | null,
   handle: undefined as ((event: IpcMainInvokeEvent, raw: unknown) => Promise<unknown>) | undefined,
@@ -45,15 +43,6 @@ vi.mock('electron', () => ({ dialog: {}, ipcMain: { handle: (channel: string, ha
   if (channel === CHANNELS.memoryMap.facets) state.facets = handler;
   if (channel === CHANNELS.memoryMap.cancel) state.cancel = handler;
 } } }));
-vi.mock('../../permissions/asrt-sandbox.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../../permissions/asrt-sandbox.js')>(),
-  getWindowsConfinementRoute: () => [state.account],
-  getWindowsAccountConfinementHelperIdentity: () => 'account-helper',
-  isOfflineProcessConfinementActive: () => state.account,
-  isWindowsBackgroundConfinementRuntimeActive: () => state.account || state.substrate?.shells === 'mxc',
-  isWindowsAccountConfinementOperational: async () => state.operational,
-  checkAsrtDependencies: async () => ({ errors: [], warnings: [], accountBackendAbsent: !state.account }),
-}));
 vi.mock('../../permissions/mxc-windows.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../permissions/mxc-windows.js')>(),
   detectHostMxcPrerequisites: async () => ({
@@ -99,6 +88,10 @@ vi.mock('../../main/storage/feature-namespace.js', async importOriginal => {
   } };
 });
 
+const RELEASE_EVIDENCE = {
+  ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
+  forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
+};
 const HOST_PLATFORM = process.platform;
 const roots = createTmpDirTracker();
 let unregister: (() => void) | undefined;
@@ -111,25 +104,19 @@ afterEach(async () => {
   await roots.cleanup();
 });
 
-describe.each(['container', 'unconfined', 'account', 'projection'] as const)('%s Cancel', route => {
+describe.each(['container', 'unconfined', 'projection'] as const)('%s Cancel', route => {
   const outcomes = route === 'projection' ? ['confirmed', 'deadline'] as const : ['confirmed', 'refused', 'deadline'] as const;
   it.each(outcomes)('first, concurrent, and retry replies require this build exit (%s)', async outcome => {
     state.root = roots.track(await mkdtemp(join(tmpdir(), 'memory-map-admission-')));
     setProcessPlatform('win32');
-    state.account = route === 'account';
-    state.operational = true;
     state.beforeCommit = state.afterRead = undefined;
     const container = route === 'container' || route === 'projection';
     state.plan = container ? { selectedBackend: 'mxc', readiness: 'ready' } : { selectedBackend: 'none', readiness: 'off' };
     state.substrate = container ? { shells: 'mxc', mxc: { state: 'available' } } : {
-      srtWinReady: state.account, shells: state.account ? 'approved-host' : 'none',
-      ...(route === 'unconfined' ? { accountBackendAbsent: true } : {}),
+      shells: 'approved-host',
       mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
     };
-    if (route !== 'account') unregister = registerMxcReleaseGateEvidence({
-      ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-      forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-    });
+    unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
     const started = deferred<AbortSignal>();
     const stopping = deferred<void>();
@@ -199,13 +186,13 @@ describe.each(['container', 'unconfined', 'account', 'projection'] as const)('%s
       } else if (outcome === 'refused' && route === 'unconfined') {
         confirmExit?.();
         expect(await cancel(event, buildId)).toEqual({ ok: true, value: null });
-      } else if (outcome === 'refused' && route === 'account') {
+      } else if (outcome === 'refused' && route === 'container') {
         const nextId = randomUUID();
         const nextStarted = deferred<void>();
         const nextExit = deferred<void>();
         const nextReply = vi.fn((reply: unknown) => reply);
         state.runWorker.mockImplementationOnce(async (_folder, _task, signal, _progress, _admission, beginWorker) => {
-          const exit = beginWorker?.('account');
+          const exit = beginWorker?.('container');
           nextStarted.resolve();
           await nextExit.promise;
           exit?.confirmed();
@@ -237,15 +224,11 @@ describe.each(['container', 'unconfined', 'account', 'projection'] as const)('%s
 it.each(['catalog scan fails', 'scope options change before takeover'] as const)('keeps the live projection cancellable when a replacement %s', async failure => {
   state.root = roots.track(await mkdtemp(join(tmpdir(), 'memory-map-admission-')));
   setProcessPlatform('win32');
-  state.account = false;
   state.plan = { selectedBackend: 'mxc', readiness: 'ready' };
   state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
   state.beforeCommit = state.afterRead = undefined;
 
-  unregister = registerMxcReleaseGateEvidence({
-    ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-    forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-  });
+  unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
   const projecting = deferred<AbortSignal>();
   const finishTeardown = deferred<void>();
@@ -312,11 +295,10 @@ it.each(['catalog scan fails', 'scope options change before takeover'] as const)
 it('keeps the replacement running while a superseded scope polls status and facets', async () => {
   state.root = roots.track(await mkdtemp(join(tmpdir(), 'memory-map-admission-')));
   setProcessPlatform('win32');
-  state.account = true;
-  state.operational = true;
   state.beforeCommit = state.afterRead = undefined;
-  state.plan = { selectedBackend: 'none', readiness: 'off' };
-  state.substrate = { shells: 'approved-host' };
+  state.plan = { selectedBackend: 'mxc', readiness: 'ready' };
+  state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
+  unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
   const a = { scope: { projectRoot: 'D:/example/a' }, buildId: randomUUID() };
   const b = { scope: { projectRoot: 'D:/example/b' }, buildId: randomUUID() };
@@ -382,11 +364,10 @@ it('keeps the replacement running while a superseded scope polls status and face
 it('returns the graph committed before resolved scope options change', async () => {
   state.root = roots.track(await mkdtemp(join(tmpdir(), 'memory-map-admission-')));
   setProcessPlatform('win32');
-  state.account = true;
-  state.operational = true;
   state.beforeCommit = state.afterRead = undefined;
-  state.plan = { selectedBackend: 'none', readiness: 'off' };
-  state.substrate = { shells: 'approved-host' };
+  state.plan = { selectedBackend: 'mxc', readiness: 'ready' };
+  state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
+  unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
 
   state.runWorker.mockReset().mockImplementation(async (_folder, task) => {
     if (task.kind === 'embed-batch') return task.texts.map(() => [1, ...Array<number>(383).fill(0)]);
@@ -428,29 +409,25 @@ it('returns the graph committed before resolved scope options change', async () 
   }
 });
 
-describe.each(['account', 'container'] as const)('%s admission', backend => {
-  describe.each([backend, 'sandbox home', 'scope identity'] as const)('%s proof', proof => it.each(proof === 'scope identity'
+describe.each(['unconfined', 'container'] as const)('%s admission', route => {
+  describe.each(['release record', 'sandbox home', 'scope identity'] as const)('%s proof', proof => it.each(proof === 'scope identity'
     ? ['before atomic commit'] as const : ['before projection', 'during projection', 'before atomic commit'] as const)(
     `refuses a cached IPC build on ${proof} proof loss %s`, async boundary => {
       let projectName = 'example';
       const loseProof = () => {
         if (proof === 'scope identity') projectName = 'example (additional)';
         else if (proof === 'sandbox home') markSandboxHomesUnavailable();
-        else if (proof === 'container') unregister?.();
-        else state.operational = false;
+        else unregister?.();
       };
       state.root = roots.track(await mkdtemp(join(tmpdir(), 'memory-map-admission-')));
       setProcessPlatform('win32');
-      state.account = backend === 'account';
-      state.operational = true;
       state.beforeCommit = state.afterRead = undefined;
-      state.plan = state.account ? { selectedBackend: 'none', readiness: 'off' } : { selectedBackend: 'mxc', readiness: 'ready' };
-      state.substrate = state.account ? { shells: 'approved-host', mxc: { state: 'unavailable', reason: 'container-unavailable' } }
-        : { shells: 'mxc', mxc: { state: 'available' } };
-      if (!state.account) unregister = registerMxcReleaseGateEvidence({
-        ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
-        forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
-      });
+      const isContainer = route === 'container';
+      state.plan = isContainer ? { selectedBackend: 'mxc', readiness: 'ready' } : { selectedBackend: 'none', readiness: 'off' };
+      state.substrate = isContainer ? { shells: 'mxc', mxc: { state: 'available' } } : {
+        shells: 'approved-host', mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
+      };
+      unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
       const projected = deferred<void>();
       const release = deferred<void>();
       let hold = false;
@@ -464,7 +441,8 @@ describe.each(['account', 'container'] as const)('%s admission', backend => {
       });
       const note = { id: '11111111-1111-4111-8111-111111111111', filename: 'example.md', title: 'Example', content: 'Memory' };
       registerWindowsMemoryMapHandlers({
-        settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { localModelPath: state.root } : undefined },
+        settingsService: { get: (key: string) => key === 'memoryEmbedding'
+          ? { localModelPath: state.root, localInferenceWithoutSandbox: route === 'unconfined' } : undefined },
         memoryManager: { readMemoryPanelCatalog: () => ({ notes: [note] }) },
       } as unknown as IpcDeps, () => ({ ok: true, options: { projectRoot: state.root, projectName } }));
       const event = { senderFrame: { url: 'file:///app/index.html' }, sender: { send: vi.fn(), isDestroyed: () => false } } as unknown as IpcMainInvokeEvent;

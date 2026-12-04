@@ -1,4 +1,3 @@
-import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { appendFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
@@ -17,7 +16,6 @@ import { MxcProcessCleanupError } from '../../../permissions/mxc-extension-error
 import { TOOL_TIMEOUT_POLICY } from '../../../shared/tool-timeout-policy.js';
 import type { WindowsBackgroundAdmission } from '../../../permissions/windows-background-features.js';
 import { runInferenceChild } from '../inference-child-win32.js';
-import { BuildRegistry } from '../build-registry-win32.js';
 import { MAX_INFERENCE_TASK_BYTES } from '../inference-request.js';
 import { MODEL_FILES } from '../model-manifest.js';
 
@@ -34,16 +32,9 @@ vi.mock('node:child_process', async importOriginal => ({
 vi.mock('../../../sandbox/wrap-bundled-command.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../sandbox/wrap-bundled-command.js')>(), spawnMxcBundledHolder: spawnMxc,
 }));
-vi.mock('../../../permissions/confined-child.js', () => ({
-  spawnConfinedChild: spawn, NODE_PRESERVE_SYMLINK_FLAGS: [], srtWinTargetEnv: (_base: unknown, extra: unknown) => extra,
-}));
 vi.mock('../../../permissions/sandbox-process-home.js', () => ({
   createSandboxProcessHome: createHome,
   isSandboxHomeUnavailable: (error: unknown) => (error as { code?: unknown } | undefined)?.code === 'sandbox-home-unavailable',
-}));
-vi.mock('../../../permissions/asrt-sandbox.js', () => ({
-  cleanupAsrtSandboxAfterCommand: vi.fn(),
-  getWindowsConfinementRoute: () => [],
 }));
 vi.mock('../local-runtime-win32.js', async importOriginal => ({
   ...await importOriginal<typeof import('../local-runtime-win32.js')>(),

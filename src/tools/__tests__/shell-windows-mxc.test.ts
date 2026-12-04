@@ -952,8 +952,7 @@ describe("builtin shell — Windows MXC containers", () => {
     try {
       const issued = {
         request: createMxcExtensionRequest(), holder: {}, executableIdentity: "a".repeat(64),
-        bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-          fallback: { version: "0.0.80", ready: false } }),
+        bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
       };
       const holder = createMxcExtensionAdmission(issued);
       if (confirmed) checkStart.mockResolvedValue(START_FAILED);

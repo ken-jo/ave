@@ -1507,14 +1507,14 @@ describe("release-gate record at boot", () => {
     expect(warned.filter(text => text.includes("extension confinement is ON"))).toEqual([]);
   });
 
-  it("selects extension containers over a ready srt-win", async () => {
+  it("selects certified extension containers without consulting residual account readiness", async () => {
     h.loadRecord.mockReturnValue(record());
     h.checkDeps.mockResolvedValue(ACCOUNT_DEPS_READY);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
-    expect(h.checkDeps).toHaveBeenCalledOnce();
+    expect(h.checkDeps).not.toHaveBeenCalled();
     expect(h.initialize).toHaveBeenCalledOnce();
-    expect(h.initialize.mock.calls[0]?.[0]).toHaveProperty("windows.backgroundInitialization", true);
+    expect(h.initialize.mock.calls[0]?.[0]).toHaveProperty("windows.externalConfinement", true);
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
       extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
     }));
@@ -1590,10 +1590,7 @@ describe("release-gate record at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
   });
 
-  it.each([
-    [SRT_WIN_MISSING, "none", "unavailable"],
-    [ACCOUNT_DEPS_READY, "srt-win", "fallback"],
-  ] as const)("settles an unanswered container probe with account dependencies %j", async (dependencies, backend, readiness) => {
+  it.each([SRT_WIN_MISSING, ACCOUNT_DEPS_READY])("settles an unanswered container probe with residual dependencies %j", async dependencies => {
     h.loadRecord.mockReturnValue(record());
     h.checkDeps.mockResolvedValue(dependencies);
     h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1606,11 +1603,11 @@ describe("release-gate record at boot", () => {
       await initSandboxGate(harness.context(false, true));
     } finally { policy.mxcExtensionReadinessMs = deadline; }
     expect(getWindowsSandboxSubstrate()).toMatchObject({
-      extensions: backend, extensionPlan: { selectedBackend: backend, readiness, reason: "readiness-deadline" },
+      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" },
     });
     probe.resolve(MXC_OK);
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" } }));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { selectedBackend: backend, readiness, reason: "readiness-deadline" } });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" } });
   });
 
   it("runs no extension check without a record, and boot does not wait for the shell probe", async () => {
@@ -1636,15 +1633,7 @@ describe("release-gate record at boot", () => {
 
 describe("boot messages follow the effective plan", () => {
   const record = { ok: true, evidence: RELEASE_EVIDENCE };
-  const warnings = () => h.logger.warn.mock.calls.map(call => call.filter(arg => typeof arg === "string").join(" "));
   const initLabel = () => h.logger.info.mock.calls.find(call => String(call[0]).includes("ASRT OS tool sandbox initialized"))?.[2];
-  const failAccount = (when: "startup" | "background") => {
-    if (when === "startup") h.initialize.mockRejectedValueOnce(new Error("account isolation startup failed"));
-    else h.initialize.mockResolvedValueOnce({
-      windowsIsolation: Promise.resolve({ status: "failed", error: new Error("account isolation setup failed") }), isCurrent: () => true,
-    });
-  };
-
   it.each([[false, "proxy only"], [true, "proxy only, shells in MXC"]] as const)(
     "names the proxy-only backend by the shells it serves (shells: %s)", async (shells, label) => {
       h.loadRecord.mockReturnValue(record);

@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
 import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
@@ -1723,9 +1722,15 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   it("refuses a container-admitted descendant before either Windows spawn", async () => {
     const ordinary = vi.fn();
     const managed = vi.fn();
-    await expect(startWindowsExtension({ ...input(), confinedAncestor: true }, {
-      mxcSelected: () => false, ordinary, managed,
-    })).rejects.toThrow("Trusted Windows extension start was refused");
+    const start = input();
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey(start.kind, null, start.componentId));
+    try {
+      await expect(startWindowsExtension({ ...start, confinedAncestor: true, attempt }, {
+        mxcSelected: () => false, ordinary, managed,
+      })).rejects.toThrow("Trusted Windows extension start was refused");
+    } finally {
+      attempt.abandon();
+    }
     expect(ordinary).not.toHaveBeenCalled();
     expect(managed).not.toHaveBeenCalled();
     expect(runtime.spawn).not.toHaveBeenCalled();

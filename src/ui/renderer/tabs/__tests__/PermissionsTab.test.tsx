@@ -32,11 +32,7 @@ import { isPolicyUserEditable, type AdminPolicyDiagnostic, type PolicySource } f
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { TEST_IDS, execModeTestId } from "../../../../shared/test-ids.js";
 import { LONG_TOAST_TTL_MS } from "../../constants.js";
-import { buildInternalApiSurface } from "../../../../preload/internal-api-surface.js";
-import { PERMISSIONS } from "../../../../shared/ipc-channels.js";
 import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
-import { hostFrameEvent } from "../../../../__tests__/test-helpers.js";
-import { setProcessPlatform } from "../../../../__tests__/support/process-platform.js";
 import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan, type SandboxWindowsExtensionReason } from "../../../../shared/sandbox-capability-info.js";
 
 /** Mirrors the `PERMISSIONS.policyGet` handler: the host attaches `editable` from the real predicate.

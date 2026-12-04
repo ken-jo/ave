@@ -3,8 +3,7 @@ import { assertSandboxWindowsExtensionPlan, egressProtocolCoverageFor } from "..
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 
 function ready() {
-  return planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-    fallback: { version: "0.0.80", ready: true } });
+  return planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
 }
 
 describe("serialized extension backend plan", () => {

@@ -223,7 +223,7 @@ describe("native plugin child quarantine through the runtime", () => {
   // The production wiring, with no routed factory: real executable and staging checks, so Windows only.
   describe.skipIf(process.platform !== "win32")("the production provider under a selected container plan", () => {
     const selectContainerPlan = (): void => {
-      backendPlan.current = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
+      backendPlan.current = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
       accountRoute.mockClear();
     };
 

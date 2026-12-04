@@ -23,8 +23,7 @@ const RELEASE_GATE: MxcExtensionReleaseGateEvidence = {
 function identity(proxyPort = 43210) {
   return {
     holder: Object.freeze({}), executableIdentity: "a".repeat(64),
-    bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-      fallback: { version: "0.0.80", ready: false } }),
+    bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
     request: buildMxcConfinedChildRequest({ command: "C:\\runtime\\runtime.exe", args: ["D:\\work\\entry.js"],
       cwd: "D:\\work", home: "D:\\work\\home", temp: "D:\\work\\temp",
       grants: { readwrite: ["D:\\work"], readonly: ["C:\\runtime", "C:\\Windows"], denied: [] },

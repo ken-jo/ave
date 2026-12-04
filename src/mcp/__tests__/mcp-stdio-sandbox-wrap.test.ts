@@ -125,7 +125,6 @@ import {
   FakeChildProcess,
 } from "./test-helpers.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { startFakeRelayPeer } from "../../__tests__/support/fake-relay-peer.js";
 import type { McpStdioServerConfig } from "../types.js";
 
 const REAL_PLATFORM = process.platform;

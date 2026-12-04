@@ -1,7 +1,6 @@
 /** Hooks as extension container holders (design row 5): the user-hook shell-plan selector, bash-incompatible before admission, hook JSON in,
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,10 +16,7 @@ import { registerMxcReleaseGateRefusal } from "../../permissions/windows-extensi
 import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { startFakeRelayPeer } from "../../__tests__/support/fake-relay-peer.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { relayStdioOverLoopback } from "../../plugins/isolation/child-loopback-link.js";
-import type { spawnWindowsBundledProcess } from "../../sandbox/wrap-bundled-command.js";
 
 const state = vi.hoisted(() => ({
   selected: true as boolean | undefined,
@@ -90,7 +86,6 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
 const capabilityState = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
 const { runOneHookScript } = await import("../script-hook-runner.js");
 const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
-const { FORWARD_ENV_KEYS } = await import("../../tools/safe-env.js");
 const { TOOL_TIMEOUT_POLICY } = await import("../../shared/tool-timeout-policy.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 

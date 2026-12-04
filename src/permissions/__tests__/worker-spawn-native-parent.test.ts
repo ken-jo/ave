@@ -90,7 +90,7 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
   };
 
   beforeEach(() => {
-    state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
+    state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
     state.natives.length = 0;
     state.holdCompletion = false;
     state.denyRead = [];

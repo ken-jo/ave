@@ -86,7 +86,7 @@ describe('memory map host boundary', () => {
     const secondSettled = deferred<void>();
     state.build.mockImplementationOnce(async (_catalog, owner, assertLocal) => {
       owner.takeover(assertLocal);
-      const exit = owner.beginWorker('account');
+      const exit = owner.beginWorker('container');
       firstStarted.resolve(owner);
       await firstSettled.promise;
       exit.lost();
@@ -94,7 +94,7 @@ describe('memory map host boundary', () => {
       throw new MemoryMapHostError('local-runtime-unavailable');
     }).mockImplementationOnce(async (_catalog, owner, assertLocal) => {
       owner.takeover(assertLocal);
-      const exit = owner.beginWorker('account');
+      const exit = owner.beginWorker('container');
       secondStarted.resolve({ owner, exit });
       await secondSettled.promise;
       owner.settle({ kind: 'cancelled' });
