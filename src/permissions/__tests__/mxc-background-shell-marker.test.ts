@@ -3,10 +3,52 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { recoverBackgroundShellTranscripts } from "../../boot/steps/sandbox-init.js";
+import { SessionRepository } from "../../memory/session-repository.js";
 import { sweepMxcBackgroundShells } from "../mxc-background-shell-marker.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
 
 describe.skipIf(process.platform === "win32")("background shell recovery", () => {
+  it.each(["linux", "darwin"] as const)("the boot step settles the saved handle and checkpoint on %s", async (platform) => {
+    const cacheHome = realpathSync.native(await mkdtemp(join(tmpdir(), "background-shell-transcript-")));
+    const host = { ...currentMxcRuntimeHost(), platform, cacheHome, processExists: () => false, processStart: () => null };
+    const runnerPid = 54321;
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid !== -runnerPid || signal !== 0) throw new Error("Unexpected process signal");
+      throw Object.assign(new Error("No group"), { code: "ESRCH" });
+    });
+    try {
+      const repository = new SessionRepository({ aveDir: cacheHome });
+      const handle = { sessionId: "6e32bdf1-085f-4cea-8f3a-947755d5d237", shellId: "c947755d-52e5-4fbd-a241-2c0b70197dec" };
+      const running = { backgrounded: true, shellId: handle.shellId, status: "running", hint: "Read with bash_output" };
+      const row = { role: "tool_result", toolName: "bash", toolUseId: "work", content: `${JSON.stringify(running)}\n\nDirectory notes` };
+      const other = { ...row, toolUseId: "other", content: JSON.stringify({ ...running, shellId: "different-shell" }) };
+      await repository.saveSession(handle.sessionId, [row, other]);
+      await repository.saveCheckpointSnapshot(handle.sessionId, 1, [row, other]);
+      const staging = join(establishMxcRuntimeRoot(host), "shell-ABC123");
+      await mkdir(staging, { mode: 0o700 });
+      const marker = join(staging, "background-owner.json");
+      await writeFile(marker, JSON.stringify({ handle,
+        owner: { pid: 54320, start: "previous-owner" },
+        runner: { pid: runnerPid, start: "previous-launcher" }, executable: process.execPath,
+      }), { mode: 0o600 });
+      await recoverBackgroundShellTranscripts([repository], host);
+      const reopened = new SessionRepository({ aveDir: cacheHome });
+      const expected = {
+        ...row, content: `${JSON.stringify({ backgrounded: true, shellId: handle.shellId, status: "interrupted",
+          reason: "host-exit", recovery: platform === "linux" ? "exit-confirmed" : "exit-unverified",
+          disposition: "interrupted (app exited)" })}\n\nDirectory notes`,
+      };
+      expect(reopened.loadSession(handle.sessionId)).toMatchObject([expected, other]);
+      expect(reopened.loadCheckpointSnapshot(handle.sessionId, 1)).toMatchObject([expected, other]);
+      if (platform === "linux") await expect(stat(staging)).rejects.toMatchObject({ code: "ENOENT" });
+      else expect((await stat(marker)).isFile()).toBe(true);
+    } finally {
+      kill.mockRestore();
+      await rm(cacheHome, { recursive: true, force: true });
+    }
+  });
+
   it.each(["linux", "darwin"] as const)(
     "BG10 BG11 keeps an unproven staging marker on %s without signaling or re-adopting the group",
     async (platform) => {

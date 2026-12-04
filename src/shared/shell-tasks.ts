@@ -39,3 +39,11 @@ export type ShellTaskActionResult =
 export function shellTaskOutputTarget(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : null;
 }
+
+/** Links a native recovery receipt to the saved handle. */
+export interface BackgroundShellHandle {
+  sessionId: string;
+  shellId: string;
+}
+
+export type BackgroundShellRecovery = "exit-confirmed" | "exit-unverified";

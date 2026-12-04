@@ -26,7 +26,7 @@ import { prepareSandboxFixture } from "./support/prepared-shell.js";
 vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
 withSourceHostResources();
 
-const owner = { sessionId: "background-owner", turnId: "background-turn", toolUseId: "background-invocation" };
+const owner = { sessionId: "6e32bdf1-085f-4cea-8f3a-947755d5d237", turnId: "background-turn", toolUseId: "background-invocation" };
 const route = { kind: "contained", backend: "seatbelt" } as const;
 
 afterEach(() => {
@@ -128,6 +128,7 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     const [setup] = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0] ?? [];
     if (!setup) throw new Error("Expected a prepared container launch");
     expect(setup.timeoutMs).toBe(0);
+    expect(setup.backgroundHandle).toEqual({ sessionId: owner.sessionId, shellId });
     expect(run.markBackground).toHaveBeenCalledExactlyOnceWith(shellId, false);
     expect(listShellTasks(owner.sessionId)[0]).toMatchObject({ route, backgrounded: true, status: "running" });
     run.controller.abort();

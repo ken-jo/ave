@@ -15,6 +15,8 @@ import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.
 import { isUnicodeBoundary, readBoundedTextWindow, TOOL_RESULT_WIRE_PREVIEW_CHARS } from "../shared/bounded-tool-output.js";
 import type { ConversationShellTask, ShellTask, ShellTaskAction, ShellTaskActionResult, ShellTaskEndReason } from "../shared/shell-tasks.js";
 import { SHELL_TASK_OUTPUT_PREVIEW_CHARS } from "../shared/shell-tasks.js";
+import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
+import { isValidSessionId } from "../shared/session-id.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger, logger } from "../lib/logger.js";
 import { beginShellCommandObservation, type AgentTerminalObservationLease, type ObservedCommandExit, type ObservedCommandOutcome } from "./agent-terminal-observation.js";
@@ -810,7 +812,7 @@ export interface BackgroundShellManager {
     /** The working-directory hold's report, read once the child closes. */
     held?: HeldWindowsRun;
   }): string;
-  registerContained(input: ContainedBackgroundShell): string;
+  registerContained(input: ContainedBackgroundShell, shellId?: string): string;
   capacityRefusal(sessionId: string, contained: boolean): string | undefined;
   stopSessionContainedShells(sessionId: string): Promise<boolean>;
   stopAllContainedBackground(signal: AbortSignal): Promise<void>;
@@ -1474,9 +1476,9 @@ function createManager(): BackgroundShellManager {
       return shellId;
     },
 
-    registerContained(input) {
+    registerContained(input, shellId = createDlpSafeUuid()) {
       for (const entry of shells.values()) if (entry.sessionId === input.sessionId) reapReadEntry(entry);
-      const shellId = randomUUID();
+      if (shells.has(shellId)) throw new Error("Contained background shell already registered");
       let settle!: () => void;
       const entry: BackgroundShellEntry = {
         shellId,
@@ -3217,6 +3219,7 @@ async function runPosixContainerShell(input: {
   signal?.addEventListener("abort", cancelCall, { once: true });
   lifecycle.defer(() => signal?.removeEventListener("abort", cancelCall));
   const taskId = randomUUID();
+  const backgroundShellId = input.background === undefined ? undefined : createDlpSafeUuid();
   const startedAt = new Date().toISOString();
   let shellId: string | undefined;
   let detached = false;
@@ -3258,6 +3261,8 @@ async function runPosixContainerShell(input: {
         allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
         env: input.env, timeoutMs,
         backgroundable: input.background !== undefined,
+        ...(backgroundShellId !== undefined && isValidSessionId(sessionId)
+          ? { backgroundHandle: { sessionId, shellId: backgroundShellId } } : {}),
         ...(input.spawnAuthorization === undefined ? {} : { cwdIdentity: input.spawnAuthorization.cwdIdentity }),
       }, lifecycle));
       await refreshShellRemoteAuthority();
@@ -3330,7 +3335,7 @@ async function runPosixContainerShell(input: {
               }
               return { ...nativeExit, metadata: final.metadata };
             }),
-          });
+          }, backgroundShellId);
           const id = shellId;
           foregroundShellTasks.delete(taskId);
           outputCollector.retainCaptureForShellTask();

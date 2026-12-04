@@ -22,6 +22,7 @@ import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, rest
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { getPolicyHome } from "../shared/policy-home.js";
+import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { containerShellEnvironment, shellPolicyModel, type PrepareMxcShellLaunchInput } from "./mxc-shell-launch.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
@@ -34,6 +35,7 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
   readonly backgroundable?: boolean;
+  readonly backgroundHandle?: BackgroundShellHandle;
 }
 
 export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
@@ -112,7 +114,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     if (!marked || verifiedExit) return rm(staging, { recursive: true });
   });
   const recordOwner = (pid: number, executable: string): void => {
-    recordMxcBackgroundShell(staging, pid, executable);
+    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle);
     marked = true;
   };
   // macOS stages the cwd identity its supervisor and workload compare again; Linux stages the request alone, as before.

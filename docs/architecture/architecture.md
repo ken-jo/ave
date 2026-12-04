@@ -473,7 +473,11 @@ block beyond the initial tool wait or turn, but cannot admit another command.
 Completion follows the actual process or authenticated block exit, not the
 tool's foreground-to-background handoff. Replacing an isolated terminal,
 ending its owning conversation or shutting down releases the corresponding leases
-and buffers. There is no persisted terminal observation history.
+and buffers. There is no persisted terminal observation history. At boot, an
+orphaned background shell's native marker links its cleanup outcome to the
+saved shell handle. Recovery updates that tool result to interrupted when the
+owning app has exited. It records whether native exit was confirmed and keeps
+the marker when exit remains unverified.
 Releasing a panel revokes delivery and its queued snapshots; bounded same-session
 command history remains available on reopening until eviction or conversation
 deletion. User-input revocation leaves an `interrupted` entry containing only

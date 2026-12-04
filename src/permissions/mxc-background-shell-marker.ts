@@ -5,7 +5,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { isMissingPathError, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
+import { isValidSessionId } from "../shared/session-id.js";
+import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { UUID_PATTERN } from "../shared/uuid.js";
 import { removeLinuxLauncherStateDir } from "./mxc-linux-raw-ip.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
 
@@ -14,9 +17,13 @@ const MARKER_NAME = "background-owner.json";
 const STAGING_NAME = /^shell-[a-zA-Z0-9]{6}$/u;
 const ORPHAN_POLL_MS = 20;
 const ProcessIdentity = z.object({ pid: z.number().int().min(2), start: z.string().min(1) });
-const Marker = z.object({ owner: ProcessIdentity, runner: ProcessIdentity, executable: z.string().startsWith("/") });
+const BackgroundHandle = z.object({ sessionId: z.custom<string>(isValidSessionId), shellId: z.string().regex(UUID_PATTERN) });
+const Marker = z.object({
+  owner: ProcessIdentity, runner: ProcessIdentity, executable: z.string().startsWith("/"),
+  handle: BackgroundHandle.optional(),
+});
 
-export function recordMxcBackgroundShell(staging: string, pid: number, executable: string): void {
+export function recordMxcBackgroundShell(staging: string, pid: number, executable: string, handle?: BackgroundShellHandle): void {
   const host = currentMxcRuntimeHost();
   const ownerStart = host.processStart(host.pid);
   const runnerStart = host.processStart(pid);
@@ -24,7 +31,7 @@ export function recordMxcBackgroundShell(staging: string, pid: number, executabl
     throw new Error("Container background owner could not be proved");
   }
   const marker = Marker.parse({ owner: { pid: host.pid, start: ownerStart }, runner: { pid, start: runnerStart },
-    executable: realpathSync.native(executable) });
+    executable: realpathSync.native(executable), handle });
   writeUtf8FileAtomicSync(join(staging, MARKER_NAME), JSON.stringify(marker), 0o600);
 }
 
@@ -94,7 +101,10 @@ export async function retryMxcBackgroundShellStop(staging: string): Promise<bool
 }
 
 /** Recover only shell staging with a recorded owner. An absent macOS supervisor cannot prove native workload exit. */
-export async function sweepMxcBackgroundShells(host = currentMxcRuntimeHost()): Promise<void> {
+export async function sweepMxcBackgroundShells(
+  host = currentMxcRuntimeHost(),
+  publishRecovery?: (handle: BackgroundShellHandle, recovery: BackgroundShellRecovery) => Promise<void>,
+): Promise<void> {
   if (host.platform !== "darwin" && host.platform !== "linux") return;
   const existing = mxcRuntimeRootFloorPath(host.cacheHome, host.platform);
   if (!lstatSync(existing, { throwIfNoEntry: false })) return;
@@ -106,14 +116,21 @@ export async function sweepMxcBackgroundShells(host = currentMxcRuntimeHost()): 
     const path = join(staging, MARKER_NAME);
     try {
       if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) continue;
-      const { owner, runner, executable } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+      const { owner, runner, executable, handle } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
       if (mayStillBeLive(owner, host)) continue;
-      if (host.platform === "darwin") {
-        log.warn({ staging: name }, "macOS background shell exit could not be confirmed after host exit");
-        continue;
+      let recovery: BackgroundShellRecovery = "exit-unverified";
+      // An absent macOS supervisor cannot prove that its native workload is gone.
+      if (host.platform === "linux") {
+        try {
+          await verifyLinuxShellExit(staging, runner, executable, host);
+          recovery = "exit-confirmed";
+        } catch (err) {
+          log.warn({ staging: name, err }, "Linux background shell recovery could not be confirmed");
+        }
       }
-      await verifyLinuxShellExit(staging, runner, executable, host);
-      await rm(staging, { recursive: true });
+      if (handle) await publishRecovery?.(handle, recovery);
+      if (recovery === "exit-confirmed") await rm(staging, { recursive: true });
+      else log.warn({ staging: name }, "Background shell recovery evidence retained");
     } catch (error) {
       if (!isMissingPathError(error) || lstatSync(path, { throwIfNoEntry: false })) {
         log.warn({ staging: name, err: error }, "Background shell recovery was not confirmed");

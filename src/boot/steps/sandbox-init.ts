@@ -9,6 +9,8 @@ import { basename, join } from "node:path";
 import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
+import type { SessionRepository } from "../../memory/session-repository.js";
+import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
 import {
   canRetryWindowsAsProxyOnly,
@@ -68,6 +70,17 @@ export function __resetBootMxcReleaseGateForTest(): void {
   unregisterBootReleaseGate = undefined;
 }
 
+export async function recoverBackgroundShellTranscripts(sessions: readonly SessionRepository[], host?: MxcRuntimeHost): Promise<void> {
+  const { sweepMxcBackgroundShells } = await import("../../permissions/mxc-background-shell-marker.js");
+  try {
+    await sweepMxcBackgroundShells(host, async (handle, recovery) => {
+      for (const repository of sessions) await repository.recoverBackgroundShell(handle, recovery);
+    });
+  } catch (error) {
+    log.warn({ err: error }, "boot: background shell recovery could not be completed");
+  }
+}
+
 export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
   startupSignal?.throwIfAborted();
   const { settingsService, buildWorkerEgressAllowlists } = ctx;
@@ -102,12 +115,6 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   });
 
   if (process.platform === "darwin" || process.platform === "linux") {
-    const { sweepMxcBackgroundShells } = await import("../../permissions/mxc-background-shell-marker.js");
-    try {
-      await sweepMxcBackgroundShells();
-    } catch (error) {
-      log.warn({ err: error }, "boot: background shell recovery could not be completed");
-    }
     const monitor = ctx.host.desktop?.powerMonitor;
     if (monitor) {
       const { backgroundShellManager } = await import("../../tools/shell-tools.js");
