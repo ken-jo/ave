@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+import { portableStdioCwd } from "../../mcp/portable-stdio.js";
 import { isAgentPluginMcpDiagnostic, MCP_DIAGNOSTIC_MESSAGES, requireMcpSubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { isAgentPluginMcpServerProjection } from "../catalog/validate.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
@@ -332,9 +334,12 @@ export function requireAgentPluginDiscovery(files: readonly AgentPluginFile[], e
 }
 
 export function windowsStudioMcpPaths(server: { command: string; cwd?: string }) {
+  const selection = portableStdioCwd(server.cwd);
+  const cwd = selection.root === "package" && !selection.expands
+    ? posix.normalize(selection.suffix).replace(/\/$/u, "") : ".";
   return {
     command: server.command.startsWith("./") ? server.command.slice(2) : undefined,
-    cwd: /^(?:\.\/|\$\{PLUGIN_ROOT\}\/)(.+)$/u.exec(server.cwd ?? "")?.[1],
+    cwd: cwd === "." ? undefined : cwd,
   };
 }
 

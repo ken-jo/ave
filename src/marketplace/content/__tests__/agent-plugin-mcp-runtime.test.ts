@@ -5,12 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../../mcp/plugin-mcp-projection.js";
 import { governanceWithPolicy, buildPolicy } from "../../../mcp/__tests__/test-helpers.js";
 import { approvalDigest } from "../../../plugins/contribution-approval-digest.js";
+import { anchorBundledCommand } from "../../../plugins/plugin-bundled-command.js";
 import { boundBundledCredential, bundledCredentialDeclaration, readBoundBundledCredential } from "../../../mcp/bundled-credential.js";
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 const roots: string[] = [];
+withSourceHostResources();
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function packageFixture(): { item: InstalledAgentPluginRuntime; dataDir: string } {
@@ -260,6 +263,56 @@ describe("installed agent plugin MCP publication", () => {
     await runtime.activate({ ...item, version: "1.2.0", generationId: "d".repeat(64),
       content: { ...item.content, files: [{ path: "server/run", data: Buffer.from("changed server payload") }] } } as InstalledAgentPluginRuntime);
     expect(prepared[2]!.admitted).toEqual([false]);
+  });
+
+  it("requires fresh consent when an old approval anchored a now-opaque argument", async () => {
+    const { item, dataDir } = packageFixture();
+    const digest = "b".repeat(64);
+    const literal = { path: "literal", data: Buffer.from("example") };
+    writeFileSync(join(item.dir, literal.path), literal.data);
+    const files = [...item.content.files, literal];
+    const args = ["./literal"];
+    const declaration = { transport: "stdio" as const, command: "./server/run", cwd: `\${PLUGIN_ROOT}`, args, digest };
+    const candidate: InstalledAgentPluginRuntime = { ...item, content: {
+      ...item.content, files, components: { ...item.content.components, mcpServers: { notes: declaration } },
+    } };
+    const legacyArgv = [declaration.command, ...args];
+    const legacyLaunch = anchorBundledCommand(item.dir, "plugin.json", legacyArgv, digest, "Fixture");
+    const legacyDigest = approvalDigest({ declaration: digest, baseDir: "", transport: "stdio", argvs: [legacyArgv] }, files);
+    const legacy = prepareBundledMcpProjection({
+      pluginId: "agent-plugin/meeting-kit", pluginVersion: item.version, generationId: item.generationId,
+      activationId: "legacy", localId: "notes", fingerprint: legacyLaunch.fingerprint,
+    }, { transport: "stdio", command: legacyLaunch.command[0], args: legacyLaunch.command.slice(1), cwd: item.dir }, legacyDigest);
+    const trust = new PluginMcpTrustStore(join(dataDir, "approvals.json"));
+    trust.approve(legacy);
+    let refuse = false;
+    const { runtime, prepared } = leased({ dataDir, trust, publish: () => { if (refuse) throw new Error("Publication refused"); } });
+
+    await runtime.sync([candidate]);
+    const current = prepared[0]?.projections[0];
+    const policyPin = legacy.approval.bundled;
+    if (!current || !policyPin) throw new Error("Missing stdio launch evidence");
+    expect(current.config.args).toEqual(args);
+    expect(current.approvalDigest).not.toBe(legacyDigest);
+    expect(prepared[0]?.admitted).toEqual([false]);
+    const governance = governanceWithPolicy({ ...buildPolicy([]), bundledServers: [policyPin] });
+    expect(governance.policyFingerprintApproval(legacy.approval)).not.toBeNull();
+    expect(governance.policyFingerprintApproval(current.approval)).toBeNull();
+
+    await runtime.activate(candidate, [{ name: "notes", digest }]);
+    expect(prepared[1]?.admitted).toEqual([true]);
+    const update = { ...candidate, version: "1.1.0", generationId: "c".repeat(64) };
+    refuse = true;
+    await expect(runtime.activate(update)).rejects.toThrow("Publication refused");
+    const rejected = prepared[2]?.projections[0];
+    if (!rejected) throw new Error("Missing candidate launch evidence");
+    expect(prepared[2]?.admitted).toEqual([true]);
+    expect(trust.isApproved(rejected)).toBe(false);
+    expect(trust.isApproved(current)).toBe(true);
+
+    refuse = false;
+    await runtime.activate(update);
+    expect(prepared[3]?.admitted).toEqual([true]);
   });
 
   it("requires current launch evidence for an existing HTTP component and carries current consent", async () => {

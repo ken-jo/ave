@@ -1,14 +1,14 @@
 import { isAgentPluginMcpServerProjection } from "../marketplace/catalog/validate.js";
-import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
+import { anchorBundledCommand, BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
 import { requireMcpSubject, type AgentPluginMcpDiagnostic } from "../shared/agent-plugin-mcp-diagnostic.js";
 import { isPortablePluginName } from "../shared/portable-plugin-name.js";
 import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
-import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
-import { pluginDataRoot, refusePluginDataSymlinks, resolveBundledArgv } from "../plugins/resolve-bundled-argv.js";
-import { portableLauncherLiteralIndexes } from "./portable-launcher.js";
+import { pluginDataRoot } from "../plugins/resolve-bundled-argv.js";
+import { expandPluginStdioValue, portableStdioLaunchFingerprint, portableStdioOperand, usesLegacyStdioEvidence, validatePortableStdioEnvironment } from "./portable-stdio.js";
+import { resolvePortableStdioCwd, walkPortableStdioPath } from "./portable-stdio-paths.js";
 import { agentPluginHttpLaunchFingerprint } from "./agent-plugin-http.js";
 import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 
@@ -25,44 +25,6 @@ export interface AgentPluginMcpActivation {
 }
 
 const CONTROL = /[\u0000-\u001f\u007f]/u;
-
-function containedReference(value: string, root: string, label: string): string {
-  const suffix = value.startsWith("./") ? value.slice(2)
-    : value.startsWith("${PLUGIN_ROOT}/") ? value.slice("${PLUGIN_ROOT}/".length)
-      : value.startsWith("${PLUGIN_DATA}/") ? value.slice("${PLUGIN_DATA}/".length) : "";
-  if (suffix && (isAbsolute(suffix) || /^[A-Za-z]:/u.test(suffix) || suffix.includes("\\") || CONTROL.test(suffix)
-    || suffix.split("/").some((part) => !part || part === "." || part === ".."))) {
-    throw new BundledPathRefusalError(`${label} leaves its declared root`);
-  }
-  const realRoot = realpathSync(root);
-  const candidate = suffix ? resolve(realRoot, suffix) : realRoot;
-  if (!isResolvedPathWithin(realRoot, candidate)) throw new BundledPathRefusalError(`${label} leaves its declared root`);
-  let existing = candidate;
-  while (!existsSync(existing)) {
-    const parent = resolve(existing, "..");
-    if (parent === existing) throw new BundledPathRefusalError(`${label} leaves its declared root`);
-    existing = parent;
-  }
-  if (!isResolvedPathWithin(realRoot, realpathSync(existing))) throw new BundledPathRefusalError(`${label} follows a symlink outside its root`);
-  return candidate;
-}
-
-function resolveValue(value: string, activation: AgentPluginMcpActivation, label: string, directory: boolean): string {
-  let resolved: string;
-  if (value === "${PLUGIN_ROOT}") resolved = containedReference(value, activation.generationRoot, label);
-  else if (value.startsWith("${PLUGIN_ROOT}/") || value.startsWith("./")) resolved = containedReference(value, activation.generationRoot, label);
-  else if (value === "${PLUGIN_DATA}" || value.startsWith("${PLUGIN_DATA}/")) {
-    // Env values and cwd follow the argv rule: the root may not be a link, and neither may anything under it, because the
-    // plugin can repoint a link after this check.
-    const dataRoot = pluginDataRoot(activation.dataDir, label);
-    resolved = containedReference(value, dataRoot, label);
-    if (value !== "${PLUGIN_DATA}") refusePluginDataSymlinks(dataRoot, value.slice("${PLUGIN_DATA}/".length), label);
-  }
-  else if (!directory && !value.includes("${") && !CONTROL.test(value)) return value;
-  else throw new BundledPathRefusalError(`${label} is not a declared package or data path`);
-  if (directory && (!existsSync(resolved) || !statSync(resolved).isDirectory())) throw new BundledPathRefusalError(`${label} is not a directory`);
-  return resolved;
-}
 
 type PreparationFailure = Extract<AgentPluginMcpDiagnostic, { stage: "preparation" }>;
 
@@ -117,41 +79,47 @@ export function resolveRuntimeMcp(
     if (!packageRoot || !dataRoot) throw new Error("Agent Plugin MCP filesystem roots were not prepared");
     const generationRoot = activation.localExecution?.componentDir("mcp", localId) ?? packageRoot;
     const generationReal = realpathSync(generationRoot);
-    const roots = { ...activation, generationRoot };
     const label = "Agent Plugin MCP";
     let reason: PreparationFailure["reason"] = "working-directory";
     const { digest: _digest, ...staticConfig } = server;
     let config: typeof staticConfig;
     let fingerprint: string;
     try {
-      const cwd = resolveValue(server.cwd, roots, `${label} cwd`, true);
+      const cwd = resolvePortableStdioCwd(server.cwd, generationReal, dataRoot);
       reason = "launch-path";
-      const argv = [server.command, ...(server.args ?? [])];
-      const resolved = resolveBundledArgv({
-        generationRoot,
-        dataDir: activation.dataDir,
-        argv,
-        baseFingerprint: server.digest,
-        label,
-        policy: "mcp",
-        launcherLiteralIndexes: portableLauncherLiteralIndexes(localId, server.command, server.args ?? []),
-      });
-      const env = Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) =>
-        [key, resolveValue(value, roots, `${label} env`, false)]));
-      const [command, ...args] = resolved.argv;
-      if (!command) throw new Error("Prepared MCP launch has no command");
-      if (server.command.startsWith("./") && process.platform !== "win32") {
-        reason = "package-executable";
-        accessSync(command, constants.X_OK);
+      const operand = portableStdioOperand(server);
+      const legacy = usesLegacyStdioEvidence(server);
+      validatePortableStdioEnvironment(server.env ?? {}, server.apiKeyEnv);
+      if (server.args?.some(value => CONTROL.test(value))) throw new BundledPathRefusalError("MCP arguments contain control characters");
+      if (!legacy && approvalDigest === null) throw new BundledPathRefusalError("MCP launch has no executable approval evidence");
+      const argv = [server.command, ...(server.args ?? []).map(value => expandPluginStdioValue(value, generationReal, dataRoot))];
+      if (operand) {
+        if (operand.index === 0) {
+          reason = "package-executable";
+          if (!operand.path.startsWith("server/")) throw new BundledPathRefusalError("MCP executable is outside the server directory");
+        }
+        const base = operand.index === 1 && operand.relativeToCwd ? cwd : generationReal;
+        const suffix = operand.index === 1 ? operand.suffix : operand.path;
+        const actual = walkPortableStdioPath(generationReal, base, suffix, true, false);
+        if (actual !== resolve(generationReal, operand.path)) throw new BundledPathRefusalError("MCP code operand differs from the captured package file");
+        argv[operand.index] = `./${operand.path}`;
       }
+      const baseFingerprint = legacy ? server.digest : portableStdioLaunchFingerprint(server.digest, operand?.path);
+      const anchored = anchorBundledCommand(generationReal, "plugin.json", argv, baseFingerprint, label, operand ? [operand.index] : []);
+      const [command, ...args] = anchored.command;
+      if (!command) throw new Error("Prepared MCP launch has no command");
+      if (operand?.index === 0 && process.platform !== "win32") accessSync(command, constants.X_OK);
+      const env = Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) =>
+        [key, expandPluginStdioValue(value, generationReal, dataRoot)]));
       config = {
         ...staticConfig,
         command,
         args,
         cwd,
-        env: { ...env, PLUGIN_ROOT: generationReal, PLUGIN_DATA: dataRoot },
+        env: Object.freeze({ ...env, PLUGIN_ROOT: generationReal, PLUGIN_DATA: dataRoot }),
       };
-      fingerprint = resolved.fingerprint;
+      Object.freeze(config.args);
+      fingerprint = anchored.fingerprint;
     } catch (error) {
       if (!isPathRefusal(error)) throw error;
       diagnostics.push({ packageName: activation.packageName, subject: diagnosticSubject,
