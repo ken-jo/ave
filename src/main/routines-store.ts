@@ -50,7 +50,7 @@ import type {
   RoutineScope,
   AddRoutineInput,
 } from "../shared/routines-types.js";
-import { MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_ROUTINE_SOURCE_LENGTH } from "../shared/routines-types.js";
+import { MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_ROUTINE_SOURCE_LENGTH, scheduleRunKey } from "../shared/routines-types.js";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { ChangeSignal } from "../lib/change-signal.js";
@@ -255,8 +255,27 @@ interface RoutinesFile {
   routines: StoredRoutine[];
   // Held-back records, written back unchanged after the valid ones.
   invalid: StoredInvalidRoutine[];
+  pendingChatDeliveries: RoutineChatDelivery[];
 }
 
+export interface RoutineChatDelivery {
+  title: string;
+  run: RoutineRun & { owningChatId: string };
+}
+
+function isRoutineChatDelivery(value: unknown): value is RoutineChatDelivery {
+  return isRecord(value) && typeof value.title === "string" && isRecord(value.run)
+    && isValidSessionId(value.run.owningChatId) && isValidStoredRun(value.run, value.run.routineId);
+}
+
+function queueChatDelivery(file: RoutinesFile, run: RoutineRun, title: string): void {
+  const { owningChatId } = run;
+  if (!isValidSessionId(owningChatId)) throw new Error("Invalid routine delivery chat");
+  const key = scheduleRunKey(run.routineId, run.firedAt);
+  if (!file.pendingChatDeliveries.some(({ run }) => scheduleRunKey(run.routineId, run.firedAt) === key)) {
+    file.pendingChatDeliveries.push({ title, run: { ...run, owningChatId } });
+  }
+}
 // Consolidated under ~/.ave/routine/ namespace (single directory for all routine data). Resolved through the feature-namespace helper so the
 // `~/.ave/<feature>/` location stays the single source of truth.
 const defaultPath = (): string => join(openFeatureNamespace("routine", undefined, { role: "authority" }).dir, "routines.json");
@@ -316,7 +335,7 @@ function appendRoutineRun(record: RoutineRecord, run: RoutineRun): void {
 }
 
 function emptyRoutinesFile(): RoutinesFile {
-  return { version: 2, routines: [], invalid: [] };
+  return { version: 2, routines: [], invalid: [], pendingChatDeliveries: [] };
 }
 
 function readFileOrEmpty(filePath: string): Promise<RoutinesFile> {
@@ -344,14 +363,19 @@ function readFileOrEmpty(filePath: string): Promise<RoutinesFile> {
       // Filter out tampered/corrupted or non-canonical records so a single bad entry cannot cause the scheduler tick to throw and stall all routines.
       else if (isCanonicalRecord(record)) routines.push(record);
     }
-    return { version: 2, routines, invalid };
+    const pendingChatDeliveries = Array.isArray(file.pendingChatDeliveries)
+      ? file.pendingChatDeliveries.filter(isRoutineChatDelivery) : [];
+    return { version: 2, routines, invalid, pendingChatDeliveries };
   }, { authority: true });
 }
 
 async function writeFileAtomic(filePath: string, data: RoutinesFile): Promise<void> {
   // Delegates the 0o700-dir / 0o600-file / tmpfile+rename contract to the feature-namespace SOT helper. The injectable `filePath` (tests pass a temp path)
   // is preserved — the helper enforces the permission boundary on whatever parent directory the path resolves to.
-  const stored = { version: data.version, routines: [...data.routines, ...data.invalid.map((held) => held.raw)] };
+  const stored = {
+    version: data.version, routines: [...data.routines, ...data.invalid.map((held) => held.raw)],
+    ...(data.pendingChatDeliveries.length > 0 ? { pendingChatDeliveries: data.pendingChatDeliveries } : {}),
+  };
   await writeAuthorityFileAtomicAtPath(filePath, `${JSON.stringify(stored, null, 2)}\n`);
 }
 
@@ -439,6 +463,7 @@ interface TemplateAttachmentReader {
 export class RoutinesStore {
   private cache: StoredRoutine[] = [];
   private invalidCache: StoredInvalidRoutine[] = [];
+  private pendingChatDeliveries: RoutineChatDelivery[] = [];
   private loaded = false;
   private readonly filePath: string;
   private templateAttachments?: TemplateAttachmentReader;
@@ -460,17 +485,19 @@ export class RoutinesStore {
   }
 
   // The cache is refreshed before the signal so a listener that re-reads synchronously sees the write.
-  private async persist(file: RoutinesFile): Promise<void> {
+  private async persist(file: RoutinesFile, notify = true): Promise<void> {
     await writeFileAtomic(this.filePath, file);
     this.cache = file.routines;
     this.invalidCache = file.invalid;
-    this.changed.emit();
+    this.pendingChatDeliveries = file.pendingChatDeliveries;
+    if (notify) this.changed.emit();
   }
 
   async load(): Promise<void> {
     const file = await readFileOrEmpty(this.filePath);
     this.cache = file.routines;
     this.invalidCache = file.invalid;
+    this.pendingChatDeliveries = file.pendingChatDeliveries;
     for (const held of file.invalid) {
       log.warn(
         "[routines-store] holding back routine %s: %s %s is not a valid plugin id",
@@ -480,6 +507,20 @@ export class RoutinesStore {
       );
     }
     this.loaded = true;
+  }
+
+  listPendingChatDeliveries(): RoutineChatDelivery[] {
+    return structuredClone(this.pendingChatDeliveries);
+  }
+
+  async acknowledgeChatDelivery(id: string, firedAt: string): Promise<void> {
+    await withInProcessFileQueue(this.filePath, async () => {
+      const file = await readFileOrEmpty(this.filePath);
+      const index = file.pendingChatDeliveries.findIndex(({ run }) => run.routineId === id && run.firedAt === firedAt);
+      if (index === -1) return;
+      file.pendingChatDeliveries.splice(index, 1);
+      await this.persist(file, false);
+    });
   }
 
   // With a project, only that project's items and the unscoped ones stored before projects existed. The filter is for display only;
@@ -865,7 +906,7 @@ export class RoutinesStore {
   // Keep metrics by fire even when runs overlap. Only the current fire may change the item's attention state.
   // Success clears the failure. A failed scheduled one-shot is restored for review, but lastFiredAt prevents another fire.
   // Shutdown routines stay dismissed so they cannot run again at every quit.
-  async recordRunOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string, owningChatId: string | null = null): Promise<RoutineRecord | null> {
+  async recordRunOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string, owningChatId: string | null = null, chatTitle?: string): Promise<RoutineRecord | null> {
     const run = routineRunFromOutcome(id, firedAt, outcome, metrics, sessionId, owningChatId);
     return this.mutate(id, (r) => {
       if (outcome.ok === false && outcome.kind === "template-skipped" && r.execution !== "template-run") {
@@ -889,7 +930,7 @@ export class RoutinesStore {
       const repeat = r.schedule?.repeat;
       if (r.trigger === "schedule" && (!repeat || repeat.kind === "none") && r.dismissedAt === r.lastFiredAt) delete r.dismissedAt;
       return true;
-    });
+    }, { delivery: chatTitle === undefined ? undefined : { run, title: chatTitle } });
   }
 
   async recordTemplateScheduleOutcome(id: string, firedAt: string, outcome: ScheduledRunOutcome): Promise<RoutineRecord | null> {
@@ -909,14 +950,15 @@ export class RoutinesStore {
 
   // The fire at `firedAt` did not run because its connected chat was busy. A one-shot stays listed as skipped instead of done; it is not
   // fired again by itself. A later fire is left as it is; null when the item is gone.
-  async markChatBusy(id: string, firedAt: string, owningChatId: string | null): Promise<RoutineRecord | null> {
+  async markChatBusy(id: string, firedAt: string, owningChatId: string | null, chatTitle?: string): Promise<RoutineRecord | null> {
+    const run: RoutineRun = { routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" }, owningChatId, ...(owningChatId ? { sessionId: owningChatId } : {}) };
     return this.mutate(id, (r) => {
-      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" }, owningChatId, ...(owningChatId ? { sessionId: owningChatId } : {}) });
+      appendRoutineRun(r, run);
       if (r.lastFiredAt !== firedAt) return true;
       r.lastSkippedReason = "chat-busy";
       if (isOneShot(r) && r.dismissedAt === r.lastFiredAt) delete r.dismissedAt;
       return true;
-    });
+    }, { delivery: chatTitle === undefined ? undefined : { run, title: chatTitle } });
   }
 
   // A user edit from the schedule panel, validated exactly as add validates. Null for an unknown or dismissed item.
@@ -1019,8 +1061,8 @@ export class RoutinesStore {
   // `apply` returns whether it changed the record; an unchanged record is not rewritten. Null only when the routine does not exist.
   private async mutate(
     id: string,
-    apply: (record: StoredRoutine) => boolean,
-    options?: { skipDismissed?: boolean },
+    apply: (record: StoredRoutine, file: RoutinesFile) => boolean,
+    options?: { skipDismissed?: boolean; delivery?: { run: RoutineRun; title: string } },
   ): Promise<RoutineRecord | null> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
@@ -1028,9 +1070,12 @@ export class RoutinesStore {
       const r = file.routines.find((x) => x.id === id);
       this.cache = file.routines;
       this.invalidCache = file.invalid;
-      if (!r || (options?.skipDismissed && r.dismissedAt)) return null;
-      if (apply(r)) await this.persist(file);
-      return cloneRecord(r);
+      const delivery = options?.delivery;
+      if (delivery) queueChatDelivery(file, delivery.run, delivery.title);
+      const active = r && !(options?.skipDismissed && r.dismissedAt) ? r : undefined;
+      const changed = active && apply(active, file);
+      if (changed || delivery) await this.persist(file);
+      return active ? cloneRecord(active) : null;
     });
   }
 
@@ -1094,7 +1139,7 @@ export class RoutinesStore {
   // Keep a skipped routine visible without creating a result or consuming a one-shot.
   async markPluginsMissing(id: string, missingPluginIds: string[], now: string, minuteUTC?: string, scheduled = false): Promise<{ routine: RoutineRecord; firedAt: string } | null> {
     let firedAt: string | undefined;
-    const routine = await this.mutate(id, (r) => {
+    const routine = await this.mutate(id, (r, file) => {
       if (r.pausedAt || r.orphanedAt || (r.dismissedAt && (scheduled || !r.targetSessionId))) return false;
       if (minuteUTC !== undefined && r.lastSkippedMinuteUTC === minuteUTC) return false;
       if (scheduled && isOneShot(r) && r.lastSkippedReason === "plugins-missing") return false;
@@ -1102,7 +1147,9 @@ export class RoutinesStore {
       r.lastSkippedReason = "plugins-missing";
       r.needsAttention = { missingPluginIds: [...missingPluginIds] };
       if (minuteUTC !== undefined) r.lastSkippedMinuteUTC = minuteUTC;
-      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "plugins-missing" }, owningChatId: r.targetSessionId ?? null, ...(r.targetSessionId ? { sessionId: r.targetSessionId } : {}) });
+      const run: RoutineRun = { routineId: id, firedAt, status: "skipped", reason: { code: "plugins-missing" }, owningChatId: r.targetSessionId ?? null, ...(r.targetSessionId ? { sessionId: r.targetSessionId } : {}) };
+      appendRoutineRun(r, run);
+      if (r.targetSessionId) queueChatDelivery(file, run, r.title ?? r.notificationTitle ?? id.slice(0, 8));
       advanceRepeatingSchedule(r, firedAt);
       return true;
     });

@@ -9,7 +9,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import type { BootContext } from "../context.js";
 import { stageInSuggestionsSession } from "../../main/suggestions-session.js";
 import { fanOutToAllWindows } from "../../ipc/window-fanout.js";
-import { hasCurrentSkillMemoryRoutineEvidence, sanitizeRoutineFailureReason } from "../../main/routines-store.js";
+import { hasCurrentSkillMemoryRoutineEvidence, sanitizeRoutineFailureReason, type RoutineChatDelivery } from "../../main/routines-store.js";
 import { scheduleRunKey, type RoutineRecord, type RoutineRun, type RoutineRunOutcome, type RoutineRunMetrics } from "../../shared/routines-types.js";
 import { wakeRoutineChat } from "../../main/app-state.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
@@ -32,22 +32,24 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     fanOutToAllWindows(appWindows(), channel, payload);
   };
 
-  const appendToChat = async (routine: RoutineRecord, run: RoutineRun): Promise<void> => {
+  const appendToChat = async (title: string, run: RoutineRun): Promise<void> => {
     const target = run.owningChatId;
     if (!target) return;
     const appended = await memoryManager.sessions.appendScheduleRunRecord(
-      target, routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8), run,
+      target, title, run,
     );
     if (appended) fanOutToAllWindows(appWindows(), ROUTINES.changed, undefined);
   };
-  const warnAppendFailure = (routine: RoutineRecord, err: unknown) => {
-    log.warn("routine transcript record persist failed (%s): %s", routine.id, errorMessage(err));
+  const warnAppendFailure = (id: string, err: unknown) => {
+    log.warn("routine transcript record persist failed (%s): %s", id, errorMessage(err));
   };
-  const reconcile = async (routine: RoutineRecord): Promise<void> => {
+  const reconcile = async (routine: RoutineRecord, pendingKeys: ReadonlySet<string>): Promise<void> => {
     const recordedByChat = new Map<string, Set<string>>();
     for (const run of routine.runs ?? []) {
       const target = run.owningChatId;
       if (!target) continue;
+      const key = scheduleRunKey(run.routineId, run.firedAt);
+      if (pendingKeys.has(key)) continue;
       try {
         let recorded = recordedByChat.get(target);
         if (!recorded) {
@@ -55,26 +57,31 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
           recorded = new Set(memoryManager.sessions.listScheduleRunRecords(target).map((record) => record.id));
           recordedByChat.set(target, recorded);
         }
-        if (recorded.has(scheduleRunKey(run.routineId, run.firedAt))) continue;
-        await appendToChat(routine, run);
+        if (recorded.has(key)) continue;
+        await appendToChat(routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8), run);
       } catch (err) {
-        warnAppendFailure(routine, err);
+        warnAppendFailure(routine.id, err);
       }
     }
   };
-  const recordInChat = async (routine: RoutineRecord | null, firedAt: string): Promise<void> => {
-    const run = routine?.runs?.find((row) => row.firedAt === firedAt);
-    if (!routine || !run) return;
-    try {
-      await appendToChat(routine, run);
-    } catch (err) {
-      warnAppendFailure(routine, err);
-      await reconcile(routine);
+  const deliver = async ({ title, run }: RoutineChatDelivery, attempts: number): Promise<void> => {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        await appendToChat(title, run);
+        await routinesStore.acknowledgeChatDelivery(run.routineId, run.firedAt);
+        return;
+      } catch (err) {
+        warnAppendFailure(run.routineId, err);
+      }
     }
+  };
+  const recordInChat = async (id: string, firedAt: string): Promise<void> => {
+    const pending = routinesStore.listPendingChatDeliveries().find(({ run }) => run.routineId === id && run.firedAt === firedAt);
+    if (pending) await deliver(pending, 2);
   };
 
   routinesScheduler.onSkipped(({ routine, firedAt }) => {
-    void recordInChat(routine, firedAt);
+    void recordInChat(routine.id, firedAt);
   });
 
   // The failure card is also a persisted record, so it survives a restart; a persist error is logged, never turned into a fake success.
@@ -85,10 +92,11 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     metrics: RoutineRunMetrics,
     sessionId: string | undefined,
     owningChatId: string | null,
+    title: string,
   ): Promise<RoutineRecord | null> => {
     try {
-      const updated = await routinesStore.recordRunOutcome(routineId, firedAt, outcome, metrics, sessionId, owningChatId);
-      if (!updated) log.warn("routines llm-session outcome persist failed: routine not found (%s)", routineId);
+      const updated = await routinesStore.recordRunOutcome(routineId, firedAt, outcome, metrics, sessionId, owningChatId, owningChatId ? title : undefined);
+      if (owningChatId) await recordInChat(routineId, firedAt);
       return updated;
     } catch (err) {
       log.warn("routines llm-session outcome persist failed (%s): %s", routineId, (err as Error).message);
@@ -196,8 +204,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       }
       if (routineSessionId) {
         try {
-          const updated = await routinesStore.update(routine.id, { lastRoutineSessionId: routineSessionId });
-          if (!updated) log.warn("routines llm-session session id persist failed: routine not found (%s)", routine.id);
+          await routinesStore.update(routine.id, { lastRoutineSessionId: routineSessionId });
         } catch (err) {
           log.warn("routines llm-session session id persist failed (%s): %s", routine.id, errorMessage(err));
         }
@@ -223,8 +230,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       // A busy chat took no turn: the fire is recorded as skipped, with no result card and no failure.
       if (skipped) {
         try {
-          const updated = await routinesStore.markChatBusy(routine.id, firedAt, target ?? null);
-          await recordInChat(updated, firedAt);
+          await routinesStore.markChatBusy(routine.id, firedAt, target ?? null, target ? title : undefined);
+          await recordInChat(routine.id, firedAt);
         } catch (err) {
           log.warn("routines chat-busy skip persist failed (%s): %s", routine.id, (err as Error).message);
         }
@@ -234,9 +241,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       const metrics = captured.metrics();
       const committed = await persistRunOutcome(
         routine.id, firedAt,
-        outcome, metrics, routineSessionId ?? captured.sessionId() ?? target, target ?? null,
+        outcome, metrics, routineSessionId ?? captured.sessionId() ?? target, target ?? null, title,
       );
-      await recordInChat(committed, firedAt);
       const summary = runSummary;
       // Allow-list event fields; spreading the routine could expose private content.
       try {
@@ -308,6 +314,9 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       }
     })();
   });
-  // Recover outcomes committed before a prior process could append to the chat.
-  for (const routine of routinesStore.list()) await reconcile(routine);
+  // Pending deliveries survive routine deletion. Also reconcile older stored outcomes without a delivery entry.
+  const pending = routinesStore.listPendingChatDeliveries();
+  const pendingKeys = new Set(pending.map(({ run }) => scheduleRunKey(run.routineId, run.firedAt)));
+  for (const delivery of pending) await deliver(delivery, 1);
+  for (const routine of routinesStore.list()) await reconcile(routine, pendingKeys);
 }
