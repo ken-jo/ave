@@ -510,19 +510,57 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease));
   }
 
-  it("applies the local ports setting to newly prepared shells", async () => {
+  it("admits inbound connections with local ports enabled and keeps direct connections isolated", async () => {
     startEgressRelayService({ ask: async () => false });
-    const server = createHttpServer((_req, res) => res.end("local service"));
-    const port = await listen(server);
+    const fixturePort = await listen(createServer(socket => socket.destroy()));
+    const other = await prepare("/usr/bin/true");
+    const portFile = join(project, "listener.port");
+    const command = `/usr/bin/perl -e ${quote(`
+use Socket;
+use Errno qw(EPERM EACCES);
+sub expect_blocked {
+  my ($port) = @_;
+  socket(my $client, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
+  connect($client, sockaddr_in($port, INADDR_LOOPBACK)) and die "unexpected connection to $port";
+  die "connect to $port: $!" unless $! == EPERM || $! == EACCES;
+}
+expect_blocked($_) for @ARGV;
+socket(my $server, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
+bind($server, sockaddr_in(0, INADDR_ANY)) or exit(($! == EPERM || $! == EACCES) ? 1 : 9);
+listen($server, 1) or die "listen: $!";
+my ($port) = sockaddr_in(getsockname($server));
+expect_blocked($port);
+open(my $ready, ">", "listener.port") or die "open port file: $!";
+print $ready "$port\\n";
+close($ready) or die "close port file: $!";
+accept(my $peer, $server) or die "accept: $!";
+print scalar <$peer>;
+`)} -- ${fixturePort} ${other.proxyPort}`;
     let enabled = false;
     configureSeatbeltLocalPorts(() => enabled);
     try {
-      const command = `/usr/bin/curl --noproxy '*' --fail --silent --max-time 3 http://127.0.0.1:${port}`;
       const off = await prepare(command);
       enabled = true;
       const on = await prepare(command);
-      expect((await run(off)).code).not.toBe(0);
-      expect(await run(on)).toMatchObject({ code: 0, stdout: "local service" });
+      const offResult = await run(off);
+      expect(offResult, offResult.stderr).toMatchObject({ code: 1, rejected: false });
+      const completion = run(on);
+      const port = await Promise.race([
+        vi.waitFor(() => {
+          expect(existsSync(portFile)).toBe(true);
+          const ready = readFileSync(portFile, "utf8");
+          expect(ready).toMatch(/^\d+\n$/u);
+          return Number(ready);
+        }, { timeout: PID_FILE_WAIT_MS }),
+        completion.then(exit => { throw new Error(`Listener exited before accepting a connection: ${exit.code} ${exit.stderr}`); }),
+      ]);
+      await new Promise<void>((resolve, reject) => {
+        const client = connect(port, "127.0.0.1", () => client.end("host connection\n"));
+        client.once("error", reject);
+        client.once("close", resolve);
+      });
+      const onResult = await completion;
+      expect(onResult, onResult.stderr).toMatchObject({ code: 0, rejected: false, stdout: "host connection\n" });
     } finally {
       configureSeatbeltLocalPorts(() => false);
     }

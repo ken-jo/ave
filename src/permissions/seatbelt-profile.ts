@@ -292,7 +292,6 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   let profile = buildSeatbeltProfile(input, input.proxyPort);
   if (input.allowLocalPorts) {
     profile += '(allow network-bind network-inbound (local ip "*:*"))\n';
-    profile += '(allow network-outbound (remote ip "localhost:*"))\n';
   }
   return assertSeatbeltProfileSize(profile, "Container shell");
 }

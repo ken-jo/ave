@@ -4397,7 +4397,7 @@ export const en = {
   "permissionsTab.osSandboxDescription": "Runs tools inside an OS-enforced boundary that holds even under prompt injection, separate from approvals. Shells and extensions have separate switches. The shell sandbox is on by default on macOS, Linux and Windows; extension confinement is off by default.",
   "permissionsTab.osSandboxCheckboxAriaLabel": "Enable the shell sandbox",
   "permissionsTab.localPortsLabel": "Allow local ports for isolated command blocks",
-  "permissionsTab.localPortsHint": "When enabled, new isolated commands can open ports reachable from this device’s network and connect to every service listening on localhost. A running block can take a port after Ave closes it.",
+  "permissionsTab.localPortsHint": "When enabled, new isolated commands can open ports reachable from this device’s network. Commands can connect to local services, including their own listeners, only through Ave’s network rules. A running block can take a port after Ave closes it.",
   "permissionsTab.localPortsLinuxLimit": "On Linux, isolated command blocks use a private network namespace. Their listening ports are unavailable from the host and its network.",
   "permissionsTab.localPortsToggleFailed": "Could not change the isolated command local ports setting.",
   "permissionsTab.osSandboxShellLabel": "Shell sandbox",

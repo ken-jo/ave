@@ -2139,11 +2139,11 @@ The desktop can stop individual tasks or every stoppable task in scope.
 Conversation close and app shutdown wait for the native exit and cleanup.
 
 The desktop-only local ports switch defaults off. When enabled, new isolated
-macOS commands can open ports reachable from this device’s network and connect
-to every service listening on localhost. A running block can take a port
-after Ave closes it. The command’s relay and proxy listen before its profile
-is built, and the Tailnet listener keeps its socket open while serving.
-Connections to external IP addresses still require a proxy. Linux keeps
+macOS commands can open ports reachable from this device’s network. Connections
+from the command to local services, including its own listener, require Ave’s
+proxy and network rules. A running block can take a port after Ave closes it.
+The command’s relay and proxy listen before its profile is built, and the
+Tailnet listener keeps its socket open while serving. Linux keeps
 its private network namespace and a running writable command can hold host Git
 operations until post-exit cleanup. A Linux recovery marker binds a launcher
 to its process identity. An unconfirmed exit retains the staging marker.
@@ -3519,10 +3519,10 @@ A carved deny exempts only admitted descendants and metadata for exact
 chain folders. Protected names, linked targets, access-time patterns and
 ancestor create and unlink pins preserve the write floor after start,
 including names created during the command. Shells ship with an empty
-Unix-socket allowlist. The default profile allows outbound IP connections
-to the invocation proxy port, and the proxy resolves names. The local ports
-setting adds direct connections to local services. The boot canary measures
-the default profile. DNS from inside the container is unmeasured, so its
+Unix-socket allowlist. With local ports on or off, the profile allows outbound
+IP connections only to the invocation proxy port, and the proxy resolves names.
+The local ports setting adds IP bind and inbound access. The boot canary
+measures the default profile. DNS from inside the container is unmeasured, so its
 published coverage is `unknown`.
 
 Raw-IP coverage is measured, not assumed. After the availability checks pass,

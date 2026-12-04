@@ -893,8 +893,8 @@ describe("PermissionsTab — explicit-approval policy editability", () => {
 
 describe("PermissionsTab — OS sandbox toggle and capability rendering", () => {
   it.each([
-    ["en", /this device’s network.*every service listening on localhost.*take a port after Ave closes it/u],
-    ["ko", /이 기기의 네트워크.*localhost에서 수신 중인 모든 서비스.*Ave가 닫은 포트/u],
+    ["en", /this device’s network.*their own listeners.*only through Ave’s network rules.*take a port after Ave closes it/u],
+    ["ko", /이 기기의 네트워크.*자신이 연 포트나 다른 로컬 서비스.*Ave의 네트워크 규칙.*Ave가 닫은 포트/u],
   ] as const)("describes local port access and saves through security settings in %s", async (locale, description) => {
     const previousLocale = getLocale();
     setLocale(locale);

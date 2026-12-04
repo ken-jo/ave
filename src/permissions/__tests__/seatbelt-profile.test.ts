@@ -29,15 +29,13 @@ function fixture(paths = lookups) {
 }
 
 describe("Seatbelt shell profile", () => {
-  it("adds local listening and connections only when opted in", () => {
+  it("adds bind and inbound rules while keeping IP egress on the invocation proxy", () => {
     const input = fixture();
     const off = buildSeatbeltShellProfile(input);
+    const on = buildSeatbeltShellProfile({ ...input, allowLocalPorts: true });
     expect(buildSeatbeltShellProfile({ ...input, allowLocalPorts: false })).toBe(off);
-    expect(buildSeatbeltShellProfile({ ...input, allowLocalPorts: true })).toBe(off + [
-      '(allow network-bind network-inbound (local ip "*:*"))',
-      '(allow network-outbound (remote ip "localhost:*"))',
-      "",
-    ].join("\n"));
+    expect(seatbeltProfileAllowsOnlyProxyIpEgress(off, input.proxyPort)).toBe(true);
+    expect(on).toBe(`${off}(allow network-bind network-inbound (local ip "*:*"))\n`);
   });
 
   it.runIf(process.platform === "darwin")("enforces local port rules in the kernel for IPv4 and IPv6 TCP and UDP", () => {
