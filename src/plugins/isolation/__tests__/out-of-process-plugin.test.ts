@@ -2846,6 +2846,51 @@ describe("on Windows a confined child holds a grant on its own directories for e
     }, { own });
   });
 
+  it("blocks a host successor when a legacy child is invalidated after spawn until direct-child close", async ({ onTestFinished }) => {
+    const own = testResources(onTestFinished);
+    const layout = aveLayout(undefined, own);
+    const principal = MANIFEST.id;
+    await asWindows(layout, async () => {
+      const child = fakeChild(undefined, own);
+      const stopping = deferred<void>();
+      child.kill.mockImplementation(() => { stopping.resolve(); return true; });
+      let valid = true;
+      spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
+        spec.assertStillValid?.("create", "unconfined");
+        spec.windowsAttempt?.createChild("legacy", () => child as unknown as import("node:child_process").ChildProcess);
+        valid = false;
+        return { child, confinement: "unconfined" };
+      });
+      const factory = createOutOfProcessPluginFactory({
+        manifest: MANIFEST,
+        launch: { kind: "entry", entryPath: process.execPath },
+        registerSandboxEnvelope: () => ({
+          assertCurrent() { if (!valid) throw new Error("Fixture registration changed after spawn"); },
+          dispose() {}, quarantine() {}, terminating() {},
+        }),
+      });
+      const result = Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))).catch((error: unknown) => error);
+      const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
+      try {
+        await Promise.race([stopping.promise, result]);
+        expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+        successor.enterHost();
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("exit", null, "SIGTERM");
+        expect(await result).toMatchObject({ message: "Fixture registration changed after spawn" });
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("close", null, "SIGTERM");
+        await Promise.resolve();
+        expect(() => successor.assertPrepare("host")).not.toThrow();
+      } finally {
+        child.emit("exit", null, "SIGTERM");
+        child.emit("close", null, "SIGTERM");
+        successor.abandon();
+        await result;
+      }
+    }, { sandboxActive: false, own });
+  });
+
   /** Simulate process death before return or at acceptance while descendant listener and channel remain alive. */
   function deadLoopbackChild(own: OwnResource, when: "before-return" | "at-accept") {
     const { promise: exited, resolve: observeExit } = deferred<number | null>();

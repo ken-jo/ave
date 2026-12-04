@@ -90,7 +90,7 @@ vi.mock("node:child_process", async original => {
   return {
     ...actual,
     spawn: (...args: Parameters<typeof actual.spawn>) => {
-      if (args[0] === runtime.legacyTarget) runtime.legacySpawn();
+      if (args[0] === runtime.legacyTarget) return runtime.legacySpawn();
       return actual.spawn(...args);
     },
   };
@@ -867,6 +867,47 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     } finally {
       child.emit("close", 0, null);
       runtime.typedPlatformAbsence = true;
+    }
+  });
+
+  it("holds a failed legacy plugin hook after a process error until direct-child close", async () => {
+    const id = "failed-legacy-hook";
+    const { run } = pluginHookFixture(id);
+    const started = deferred<void>();
+    const child = Object.assign(new EventEmitter(), {
+      pid: 1500, exitCode: null, signalCode: null, kill: vi.fn(),
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    child.stdin.once("data", () => started.resolve());
+    runtime.legacyTarget = command;
+    runtime.typedPlatformAbsence = false;
+    runtime.legacySpawn.mockReturnValueOnce(child);
+    const invocation = run("local");
+    const close = () => child.emit("close", 1, null);
+    try {
+      await Promise.race([started.promise, invocation]);
+      expect(runtime.legacySpawn).toHaveBeenCalledOnce();
+      child.emit("error", new Error("Fixture hook process fault"));
+      await expect(invocation).resolves.toMatchObject({ reason: expect.stringContaining("Fixture hook process fault") });
+
+      const next = openWindowsExtensionAttempt(windowsExtensionKey("plugin-hook", id, "PreToolUse"));
+      try {
+        next.enterHost();
+        expect(() => next.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("exit", 1, null);
+        expect(() => next.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        close();
+        await Promise.resolve();
+        expect(() => next.assertPrepare("host")).not.toThrow();
+      } finally {
+        next.abandon();
+      }
+    } finally {
+      close();
+      runtime.legacyTarget = undefined;
+      runtime.typedPlatformAbsence = true;
+      runtime.legacySpawn.mockReset();
+      await invocation;
     }
   });
 

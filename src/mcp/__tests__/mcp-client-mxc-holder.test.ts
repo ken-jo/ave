@@ -24,13 +24,13 @@ const state = vi.hoisted(() => ({
   legacySpawn: vi.fn(),
   posixWrap: vi.fn(),
   lifecycleGate: undefined as ((key: WindowsExtensionKey, route: string) => void) | undefined,
-  legacyTarget: undefined as (() => never) | undefined,
+  legacyTarget: undefined as (() => import("node:child_process").ChildProcess) | undefined,
 }));
 
 vi.mock("node:child_process", async original => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
-    if (Array.isArray(args[1]) && args[1][0] === "fixture lifecycle gate") state.legacyTarget?.();
+    if (Array.isArray(args[1]) && args[1][0] === "fixture lifecycle gate" && state.legacyTarget) return state.legacyTarget();
     return actual.spawn(...args);
   } };
 });
@@ -208,8 +208,11 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       await connection.disconnect();
     }
   });
-  it.each(["exit code", "exit signal", "cancel", "deadline"] as const)("retains the account child through close after startup %s", async failure => {
-    const config = { id: `account-startup-${failure.replaceAll(" ", "-")}`, command: process.execPath, cwd: resolve("resources") };
+  it.each((["account", "legacy"] as const).flatMap(route =>
+    (["exit code", "exit signal", "cancel", "deadline"] as const).map(failure => ({ route, failure })),
+  ))("retains the $route child through close after startup $failure", async ({ route, failure }) => {
+    const config = { id: `${route}-startup-${failure.replaceAll(" ", "-")}`, command: process.execPath,
+      cwd: resolve("resources"), args: ["fixture lifecycle gate"] };
     const { holder } = containedServer({});
     const { stdin, stdout, stderr } = holder.process;
     const child = Object.assign(new EventEmitter(), {
@@ -219,6 +222,8 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     const handshake = deferred<void>();
     stdin.once("data", () => handshake.resolve());
     state.selected = false;
+    state.gateActive = route === "account";
+    state.legacyTarget = () => child as unknown as import("node:child_process").ChildProcess;
     state.legacySpawn.mockImplementation(({ windowsAttempt }: { windowsAttempt: WindowsExtensionAttempt }) => {
       windowsAttempt.createChild("account", () => child as unknown as import("node:child_process").ChildProcess, true);
       return { child, stdin, stdout, releaseHold: vi.fn() };
