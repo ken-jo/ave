@@ -9,6 +9,12 @@ describe("saved shell rule executable guard", () => {
     return { guard, refused: `${token}0`, accepted: `${token}1` };
   }
 
+  it("checks the resolved executable pathname before the command", () => {
+    const { guard } = guardAndRecords();
+    expect(guard.script).toContain("if [[ $(builtin type -t -- 'sort') == file && $(builtin type -P -- 'sort') -ef '/c/tools/sort.exe' ]]; then ");
+    expect(guard.script).toMatch(/else .*exit 126; fi; $/);
+  });
+
   it("recognizes the pre-execution refusal even when stderr splits the record", () => {
     const { guard, refused } = guardAndRecords();
     expect(guard.stderr(Buffer.from(`startup\n${refused.slice(0, 12)}`)).toString()).toBe("startup\n");

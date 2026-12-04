@@ -173,8 +173,14 @@ describe("permission manager pipeline integration", () => {
         plan, toolName: "bash", toolUseId: "shell-use", rawInput: { command }, executionCwd: second, extraAllowedDirectories: [],
       });
       ok(binding, "Expected a shell execution permit binding");
-      const permit = mintHostShellExecutionPermit({
+      const currentPermit = mintHostShellExecutionPermit({
         plan, answer: undefined, allowRuleDecision: decision, permissionManager: manager, binding,
+      });
+      expect(consumeHostShellExecutionPermitForSpawn({ ...binding, permit: currentPermit, shellEnvironment: environment }))
+        .toMatchObject({ gitBashExecutable: { executable: proof.executable, program: "sort" } });
+      const nextDecision = check(second, environment);
+      const permit = mintHostShellExecutionPermit({
+        plan, answer: undefined, allowRuleDecision: nextDecision, permissionManager: manager, binding,
       });
       expect(permit).toBeDefined();
       writeFileSync(join(trusted, "sort.exe"), "changed");
@@ -185,6 +191,10 @@ describe("permission manager pipeline integration", () => {
       expect(consumeHostShellExecutionPermitForSpawn({ ...binding, permit, shellEnvironment: environment })).toBeUndefined();
       renameSync(join(trusted, "sort.exe"), join(trusted, "previous.exe"));
       writeFileSync(join(trusted, "sort.exe"), "fixture");
+      const replacement = resolveGitBashExecutable(lookup);
+      ok(replacement, "Expected a proof for the replacement executable");
+      expect(replacement.executable.sha256).toBe(proof.executable.sha256);
+      expect(replacement.executable.identity).not.toBe(proof.executable.identity);
       expect(check(second, environment).decision).toBe("ask");
     },
   );
