@@ -634,6 +634,7 @@ describe("native confined holder admission", () => {
     setExtensionStartAsker({ ask, notify: () => {} });
     const egressBefore = liveEgressInvocationCount();
     try {
+      vi.stubEnv("SystemRoot", "C:\\Windows");
       const input = {
         ...launch, egressOwner,
         ...(scenario === "invalid holder identity" ? { holder: null as never } : {}),
