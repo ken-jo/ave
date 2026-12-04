@@ -31,11 +31,22 @@ describe("Extension build capture", () => {
 
   it("refuses excluded build content even when the manifest names it through an alias", async () => {
     const volume = new FakeVolume("linux")
-      .file("/build/node_modules/electron/custom", "{}")
-      .link("/build/plugin.json", "node_modules/electron/custom");
+      .file("/build/.git/custom", "{}")
+      .link("/build/plugin.json", ".git/custom");
     const tree = await treeOf(volume, "/build");
-    await expect(tree.readExtensionBuildManifest("")).rejects.toThrow("resolves to excluded build content");
+    await expect(tree.readExtensionBuildManifest("")).rejects.toThrow("link-to-skipped");
     expect(volume.paths("open")).toEqual([]);
+  });
+
+  it.each(["special", "unreadable", "escaping link"] as const)("refuses a %s input under .bin", async kind => {
+    const path = "/build/node_modules/.bin/tool";
+    const volume = new FakeVolume("linux").file("/build/plugin.json", "{}");
+    if (kind === "special") volume.special(path);
+    else if (kind === "unreadable") volume.file(path, "tool").fail(path, "EACCES");
+    else volume.file("/outside", "outside").link(path, "/outside");
+    const tree = await treeOf(volume, "/build");
+    await expect(tree.readExtensionBuildFiles("")).rejects.toThrow();
+    expect(volume.paths("open")).not.toContain("/outside");
   });
 
   it("fails if a file changes after its bytes were read", async () => {

@@ -10,7 +10,7 @@ export function buildSideloadCopyFilter(sourceRoot: string): (src: string) => bo
   };
 }
 
-export function includesExtensionBuildPath(parts: readonly string[]): boolean {
+function includesExtensionBuildPath(parts: readonly string[]): boolean {
   // A source must never supply anything in the host's runtime state namespace.
   if (parts[0] && isPluginRuntimeDirName(parts[0])) {
     throw new Error(`Plugin source may not contain a top-level runtime directory: ${parts[0]}`);

@@ -179,6 +179,10 @@ one sample span is the residual this row cannot see.
 
 ### Row 13 filesystem evidence
 
+An approved, unconfined Windows child can still read or execute live-source
+bytes and other files its desktop account can access, including bytes changed
+after approval. The seal and re-approval cover the staged launch definition.
+
 After launch stamps the grant root, working directory and denied
 folder, the host tries to replace them with junctions to a canary folder. The
 grant root and working directory substitutions each need a pre-substitution

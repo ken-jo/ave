@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
@@ -21,6 +21,9 @@ import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-stagin
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
+import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
+import { PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
+import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import type { ConfinedChildSpec, MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
@@ -32,6 +35,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
+import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -319,7 +323,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   beforeEach(() => {
     runtime.deniedPaths = [];
     runtime.deniedWritePaths = [];
-    cwd = mkdtempSync(join(tmpdir(), "ordinary-windows-start-"));
+    cwd = mkdtempSync(join(tmpdir(), "win-ext-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
     policyEpoch = "first policy";
@@ -702,6 +706,88 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     return { job: { pid: 5, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop }, stopping, verifyExit };
   }
 
+  it.each(["launch", "tamper"] as const)("dispatches a retained linked entry with its package seal for %s", async outcome => {
+    const home = join(cwd, "p");
+    vi.stubEnv("AVE_HOME", home);
+    runtime.realDacls = true;
+    await initializeAveHomeFixture(home);
+    const pluginId = "linked-entry";
+    const sourceBinding = "a".repeat(64);
+    const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot: join(home, "c") });
+    const shim = "node_modules/.bin/resource.txt";
+    const capture = await store.retainLocalCapture(pluginId, { sourceBinding, files: [
+      { path: "plugin.json", data: Buffer.from(JSON.stringify({
+        $schema: AGENT_PLUGINS_SCHEMA_URL, name: pluginId, version: "1.0.0", description: "Fixture",
+        extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Fixture", entry: "entry.cjs", tools: [] } },
+      })) },
+      { path: "entry.cjs", data: Buffer.from([
+        `if (require.main === module) process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(shim)}, "utf8"));`,
+        "module.exports = async () => ({ handlers: {} });",
+      ].join("\n")) },
+      { path: shim, data: Buffer.from("staged resource") },
+    ] });
+    const trust = new PluginContributionTrustStore("extensionEntry");
+    const owner = {
+      pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
+      localId: "entry", fingerprint: capture.receipt.artifactSha256,
+      localExecution: { sourceId: "linked-source", receiptScope: { child: "", physicalPath: cwd } },
+    };
+    trust.approveLocal(owner, capture.receipt.artifactSha256);
+    const localCapture = trust.bindLocalExtensionStart(owner, capture, signal.signal, () => {});
+    const entry = join(capture.pluginRoot, "entry.cjs");
+    const bootstrap = join(cwd, "child.js");
+    writeFileSync(bootstrap, "fixture bootstrap");
+    const pluginDataDir = join(cwd, "data");
+    mkdirSync(join(cwd, "storage"));
+    const manifest = { id: pluginId, name: pluginId, version: capture.receipt.version, entry, description: "Fixture",
+      requires: { hostProtocol: "5" }, tools: [] };
+    const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
+    const factory = createOutOfProcessPluginFactory({ manifest, localCapture, principal: localExtensionPrincipal(sourceBinding),
+      registerSandboxEnvelope: () => registration,
+      launch: { kind: "entry", entryPath: entry }, childEntryPath: bootstrap });
+    const create = vi.fn((workingDirectory: string) =>
+      execFileSync(process.execPath, [entry], { cwd: workingDirectory, encoding: "utf8" }));
+    const ask = vi.fn(() => "yes");
+    answer("yes", ask);
+    const holder = hostJobFixture(() => service.hostGone());
+    const service = servePluginChild(consumePluginChildInput(holder.job.stdin, holder.job.stdout), holder.job.stdout);
+    void holder.stopping.promise.then(holder.verifyExit);
+    runtime.spawn.mockImplementation((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
+      if (outcome === "tamper") {
+        const input = join(capture.pluginRoot, shim);
+        chmodSync(input, 0o600);
+        writeFileSync(input, "tampered resource");
+      }
+      admission.assertCreate();
+      create(admission.cwd);
+      return holder.job;
+    });
+    const launch = () => runWithWindowsExtensionDesktopOwner("local", signal.signal, () => factory({
+      pluginId, pluginRoot: capture.pluginRoot, hostRoot: cwd, pluginDataDir, pluginSocketDir: join(cwd, "sockets"),
+      userHome: cwd, aveHome: home, config: {}, hostApi: createNoopHostApiForTests(pluginId, manifest, pluginDataDir),
+    }));
+    try {
+      if (outcome === "tamper") {
+        await expect(launch()).rejects.toThrow();
+        expect(create).not.toHaveBeenCalled();
+      } else {
+        const child = await launch();
+        try {
+          expect(create).toHaveBeenCalledExactlyOnceWith(capture.pluginRoot);
+          expect(create).toHaveReturnedWith("staged resource");
+        } finally {
+          await child.stop?.();
+        }
+      }
+      expect(ask).toHaveBeenCalledOnce();
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+    } finally {
+      service.hostGone();
+      await capture.release();
+      _resetAveHomePrivacyForTest();
+    }
+  });
+
   it.each(["MXC", "host"] as const)("blocks plugin-child host-to-%s activation until verified exit", async route => {
     const { run, registration } = pluginChildFixture(`plugin-host-to-${route.toLowerCase()}`);
     const incumbent = hostJobFixture(() => service.hostGone());
@@ -832,7 +918,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const hooks = new ScriptHookManager();
     const local = new LocalExecution(mcp, hooks, createConversationActivityCoordinator(), () => undefined);
     const hookDigest = "a".repeat(64);
-    const script = (reason: string) => `process.stdout.write(JSON.stringify({action:"allow",reason:"${reason}"}));`;
+    const script = (edit: string) => `const support = require("./support.json"); process.stdout.write(JSON.stringify({action:"allow",reason:support})); // ${edit}`;
     const candidate = (program: string, text: string): LocalExecutionCandidate => ({
       name: "local-hook", path: cwd, version: "1.0.0",
       source: {
@@ -840,7 +926,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         receiptScope: { child: "", physicalPath: cwd }, isCurrent: () => true, refreshPolicy: async () => {},
       },
       content: { kind: "agent-plugin",
-        files: [{ path: "hook.cjs", data: Buffer.from(program) }, { path: "prompts/review.md", data: Buffer.from(text) }],
+        files: [{ path: "hook.cjs", data: Buffer.from(program) }, { path: "prompts/review.md", data: Buffer.from(text) },
+          { path: "support.json", data: Buffer.from('"staged"') }],
         components: { skills: [], prompts: [], agents: [], routineTemplates: [],
           hooks: [{ event: "pre", command: ["node", "$" + "{PLUGIN_ROOT}/hook.cjs"], digest: hookDigest, timeoutMs: 2_000 }],
           mcpServers: { waiting: { transport: "http", url: "https://example.test/mcp", digest: "b".repeat(64) } },
@@ -869,11 +956,11 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       new Map([[approvalKey(request), "trust-definition"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
     const create = vi.fn();
-    const allow = ({ assertCreate }: { assertCreate(): void }) => {
+    const allow = ({ assertCreate, cwd: workingDirectory, args }: Parameters<typeof startWindowsExtensionJob>[0]) => {
       assertCreate();
       create();
       const fixture = hostJobFixture();
-      fixture.job.stdout.end(JSON.stringify({ action: "allow", reason: "started" }));
+      fixture.job.stdout.end(execFileSync(process.execPath, [...args], { cwd: workingDirectory, encoding: "utf8" }));
       fixture.job.stderr.end();
       fixture.verifyExit();
       return fixture.job;
@@ -886,17 +973,17 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       expect((await runHook(true)).results[0]?.reason).toBe("sandbox unavailable: Trusted Windows extension start was refused");
       expect(ask).not.toHaveBeenCalled();
       expect(runtime.spawn).not.toHaveBeenCalled();
-      expect((await runHook()).results[0]?.reason).toBe("started");
+      expect((await runHook()).results[0]?.reason).toBe("staged");
       expect(ask).toHaveBeenCalledOnce();
       expect(runtime.revisions.size).toBe(1);
 
       await local.replace(candidate(script("first"), "Second text"), signal.signal);
-      expect((await runHook()).results[0]?.reason).toBe("started");
+      expect((await runHook()).results[0]?.reason).toBe("staged");
       expect(ask).toHaveBeenCalledOnce();
 
       await local.replace(candidate(script("second"), "Second text"), signal.signal);
       await approveHook();
-      expect((await runHook()).results[0]?.reason).toBe("started");
+      expect((await runHook()).results[0]?.reason).toBe("staged");
       expect(ask).toHaveBeenCalledTimes(2);
       expect(runtime.revisions.size).toBe(2);
 
@@ -904,7 +991,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       if (!authority) throw new Error("Local hook generation is missing");
       // Change the sealed package copy, outside the dispatcher's image and script snapshots.
       const staged = join(dirname(authority.componentDir("hook", "0")), "package", "hook.cjs");
-      runtime.spawn.mockImplementationOnce((admission: { assertCreate(): void }) => {
+      runtime.spawn.mockImplementationOnce((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
         chmodSync(staged, 0o600);
         writeFileSync(staged, script("edited"));
         return allow(admission);

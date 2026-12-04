@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { ok } from "node:assert/strict";
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,8 @@ import { LocalExtensionExecution } from "../local-extension-execution.js";
 import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import { assertLocalExtensionStart, PluginContributionTrustStore, type LocalExtensionStartBinding } from "../../../plugins/plugin-contribution-trust.js";
 import { resolveBundledArgv } from "../../../plugins/resolve-bundled-argv.js";
+import { ExtensionStartConsentRequiredError, listPendingExtensionStarts, pluginChildStartKey } from "../../../permissions/extension-start-consent.js";
+import { localExtensionPrincipal } from "../../../shared/local-extension-principal.js";
 
 const watched = new Map<string, FSWatcher>();
 vi.mock("node:fs", async (original) => {
@@ -197,7 +200,7 @@ describe("local content publication", () => {
       'const [, , root, relativePath] = process.argv;',
       'process.stdout.write(readFileSync(join(root, relativePath), "utf8"));',
     ].join("\n"));
-    await writeFile(join(root, "next.mjs"), "export {};");
+    await writeFile(join(root, "next.mjs"), 'process.stdout.write("new entry");');
     const skill = "---\nname: review\ndescription: Review builds\n---\nReview changes";
     await writeFile(join(root, "review", "SKILL.md"), skill);
     const livePrompt = join(root, "check.md");
@@ -240,8 +243,184 @@ describe("local content publication", () => {
       expect(changed.active).toBe(false);
       expect(changed.digest).not.toBe(changedPrompt.digest);
       expect(retireLocalArtifact).toHaveBeenCalledTimes(2);
+      confirm.mockResolvedValueOnce(false);
       await content.decideExtension(changed.id, { kind: "extension", digest: changed.digest, action: "use" }, undefined, confirm);
       expect(confirm).toHaveBeenCalledTimes(3);
+      expect(current()).toBeUndefined();
+      expect(content.list()[0]?.extensionBuilds?.[0]?.active).toBe(false);
+      await content.decideExtension(changed.id, { kind: "extension", digest: changed.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(4);
+      const replacement = current();
+      ok(replacement);
+      expect(replacement.capture.receipt.artifactSha256).toBe(changed.digest);
+      expect(execFileSync(process.execPath, [join(replacement.capture.pluginRoot, "next.mjs")], { encoding: "utf8" })).toBe("new entry");
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("seals .bin in the receipt and re-asks on Reload before staging the edited input for use", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await writeBuild(root, "entry");
+    const shim = "node_modules/.bin/local-tool.cmd";
+    await mkdir(join(root, "node_modules", ".bin"), { recursive: true });
+    await writeFile(join(root, shim), "reviewed shim");
+    const { content, extensions, current, activateLocalArtifact } = linkedExtensions(home);
+    const confirm = vi.fn(async () => true);
+    try {
+      const source = await content.add(root, "plugins");
+      const first = (await content.reload())[0]?.extensionBuilds?.[0];
+      ok(first);
+      await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, confirm);
+      const admitted = current();
+      ok(admitted);
+      const stage = admitted.capture;
+      expect(JSON.parse(stage.receiptRaw).files).toContainEqual({ path: shim, sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+      expect(await readFile(join(stage.pluginRoot, shim), "utf8")).toBe("reviewed shim");
+      await writeFile(join(root, shim), "edited shim");
+      expect(await readFile(join(stage.pluginRoot, shim), "utf8")).toBe("reviewed shim");
+      const changed = (await content.reload())[0]?.extensionBuilds?.[0];
+      ok(changed);
+      expect(changed.digest).not.toBe(first.digest);
+      expect(changed.active).toBe(false);
+      expect(current()).toBeUndefined();
+      await content.decideExtension(changed.id, { kind: "extension", digest: changed.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      const replacement = current();
+      ok(replacement);
+      expect(await readFile(join(replacement.capture.pluginRoot, shim), "utf8")).toBe("edited shim");
+
+      const outside = join(fixture, "outside.cmd");
+      await writeFile(outside, "external bytes");
+      await link(outside, join(root, "node_modules", ".bin", "unsealable.cmd"));
+      const refused = (await content.reload())[0];
+      expect(refused?.warning).toContain("hard-linked file");
+      expect(refused?.extensionBuilds ?? []).toEqual([]);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(activateLocalArtifact).toHaveBeenCalledTimes(2);
+      await content.detach(source.id);
+      expect(current()).toBeUndefined();
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["retry", "Reload", "unlink", "revoke"] as const)("uses the reviewed deferred payload for %s", async action => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await writeBuild(root, "reviewed bytes");
+    const { content, extensions, current, activateLocalArtifact } = linkedExtensions(home);
+    const decide = vi.fn(async () => true);
+    let key: string | undefined;
+    try {
+      const source = await content.add(root, "plugins");
+      const first = (await content.reload())[0]?.extensionBuilds?.[0];
+      ok(first);
+      activateLocalArtifact.mockImplementationOnce(async ({ localCapture }) => {
+        key = pluginChildStartKey(localExtensionPrincipal(localCapture.capture.receipt.sourceBinding));
+        await localCapture.capture.release();
+        throw new ExtensionStartConsentRequiredError("no-backend", { key, identity: first.digest });
+      });
+      await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, decide);
+      const retry = listPendingExtensionStarts().find((start) => start.key === key)?.retry;
+      if (!retry) throw new Error("Local extension did not defer");
+      await writeFile(join(root, "entry.mjs"), "new source bytes");
+      if (action === "retry") {
+        await retry();
+        const admitted = current();
+        ok(admitted);
+        expect(admitted.capture.receipt.artifactSha256).toBe(first.digest);
+        expect(await readFile(join(admitted.capture.pluginRoot, "entry.mjs"), "utf8")).toBe("reviewed bytes");
+        expect(activateLocalArtifact).toHaveBeenCalledTimes(2);
+      } else {
+        if (action === "Reload") await content.reload();
+        if (action === "unlink") await content.detach(source.id);
+        if (action === "revoke") {
+          await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "revoke" }, undefined, decide);
+        }
+        expect(listPendingExtensionStarts().some((start) => start.key === key)).toBe(false);
+        await expect(retry()).rejects.toThrow();
+        expect(activateLocalArtifact).toHaveBeenCalledOnce();
+        expect(current()).toBeUndefined();
+      }
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses a tampered retained stage before the review prompt or activation", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await writeBuild(root, "reviewed");
+    const stage = vi.spyOn(PluginArtifactStore.prototype, "retainLocalCapture");
+    const { content, extensions, activateLocalArtifact } = linkedExtensions(home);
+    const confirm = vi.fn(async () => true);
+    try {
+      await content.add(root, "plugins");
+      const review = (await content.reload())[0]?.extensionBuilds?.[0];
+      ok(review);
+      const retained = stage.mock.results[0];
+      ok(retained?.type === "return");
+      const capture = await retained.value as Awaited<ReturnType<PluginArtifactStore["retainLocalCapture"]>>;
+      const entry = join(capture.pluginRoot, "entry.mjs");
+      await chmod(entry, 0o600);
+      await writeFile(entry, "tampered");
+      await expect(content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, confirm)).rejects.toThrow();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(activateLocalArtifact).not.toHaveBeenCalled();
+      const repaired = (await content.reload())[0]?.extensionBuilds?.[0];
+      ok(repaired);
+      expect(repaired.digest).toBe(review.digest);
+      expect(repaired.id).not.toBe(review.id);
+      await content.decideExtension(repaired.id, { kind: "extension", digest: repaired.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(activateLocalArtifact).toHaveBeenCalledOnce();
+    } finally {
+      stage.mockRestore();
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("restages the exact reviewed inventory after losing the stage and editing the source", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await writeBuild(root, "reviewed entry");
+    const { content, extensions, current, retireLocalArtifact } = linkedExtensions(home);
+    const confirm = vi.fn(async () => true);
+    try {
+      await content.add(root, "plugins");
+      const review = (await content.reload())[0]?.extensionBuilds?.[0];
+      ok(review);
+      const use = () => content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, confirm);
+      await use();
+      const admitted = current();
+      ok(admitted);
+      const original = admitted.capture;
+      await retireLocalArtifact();
+      await expect(original.verify()).rejects.toThrow();
+      await writeFile(join(root, "entry.mjs"), "edited entry");
+      await use();
+      const restaged = current();
+      ok(restaged);
+      const replacement = restaged.capture;
+      expect(replacement.generationId).not.toBe(original.generationId);
+      expect(replacement.receipt.artifactSha256).toBe(review.digest);
+      expect(JSON.parse(replacement.receiptRaw).files).toEqual(JSON.parse(original.receiptRaw).files);
+      expect(await readFile(join(replacement.pluginRoot, "entry.mjs"), "utf8")).toBe("reviewed entry");
+      expect(confirm).toHaveBeenCalledOnce();
     } finally {
       await extensions.withdraw();
       content.close();
