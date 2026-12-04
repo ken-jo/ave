@@ -245,7 +245,14 @@ export function oneShotDecisionModel(reasonKey: string): ApprovalDecisionModel {
   };
 }
 
-/** What the middle button does with nothing selected: the first allow its dropdown offers (Allow for session when offered). */
+export function conversationAskDecisionModel(conversation: boolean): ApprovalDecisionModel {
+  const model = oneShotDecisionModel("toolApprovalDialog.persistentUnavailableOneShot");
+  if (!conversation) return model;
+  return { ...model, allowChoices: ["allow-session"],
+    options: { ...model.options, "allow-session": offered(null, null, "toolApprovalDialog.decisionAllowConversation") } };
+}
+
+/** What the middle button does with nothing selected: the first allow its dropdown offers. */
 export function defaultAllowChoice(model: ApprovalDecisionModel): RememberingChoice | null {
   return allowMenuChoices(model).find((choice) => model.options[choice].offered) ?? null;
 }

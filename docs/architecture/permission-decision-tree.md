@@ -11,7 +11,7 @@ Outcomes (five, closed):
 
 | Outcome | Meaning | Applies when |
 |---|---|---|
-| allow | Runs with no human. The evidence is a rule, the mode or the tool kind. | The effect is known and already granted. |
+| allow | Runs with no human. The evidence is a rule, the mode, the tool kind or a verified ordinary host read. | The effect is known and already granted. |
 | contained (still named `sandbox-auto` for one release) | Runs with no human, because a proven container encloses its file, network and process effects. | Containment evidence exists for this launch. |
 | ask (normal card) | A human, or a delegate the user set up (rule, mode, reviewer), may answer. Any scope may remember the answer. | The effect is known or bounded but not yet granted, or the effect is unknown (U1). |
 | ask-human (질문†; named ask-forced today) | Only a present human answers: this time only, no reviewer, no allow-mode pass, no memory, deny when headless. The no-confinement floor, when it is the only 질문†, also offers this session. See No-confinement floor for its saved-rule exception. The Windows trusted host exception under Extension starts has a separate exact trust receipt. | A floor: the action touches a boundary directly, or confinement cannot be proven (U2). |
@@ -61,9 +61,15 @@ flowchart TD
   UC -->|오토| UL{"논리적 일관성 검토"}
   UL -->|low| ALLOW
   UL -->|"불확실 · 오류 · 중단"| ASK
-  R -->|allow| ALLOW["허용"]
-  R -->|ask| Q
-  R -->|없음| K{"도구 종류"}
+  R -->|ask| RA{"응답할 사람 있음?"}
+  RA -->|아니오| DENY
+  RA -->|"예 · 이 대화에서 동일 호출 승인됨"| ALLOW["허용"]
+  RA -->|"예 · 승인 없음"| ASK
+  R -->|"ask 없음 · 응답할 사람 없는 일반 호스트 셸"| RH{"현재 저장된 허용 규칙과 일치 · 실행 직전 재확인?"}
+  RH -->|예| ALLOW
+  RH -->|"아니오 · 한 번 알림"| DENY
+  R -->|"그 외 · allow"| ALLOW
+  R -->|"그 외 · 없음"| K{"도구 종류"}
   K -->|"읽기 · readOnly MCP (서버·플러그인)"| ALLOW
   K -->|"비밀 파일 읽기 · 그 외 MCP · 네트워크"| Q
   K -->|"파일 쓰기 (비밀 파일 포함)"| W{"프로젝트 안 + 되돌리기 가능?"}
@@ -71,7 +77,10 @@ flowchart TD
   W -->|"아니오 (밖이면 카드 1장)"| Q
   K -->|셸| SB{"활성 샌드박스 안 + 미검증·파괴 신호 없음? (3 OS 기본 켜짐)"}
   SB -->|예| AUTO["격리 실행 (contained)"]
-  SB -->|"아니오 (호스트 셸 포함)"| Q
+  SB -->|"아니오 · 일반 호스트 셸"| VR{"응답할 사람이 있고 검증된 로컬 읽기?"}
+  VR -->|"예 · 허용 모드 외"| ALLOW
+  VR -->|"아니오 또는 허용 모드"| Q
+  SB -->|"아니오 · 그 외"| Q
   Q{"모드 · 사람"}
   Q -->|허용 모드| ALLOW
   Q -->|"기본 · 쓰기 허용"| ASK["질문"]
@@ -128,6 +137,9 @@ flowchart TD
 ```
 
 Notes that are part of the contract:
+- **Explicit ask rule:** A matching user ask rule goes directly to a live human before mode, automatic review, allow rules, remembered approvals and tool-kind allowances. If nobody can answer, deny and tell the model not to retry. The card offers Allow once, Allow for this conversation, and Deny. The ask rule itself is changed only in Settings. Admission, deny rules and forced floors come first. A conversation answer is held in memory for the acting conversation id and the same canonical invocation subject and clears when the conversation ends. The user-owned surface and scheduled-stage branches retain their earlier attendance checks at `UX` and `EV`.
+- **Ordinary host command without an approver:** In the ordinary shell lane, a host command with no live approver runs only when a current saved allow rule matches the invocation and its live launch binding still stands. Otherwise deny, show one notice with the cause and the way to run it in an attended session, and tell the model not to retry. Mode, automatic review, read-only proof and remembered grants cannot answer this check. A scheduled template stage and its descendants, a headless user-owned surface and a headless command subject to a forced floor keep their earlier denials even if a saved rule matches. Scheduled routine turns and automated continuations use the ordinary headless host-command rule. A bound remote controller uses the same attendance and admission checks as a local caller.
+- **Verified ordinary host read:** After admission, forced floors and rules, an attended ordinary host shell can run a verified local read without a card or automatic review. Record the host route and the reason `verified-host-read`. A command without this proof follows the existing mode decision.
 - **Human evidence re-adjudication (owner decision 2026-11-13, EA only):** an ordinary card may offer a separate, unselected human action to re-adjudicate the sole host-proven static `write path not declared` HIGH as MEDIUM and remember the exact input in the user's chosen scope. Missing host evidence, concrete danger, other HIGH reasons, forced floors, reviewer failures and plugin self-report cannot use EA. The raw classifier verdict remains unchanged. Evidence records use a dedicated exact-input matcher and never fall through to ordinary allow matching. Reuse enters the existing R remembered-allow edge without revalidating evidence; the attended `R` path has no evidence-revalidation step. (The `EV` node belongs to the unattended lane and checks the stage envelope, not EA evidence.) Admission, deny/ask rules, live authority and effect permissions retain their existing checks and order. The [EA design](../design/evidence-readjudication-333.md) owns the evidence and card contract.
 - **Agent browser sites (owner decision 2026-11-08):** builtin tool use in agent-opened tabs is allowed. Opening a new HTTP(S) origin asks the human to allow that exact scheme, host and port for this session, allow any HTTP(S) site for this session, or deny. Dismissal denies. Grants are memory-only, never inherited by children, and end with the session. Top-level requests, including click/submit navigation, redirects and new windows, must pass site consent before loading. Non-web schemes and embedded credentials stay denied. Admission, deny rules, explicit asks, human-only exfiltration checks, sensitive input and irreversible-submit guards remain authoritative. User-owned tabs retain the shared surface choice; headless actions deny.
 - **Plugin read declarations (owner decision 2026-11-06, 읽기 선언만 허용):** the existing `K → readOnly MCP → allow` edge also covers plugin tools declaring `annotations.readOnlyHint: true`. This is the only authorable annotation. Missing/false hints or an operation policy with a write kind or a higher minimum risk retain ordinary approval. Admission, forced floors, rules and remembered decisions keep their existing order. Command/network evidence, path checks, active filesystem-containment requirements for command reads, egress/hostFetch, secret leases and actual host effects retain their own gates; the declaration grants no effect capability. App-written text and app-initiated write/shell/network actions retain their confirmation requirements.
@@ -202,7 +214,7 @@ Notes that are part of the contract:
   In the unattended lane an exfil signal denies before the envelope. This differs from `R`, where an allow rule
   precedes the guardrail.
 - 기본 mode: writes and shell that would be allowed also go to the card. Reads stay allowed.
-- A contained shell that the sandbox blocks (escalation) goes to 모드 · 사람.
+- A retry after a contained shell is blocked enters source and admission checks again with the selected host plan and follows the corresponding host rule or approval decision.
 - The reviewer breaker is 3 consecutive or 20 per turn. The rest of the turn goes to a human. For template runs, each stage session and each grandchild gets its own breaker; the shipped single-run flow is unchanged (owner decision 2026-11-16, corrected).
 - Reviewer denial → model choice (owner decision 2026-10-30). When the reviewer returns high, the model receives
   the denial with three choices and picks one:
@@ -223,8 +235,8 @@ Notes that are part of the contract:
   - Basis: Codex's escalation request, where the model sends a `justification` with `require_escalated`, the
     reviewer re-judges with it, and otherwise the request goes to the user (owner reference 2026-10-30). Ave adds a
     verified user quote and host facts as the only trusted evidence.
-- Headless means deny, and the model is told not to retry. There is no deferred queue; a "recently denied" list
-  lets the user re-run a call.
+- A headless request that needs a human is denied without a deferred approval, and the model is told not to retry.
+  Recently denied is history; a user-initiated rerun starts a new decision.
   A stage session of a schedule-started template run does not reach `Q`; it uses the unattended lane, where a call
   uses its confirmed envelope and requires proven isolation unless the version is all read-only. Nothing asks.
 - An owner-away turn means the card waits. The default is unlimited; an optional auto-skip after N minutes denies.
@@ -269,6 +281,11 @@ Notes that are part of the contract:
 - **Windows raw IP evidence:** Card E(ii), “proxy-mode evidence accepted” (owner decision 2026-11-28), allows a container T6 no-route result (`10051` or `10065`) to count as structural `rawIp` evidence even with `S-1-15-3-3` present only when a host lookup confirms no IPv6 route to the T6 target. The same proxy-configured probe must read the proxy's `403` and have the host record the refusal nonce, receive `10013` on the host LAN IPv4 target (TL), and measure no UDP arrival. A route-capable host requires direct T6 refusal for proxy-mode evidence. An unknown host route leaves the proxy-mode exception unavailable.
 - **Launch admission (outside this tree):** starting a confined process can be refused before any tool call reaches this tree. The refusals are a closed list: a backend that rejected the start or is not ready for it; a grant beyond the extension's own roots or its catalog, or one that pierces the sensitive floor or reaches host-only storage; a state directory that is a link or that the process names itself; a restart after an exit that could not be verified; a grant of a volume root, or an admitted root under a denied path; a deny that cannot be resolved or applied; a launcher that is missing or not the pinned build; a proxy that is not loopback, a working directory outside the grants, or an incomplete environment; an Ave home that is a link or cannot be listed; an identity that changed. Each refusal names its cause. A refusal never substitutes another route. Not yet implemented: one stable reason code for every refusal.
 
+Row 13 requires a PID-based post-launch match of the mapped image to the held
+image and verified cleanup, with no claim of pre-launch image-identity proof
+or of name-based denies following an object renamed by a same-user host
+process while the holder lives.
+
 ## Mode behaviour matrix (owner clarification 2026-10-30)
 
 Modes are behaviour, not labels. Each column matches the reference hosts' equivalent mode.
@@ -284,6 +301,7 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 | sandboxed shell with an unproven/destructive signal (incl. a command that exceeds the 16-fork cd budget for directory changes: an ask, never a deny; owner decision 2026-11-25) | ask | ask | reviewer | allow (unless 질문†) | Unproven or destructive effects follow the mode unless a human-only floor applies. |
 | PowerShell analysis cannot check a saved PowerShell deny rule | deny | same | same | same | An earlier admission result or conclusive deny takes precedence. Otherwise admission refuses with `shell-analysis-limit` before collecting ask, allow or remembered-rule evidence. |
 | shell command that reaches the analysis-limit floor | ask-human | same | same | same | On contained and host routes the floor offers one-time approval and denies headless. It carries no session waiver or rule pass. The card shows the full command and the unchecked-part notice even when another floor supplies the reason. |
+| verified ordinary host read | allow without a card | allow without a card | allow before review | already allowed | Verified native command, local inputs and live launch binding. |
 | sandbox escalation / host shell (sandbox off) / explicit host request on a host whose backend is ready | ask (prefix rule savable) | ask (prefix rule savable) | reviewer | allow (unless 질문†) | Ordinary host-shell asks may save a prefix rule. A saved host rule that exactly matches the command passes an ordinary explicit host request. The Q1 Windows Git Bash plan uses the No-confinement floor instead, with eligible project exact or token-prefix rules and an attendance check before rule evaluation. |
 | builtin browser in agent-opened tab | tool use allow; new origin ask (this-site / any-site) | same | same | same | owner decision 2026-11-08; session only, no child inheritance; headless deny |
 | network / web fetch | ask | ask | reviewer | allow | Codex sandbox network off, Claude WebFetch rules |
@@ -293,10 +311,12 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 | no-confinement floor for shell, host hook and agent terminal commands, including explicit host requests | ask-human: once, or this session when it is the only 질문† | same | same (no reviewer) | same | See **No-confinement floor** for the three causes, the general saved exact rule exception, and the local-desktop Git Bash branch. For a bound terminal, an exact rule answers the floor and the session choice then decides, including Auto's logical review. |
 | Windows, macOS or Linux extension start with no confinement backend, incl. a start whose backend readiness deadline expired | ask-human once per start when an attended session exists; several pending starts may share one card, each start with its own yes or no | same | same (no reviewer) | same | owner decisions 2026-11-25 and 2026-11-27 (macOS and Linux); consent is spent at spawn and never reused; headless denies, so the start is left unstarted with one notice; an expired readiness deadline asks, it does not refuse; the helper-unavailable deny still wins |
 | Independent Windows extension start blocked solely by the verified MXC staging or protected-name limitation, or by a completed probe returning a documented platform incompatibility code with optional isolation | exact local desktop question or valid trust receipt for the exact launch definition | same | same (no reviewer) | same | Revocation or a definition change requires a fresh decision for an otherwise eligible start. Headless, automated schedules and remote starts deny. Every start passes the live recheck and spends a new authorization. |
+| explicit user ask rule | ask the human; headless denies | same | same | same | The conversation answer covers the same canonical invocation subject. |
+| headless ordinary host shell | saved allow and live launch check; otherwise deny with one notice | same | same | same | The same matcher evaluates saved user and project rules. |
 | headless (no human), anything that would ask | deny + "do not retry" | same | same (the reviewer still decides first; a fallback to ask → deny) | n/a | A headless denial names its cause and what the user can do, one reason code per cause, and "do not retry" appears only on the no-approver and unattended denials. Not yet implemented: today headless denials from the egress relay and from tool results use their own wording |
 | unattended template stage (schedule-started run) | inside the envelope and any required isolation profile: allow, contained or reviewer (deny only); an all-read-only version has envelope-bound local reads only; anything else: deny + "do not retry" | same | same | same | owner decision 2026-11-16; mode, rules and grants are ignored; nothing asks |
 
-auto = 쓰기 허용 + automatic review: every non-† ask goes to the reviewer first. The reviewer never sees 질문†.
+Auto reviews only eligible ordinary mode asks. An explicit ask rule and an ask-human floor go directly to a human; headless requests on those branches are denied.
 
 An approval for a host process binds the physical working directory when the card is issued. The launch must still match that directory. The Windows trusted host launch binds the same physical working directory in both the approval and the exact trust receipt and rechecks it before spawn. Remembered shell choices in any offered scope require the execution directory to remain current. A host-terminal session waiver likewise requires the command's sealed directory to match before and after the audit wait. A project save also requires the same physical project root and marker. When a required identity changes before the write, the current owner receives the stale-scope notice and the exact card settles denied. The command needs a new request.
 
@@ -312,8 +332,8 @@ An approval for a host process binds the physical working directory when the car
    deny rules, admission, credential entry and payment/irreversible-submit protections still apply in every choice. Headless means deny. The shared choice covers browser and host terminal actions in this session and is never remembered across sessions (owner decision 2026-11-02).
 3. Plugin effects are evaluated per actual effect through this same pipeline. An approval binds to that exact effect; a tool-level reviewer allow never opens every effect. Headless effects follow the headless rule.
 4. A user-configured read boundary (an outside-path read restriction) is an explicit rule. It is evaluated in stage 1/3 before modes, and it is preserved.
-5. When a command is both "known-safe read-only" and "host/escalation" (e.g. `git status` with the sandbox off), the host/escalation row wins.
-6. Headless in auto mode: the reviewer decides first. Only a fallback to ask becomes a deny with "do not retry". This supersedes INVENTORY's "immediate deny" reading.
+5. An attended ordinary host command qualifies for the verified-read branch only with native read proof. The host route records `verified-host-read`. A proof miss follows the ordinary mode.
+6. A headless request can reach Auto review only if it enters the ordinary mode branch and that branch permits review. The ordinary headless host-shell decision and explicit ask rules settle before mode. A reviewer result that still needs a human is denied with “do not retry.”
 7. The host terminal tab (the user's own shell, which the agent may drive per #308) uses the SAME three-way per-session choice as user-owned browser tabs. (Owner decision 2026-10-30.)
    - 이 세션 모두 허용: agent commands run in that tab without asking.
    - 오토: the reviewer does a logical consistency check only. Does the command follow from the user's request and task step, in the tab the task is about?

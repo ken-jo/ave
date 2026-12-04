@@ -782,9 +782,11 @@ export async function maybeStartTelegramConnectionBridge(
             gate: options.approvalGate!,
             // The same currency the delivery fence enforces: the approval's conversation must be the route's bound conversation AND that route must still be current
             // (paired, shared, on screen).
-            routeChatIdForConversation: (conversationId) => {
+            routeChatIdForConversation: (conversationId, binding) => {
               for (const route of runtime.routes) {
-                if (route.conversationId === conversationId && runtime.isRouteCurrent(route)) {
+                if (route.conversationId === conversationId && runtime.isRouteCurrent(route) &&
+                    (binding === undefined || binding.bridgeId === route.binding.bridgeId && binding.bridgeEpoch === route.binding.bridgeEpoch &&
+                      binding.routeId === route.binding.routeId && binding.routeEpoch === route.binding.routeEpoch && binding.scope === route.binding.scope)) {
                   return route.chatId;
                 }
               }

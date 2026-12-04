@@ -69,7 +69,7 @@ import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } 
 import {
   allowRefusalKey,
   exactDecisionModel,
-  oneShotDecisionModel,
+  oneShotDecisionModel, conversationAskDecisionModel,
   offersFloorSessionWaiver,
   FOLDER_ALLOW_LABEL_KEY,
   pathGrantDecisionModel,
@@ -635,7 +635,10 @@ export function ToolApprovalContent({
   const runStage = request?.runStage;
   // One decision row for every approval type (owner 2026-10-25, unified approval card); only this model is type-specific. A request the host
   // answers once only is one-shot whatever else it is, so that is decided before the folder card.
+  const explicitAskRule = request?.explicitAskRule === true;
+  const conversationAskOffered = request?.allowedChoices?.includes("allow-session") === true;
   const decisionModel = useMemo(() => {
+    if (explicitAskRule) return conversationAskDecisionModel(conversationAskOffered);
     if (shellRule) return shellDecisionModel(shellRule, runStage);
     if (approvalIsOneShot) {
       return oneShotDecisionModel(finalVerdict === "high" ? "toolApprovalDialog.persistentUnavailableHighRisk" : "toolApprovalDialog.persistentUnavailableOneShot");
@@ -650,7 +653,7 @@ export function ToolApprovalContent({
       );
     }
     return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing, ...(runStage === undefined ? {} : { stage: runStage }) });
-  }, [shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage]);
+  }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
@@ -835,6 +838,10 @@ export function ToolApprovalContent({
       return;
     }
     if (!decisionModel.options[choice].offered) return;
+    if (request?.explicitAskRule && choice === "allow-session") {
+      void recordThenRespond(null, () => onDecide("allow-session", undefined));
+      return;
+    }
     switch (decisionModel.variant) {
       case "git-bash":
       case "shell": {

@@ -2,6 +2,7 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
+import { isDirectRuleAsk } from "../permissions/decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -12,7 +13,7 @@ import { isShellExecutableRefusal } from "./shell-executable-guard.js";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { selectDeclaredPathValues } from "../shared/dotted-field-value.js";
-import { isConfinedHostShellExecution, isWindowsContainerShell } from "../permissions/host-shell-execution-plan.js";
+import { isConfinedHostShellExecution, isOrdinaryHostShellPlan, isWindowsContainerShell } from "../permissions/host-shell-execution-plan.js";
 import { dispatchReviewerForHeadless, dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { criticalDeleteTargetFor } from "../permissions/sensitive-paths.js";
 import { windowsObligationsApply } from "../permissions/admitted-obligation.js";
@@ -21,12 +22,13 @@ import { fileIdentityKey, type FileIdentity } from "../lib/file-identity.js";
 import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
+import { findResolvedShellPathViolation } from "./shell-path-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
-import { prepareVerifiedShellCommand, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
+import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { withHostCdFaults } from "../shared/shell-execution.js";
 import { hostShellAnalysisFacts, prepareShellInvocation, preparedShellFacts, bindPreparedShellExecutableReadPaths, disposePreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
@@ -1308,6 +1310,8 @@ async function runToolInvocationAttempt(
     }
     const brokeredHostShellRouteSelected = (): boolean =>
       hostShellToolName !== undefined && isBrokerGuestRoutePlan(executionRoutePlan);
+    const disposableShellRouteSelected = (): boolean =>
+      hostShellToolName !== undefined && executionRoutePlan?.route === "disposable-container";
     const hostShellRequiresExplicitApproval =
       hostShellExecutionPlan !== undefined &&
       requiresExplicitHostShellApproval(hostShellExecutionPlan, hostShellToolName) &&
@@ -1562,14 +1566,24 @@ async function runToolInvocationAttempt(
         : brokeredFileRouteSelected && brokeredFileCapability !== undefined
           ? { authority: "workload-broker", id: brokeredFileCapability.workload.id }
           : undefined;
+    const hasRemoteShellApprover = () => hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "plain" &&
+      hostShellExecutionPlan.executionRequest === "default" && !disposableShellRouteSelected() && !permissionContext.unattributedApproval &&
+      services.approvalGate?.hasRemoteToolApprovalRecipient?.(sessionId, permissionContext.remoteControllerAuthority) === true;
     const invocationPermissionContext: ToolPermissionContext = {
       ...permissionContext,
-      headless: permissionContext.headless === true,
+      get approvalSurface() { return hasRemoteShellApprover() ? "interactive" : permissionContext.approvalSurface; },
+      get headless() {
+        if (hasRemoteShellApprover()) return false;
+        if (permissionContext.headless === true) return true;
+        if (hostShellToolName === undefined || disposableShellRouteSelected() || hostShellExecutionPlan?.mode !== "plain") return false;
+        return services.approvalGate?.hasToolApprovalRecipient?.(permissionContext.unattributedApproval ? undefined : sessionId) === false;
+      },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
       approvalMemory,
       shellAnalysisLimited: undefined,
       disposableSubstrate,
+      get disposableShellRoute() { return disposableShellRouteSelected(); },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
@@ -1725,13 +1739,15 @@ async function runToolInvocationAttempt(
             cwd: terminalScope?.cwd ?? resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined) }
         : undefined;
       const projectRulesCwd = hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? shellSubject?.cwd ?? executionCwd;
-      await manager.ensureProjectRulesLoaded(projectRulesCwd);
+      if (!disposableShellRouteSelected() && hostShellExecutionPlan?.mode === "plain") await manager.ensurePermissionRulesLoaded(projectRulesCwd);
+      else await manager.ensureProjectRulesLoaded(projectRulesCwd);
       const checkDirectoryPermission = (): PermissionCheckResult => withLocalityDecision(() => {
         assertFileTargetsUnchanged();
         return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
           ...invocationPermissionContext, sessionId, projectRulesCwd,
           unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
           unattendedCallInput: auditInput,
+          invocationSubject: finalInput, invocationCwd: executionCwd,
           ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
           userOwnedBrowser: userOwnedBrowserScopeOf(tool, approvalMemory),
           agentBrowser: agentBrowserScopeOf(tool, approvalMemory),
@@ -2126,7 +2142,8 @@ async function runToolInvocationAttempt(
               ? decision.rememberPattern
               : suggestedParent ?? outOfAllowedTarget.filePath)
           : outOfAllowedTarget.filePath;
-        const grantedDirectory = decision.choice === "allow-session" ? suggestedParent ?? outOfAllowedTarget.filePath : approvedDirectory;
+        const grantsSessionDirectory = decision.choice === "allow-session" && !isDirectRuleAsk(dirLayerResult.reasonCode);
+        const grantedDirectory = grantsSessionDirectory ? suggestedParent ?? outOfAllowedTarget.filePath : approvedDirectory;
         // The card approves this directory as it resolves now; each grant commit verifies it again.
         let directorySeal: TargetSeal | undefined;
         if (windowsObligationsApply()) {
@@ -2204,7 +2221,7 @@ async function runToolInvocationAttempt(
           publishScope?.();
           return { allowed: true, approvalDecision: decision, approvedDirectory, scope: "always", permissionResult: approvedPermissionResult, humanApproved: surfaceResolution.answer, directorySeal };
         }
-        if (decision.choice === "allow-session") {
+        if (grantsSessionDirectory) {
           // Mirror allow-always' persist convention so the permission
           // audit trail records the directory addition; the caller's
           // onSessionDirectoryGrant callback then keeps the in-memory
@@ -2344,8 +2361,12 @@ async function runToolInvocationAttempt(
     if ((hostShellToolName === "bash" || hostShellToolName === "powershell") && hostShellExecutionPlan !== undefined
       && !isWindowsContainerShell(hostShellExecutionPlan) && invocationPermissionContext.disposableSubstrate === undefined
       && !brokeredHostShellRouteSelected() && typeof finalInput.command === "string") {
+      const hostRead = !disposableShellRouteSelected() && isOrdinaryHostShellPlan(hostShellExecutionPlan) && !invocationPermissionContext.headless && finalInput.run_in_background !== true
+        ? { canRead: (lexical: string, physical: string) => findResolvedShellPathViolation(physical, lexical, executionCwd,
+          invocationRuntimeAllowedDirectories, "read", blockReadsOutsideWorkingDirectories, path => path === lexical ? physical : path) === null }
+        : undefined;
       verifiedShellCommand = await prepareVerifiedShellCommand({ command: finalInput.command, dialect: hostShellToolName,
-        cwd: resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined) }, hostShellExecutionPlan, abortSignal);
+        cwd: resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined) }, hostShellExecutionPlan, abortSignal, hostRead);
       if (abortSignal?.aborted) return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
     }
 
@@ -2363,7 +2384,8 @@ async function runToolInvocationAttempt(
         preparedShellInvocation = prepareShellInvocation({
           command: finalInput.command, requestedCwd: finalInput.cwd as string | undefined,
           executionCwd, resolvedCwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined),
-          toolUseId: toolUse.id, plan: hostShellExecutionPlan, verifiedShellCommand,
+          toolUseId: toolUse.id, plan: hostShellExecutionPlan,
+          verifiedShellCommand: requiresVerifiedHostReadDecision(verifiedShellCommand) ? undefined : verifiedShellCommand,
         }, abortSignal);
       } catch (error) {
         const msg = `Shell preparation failed: ${errorMessage(error)}`;
@@ -2389,6 +2411,7 @@ async function runToolInvocationAttempt(
     // containment would turn valid /git, /tmp, or /logs operands into desktop
     // directory prompts. The exact one-shot grant and broker protocol schema
     // validate the guest request at execution time.
+    let verifiedTraversalRequired: string | undefined;
     if (canonicalBrokerLifecycleTool === undefined && hasShellCommandArgument(finalInput) && !brokeredHostShellRouteSelected()) {
       while (true) {
         let shellPathViolation: ShellPathPolicyViolation | null = null;
@@ -2425,6 +2448,12 @@ async function runToolInvocationAttempt(
           );
         }
         if (!shellPathViolation) break;
+        if (shellPathViolation.kind === "recursive-traversal" && hostShellExecutionPlan !== undefined && hostShellToolName !== undefined && typeof finalInput.command === "string" &&
+            hasVerifiedHostRead(verifiedShellCommand, { command: finalInput.command, dialect: hostShellToolName,
+              cwd: resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined) }, hostShellExecutionPlan)) {
+          verifiedTraversalRequired = shellPathViolation.reason;
+          break;
+        }
         if (shellPathViolation.kind === "dynamic-path" || shellPathViolation.kind === "recursive-traversal") {
           try {
             await updateExecutionRoute(shellPathViolation.kind);
@@ -3028,6 +3057,24 @@ async function runToolInvocationAttempt(
       return await returnExecutionRouteFailure(new Error("Terminal reapproval requires an explicit human answer."));
     }
     permissionResult = authorization.permissionResult;
+    const verifiedHostRead = permissionResult?.pipelineRequest?.shell?.verifiedHostRead === true;
+    if (verifiedTraversalRequired && !verifiedHostRead) return await returnExecutionRouteFailure(new Error(verifiedTraversalRequired));
+    if (requiresVerifiedHostReadDecision(verifiedShellCommand)) {
+      if (!verifiedHostRead) verifiedShellCommand = undefined;
+      else if (hostShellToolName === "bash") {
+        if (!hostShellExecutionPlan || typeof finalInput.command !== "string") throw new Error("Verified read is missing its host launch plan");
+        const requestedCwd = typeof finalInput.cwd === "string" ? finalInput.cwd : undefined;
+        disposePreparedShellInvocation(preparedShellInvocation);
+        try {
+          preparedShellInvocation = prepareShellInvocation({ command: finalInput.command, requestedCwd, executionCwd,
+            resolvedCwd: resolveHostShellWorkingDirectory(executionCwd, requestedCwd), toolUseId: toolUse.id,
+            plan: hostShellExecutionPlan, verifiedShellCommand }, abortSignal);
+          bindPreparedShellExecutableReadPaths(preparedShellInvocation);
+        } catch (error) {
+          return await returnExecutionRouteFailure(error);
+        }
+      }
+    }
     hostShellAnswer = authorization.hostShellAnswer;
     hostShellAllowRuleDecision = authorization.hostShellAllowRuleDecision;
     const decidedPathPolicyRelaxations = executionRoutePathPolicyRelaxations ?? [];

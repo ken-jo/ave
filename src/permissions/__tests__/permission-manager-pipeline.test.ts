@@ -1,11 +1,14 @@
 import { ok } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { ApprovalGate } from "../approval-gate.js";
+import { answeredApprovalDecision } from "../../__tests__/support/answering-approval-gate.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PermissionManager, isIssuedShellAllowRuleDecision, type PermissionCheckContext, type ReviewerDispatchResult } from "../permission-manager.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { buildHostShellExecutionPlan, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../host-shell-execution-plan.js";
+import { openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule } from "../pending-answer-policy.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { JudgeContractError } from "../judge/judge-contract.js";
 import { issueHostNetworkSubject } from "../host-network-subject.js";
@@ -238,6 +241,31 @@ describe("permission manager pipeline integration", () => {
     const stale = manager.recheckPermission(current);
     expect(stale).toMatchObject({ decision: "deny", reasonCode: "policy-changed" });
     expect(stale.reviewer).toBeUndefined();
+  });
+
+  it("keeps an exact ask answer within its acting conversation and its subject", async () => {
+    manager.setMode("allow");
+    manager.setRules([{ pattern: "lookup", action: "ask" }, { pattern: "lookup", action: "allow" }]);
+    const context = { sessionId: "asking-session", invocationSubject: { key: "first" }, mcpReadOnlyHint: true };
+    const check = (overrides: PermissionCheckContext = {}) => manager.checkDetailed("lookup", "mcp", "read", undefined, { ...context, ...overrides });
+    const pending = check();
+    expect(pending).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
+    const binding = { gate: new ApprovalGate(null), action: "test-action", uses: [] as const };
+    const once = { requestId: "once", choice: "allow-once" } as const;
+    const onceCard = openPendingAnswerCard(manager, pending, check, "stale-refused", { ...binding, requestId: once.requestId });
+    expect(personAnswerStands(onceCard, once)).toBe(true);
+    await expect(saveStandingAnswerRule(onceCard, once)).resolves.toEqual({ saved: false });
+    expect(check().decision).toBe("ask");
+    const session = await answeredApprovalDecision({ requestId: "session", choice: "allow-session" });
+    const sessionCard = openPendingAnswerCard(manager, pending, check, "stale-refused", { ...binding, requestId: session.requestId });
+    expect(personAnswerStands(sessionCard, session)).toBe(true);
+    await expect(saveStandingAnswerRule(sessionCard, session)).resolves.toEqual({ saved: true });
+    expect(check()).toMatchObject({ decision: "allow", reasonCode: "ask-rule-conversation-allow" });
+    expect(check({ invocationSubject: { key: "second" } }).decision).toBe("ask");
+    expect(check({ sessionId: "another-session" }).decision).toBe("ask");
+    expect(check({ headless: true })).toMatchObject({ decision: "deny", reasonCode: "rule-ask-no-approver" });
+    manager.endSession(context.sessionId);
+    expect(check().decision).toBe("ask");
   });
 
   it("allows ordinary reads in the initial strict mode", () => {

@@ -94,6 +94,7 @@ export interface ToolExecutionContext {
    * terminal, that the route is still the host and its path-policy relaxations are the ones the permission decision saw; it throws otherwise. */
   hostTerminalRoute?: { recheck(): Promise<void>; refusal(): string | undefined; onLeaseAbandoned(generation: number): boolean };
   /** Host-issued native image and environment proof for this exact shell invocation. */
+  verifiedHostRead?: true;
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;
   /** Opaque one-shot approval proof for a requested-sandbox plain-shell fallback. It is minted only after allow-once and is consumed by bash/PowerShell. */
   hostShellExecutionPermit?: HostShellExecutionPermit;

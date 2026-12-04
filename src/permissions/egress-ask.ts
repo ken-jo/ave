@@ -531,7 +531,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
         const afterPolicy = invocationRefusal(verified);
         if (afterPolicy) return afterPolicy;
         if (evaluation?.permission.decision === "deny") {
-          if (evaluation.permission.reasonCode === "no-approver" && owner.kind === "shell") owner.context.onNoApprover?.();
+          if ((evaluation.permission.reasonCode === "no-approver" || evaluation.permission.reasonCode === "rule-ask-no-approver") && owner.kind === "shell") owner.context.onNoApprover?.();
           return networkDenial(evaluation);
         }
         const checkDeny = owner.kind === "shell" && evaluation

@@ -1,9 +1,13 @@
+import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
 /**
  * RoutineEngine.runRoutine — unit tests.
  */
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
+import type { ToolCallMeta } from "../../tools/executor-contract.js";
 import { RoutineEngine } from "../routine-engine.js";
 import { planWorkspaceRootRevocation } from "../../engine/turn/session.js";
 import { bindRemoteControllerToSession, isRemoteControllerAuthorityCurrent } from "../../shared/chat-origin.js";
@@ -62,7 +66,7 @@ describe("RoutineEngine.runRoutine", () => {
       expect(await engine.runRoutine({ id: "delegation", trigger: "schedule", prePrompt: "run" })).toMatchObject({ summary: "done" });
       expect(turnExtensionPolicyContext.getStore()).toBe(policy);
     });
-    expect(loop.runTurn).toHaveBeenCalledWith("run", undefined, undefined, { inputOrigin: "plugin-emitted" });
+    expect(loop.runTurn).toHaveBeenCalledWith("run", expect.objectContaining({ onToolEnd: expect.any(Function) }), undefined, { inputOrigin: "plugin-emitted" });
   });
 
   it("returns RoutineResult with correct routineId, trigger, and generatedAt", async () => {
@@ -86,10 +90,34 @@ describe("RoutineEngine.runRoutine", () => {
     );
     expect(loop.runTurn).toHaveBeenCalledWith(
       "오늘 하루 알려줘.",
-      undefined,
+      expect.objectContaining({ onToolEnd: expect.any(Function) }),
       undefined,
       { inputOrigin: "plugin-emitted" },
     );
+  });
+
+  it.each([
+    ["en", HEADLESS_HOST_RULE_REQUIRED_MESSAGE],
+    ["ko", "승인할 사람이 없고 일치하는 저장된 허용 규칙도 없어 호스트 명령을 건너뛰었습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나 적용할 허용 규칙을 저장하세요."],
+  ] as const)("includes one saved-rule notice per denied host call in the summary (%s)", async (locale, notice) => {
+    await loadLocaleMessages(locale);
+    const previousLocale = getLocale();
+    setLocale(locale);
+    onTestFinished(() => { setLocale(previousLocale); });
+    const loop = {
+      ...makeLoop(),
+      runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+        const meta: ToolCallMeta = { groupId: "routine-turn", toolUseId: "host-call", displayOrder: 0, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE };
+        callbacks.onToolEnd?.("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true, meta, undefined, 0);
+        callbacks.onToolEnd?.("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true, meta, undefined, 0);
+        return { text: "<summary>Finished</summary>", toolCalls: [], route: "llm" };
+      }),
+    };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+
+    const result = await engine.runRoutine({ id: "scheduled-notice", trigger: "schedule", prePrompt: "Run" });
+
+    expect(result.summary).toBe(`Finished\n${notice}`);
   });
 
   it("uses <summary> tag content as summary", async () => {
@@ -416,7 +444,7 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect(loop.loadSession).toHaveBeenCalledWith(TARGET);
     expect(loop.startRoutineConversation).not.toHaveBeenCalled();
     // The chat shows the scheduled-prompt marker, as it does when the turn runs in an open tile.
-    expect(loop.runTurn).toHaveBeenCalledWith("check", undefined, undefined, { inputOrigin: "plugin-emitted", displayText: "Scheduled prompt · check" });
+    expect(loop.runTurn).toHaveBeenCalledWith("check", expect.objectContaining({ onToolEnd: expect.any(Function) }), undefined, { inputOrigin: "plugin-emitted", displayText: "Scheduled prompt · check" });
     expect(result).toMatchObject({ summary: "checked", sessionId: TARGET });
     expect(loop.cleanupSession).toHaveBeenCalledOnce();
   });

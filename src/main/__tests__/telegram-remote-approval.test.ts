@@ -1,3 +1,17 @@
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { __resetSandboxRequestedAtBootForTest, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
+import { runWithToolExecutionCwd } from "../../tools/execution-context.js";
+import { ToolExecutor } from "../../tools/executor.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { BashTool } from "../../tools/shell-tools.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Resolve button presses through the real ApprovalGate chokepoint used by desktop approvals.
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
@@ -14,6 +28,7 @@ import {
   createTelegramRemoteApprovalCoordinator,
   type CreateTelegramRemoteApprovalCoordinatorOptions,
 } from "../telegram-remote-approval.js";
+import type { TelegramBotApiClient, TelegramDecisionButton } from "../telegram-bot-api-client.js";
 import type { TelegramCallbackQueryEnvelope } from "../telegram-platform-adapter.js";
 import { createExtensionStartAsker } from "../../permissions/extension-start-asker.js";
 import {
@@ -22,6 +37,8 @@ import {
 } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { extensionStartApprovalRows, type ExtensionStartChoice } from "../../shared/permissions-events.js";
+
+withSourceHostResources();
 
 const OWNER_ID = "123456789";
 const STRANGER_ID = "987654321";
@@ -58,7 +75,7 @@ function approvalAsk(overrides: Partial<ApprovalRequestInput> = {}): ApprovalReq
 
 function fakeDecisionCardClient() {
   return {
-    sendDecisionCard: vi.fn(async () => ({
+    sendDecisionCard: vi.fn<TelegramBotApiClient["sendDecisionCard"]>(async () => ({
       ok: true as const,
       value: { messageId: 42 },
     })),
@@ -156,6 +173,72 @@ describe("telegram remote approval", () => {
 
     // The gate's own audit chokepoint recorded the remote answerer.
     expect(capture.events).toContainEqual(expect.objectContaining({ event: "approval_decided", choice: "allow-once" }));
+  });
+
+  it.runIf(process.platform === "darwin")("applies a paired conversation answer only to the same invocation until teardown", async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "paired-approval-")));
+    const gate = new ApprovalGate(null, undefined, 10_000);
+    const client = fakeDecisionCardClient();
+    const initialCard = deferred<readonly TelegramDecisionButton[]>();
+    const changedCard = deferred<readonly TelegramDecisionButton[]>();
+    const reopenedCard = deferred<readonly TelegramDecisionButton[]>();
+    for (const card of [initialCard, changedCard, reopenedCard]) {
+      client.sendDecisionCard.mockImplementationOnce(async (_chatId, _text, buttons) => {
+        card.resolve(buttons);
+        return { ok: true, value: { messageId: 42 } };
+      });
+    }
+    const coordinator = createTelegramRemoteApprovalCoordinator({
+      client, gate,
+      routeChatIdForConversation: sessionId => sessionId === SHARED_CONVERSATION ? OWNER_ID : null,
+      isPairedOwner: senderId => senderId === OWNER_ID,
+    });
+    onTestFinished(() => {
+      coordinator.dispose();
+      __resetSandboxRequestedAtBootForTest();
+      cleanupTmpDir(cwd);
+    });
+    setShellSandboxRequestedAtBoot(false);
+    const manager = new PermissionManager(join(cwd, "permissions.json"));
+    manager.setMode("allow");
+    manager.setRules([withCurrentShellRuleVersion({ pattern: "Bash(printf *)", action: "ask" })]);
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+    const remoteControllerAuthority = bindRemoteControllerToSession(makePlatformBridgeAuthority(), SHARED_CONVERSATION);
+    const invoke = (id: string, command: string) => runWithToolExecutionCwd(cwd, () => executor.executeAll(
+      [{ id, name: "bash", input: { command, timeoutSeconds: 5 } }],
+      { sessionId: SHARED_CONVERSATION, permissionContext: { trustOrigin: "user-keyboard", remoteControllerAuthority } },
+    ));
+    const buttonsBeforeSettlement = (
+      card: Promise<readonly TelegramDecisionButton[]>,
+      invocation: ReturnType<typeof invoke>,
+    ) => Promise.race([card, invocation.then(([result]) => {
+      throw new Error(`Invocation settled without a paired card: ${result?.content}`);
+    })]);
+    const first = invoke("remote-initial", "printf paired");
+    const tokenFor = (buttons: readonly TelegramDecisionButton[], label: string) => {
+      const button = buttons.find(button => button.label === label);
+      if (button === undefined) throw new Error("Missing approval choice");
+      return button.callbackData;
+    };
+    const buttons = await buttonsBeforeSettlement(initialCard.promise, first);
+    expect(buttons.map(button => button.label)).toEqual(["Allow once", "Allow for this conversation", "Deny"]);
+    await coordinator.handleCallbackQuery(press(tokenFor(buttons, "Allow for this conversation")));
+    await expect(first).resolves.toEqual([expect.objectContaining({ content: expect.stringContaining("paired") })]);
+    expect(client.answerCallbackQuery).toHaveBeenLastCalledWith("press-1", "Approved for this conversation");
+    const [reused] = await invoke("remote-repeat", "printf paired");
+    expect(reused?.is_error).toBeUndefined();
+    expect(reused?.content).toContain("paired");
+    expect(client.sendDecisionCard).toHaveBeenCalledTimes(1);
+
+    const changed = invoke("remote-changed", "printf other");
+    await coordinator.handleCallbackQuery(press(tokenFor(await buttonsBeforeSettlement(changedCard.promise, changed), "Deny")));
+    await expect(changed).resolves.toEqual([expect.objectContaining({ is_error: true })]);
+    expect(manager.endSession(SHARED_CONVERSATION)).toBe(true);
+    const afterTeardown = invoke("remote-after-teardown", "printf paired");
+    await coordinator.handleCallbackQuery(press(tokenFor(await buttonsBeforeSettlement(reopenedCard.promise, afterTeardown), "Deny")));
+    await expect(afterTeardown).resolves.toEqual([expect.objectContaining({ is_error: true })]);
   });
 
   it("denies the tool when the owner presses deny", async () => {

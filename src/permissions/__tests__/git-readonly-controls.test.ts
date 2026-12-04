@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -12,9 +13,11 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
 import { GIT_VERSION_FLOOR, isSupportedGitVersion, readOnlyGitArguments, gitReadOnlyEnvironment } from "../rules/git-readonly-argv.js";
+import { inspectGitStatusIndex } from "../rules/git-status-inputs.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
 
 vi.mock("node:fs", { spy: true });
+withSourceHostResources();
 
 interface NativeGitEngine {
   readonly version: string;
@@ -541,6 +544,29 @@ describe("native repository read controls", () => {
     expect(owned.GIT_CONFIG_VALUE_0).toBeUndefined();
     expect(succeed(guarded(plan, malicious))).toBe("alpha.txt\nzeta.txt\n");
     expect(existsSync(helper.marker)).toBe(false);
+  }));
+
+  it("keeps staged, unstaged and untracked status output without refreshing the full index", control(async () => {
+    writeFileSync(join(cwd, "staged.txt"), "stage");
+    succeed(native(["add", "staged.txt"]));
+    writeFileSync(join(cwd, "staged.txt"), "change after stage");
+    writeFileSync(join(cwd, "untracked.txt"), "new");
+    const repository = inspectGitRepository(cwd);
+    if (!repository) throw new Error("Fixture repository is unavailable");
+    const index = await inspectGitStatusIndex(repository.gitDirectory);
+    if (!index) throw new Error("Fixture index is unavailable");
+    expect(index?.targets).toContainEqual(expect.objectContaining({ path: "staged.txt" }));
+    const args = readOnlyGitArguments(["git", "status", "--porcelain=v1"], true);
+    if (!args) throw new Error("Fixture status arguments were refused");
+    const result = spawnSync("git", [`--git-dir=${repository.gitDirectory}`, `--work-tree=${repository.workTree}`, ...args], {
+      cwd, encoding: "utf8", env: gitReadOnlyEnvironment({}, repository, index.path),
+    });
+    expect(succeed(result)).toContain("AM staged.txt");
+    expect(result.stdout).toContain("?? untracked.txt");
+    expect((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint).toBe(index.fingerprint);
+    expect(existsSync(join(repository.gitDirectory, "index.lock"))).toBe(false);
+    succeed(native(["update-index", "--split-index"]));
+    await expect(inspectGitStatusIndex(repository.gitDirectory)).resolves.toBeUndefined();
   }));
 
   it("rejects cached split-index writes and preserves timestamps for every admitted command family", control(() => {

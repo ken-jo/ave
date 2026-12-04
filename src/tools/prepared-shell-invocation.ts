@@ -50,7 +50,8 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const verified = verifiedShellExecution(identity.verifiedShellCommand, verifiedIdentity);
   if (identity.verifiedShellCommand !== undefined && verified === undefined) throw new Error("Verified shell command does not match this invocation");
   const executionCommand = verified?.command ?? identity.command;
-  const selected = identity.plan.bashInterpreter ?? resolveShell("bash");
+  const selected = verified?.bashExecutable === undefined ? identity.plan.bashInterpreter ?? resolveShell("bash")
+    : { cmd: verified.bashExecutable, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command], fileStamp: undefined };
   const shell = Object.freeze({ ...selected });
   const interpreterStamp = identity.plan.bashInterpreter === undefined ? undefined : shellInterpreterStamp(shell.cmd);
   if (shell.fileStamp !== undefined && interpreterStamp !== shell.fileStamp) {
