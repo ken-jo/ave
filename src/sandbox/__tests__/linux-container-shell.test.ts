@@ -56,7 +56,9 @@ describe.runIf(process.platform !== "win32")("Linux container shell exit classif
 
   // A stand-in launcher: copies its environment descriptor, writes the given log to `--log-file`, the given stderr, and
   // exits with the given status.
-  async function run(log: string, stderr: string, status: number, options: { readonly started?: boolean; readonly stdout?: string } = {}) {
+  async function run(log: string, stderr: string, status: number, options: {
+    readonly started?: boolean; readonly stdout?: string; readonly authorizeEnvironment?: (pid: number) => boolean;
+  } = {}) {
     const staging = mkdtempSync(join(root, "shell-"));
     lastStaging = staging;
     const launcher = join(staging, "launcher");
@@ -69,7 +71,7 @@ describe.runIf(process.platform !== "win32")("Linux container shell exit classif
       + `cat ${JSON.stringify(join(staging, "log"))} >> "$2"\ncat ${JSON.stringify(join(staging, "stderr"))} >&2\nexit ${status}\n`);
     chmodSync(launcher, 0o755);
     const { completion, child } = startMxcLinuxShell({ launcher, helper: "/bin/true", env: { PATH: "/usr/bin:/bin" } },
-      stage(staging), 10_000, new AbortController().signal, () => {}, "test:linux-shell-exit");
+      stage(staging), 10_000, new AbortController().signal, () => {}, "test:linux-shell-exit", options.authorizeEnvironment);
     const stdout: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr.resume();
@@ -89,6 +91,15 @@ describe.runIf(process.platform !== "win32")("Linux container shell exit classif
   it("reports a refused start only from the launcher log", async () => {
     await expect(run(START_FAILED, "", 255)).resolves.toMatchObject({ rejected: true, timedOut: false });
     await expect(run(PARSE_FAILED, "", 1)).resolves.toMatchObject({ code: 1, rejected: true });
+  });
+
+  it("BG10 withholds the command environment when its owner marker cannot be recorded", async () => {
+    const authorizeEnvironment = vi.fn(() => false);
+    await expect(run(EXITED_255, "", 255, { started: true, stdout: "ran", authorizeEnvironment }))
+      .resolves.toMatchObject({ cancelled: true, stdout: "" });
+    expect(authorizeEnvironment).toHaveBeenCalledExactlyOnceWith(expect.any(Number));
+    const received = join(lastStaging, "received-environment");
+    if (existsSync(received)) expect(readFileSync(received, "utf8")).toBe("");
   });
 
   it("reports a launcher failure after the command started as a failed run with its output, not a refused start", async () => {

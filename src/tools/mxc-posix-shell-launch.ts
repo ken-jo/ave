@@ -152,19 +152,25 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         programs.validate();
         held.validate();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);
+        let backgroundMarkerError: unknown;
+        const authorizeEnvironment = input.backgroundable ? (pid: number): boolean => {
+          try {
+            recordOwner(pid, programs.launcher);
+            return true;
+          } catch (error) {
+            backgroundMarkerError = error;
+            return false;
+          }
+        } : undefined;
         let launch: ReturnType<typeof startMxcLinuxShell>;
-        try { launch = startMxcLinuxShell(programs, { ...staged, ...stagedEnvironment }, input.timeoutMs, lifecycle.signal, revoke, label); } catch (error) {
+        try {
+          launch = startMxcLinuxShell(programs, { ...staged, ...stagedEnvironment },
+            input.timeoutMs, lifecycle.signal, revoke, label, authorizeEnvironment);
+        } catch (error) {
           releaseGit?.();
           throw error;
         }
         const pid = launch.child.pid;
-        let backgroundMarkerError: unknown;
-        if (input.backgroundable && pid !== undefined) {
-          try { recordOwner(pid, programs.launcher); } catch (error) {
-            backgroundMarkerError = error;
-            revoke();
-          }
-        }
         const marked = pid === undefined ? Promise.resolve() : held.recordLauncher(pid).catch((error: unknown) => {
           revoke();
           return error;

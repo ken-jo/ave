@@ -58,6 +58,7 @@ export function startMxcLinuxShell(
   signal: AbortSignal,
   revoke: () => void,
   label: string,
+  authorizeEnvironment?: (pid: number) => boolean,
 ) {
   signal.throwIfAborted();
   if (createHash("sha256").update(readFileSync(staged.requestPath)).digest("hex") !== staged.requestSha256) {
@@ -82,7 +83,6 @@ export function startMxcLinuxShell(
     env: { ...programs.env, TMPDIR: launcherTmp }, detached: true,
     stdio: ["ignore", "pipe", "pipe", ...linuxShellExtraDescriptors(), "pipe"],
   }) as ChildProcessByStdio<null, Readable, Readable>;
-  writeLinuxShellEnvironment(child, bytes);
   let timeout = false;
   let cancelled = false;
   let escalator: ReturnType<typeof setTimeout> | undefined;
@@ -166,5 +166,11 @@ export function startMxcLinuxShell(
       rejected: (refused && !started) || neverRan, runFailed: refused && started, environmentFailed };
   });
   trackManagedChildProcess(child, { label, killProcessGroup: true, cooperativeStop: stop });
+  // The confined bootstrap blocks on this descriptor before it can run the command.
+  if (authorizeEnvironment === undefined || (child.pid !== undefined && authorizeEnvironment(child.pid))) {
+    writeLinuxShellEnvironment(child, bytes);
+  } else if (child.pid !== undefined) {
+    stop();
+  }
   return { child, completion, readiness };
 }

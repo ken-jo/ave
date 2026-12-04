@@ -40,6 +40,15 @@ function mayStillBeLive(identity: z.infer<typeof ProcessIdentity>, host: MxcRunt
   return start === null || start === identity.start;
 }
 
+function linuxGroupMayStillBeLive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 /** Recover only shell staging with a recorded owner. An absent macOS supervisor cannot prove native workload exit. */
 export async function sweepMxcBackgroundShells(host = currentMxcRuntimeHost()): Promise<void> {
   if (host.platform !== "darwin" && host.platform !== "linux") return;
@@ -67,9 +76,11 @@ export async function sweepMxcBackgroundShells(host = currentMxcRuntimeHost()): 
           if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         }
         const deadline = Date.now() + TOOL_TIMEOUT_POLICY.processTreeKillMs;
-        while (mayStillBeLive(runner, host) && Date.now() < deadline) await sleep(ORPHAN_POLL_MS);
+        while (linuxGroupMayStillBeLive(runner.pid) && Date.now() < deadline) await sleep(ORPHAN_POLL_MS);
       }
-      if (mayStillBeLive(runner, host)) throw new Error("Linux background launcher exit could not be confirmed");
+      if (mayStillBeLive(runner, host) || linuxGroupMayStillBeLive(runner.pid)) {
+        throw new Error("Linux background launcher group exit could not be confirmed");
+      }
       const temporary = join(staging, "launcher-tmp");
       const names = await readdir(temporary).catch((error: unknown) => {
         if (isMissingPathError(error)) return [];
