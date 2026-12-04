@@ -205,7 +205,7 @@ it("drains old MCP calls and rejects stale calls and revoked workspace dispatch"
   const context = { cwd: workspace, extraAllowedDirectories: [], metadata: {} };
   const call = tool.execute({}, context);
   await entered.promise;
-  await runtime.replace(item, reloadSignal);
+  await runtime.replace(candidate("changed hook definition"), reloadSignal);
   expect(await readdir(generationRoot())).toHaveLength(2);
   await expect(tool.execute({}, context)).rejects.toThrow(/retired/u);
   finish.resolve({ output: "previous", isError: false });
@@ -327,9 +327,13 @@ it("publishes text edits automatically and swaps reviewed executables only on ex
     expect((await skills.load(selector, workspace))?.body).toBe("First body");
     await content.approveExecution(first.previewId, [{ kind: "hook", index: 0, digest: firstHook.digest }], workspace);
     expect((await runHook(workspace)).results[0]?.reason).toBe("first");
+    const admitted = await readdir(generationRoot());
     await saveSkill("Second body");
-    await saveHook("second");
     await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("Second body"));
+    expect((await content.reload(workspace))[0]?.reviews).toEqual([]);
+    expect(await readdir(generationRoot())).toEqual(admitted);
+    expect((await runHook(workspace)).results[0]?.reason).toBe("first");
+    await saveHook("second");
     expect((await runHook(workspace)).results[0]?.reason).toBe("first");
     const second = (await content.reload(workspace))[0]?.reviews[0];
     const secondHook = second?.components.hooks[0];

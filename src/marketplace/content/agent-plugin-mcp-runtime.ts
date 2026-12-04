@@ -106,6 +106,10 @@ export class AgentPluginMcpRuntime {
     return current !== undefined && (this.activations.get(current.activationId)?.leases ?? 0) > 0;
   }
 
+  allServersConnected(name: string, connected: ReadonlySet<string>): boolean {
+    return this.active.get(name)?.projections.every(({ serverId }) => connected.has(serverId)) ?? true;
+  }
+
   degraded(name: string) {
     const active = this.active.get(name);
     return active ? this.manager.getBundledGenerationDegraded(this.ownerPrefix + name, active.activationId) : [];
