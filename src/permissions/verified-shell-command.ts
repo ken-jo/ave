@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isHostGitWorkspaceAvailable } from "../shared/host-git.js";
 import { resolveHostGit, supportsVerifiedHostGit } from "../shared/host-git-executable.js";
+import { runWorkspaceGitProbe } from "../shared/host-git-probe.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { resolveVerifiedExecutableAsync } from "../shared/verified-executable.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
@@ -60,16 +61,12 @@ function probeGitVersion(executable: string, env: Record<string, string>): Promi
 }
 
 async function statusHeadIsSupported(executable: string, cwd: string, args: readonly string[], env: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
-  const run = (arguments_: readonly string[]) => new Promise<{ code: number | string | null; stdout: string }>((done) => {
-    execFile(executable, [...args, ...arguments_], { cwd, env, signal, encoding: "utf8",
-      timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, maxBuffer: 1024 * 1024,
-    }, (error, stdout) => done({ code: error ? error.code ?? "failed" : null, stdout }));
-  });
+  const run = (arguments_: readonly string[]) => runWorkspaceGitProbe(executable, [...args, ...arguments_], cwd, env, signal);
   const revision = await run(["rev-parse", "--verify", "--quiet", "HEAD"]);
-  if (revision.code === 1) return !signal?.aborted;
-  if (revision.code !== null || !/^[a-f0-9]{40}\n$/u.test(revision.stdout)) return false;
+  if (revision.exitCode === 1) return !signal?.aborted;
+  if (revision.exitCode !== 0 || !/^[a-f0-9]{40}\n$/u.test(revision.stdout)) return false;
   const tree = await run(["ls-tree", "--full-tree", "-r", "-z", revision.stdout.trim(), "--"]);
-  return tree.code === null && (tree.stdout === "" || (tree.stdout.endsWith("\0") &&
+  return tree.exitCode === 0 && (tree.stdout === "" || (tree.stdout.endsWith("\0") &&
     tree.stdout.slice(0, -1).split("\0").every(entry => /^(?:100644|100755|120000) blob [a-f0-9]{40}\t[^\0]+$/u.test(entry))));
 }
 
@@ -194,7 +191,7 @@ function literalArgv(argv: readonly (string | undefined)[]): argv is readonly st
 
 /** Host tools bind one literal simple command; other callers retain default refusal. */
 export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentity, executionPlan?: HostShellExecutionPlan, signal?: AbortSignal, hostRead?: HostReadOptions): Promise<VerifiedShellCommand | undefined> {
-  const candidate = /^[\t ]*([^\s;|&<>()]+)/u.exec(identity.command)?.[1];
+  const candidate = identity.command.match(/^[\t ]*([^\s;|&<>()]+)/u)?.[1];
   if (!candidate || identity.command.length > MAX_LITERAL_COMMAND_LENGTH) return undefined;
   const legacy = candidate === "git" || candidate === "bash";
   const local = hostRead && (identity.dialect === "powershell" ? powerShellReadName(candidate) !== undefined
