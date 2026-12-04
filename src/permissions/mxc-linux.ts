@@ -806,7 +806,7 @@ const LINUX_HOLDER_OFFLINE_CHECK = [
   '  [ "$?" -eq 42 ]',
   "}",
   'blocked 1.1.1.1 443 && blocked 2606:4700:4700::1111 443 || exit 14',
-  `blocked 127.0.0.1 "$2" && blocked ::1 "$2" && blocked 127.0.0.1 ${LINUX_HOLDER_BRIDGE_PORT} || exit 15`,
+  `blocked 127.0.0.1 "$2" && blocked ::1 "$3" && blocked 127.0.0.1 ${LINUX_HOLDER_BRIDGE_PORT} || exit 15`,
 ].join("\n");
 
 async function runLinuxHolderCanary(
@@ -937,20 +937,33 @@ async function runLinuxHolderCanary(
       await proxy.close();
       proxy = undefined;
       // Connect with the same program on the host first. The positive control needs no external service.
-      const loopback = createServer(socket => socket.destroy());
-      try {
-        const port = await new Promise<number>((resolve, reject) => {
-          loopback.once("error", reject);
-          loopback.listen(0, "127.0.0.1", () => {
-            const address = loopback.address();
-            if (address === null || typeof address === "string") reject(new Error("Invalid offline control port"));
-            else resolve(address.port);
+      const ipv4 = createServer(socket => socket.destroy());
+      const ipv6 = createServer(socket => socket.destroy());
+      const proveLoopback = async (server: Server, host: "127.0.0.1" | "::1"): Promise<string> => {
+        const ipv6Only = host === "::1";
+        try {
+          const port = await new Promise<number>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen({ port: 0, host, ipv6Only }, () => {
+              const address = server.address();
+              if (address === null || typeof address === "string") reject(new Error("Invalid offline control port"));
+              else resolve(address.port);
+            });
           });
-        });
-        await runFile("/bin/bash", ["-c", LINUX_HOLDER_OFFLINE_CONNECT, "connect", "127.0.0.1", String(port)], {
-          env, signal, timeout: TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeConnectionMs, killSignal: "SIGKILL",
-        });
-        const offline = await launch(["/bin/bash", "-c", LINUX_HOLDER_OFFLINE_CHECK, "offline", route.programs.helper, String(port)], "offline", "offline");
+          await runFile("/bin/bash", ["-c", LINUX_HOLDER_OFFLINE_CONNECT, "connect", host, String(port)], {
+            env, signal, timeout: TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeConnectionMs, killSignal: "SIGKILL",
+          });
+          return String(port);
+        } catch (error) {
+          throw new Error(`${ipv6Only ? "ipv6" : "ipv4"}-loopback-control-unavailable: ${errorMessage(error)}`, { cause: error });
+        }
+      };
+      try {
+        const ipv4Port = await proveLoopback(ipv4, "127.0.0.1");
+        const ipv6Port = await proveLoopback(ipv6, "::1");
+        const offline = await launch(
+          ["/bin/bash", "-c", LINUX_HOLDER_OFFLINE_CHECK, "offline", route.programs.helper, ipv4Port, ipv6Port], "offline", "offline",
+        );
         const offlineExit = await (async () => {
           try {
             offline.process.stderr.resume();
@@ -976,7 +989,8 @@ async function runLinuxHolderCanary(
         log.warn("Linux offline holder canary failed: %s", errorMessage(error));
         return { rawIpProbe, offlineProven: false };
       } finally {
-        loopback.close();
+        ipv4.close();
+        ipv6.close();
       }
     } finally {
       if (!cleanupUnverified) await held.release();
