@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
@@ -9,6 +10,8 @@ import * as shellResolver from "../../lib/shell-resolver.js";
 import { resolveVerifiedExecutableAsync } from "../../shared/verified-executable.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as verifiedCommands from "../../permissions/verified-shell-command.js";
+import { inspectVerifiedReadInputs } from "../../permissions/rules/verified-read-inputs.js";
+import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -29,8 +32,10 @@ vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => imp
 vi.mock("node:fs", { spy: true });
 vi.mock("node:child_process", { spy: true });
 vi.mock("../../permissions/verified-shell-command.js", { spy: true });
+vi.mock("../../permissions/rules/verified-read-inputs.js", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("../../lib/shell-resolver.js", { spy: true });
+withSourceHostResources();
 const originalPlatform = process.platform;
 const COMMAND = "bash --noprofile --norc -p -c 'printf ready'";
 const EXACT_RULE = "Bash(bash --noprofile --norc -p -c 'printf ready')";
@@ -106,7 +111,7 @@ function fixture(command = COMMAND) {
 
 it("carries the issued native proof through canonical executor authorization to execution", async () => {
   const f = fixture();
-  manager.setRules([withCurrentShellRuleVersion({ pattern: EXACT_RULE, action: "allow" })]);
+  await manager.addRulePersist({ pattern: EXACT_RULE, action: "allow" }, { kind: "user" });
   const [result] = await f.run(true);
   expect(result!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
@@ -152,12 +157,13 @@ it.each([
   ["git branch --list", "Bash(git branch *)"],
 ])("executes checked %s headlessly under prefix and exact grants", async (command, broadRule) => {
   const f = fixture(command);
-  manager.setRules([withCurrentShellRuleVersion({ pattern: broadRule, action: "allow" })]);
+  await manager.addRulePersist({ pattern: broadRule, action: "allow" }, { kind: "user" });
   const [prefixed] = await f.run(true);
   expect(prefixed!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
   f.execute.mockClear();
-  manager.setRules([withCurrentShellRuleVersion({ pattern: `Bash(${command})`, action: "allow" })]);
+  await manager.removeRulePersist({ pattern: broadRule, action: "allow" }, { kind: "user" });
+  await manager.addRulePersist({ pattern: `Bash(${command})`, action: "allow" }, { kind: "user" });
   const [allowed] = await f.run(true);
   expect(allowed!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
@@ -183,8 +189,9 @@ it("reports a card rule save refused by a refused home folder so the card can an
   await pending;
 });
 
-it("offers the original checked repository command for persistent approval", async () => {
+it("offers the original checked repository command for persistent approval when host-read evidence is unavailable", async () => {
   const command = "git log 'HEAD'";
+  vi.mocked(inspectVerifiedReadInputs).mockResolvedValueOnce(undefined);
   const f = fixture(command);
   const pending = f.run(false);
   await vi.waitFor(() => expect(f.wc.send.mock.calls.some(([channel]) => channel === IPC_APPROVAL_REQUEST)).toBe(true));
@@ -201,6 +208,19 @@ it("offers the original checked repository command for persistent approval", asy
   const [next] = await f.run(true);
   expect(next!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
+});
+
+it("runs the verified attended repository read without a card or saved rule", async () => {
+  const f = fixture("git log 'HEAD'");
+  const identity = captureShellWorkingDirectoryIdentity(cwd);
+  expect(identity).toBeDefined();
+  if (!identity) throw new Error("Fixture working directory has no identity");
+  vi.mocked(inspectVerifiedReadInputs).mockResolvedValueOnce({ cwd: identity, fingerprint: "fixture" });
+  const [result] = await f.run(false);
+  expect(result).toMatchObject({ content: "bound native output" });
+  expect(result).not.toHaveProperty("is_error", true);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.wc.send).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -227,7 +247,7 @@ it.each([
   expect(f.execute).not.toHaveBeenCalled();
   expect(backend).not.toHaveBeenCalled();
   expect(f.wc.send).not.toHaveBeenCalled();
-  expect(verifiedCommands.prepareVerifiedShellCommand).toHaveBeenCalledWith({ command, dialect: "bash", cwd }, expect.objectContaining({ mode: expect.any(String) }), expect.any(AbortSignal));
+  expect(verifiedCommands.prepareVerifiedShellCommand).toHaveBeenCalledWith({ command, dialect: "bash", cwd }, expect.objectContaining({ mode: expect.any(String) }), expect.any(AbortSignal), undefined);
   expect(verifiedCommands.prepareVerifiedShellCommand).toHaveResolvedWith(undefined);
   expect(childProcess.spawn).not.toHaveBeenCalled();
 });

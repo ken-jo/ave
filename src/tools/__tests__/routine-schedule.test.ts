@@ -183,11 +183,11 @@ describe("routine_schedule tool — 대화에 연결 and this chat's items", () 
     const { store, cleanup } = tempRoutinesStore();
     try {
       const tool = createRoutineScheduleTool(store, deps());
-      const added = await tool.execute({ execution: "llm-session", schedule: daily, prePrompt: "check the build", connectToThisChat: true, targetSessionId: OTHER }, from(CHILD));
+      const added = await tool.execute({ execution: "llm-session", schedule: daily, prePrompt: "check the build", targetSessionId: OTHER }, from(CHILD));
       expect(added.isError).toBe(false);
       expect(store.list()[0]).toMatchObject({ targetSessionId: CHAT, createdBy: "agent" });
       expect(JSON.parse(added.output)).toMatchObject({ connectedToThisChat: true });
-      const plain = await tool.execute({ execution: "llm-session", schedule: daily, prePrompt: "x", targetSessionId: OTHER }, from(CHAT));
+      const plain = await tool.execute({ execution: "llm-session", schedule: daily, prePrompt: "x", connectToThisChat: false, targetSessionId: OTHER }, from(CHAT));
       expect(plain.isError).toBe(false);
       expect(store.list().find((r) => r.prePrompt === "x")?.targetSessionId).toBeUndefined();
     } finally { await cleanup(); }
@@ -202,6 +202,9 @@ describe("routine_schedule tool — 대화에 연결 and this chat's items", () 
       const noChat = await tool.execute({ execution: "llm-session", schedule: daily, prePrompt: "p", connectToThisChat: true }, from(OTHER));
       expect(noChat.isError).toBe(true);
       expect(store.list()).toEqual([]);
+      const unlinked = await tool.execute({ execution: "notification-only", schedule: daily, notificationTitle: "n" }, from(CHAT));
+      expect(unlinked.isError).toBe(false);
+      expect(store.list()[0]?.targetSessionId).toBeUndefined();
     } finally { await cleanup(); }
   });
 
@@ -248,7 +251,8 @@ describe("routine_schedule tool — 대화에 연결 and this chat's items", () 
     const { store, cleanup } = tempRoutinesStore();
     try {
       const key = createRoutineScheduleTool(store, deps()).approvalCacheKey as (input: unknown) => string;
-      expect(key({ execution: "llm-session" })).toBe("action:add:connect:no:scope:deny-all");
+      expect(key({ execution: "llm-session" })).toBe("action:add:connect:this-chat:scope:deny-all");
+      expect(key({ execution: "llm-session", connectToThisChat: false })).toBe("action:add:connect:no:scope:deny-all");
       expect(key({ execution: "llm-session", connectToThisChat: true, allowedPlugins: ["b-plugin", "a-plugin"] })).toBe("action:add:connect:this-chat:scope:allow:a-plugin,b-plugin");
       expect(key({ action: "update", routineId: "r1" })).toBe("action:update:connect:this-chat:item:r1");
       expect(key({ action: "remove", routineId: "r1" })).toBe("action:remove:connect:this-chat:item:r1");

@@ -1,5 +1,6 @@
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
+import { isDirectRuleAsk, isNoApproverDenial } from "./decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, type PendingAnswerVerdict, type StandingAnswer } from "./pending-answer-policy.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf, type RemoteControllerAuthority } from "../shared/chat-origin.js";
 // Actual host effects enter the common permission pipeline before recording and execution.
@@ -48,6 +49,7 @@ export const pathReadEffectPaths: ReadonlySet<string> = new Set(Object.entries(H
 
 // The executor binds a context for each invocation; exact one-shot grants live only in that frame.
 export interface EffectGateContext {
+  readonly assertShellAttendance?: () => void;
   // True iff this invocation runs in a headless/routine policy lane.
   readonly headless: boolean;
   // Whether this host process can present and settle a local approval.
@@ -75,7 +77,7 @@ export function verifyStorageEffectTargets(): void {
   const seal = storageTargetSeal.getStore();
   if (seal) holdEffectTargets(seal);
 }
-const authorizationRequiredLatch = new WeakMap<EffectGateContext, () => void>();
+const authorizationRequiredLatch = new WeakMap<EffectGateContext, (permission: PermissionCheckResult) => void>();
 const noApproverLatch = new WeakMap<EffectGateContext, () => void>();
 export type EffectApprovalRefusal = Extract<PendingAnswerVerdict, { kind: "recheck-failed" | "denied" }>
   | { readonly kind: "host-refused"; readonly reason: string }
@@ -91,7 +93,7 @@ const poppedFrames = new WeakSet<EffectGateContext>();
 export function runWithEffectGateContext<T>(
   context: Omit<EffectGateContext, "onceGrants">,
   fn: () => Promise<T>,
-  onAuthorizationRequired?: () => void,
+  onAuthorizationRequired?: (permission: PermissionCheckResult) => void,
   onNoApprover?: () => void,
   onApprovalRefusal?: (verdict: EffectApprovalRefusal) => void,
 ): Promise<T> {
@@ -484,6 +486,7 @@ export async function gateMutatingEffect(params: {
     ...ctx.permissionContext,
     headless,
     approvalCacheKey: key,
+    invocationSubject: { effect: key }, invocationCwd: executionCwd,
     projectRulesCwd: executionCwd,
     sessionId: ctx.sessionId,
     paths,
@@ -551,7 +554,9 @@ export async function gateMutatingEffect(params: {
   if (permission.decision === "deny" || headless) {
     const absentApprover = permission.reasonCode === "no-approver";
     if (absentApprover && attributed) noApproverLatch.get(ctx)?.();
-    if (absentApprover && attributed && !ctx.headless && ctx.approvalSurface === "unavailable") authorizationRequiredLatch.get(ctx)?.();
+    if (isNoApproverDenial(permission.reasonCode) && attributed && !ctx.headless && ctx.approvalSurface === "unavailable") {
+      authorizationRequiredLatch.get(ctx)?.(permission);
+    }
     throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target,
       absentApprover ? ctx.headless ? "headless" : "approval-unavailable" : "denied", permission.reason);
   }
@@ -563,7 +568,7 @@ export async function gateMutatingEffect(params: {
   const where = params.target
     ? `${params.methodPath} → ${params.target}`
     : params.methodPath;
-  const reusableGrant = snapshot.reusable && !params.capabilityBound && !permission.forceModal && params.input !== undefined;
+  const reusableGrant = snapshot.reusable && !params.capabilityBound && !permission.forceModal && !isDirectRuleAsk(permission.reasonCode) && params.input !== undefined;
   const requestId = randomUUID();
   const action = `effect:${key}`;
   const recheckEffect = judged === undefined ? checkEffect : (): PermissionCheckResult => withLocalityDecision(() => {

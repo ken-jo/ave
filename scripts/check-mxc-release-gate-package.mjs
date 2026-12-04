@@ -4,7 +4,8 @@
 // The check writes nothing.
 // Usage: node scripts/check-mxc-release-gate-package.mjs --package <resources> --arch <x64|arm64> [--verified --payload-sha256 <hex>]
 //        node scripts/check-mxc-release-gate-package.mjs --supplied <folder> --arch <x64|arm64> --payload-sha256 <hex>
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
@@ -58,7 +59,7 @@ export async function checkMxcReleaseGatePackage({ resources, arch, verified, pa
   return { status: "verified", file, payloadSha256: measured };
 }
 
-export async function checkSuppliedMxcReleaseGateRecord({ directory, arch, payloadSha256, appVersion, pins = PINS }) {
+export async function checkSuppliedMxcReleaseGateRecord({ directory, arch, payloadSha256, receiptFile, appVersion, pins = PINS }) {
   requireDigest(payloadSha256);
   const build = buildPins(arch, appVersion, pins);
   const entry = lstatSync(directory, { throwIfNoEntry: false });
@@ -73,6 +74,14 @@ export async function checkSuppliedMxcReleaseGateRecord({ directory, arch, paylo
   if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256) throw new Error(`Release-gate record refused (build-mismatch): ${file}`);
   if (mxcReleasePayloadSha256(record.payload) !== payloadSha256) throw new Error(`Release-gate record is keyed to another payload (${payloadSha256}): ${file}`);
   requireObserved(record.evidence, file);
+  if (receiptFile !== undefined) {
+    if (!record.receiptSha256 || !lstatSync(receiptFile, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error("Release-gate record requires its retained receipt");
+    }
+    const hash = createHash("sha256");
+    for await (const bytes of createReadStream(receiptFile)) hash.update(bytes);
+    if (hash.digest("hex") !== record.receiptSha256) throw new Error("Release-gate record does not match the retained receipt");
+  }
   return { status: "supplied", file };
 }
 

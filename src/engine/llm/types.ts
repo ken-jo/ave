@@ -117,6 +117,10 @@ export interface MessageMeta {
    * prefix before these rows.
    */
   requestOnly?: true;
+  /** Identity of a stored schedule run projected into a provider request. */
+  scheduleRunId?: string;
+  /** Last stored record suppressed by the projection limit, in transcript append order. */
+  omittedScheduleRunsThrough?: string;
   /**
    * The last N content parts of this user row exist only in the request being
    * sent (the turn context, a round nudge). The row's own content precedes
@@ -126,6 +130,8 @@ export interface MessageMeta {
   requestOnlyParts?: number;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
+  /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */
+  compactedScheduleRunIds?: string[];
 
   removedCount?: number;
   /** Compact boundary #N in the numbered checkpoint chain. */
@@ -263,6 +269,11 @@ export type GenericMessage =
     }
   | { role: "tool_result"; toolUseId: string; toolName?: string; content: string; isError?: boolean; image?: ToolResultImage; meta?: MessageMeta;
     };
+
+/** Wire-only context can use a user-role envelope without becoming the latest prompt. */
+export function latestUserPromptIndex(messages: readonly GenericMessage[]): number {
+  return messages.findLastIndex((message) => message.role === "user" && message.meta?.requestOnly !== true);
+}
 
 /**
  * Flatten a user-message `content` (string or multimodal parts) into a plain

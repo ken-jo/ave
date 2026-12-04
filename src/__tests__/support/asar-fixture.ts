@@ -1,7 +1,10 @@
 /** A minimal archive in the `app.asar` layout: a size pickle, a header pickle holding JSON that names `label`, then the
  * body. A different label gives a different header. */
 export function asarFixture(label: string, body = ""): Buffer {
-  const json = Buffer.from(JSON.stringify({ files: { [label]: { size: Buffer.byteLength(body), offset: "0" } } }));
+  const components = label.split("/");
+  const headers = components.reduceRight<object>((entry, component) => ({ files: { [component]: entry } }),
+    { size: Buffer.byteLength(body), offset: "0" });
+  const json = Buffer.from(JSON.stringify(headers));
   const padding = (4 - (json.length % 4)) % 4;
   const header = Buffer.alloc(8 + json.length + padding);
   header.writeUInt32LE(4 + json.length + padding, 0);

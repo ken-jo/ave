@@ -1,4 +1,6 @@
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { build } from "esbuild";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -7,7 +9,7 @@ import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-package
 import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
 import { establishProbeRuntimeRoot, ProbeRuntimeRootError } from "../../tools/mxc-probes/packaged-runtime-root.js";
 // @ts-expect-error standalone probe utilities do not emit declarations
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, pendingFrame, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, expectedSupervisorLossPassed, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, pendingFrame, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
 
 const executable = path.resolve(tmpdir(), "packaged-probe", "Ave.exe");
 
@@ -155,6 +157,25 @@ describe("owned cleanup path containment", () => {
 });
 
 describe("packaged probe entry", () => {
+  it("exits cleanly when the diagnostic bundle imports the release-gate rows", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ave-probe-entry-"));
+    try {
+      const outfile = path.join(root, "diagnostic.mjs");
+      await build({ stdin: { resolveDir: process.cwd(), contents: `
+        import { PACKAGED_OBSERVATIONS } from "./tools/mxc-probes/packaged-release-gate.mjs";
+        import { finishPackagedMain } from "./tools/mxc-probes/packaged-processes.mjs";
+        await finishPackagedMain(async () => {
+          process.stdout.write(JSON.stringify({ event: "cleanup-complete" }) + "\\n");
+          return PACKAGED_OBSERVATIONS.length > 0 ? process.exitCode ?? 0 : 2;
+        }, process.stdout, process.exit);
+      ` }, bundle: true, platform: "node", format: "esm", outfile });
+      const result = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, [outfile], { encoding: "utf8" });
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ event: "cleanup-complete" });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("bundles an explicitly selected entry that invokes the public owned-process primitive", async () => {
     const source = readFileSync("tools/mxc-probes/packaged-main.ts", "utf8");
     expect(source).toContain('from "../../src/permissions/mxc-extension-process.js"');
@@ -386,5 +407,25 @@ describe("retained evidence byte size", () => {
     });
     expect(result).toMatchObject({ temp: root, tempSizeBytes: null, tempRemoved: false, nativeVerified: false,
       finalizationErrors: [{ stage: "size-temp", message: "Unreadable retained payload" }] });
+  });
+});
+
+describe("forced supervisor-loss receipts", () => {
+  it.each(["expected", "generic crash", "missing", "other case", "survivor", "dirty transport", "missing cleanup", "inherited fd3"])("checks %s evidence", (scenario) => {
+    const token = "a".repeat(32);
+    const frames = [
+      { event: "expected-supervisor-loss", token, code: "termination-unverified" },
+      { event: "case-complete", controlsClosed: false },
+      { event: "cleanup-complete" },
+    ];
+    const processObservations = ["main", "supervisor", "container", "grandchild"].map((role, i) =>
+      ({ role, pid: i + 1, createdAt: String(i + 1), signaled: scenario !== "survivor" || role !== "grandchild" }));
+    const accounting = { exit: { transportClean: scenario !== "dirty transport", code: 0, signal: null },
+      processDeathVerified: true, processObservations, unverifiedProcesses: [], survivorsBeforeCleanup: processObservations.filter((pin) => !pin.signaled) };
+    if (scenario === "generic crash") frames.push({ event: "failure" });
+    if (scenario === "missing") frames.shift();
+    if (scenario === "missing cleanup") frames.pop();
+    expect(expectedSupervisorLossPassed(scenario === "other case" ? "b".repeat(32) : token, frames, accounting,
+      { passed: scenario !== "inherited fd3" })).toBe(scenario === "expected");
   });
 });

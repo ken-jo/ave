@@ -18,6 +18,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { startFakeRelayPeer } from "../../__tests__/support/fake-relay-peer.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { relayStdioOverLoopback } from "../../plugins/isolation/child-loopback-link.js";
 import type { spawnWindowsBundledProcess } from "../../sandbox/wrap-bundled-command.js";
 
@@ -168,6 +169,8 @@ function fakeHolder(run: FakeRun = {}) {
   };
   return { holder, input: () => input };
 }
+
+withSourceHostResources();
 
 beforeEach(() => {
   setProcessPlatform("win32");
@@ -402,15 +405,16 @@ describe("pinned 0.0.80 fallback", () => {
 });
 
 describe("user hook follows its admitted host-shell plan", () => {
-  it.each(["ready", "absent", "rejected", "provisioned", "provisioned with refused record"] as const)(
-    "routes a container-admitted Windows user hook with %s holder evidence",
-    async (record) => {
+  it.each([
+    ["ready", false], ["ready", true], ["absent", false], ["absent", true], ["rejected", false], ["refused", true],
+  ] as const)(
+    "routes a container-admitted Windows user hook with a %s record and provisioned account=%s",
+    async (record, provisioned) => {
       const capability = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
-      const provisioned = record === "provisioned" || record === "provisioned with refused record";
       const unregister = record === "ready" || record === "rejected" ? registerMxcReleaseGateEvidence({
         ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
         forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: record === "ready",
-      }) : record === "provisioned with refused record" ? registerMxcReleaseGateRefusal() : undefined;
+      }) : record === "refused" ? registerMxcReleaseGateRefusal() : undefined;
       state.selected = undefined;
       try {
         const { substrate } = planWindowsSandbox({
@@ -422,7 +426,7 @@ describe("user hook follows its admitted host-shell plan", () => {
         capability.setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         const plan = capability.getHostShellExecutionPlan();
         expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc" });
-        if (record === "absent") {
+        if (record === "absent" && !provisioned) {
           expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "none", reason: "native-validation-required" });
         }
         state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"holder ran"}' }).holder);

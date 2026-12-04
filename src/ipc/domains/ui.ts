@@ -52,7 +52,7 @@ const NATIVE_LAYOUT: Record<
     ["conversation.rename", "conversation.pin", "conversation.unpin"],
     ["conversation.share", "conversation.copy"],
     ["conversation.archive", "conversation.unarchive"],
-    ["conversation.delete"],
+    ["conversation.delete", "conversation.select-for-delete"],
     ["conversation.import"],
   ],
   message: [
@@ -97,6 +97,7 @@ const NATIVE_LABEL: Record<NativeContextMenuCommand, () => string> = {
   "conversation.share": () => t("sidebar.shareConversation"),
   "conversation.copy": () => t("sidebar.copyConversation"),
   "conversation.delete": () => t("sidebar.deleteConversation"),
+  "conversation.select-for-delete": () => t("sidebar.selectConversationsToDelete"),
   "conversation.import": () => t("mainToolbar.import"),
   "message.copy": () => t("turnActionBar.copyButton"),
   "message.edit": () => t("chatView.editButtonTitle"),

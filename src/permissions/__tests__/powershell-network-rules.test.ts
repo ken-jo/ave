@@ -1,10 +1,14 @@
 import "../../__tests__/support/trusted-powershell.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 // Unsandboxed shell rules compare complete raw literal words; network card saves remain destination host rules.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
+import { evaluatePowerShellSubject } from "../rules/rule-scopes.js";
 import { PermissionManager, type PermissionRule } from "../permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
 import { __resetSessionStoreForTest } from "../user-approval-store.js";
@@ -13,6 +17,8 @@ import { buildShellRuleApproval, isWildcardShellRule, shellRuleCoversCommand } f
 import { _recordPowerShellLexesForTest, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { validatePermissionRule } from "../rules/rule-files.js";
 import { encodeScript } from "./fixtures/encoded-command.js";
+
+withSourceHostResources();
 
 // #223 executable-bound startup admission: win32 launch paths cannot offer or replay an exact allow.
 const UNPROVEN_STARTUP = process.platform === "win32";
@@ -46,6 +52,21 @@ function powershell(command: string, runsSandboxed: boolean, extra: { headless?:
     ...extra,
   });
 }
+
+it.each(["strict", "default", "auto", "allow"] as const)(
+  "preserves live contained attendance during an automated continuation in %s mode", (mode) => {
+    manager.setRules([]);
+    manager.setMode(mode);
+    const check = () => powershell("python3 -I -S main.py", true, { headless: false });
+    const live = check();
+    const continuation = turnExtensionPolicyContext.run(Object.freeze({
+      allowExternalHooks: true, autonomousHostCommands: true, headless: false,
+    }), check);
+    expect(live.pipelineRequest?.shell?.sandboxed).toBe(true);
+    expect(live.pipelineRequest?.floor).toBeUndefined();
+    expect(continuation).toMatchObject({ decision: live.decision, reasonCode: live.reasonCode });
+  },
+);
 
 describe("PowerShell(...) rule grammar", () => {
   it.each([
@@ -292,13 +313,57 @@ describe("PowerShell encoded code and literal rule proof", () => {
       const approval = buildShellRuleApproval(dialect, command, dir, { allow: true, deny: true });
       expect(approval.exactRule).toBeNull();
       manager.setRules(([{ pattern: `${dialect === "bash" ? "Bash" : "PowerShell"}(${command})`, action: "allow" }, { pattern: `${dialect === "bash" ? "Bash" : "PowerShell"}(rm *)`, action: "deny" }] satisfies PermissionRule[]).map(withCurrentShellRuleVersion));
-      expect(check(command, dialect, false)).toMatchObject({ decision: "ask", reasonCode: dialect === "powershell" ? "rule-ask" : "shell-approval" });
+      expect(check(command, dialect, false)).toMatchObject({ decision: "ask", reasonCode: dialect === "powershell" ? "rule-analysis-ask" : "shell-approval" });
       expect(manager.checkDetailed(dialect, "builtin", "shell", null, {
         headless: true,
         ruleSubject: { kind: "shell", dialect, command, cwd: dir },
         shellExecution: { runsSandboxed: false },
       })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     }
+  });
+
+  it.each([
+    { mode: "auto", decision: "ask", reasonCode: "review-required" },
+    { mode: "allow", decision: "allow", reasonCode: "allow-mode" },
+  ] as const)("uses $mode for an uninspected restriction with no matching ask", ({ mode, decision, reasonCode }) => {
+    manager.setMode(mode);
+    manager.setRules([withCurrentShellRuleVersion({ pattern: "PowerShell(Remove-Item *)", action: "ask" })]);
+    const result = check("python3 -I -S main.py", "powershell", false);
+    expect(result.pipelineRequest?.ruleAnalysisAsk).toBeDefined();
+    expect(result.pipelineRequest?.rules?.ask).toBeUndefined();
+    expect(result).toMatchObject({ decision, reasonCode });
+  });
+
+  it.each(["allow", "auto"] as const)("uses the contained headless %s mode for an uninspected restriction", (mode) => {
+    manager.setMode(mode);
+    manager.setRules([withCurrentShellRuleVersion({ pattern: "PowerShell(Remove-Item *)", action: "ask" })]);
+    const result = powershell("python3 -I -S main.py", true, { headless: true });
+    expect(result.pipelineRequest?.shell?.sandboxed).toBe(true);
+    expect(result.pipelineRequest?.floor).toBeUndefined();
+    expect(result.pipelineRequest?.ruleAnalysisAsk).toBeDefined();
+    if (mode === "allow") {
+      expect(result).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+    } else {
+      expect(result).toMatchObject({ decision: "ask", reasonCode: "review-required", reviewer: { route: "headless" } });
+      const reviewed = manager.resolveReviewedPermission(result, {
+        verdict: { level: "low", reason: "Read-only fixture" },
+        outcome: "fresh", cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" },
+      });
+      expect(reviewed).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow" });
+    }
+  });
+
+  it.each(["allow", "auto"] as const)("asks directly in %s when a visible stage matches beside an opaque stage", (mode) => {
+    manager.setMode(mode);
+    const pattern = "PowerShell(Get-Date)";
+    const rule = withCurrentShellRuleVersion({ pattern, action: "ask" as const });
+    const command = "Get-Date; $x = Get-Date";
+    expect(evaluatePowerShellSubject({ command, cwd: dir, exactAllowOnly: false }, [rule]))
+      .toMatchObject({ decision: "ask", askMatch: pattern, analysisComplete: false });
+    manager.setRules([rule]);
+    const result = powershell(command, false);
+    expect(result).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
+    expect(result.reviewer).toBeUndefined();
   });
 
   it.each([

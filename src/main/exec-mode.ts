@@ -458,9 +458,12 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
     }
     const { runStreamedTurn } =
       await import("../ipc/handlers/chat-stream.js");
+    const { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } = await import("../permissions/decision-pipeline.js");
     const sink = (event: PlatformConversationEvent) => {
       if (request.output === "stream-json") {
         deps.stdout.write(`${JSON.stringify(event)}\n`);
+      } else if (event.kind === "tool.completed" && event.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) {
+        deps.stderr.write(`${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}\n`);
       }
     };
     const run = () => runStreamedTurn(deps.conversationLoop, prompt, sink, {

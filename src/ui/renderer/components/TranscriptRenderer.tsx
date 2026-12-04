@@ -1,3 +1,6 @@
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
+import type { AveApi } from "../types.js";
+import { ScheduleRunRecordLine } from "./schedule/ScheduleRunRecordLine.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { useMemo, useState } from "react";
 import type React from "react";
@@ -100,6 +103,10 @@ interface TranscriptActionProps {
 
 export interface SharedTranscriptProps {
   entries: ChatEntry[];
+  scheduleRunRecords?: readonly ScheduleRunRecord[];
+  onOpenRoutine?: (id: string) => void;
+  onRunRoutine?: AveApi["triggerRoutineNow"];
+  runnableRoutineIds?: ReadonlySet<string>;
   streaming: boolean;
   observeTerminal?: boolean;
   currentSessionId: string;
@@ -140,6 +147,10 @@ const NO_STAR: () => string | null = () => null;
 /** Read-only transcript sources omit mutating callbacks; render each action only when its capability is present. */
 export function TranscriptRenderer({
   entries,
+  scheduleRunRecords,
+  onOpenRoutine,
+  onRunRoutine,
+  runnableRoutineIds,
   streaming,
   observeTerminal = false,
   currentSessionId,
@@ -267,10 +278,24 @@ export function TranscriptRenderer({
     }
     return false;
   };
+  let nextRecord = 0;
+  const pushScheduleRecordsThrough = (before: number) => {
+    if (!onOpenRoutine || !scheduleRunRecords) return;
+    while (nextRecord < scheduleRunRecords.length) {
+      const record = scheduleRunRecords[nextRecord];
+      if (!record || record.recordedAt >= before) break;
+      nextRecord++;
+      const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
+        ? (id: string) => onRunRoutine(id, currentSessionId)
+        : undefined;
+      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
+    }
+  };
   let i = 0;
   while (i < activeEntries.length) {
     const entry = activeEntries[i];
     if (!entry) { i++; continue; }
+    if ((entry.kind === "user" || entry.kind === "assistant") && entry.createdAt !== undefined) pushScheduleRecordsThrough(entry.createdAt);
     // Capture idx by value — closures in this loop must not close over mutable `i`
     const idx = i;
 
@@ -808,6 +833,7 @@ export function TranscriptRenderer({
   if (refusedCommands.length > 0 || terminalObservation.error) {
     rendered.push(<TerminalObservationCommands key="unattached-terminal-observation" observation={terminalObservation} commands={refusedCommands} />);
   }
+  pushScheduleRecordsThrough(Infinity);
   return rendered;
   // Dependency array preserves the original per-field memoization granularity
   // (flat primitives, NOT the cluster objects) so main-path perf is unchanged:
@@ -830,6 +856,10 @@ export function TranscriptRenderer({
     onReturnHere,
     onToggleStar,
     onPreviewTarget,
+    onOpenRoutine,
+    onRunRoutine,
+    runnableRoutineIds,
+    scheduleRunRecords,
     openNativeContextMenu,
     renderAfterUserMessage,
     searchHighlight,

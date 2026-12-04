@@ -1,6 +1,7 @@
 // A rule an approval card saves (owner 2026-10-25, unified approval card). The renderer names only the choice's action and scope and, when the person edited it, the rule text; every authority — which rule kinds the card may save, the rule it derived, the request the rule must decide — comes from the host's pending request snapshot. Invalid input fails with a named error, never by narrowing or guessing.
 import type { ApprovalGate } from "./approval-gate.js";
 import type { PermissionManager } from "./permission-manager.js";
+import { gitBashExecutableCurrent } from "./rules/git-bash-executable.js";
 import { RuleSpecifierError, canonicalRuleSpecifier, matchesWebFetchHost, normalizeRuleSpecifierInput, parseRuleSpecifier } from "./rules/rule-specifier.js";
 import { isWildcardShellRule, shellRuleCoversCommand } from "./rules/shell-rule-approval.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
@@ -68,6 +69,7 @@ function allowRefusal(target: Target, scope: ShellRuleSaveScope): string | undef
     return target.snapshot.runStage?.runAllowOffered !== true || runGrantKeyOfSession(target.snapshot.sessionId) === undefined ? "run-scope-unavailable" : undefined;
   }
   if (target.kind === "shell") {
+    if (target.context.gitBashPrefixRule !== undefined && scope !== "project") return "scope-not-offered";
     const offered = scope === "session" ? target.context.sessionAllowed : target.context.persistentAllowed;
     return offered ? undefined : "one-shot-not-recordable";
   }
@@ -197,6 +199,11 @@ export function planApprovalCardRule(
     pattern = parsed.pattern;
   }
   try {
+    if (target.kind === "shell" && target.context.gitBashPrefixRule !== undefined) {
+      const spec = parseRuleSpecifier(pattern);
+      if (pattern !== target.context.exactRule && (target.context.gitBashPrefixRule === null ||
+          spec.kind !== "bash" || spec.gitBash !== "prefix")) return fail("invalid-rule");
+    }
     if (!decidesRequest(target, pattern, action)) {
       return fail("rule-does-not-match", `${pattern} does not ${action === "allow" ? "allow" : "deny"} this request`);
     }
@@ -212,8 +219,16 @@ export function planApprovalCardRule(
   const saved = { ok: true, action, scope, pattern, edited: edited !== undefined, ...(warning === undefined ? {} : { warning }) } as const;
   if (scope === "session" && snapshot.sessionId === undefined) return fail("missing-session", "This request has no conversation session");
   if (scope === "project" && target.context.projectCwd === undefined) return fail("scope-not-offered", "This request has no project");
+  const needsExecutable = target.kind === "shell" && target.context.gitBashPrefixRule !== undefined;
+  const executable = needsExecutable ? snapshot.gitBashExecutable : undefined;
+  if (needsExecutable && executable === undefined) return fail("one-shot-not-recordable");
   return { ok: true, saved, persist: async (authority, checkOnly) => {
     try {
+      if (executable !== undefined) {
+        const source = authority;
+        const isCurrent = () => (source?.isCurrent() ?? true) && gitBashExecutableCurrent(executable);
+        authority = { isCurrent, refresh: async () => await (source?.refresh() ?? true) && isCurrent() };
+      }
       await refreshApprovalPersistence(authority);
       if (checkOnly) return withLocalityDecision(() => {
         assertApprovalPersistenceCurrent(authority);
@@ -242,7 +257,9 @@ export function planApprovalCardRule(
         if (projectCwd === undefined) return fail("scope-not-offered", "This request has no project");
         const expectedProjectRoot = target.snapshot.shellRuleProjectRoot;
         if (target.kind === "shell" && expectedProjectRoot === undefined) return fail("project-scope-changed");
-        await permissionManager.addRulePersist({ pattern, action }, {
+        await permissionManager.addRulePersist({ pattern, action,
+          ...(executable === undefined ? {} : { gitBashExecutable: executable.executable }),
+        }, {
           kind: "project",
           projectCwd,
           ...(target.kind === "shell" ? { expectedProjectRoot } : {}),

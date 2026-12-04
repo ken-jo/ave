@@ -3,10 +3,15 @@ import type { HostShellExecutionPlan } from "../permissions/host-shell-execution
 export const ASK_EVERY_COMMAND_SUFFIX = ":ask";
 export const EXACT_RULE_PASS_MARKER = ":home-verified";
 
+export function isGitBashHostPlan(plan: Pick<HostShellExecutionPlan, "fallbackReason"> | undefined): boolean {
+  return plan?.fallbackReason === "git-bash-host";
+}
+
 // Plain routes take this floor when shell containment or Ave home privacy lacks proof.
 export function requiresUnsandboxedShellAsk(plan: HostShellExecutionPlan | undefined): boolean {
   if (plan === undefined || plan.mode !== "plain" || plan.sandboxed || plan.capability.kind !== "none" ||
     plan.requiresExplicitUserApproval !== true || !plan.identity.endsWith(ASK_EVERY_COMMAND_SUFFIX)) return false;
+  if (isGitBashHostPlan(plan)) return true;
   return plan.executionRequest === "host"
     ? plan.fallbackReason === "none"
     : plan.executionRequest === "default" && plan.fallbackReason !== "none";

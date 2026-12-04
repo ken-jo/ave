@@ -1,12 +1,16 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 // Schedule panel store contract: project scope, creator, user edits, pause and resume.
 import { withRoutinesStore } from "./support/routines-store.js";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RoutinesStore } from "../routines-store.js";
-import { RoutinesScheduler } from "../routines-scheduler.js";
+import { RoutinesScheduler, type LlmSessionHandler } from "../routines-scheduler.js";
 import { futureIso, pastIso } from "./routines-fixture.js";
+
+withSourceHostResources();
 
 const HOUR = 60 * 60 * 1000;
 
@@ -330,26 +334,109 @@ describe("RoutinesStore — 대화에 연결", () => {
     await expect(store.add(connected({ targetSessionId: "../escape" }))).rejects.toThrow(/targetSessionId/);
   }));
 
-  it("an item whose chat was deleted is 대화 없음: never due and never run, on any path", withRoutinesStore(async ({ store }) => {
-    const r = await store.add(connected({ schedule: { at: pastIso(-60_000) } }));
-    const other = await store.add(connected({ targetSessionId: "2c5f39cb-3fb2-42e3-994f-1127e4ddb538" }));
-    expect(await store.markOrphaned(SESSION)).toBe(1);
-    const orphan = store.list().find((x) => x.id === r.id)!;
-    expect(orphan.orphanedAt).toBeDefined();
-    expect(store.list().find((x) => x.id === other.id)!.orphanedAt).toBeUndefined();
-    const scheduler = new RoutinesScheduler(store, async () => []);
-    const runs: string[] = [];
-    scheduler.onLlmSession(({ routine }) => { runs.push(routine.id); });
-    await scheduler.checkAndFire();
-    expect(runs).toEqual([]);
-    expect(await scheduler.dispatchNow(r.id)).toBe("orphaned");
-    expect(await store.markFired(r.id)).toBeNull();
+  it("isolates failed deletion recovery and stops trying after three restarts", withRoutinesStore(async ({ store, dir }) => {
+    const otherChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const affected = await store.add(connected());
+    const other = await store.add(connected({ targetSessionId: otherChat }));
+    const path = join(dir, "routines.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.pendingChatDeletions = [
+      { chatId: SESSION, choice: "keep", scheduleIds: [affected.id] },
+      { chatId: otherChat, choice: "delete", scheduleIds: [other.id], deleteScheduleIds: [other.id] },
+    ];
+    writeFileSync(path, JSON.stringify(file));
+    const recover = vi.fn(async (id: string) => {
+      if (id === SESSION) throw new Error("Cannot remove chat artifacts");
+      return true;
+    });
+
+    for (const [attempts, failureCount] of [[1, 0], [2, 0], [3, 1], [3, 1]] as const) {
+      const reopened = new RoutinesStore(path);
+      await expect(reopened.recoverChatDeletions(recover, () => false)).resolves.toBe(failureCount);
+      expect(JSON.parse(readFileSync(path, "utf8")).pendingChatDeletions).toEqual([
+        expect.objectContaining({ chatId: SESSION, recoveryAttempts: attempts }),
+      ]);
+      expect(reopened.list()).toMatchObject([{ id: affected.id, chatDeletionStatus: failureCount ? "failed" : "finalizing" }]);
+      expect(reopened.list()[0]?.targetSessionId).toBeUndefined();
+      expect(await reopened.markFired(affected.id)).toBeNull();
+    }
+    expect(recover.mock.calls).toEqual([[SESSION], [otherChat], [SESSION], [SESSION]]);
   }));
 
-  it("relinking or unlinking clears 대화 없음 without replaying what it missed", withRoutinesStore(async ({ store }) => {
+  it("prunes old tombstones and keeps each kind of live reference protected from reuse", withRoutinesStore(async ({ store, dir }) => {
+    const deliveryChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const unfinishedChat = "3c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const unreferencedChat = "4c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const linked = await store.add(connected());
+    const partial = await store.add(connected({ targetSessionId: undefined }));
+    await store.markFired(partial.id);
+    let reservedChat = "";
+    await expect(store.createScheduleChat(partial.id, async (id) => {
+      reservedChat = id;
+      throw new Error("Interrupted");
+    })).rejects.toThrow("Interrupted");
+    await store.recordRunOutcome(linked.id, new Date().toISOString(), { ok: true }, undefined, deliveryChat, deliveryChat, "Chat");
+    const path = join(dir, "routines.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.pendingChatDeletions = [{ chatId: unfinishedChat, choice: "keep", scheduleIds: [], recoveryAttempts: 3 }];
+    writeFileSync(path, JSON.stringify(file));
+
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      const sessions = memory.sessions;
+      const referenced = [SESSION, reservedChat, deliveryChat, unfinishedChat];
+      for (const id of [...referenced, unreferencedChat]) {
+        await sessions.saveSession(id, []);
+        await sessions.deleteSession(id);
+      }
+      const reopened = new RoutinesStore(path);
+      await reopened.pruneChatDeletionMarkers((ids) => sessions.pruneSessionDeletionMarkers(ids));
+      for (const id of referenced) {
+        expect(sessions.wasSessionDeleted(id)).toBe(true);
+        await expect(sessions.saveSession(id, [])).rejects.toThrow("Conversation was deleted");
+      }
+      expect(sessions.wasSessionDeleted(unreferencedChat)).toBe(false);
+      await expect(sessions.saveSession(unreferencedChat, [])).resolves.toBeUndefined();
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
+  }));
+
+  it("keeps schedules running on headless delete and drops only deliveries owned by the deleted chat", withRoutinesStore(async ({ store, dir }) => {
+    const otherChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const routine = await store.add(connected());
+    const other = await store.add(connected({ targetSessionId: otherChat }));
+    const firedAt = new Date().toISOString();
+    await store.recordRunOutcome(routine.id, firedAt, { ok: true }, undefined, SESSION, SESSION, "Deleted chat");
+    await store.recordRunOutcome(other.id, firedAt, { ok: true }, undefined, otherChat, otherChat, "Other chat");
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      memory.sessions.setSessionDeletingHandler((id, remove) => store.deleteChat(id, remove, () => memory.sessions.hasSessionTranscript(id)));
+      await memory.sessions.saveSession(SESSION, []);
+      await memory.sessions.deleteSession(SESSION);
+      expect(memory.sessions.hasSessionTranscript(SESSION)).toBe(false);
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
+    expect(store.listPendingChatDeliveries().map(({ run }) => run.owningChatId)).toEqual([otherChat]);
+    expect(store.list().find(({ id }) => id === routine.id)?.targetSessionId).toBeUndefined();
+    expect(store.list().find(({ id }) => id === other.id)?.targetSessionId).toBe(otherChat);
+    const scheduler = new RoutinesScheduler(store, async () => []);
+    const fire = vi.fn<LlmSessionHandler>();
+    scheduler.onLlmSession(fire);
+    expect(await scheduler.dispatchNow(routine.id)).toBe(true);
+    expect(fire).toHaveBeenCalledExactlyOnceWith({ routine: expect.objectContaining({ id: routine.id }) });
+    expect(fire.mock.calls[0]?.[0].routine.targetSessionId).toBeUndefined();
+  }));
+
+  it("relinking or unlinking clears legacy orphan state without replaying missed runs", withRoutinesStore(async ({ store, dir }) => {
     const oneShot = await store.add(connected({ schedule: { at: pastIso(-60_000) } }));
     const daily = await store.add(connected({ schedule: { at: pastIso(-3 * HOUR), repeat: { kind: "daily" } } }));
-    await store.markOrphaned(SESSION);
+    const file = join(dir, "routines.json");
+    const persisted = JSON.parse(readFileSync(file, "utf8"));
+    for (const routine of persisted.routines) routine.orphanedAt = new Date().toISOString();
+    writeFileSync(file, JSON.stringify(persisted));
+    await store.load();
     const relinked = await store.edit(oneShot.id, { targetSessionId: "3d6a4adc-4ac3-43f4-a05a-2238f5eec649" });
     expect(relinked?.orphanedAt).toBeUndefined();
     expect(relinked?.targetSessionId).toBe("3d6a4adc-4ac3-43f4-a05a-2238f5eec649");
@@ -369,8 +456,8 @@ describe("RoutinesStore — 대화에 연결", () => {
     const oneShot = await store.add(connected({ schedule: { at: pastIso(-60_000) } }));
     const fired = await store.markFired(oneShot.id);
     expect(fired?.dismissedAt).toBeDefined();
-    expect((await store.markChatBusy(oneShot.id, "1999-01-01T00:00:00.000Z"))?.lastSkippedReason).toBeUndefined();
-    const skipped = await store.markChatBusy(oneShot.id, fired!.lastFiredAt!);
+    expect((await store.markChatBusy(oneShot.id, "1999-01-01T00:00:00.000Z", null))?.lastSkippedReason).toBeUndefined();
+    const skipped = await store.markChatBusy(oneShot.id, fired!.lastFiredAt!, null);
     expect(skipped).toMatchObject({ lastSkippedReason: "chat-busy" });
     expect(skipped?.dismissedAt).toBeUndefined();
     const reloaded = new RoutinesStore(join(dir, "routines.json"));
@@ -378,18 +465,26 @@ describe("RoutinesStore — 대화에 연결", () => {
     expect(reloaded.list().find((x) => x.id === oneShot.id)?.lastSkippedReason).toBe("chat-busy");
     const daily = await store.add(connected({ schedule: { at: pastIso(-3 * HOUR), repeat: { kind: "daily" } } }));
     const first = await store.markFired(daily.id);
-    await store.markChatBusy(daily.id, first!.lastFiredAt!);
+    await store.markChatBusy(daily.id, first!.lastFiredAt!, null);
     await store.edit(daily.id, { schedule: { at: pastIso(-60_000), repeat: { kind: "daily" } } });
     expect((await store.markFired(daily.id))?.lastSkippedReason).toBeUndefined();
   }));
 
-  it("keeps the chat link and 대화 없음 across a restart", withRoutinesStore(async ({ store, dir }) => {
-    const r = await store.add(connected());
-    await store.markOrphaned(SESSION);
-    const reloaded = new RoutinesStore(join(dir, "routines.json"));
-    await reloaded.load();
-    const back = reloaded.list().find((x) => x.id === r.id)!;
-    expect(back.targetSessionId).toBe(SESSION);
-    expect(back.orphanedAt).toBeDefined();
+  it("deletes confirmed schedules and durably unlinks items added after confirmation", withRoutinesStore(async ({ store, dir }) => {
+    const confirmed = await store.add(connected());
+    const addedLater = await store.add(connected());
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      await memory.sessions.saveSession(SESSION, []);
+      await store.deleteChat(SESSION, () => memory.sessions.deleteSession(SESSION), () => memory.sessions.hasSessionTranscript(SESSION), new Set([confirmed.id]));
+      const reopened = new RoutinesStore(join(dir, "routines.json"), (id) => memory.sessions.wasSessionDeleted(id));
+      await reopened.load();
+      expect(reopened.list().map(({ id }) => id)).toEqual([addedLater.id]);
+      expect(reopened.list()[0]?.targetSessionId).toBeUndefined();
+      await expect(reopened.add(connected())).rejects.toThrow("chat-not-found");
+      await expect(reopened.edit(addedLater.id, { targetSessionId: SESSION })).rejects.toThrow("chat-not-found");
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
   }));
 });

@@ -1,3 +1,4 @@
+import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
 import type { OpenJoinIpcResult } from "../../shared/work-board-types.js";
 import type { MemoryMapApi } from '../../shared/memory-map.js';
 import type { SkillMemoryApi } from "../../shared/skill-memory-types.js";
@@ -27,7 +28,7 @@ import type {
   PaneChatSurface,
 } from "../../shared/browser-surface.js";
 import type { AppBootstrapStatus } from "../../shared/bootstrap-status.js";
-import type { SessionListQuery, SessionListResult } from "../../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../../shared/session-lookup.js";
 import type { McpAuthErrorCode, McpAuthenticationResult, McpConfigMutationResult, McpResourceSummary, McpResourceTemplateSummary, McpServerConfig, McpServerConfigDto, McpServerState, McpUiResourceBundle, McpUiToolCallOutcome } from "../../mcp/types.js";
 import type { McpUiMessageOutcome } from "../../mcp/mcp-ui-message.js";
 import type { McpUiDownloadOutcome } from "../../mcp/mcp-app-download.js";
@@ -683,6 +684,7 @@ export type AvePreloadApi = {
   /** Custom slash commands visible from this tile's session project. */
   chatListCustomCommands?: () => Promise<{ commands: import("../../shared/custom-command.js").CustomCommandEntry[] }>;
   captureUserKeyboardIntent: () => import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot;
+  sendRoutineRequest: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<unknown>;
   chatSend: (
     input: string,
     attachments: import("../../engine/llm/types.js").UserContentPart[] | undefined,
@@ -763,9 +765,8 @@ export type AvePreloadApi = {
     archived?: boolean;
     unread?: boolean;
   }) => Promise<{ ok: true } | { ok: false; error?: string }>;
-  chatSessionDelete: (
-    sessionId: string,
-  ) => Promise<{ ok: true; wasLoaded: boolean } | { ok: false; error?: string; canceled?: boolean }>;
+  chatSessionDelete: (sessionId: string) => Promise<ChatSessionDeleteResult>;
+  chatSessionDeleteMany: (sessionIds: string[]) => Promise<ChatSessionBulkDeleteResult>;
   /** Reverse of chatExport. Always creates a brand-new session (never overwrites). */
   chatImport: () => Promise<
     { ok: true; sessionId: string; messageCount: number } | { ok: false; error?: string; canceled?: boolean }
@@ -934,10 +935,11 @@ export type AvePreloadApi = {
     | { ok: false; error: string; message: string }
   >;
   // routine_schedule — persistent routine list + lifecycle
-  listRoutines: (filter?: { projectRoot?: string }) => Promise<import("../../shared/routines-types.js").RoutineListResult>;
+  listScheduleRunRecords: (sessionId: string) => Promise<import("../../shared/routines-types.js").ScheduleChatRecordsResult>;
+  listRoutines: (filter?: { projectRoot?: string; targetSessionId?: string; includeCompletedConnected?: boolean }) => Promise<import("../../shared/routines-types.js").RoutineListResult>;
 
   removeRoutine: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  triggerRoutineNow: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  triggerRoutineNow: (id: string, expectedChatId?: string) => Promise<{ ok: boolean; error?: string }>;
   listPendingRoutineResults: () => Promise<import("../../shared/routines-types.js").RoutineFiredPayload[]>;
   acknowledgeRoutineResult: (routineId: string, firedAt: string) => Promise<{ ok: boolean; error?: string }>;
   /** Clear the failure of the fire at `failureFiredAt`; `routine-failure-stale` when a newer failure replaced it. */
@@ -1469,6 +1471,9 @@ export type PermissionReviewerDispatchResult =
   | { ok: false; error: string };
 
 export type AvePermissionApi = {
+  getConversationShellRoute: (sessionId: string) => Promise<ConversationShellRouteResult>;
+  setConversationShellRoute: (sessionId: string, route: ConversationShellRoute) => Promise<ConversationShellRouteResult>;
+  onConversationShellRouteChanged: (cb: (status: ConversationShellRouteStatus) => void) => () => void;
   getMode: () => Promise<{ mode: string }>;
   setMode: (mode: string) => Promise<
     // `notice`: the mode applies for this session only because the home's permission store refuses writes while boot refuses the folder.

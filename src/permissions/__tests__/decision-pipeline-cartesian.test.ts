@@ -87,7 +87,7 @@ for (const action of ACTIONS) {
             let expected: ContractCell | "ask-forced" | "deny";
             if (rule === "deny") expected = "deny";
             else if (floor) expected = "ask-forced";
-            else if (rule === "ask" || rule === "ask+allow") expected = exfiltration && headless ? "deny" : ASK_RULE_CELLS[modeIndex];
+            else if (rule === "ask" || rule === "ask+allow") expected = headless ? "deny" : "ask";
             else if (rule === "allow" || rule === "remembered") expected = "allow";
             else if (exfiltration) expected = headless ? "deny" : ASK_RULE_CELLS[modeIndex];
             else expected = (boundary === "inside-project" ? action.inside : action.outside)[modeIndex];

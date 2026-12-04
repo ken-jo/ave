@@ -17,3 +17,16 @@ describe("hook trust review preload", () => {
     expect(invoke).toHaveBeenLastCalledWith(PERMISSIONS.hookTrustReview, { ...request, intent: { inputOrigin: "user-keyboard", userActivation: true } });
   });
 });
+
+it("supplies only preload-observed activation for a conversation route mutation", async () => {
+  const permission = buildInternalApiSurface().permission;
+  await permission.getConversationShellRoute("session");
+  expect(invoke).toHaveBeenLastCalledWith(PERMISSIONS.getConversationShellRoute, "session");
+  await permission.setConversationShellRoute("session", "host");
+  expect(invoke).toHaveBeenLastCalledWith(PERMISSIONS.setConversationShellRoute,
+    { sessionId: "session", route: "host", intent: { inputOrigin: "user-keyboard", userActivation: false } });
+  gesture.userActivation = true;
+  await permission.setConversationShellRoute("session", "contained");
+  expect(invoke).toHaveBeenLastCalledWith(PERMISSIONS.setConversationShellRoute,
+    { sessionId: "session", route: "contained", intent: { inputOrigin: "user-keyboard", userActivation: true } });
+});

@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,8 @@ import { MemoryManager } from "../memory-manager.js";
 import { type SessionMetadata } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { seedSession } from "./workspace-project-detach-fixtures.js";
+
+withSourceHostResources();
 
 const SESSION_A = "6b010d95-2319-4c22-80b1-87fbf1568da3";
 const SESSION_B = "93751cfb-3595-44b7-816f-04ec4745b7c9";
@@ -257,7 +260,7 @@ describe("MemoryManager workspace project detachment", () => {
     });
   });
 
-  it("clears detached wire terminal tombstones when a session is deleted", async () => {
+  it("refuses to restore metadata for a deleted detached session", async () => {
     const originSessionId = "de9fa73e-4c21-40d7-839f-4fe4c6652c73";
     await memory.sessions.saveSessionMetadata(SESSION_A, {
       sessionKind: "subagent",
@@ -273,16 +276,11 @@ describe("MemoryManager workspace project detachment", () => {
     memory.sessions.allowProjectRoot(ROOT);
     await memory.sessions.deleteSession(SESSION_A);
 
-    await memory.sessions.saveSessionMetadata(SESSION_A, {
-      sessionKind: "main",
-      projectRoot: ROOT,
-      title: "replacement",
-    });
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toMatchObject({
-      sessionKind: "main",
-      projectRoot: ROOT,
-      title: "replacement",
-    });
+    const replacement = { sessionKind: "main" as const, projectRoot: ROOT, title: "replacement" };
+    await expect(memory.sessions.saveSessionMetadata(SESSION_A, replacement)).rejects.toThrow("Conversation was deleted");
+    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toBeNull();
+    await memory.sessions.saveSessionMetadata(SESSION_B, replacement);
+    expect(memory.sessions.loadSessionMetadata(SESSION_B)).toMatchObject(replacement);
   });
 
   it("fails closed when matching metadata has a partial wire identity", async () => {

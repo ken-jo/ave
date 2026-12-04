@@ -1,13 +1,17 @@
 import "../../__tests__/support/trusted-powershell.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionManager, type PermissionRule } from "../permission-manager.js";
-import { decidePermission, NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
+import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { parsePowerShellCommand, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "../rules/shell-prefix-values.js";
+
+withSourceHostResources();
 
 let root: string;
 beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "long-shell-restrictions-"))); });
@@ -52,18 +56,9 @@ describe("restrictions beyond reusable shell identity limits", () => {
     const result = check();
     expect(result.pipelineRequest?.rules?.ask).toBe(pattern);
     expect(result.forceModal).toBeUndefined();
-    if (mode === "allow") {
-      expect(result).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-      expect(check(true)).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-    } else if (mode === "auto") {
-      expect(result).toMatchObject({ decision: "ask", reasonCode: "review-required", reviewer: { route: "foreground-auto" } });
-      const request = result.pipelineRequest!;
-      expect(decidePermission({ ...request, reviewer: { status: "error", breakerOpen: false } })).toMatchObject({ outcome: "ask", reasonCode: "reviewer-human-required" });
-      expect(decidePermission({ ...request, headless: true, reviewer: { status: "error", breakerOpen: false } })).toMatchObject({ outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE });
-    } else {
-      expect(result).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
-      expect(check(true)).toMatchObject({ decision: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE });
-    }
+    expect(result).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
+    expect(result.reviewer).toBeUndefined();
+    expect(check(true)).toMatchObject({ decision: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE });
   });
 
   it.each(CASES)("does not turn a long $dialect allow rule into reusable proof in $mode", ({ dialect, mode }) => {

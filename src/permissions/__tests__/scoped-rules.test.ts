@@ -3,11 +3,12 @@ vi.mock("../../shared/windows-path-facts.js", async original => (await import(".
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { configureHostResources } from "../../main/host-resources.js";
+import { dirname, join } from "node:path";
 import { PermissionManager, type PermissionRule } from "../permission-manager.js";
 import { editDepthCandidates, evaluateScopedRules, type ScopedRuleSubject } from "../rules/scoped-rule-matcher.js";
 import { canonicalRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "../rules/rule-specifier.js";
@@ -25,6 +26,8 @@ import { createDynamicTool } from "../../tools/base.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+
+withSourceHostResources();
 
 let directory: string;
 let project: string;
@@ -56,7 +59,6 @@ const PROTECTED_FILE_CALLS = [
 ] as const;
 
 // Windows lookups go through native admission, which needs the source host resources.
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
 describe("scoped permission rules", () => {
   it("builds an Edit subject for every registered canonical write with paths", () => {
@@ -584,9 +586,9 @@ describe("scoped permission rules", () => {
   });
 
   it.each([
-    { action: "ask", permitted: true, reasonCode: "allow-mode" },
+    { action: "ask", permitted: true, reasonCode: "rule-ask" },
     { action: "deny", permitted: false, reasonCode: "rule-deny" },
-  ] as const)("executes the initial token request only when the pipeline permits an $action rule in Allow mode", async ({ action, permitted, reasonCode }) => {
+  ] as const)("executes the initial token request only after the human approves an $action decision in Allow mode", async ({ action, permitted, reasonCode }) => {
     manager.setMode("allow");
     const pattern = "WebFetch(domain:93.184.216.34)";
     await manager.addRulePersist({ pattern, action }, { kind: "user" });
@@ -598,7 +600,7 @@ describe("scoped permission rules", () => {
     }) as unknown as typeof fetch;
     const registry = new ToolRegistry();
     registry.register(createWebFetchTool(transport));
-    const requestAndWait = answeringRequestAndWait(() => ({ choice: "deny-once" as const }));
+    const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" as const }));
     const review = vi.spyOn(manager, "dispatchReviewer");
     const permission = vi.spyOn(manager, "checkDetailed");
     const executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined);
@@ -607,10 +609,10 @@ describe("scoped permission rules", () => {
     ], { sessionId: "initial-token-request", permissionContext: userPermissionContext() }));
     const checked = permission.mock.results.flatMap(entry => entry.type === "return" ? [entry.value] : [])
       .find(value => value.pipelineRequest?.tool.name === "web_fetch" && value.pipelineRequest.rules?.[action] === pattern);
-    expect(checked).toMatchObject({ decision: permitted ? "allow" : "deny", reasonCode });
+    expect(checked).toMatchObject({ decision: permitted ? "ask" : "deny", reasonCode });
     expect(checked?.pipelineRequest?.exfiltration?.reason).toMatch(/exfiltration signal/);
     expect(checked?.forceModal).toBeUndefined();
-    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(requestAndWait).toHaveBeenCalledTimes(permitted ? 1 : 0);
     expect(review).not.toHaveBeenCalled();
     expect(transport).toHaveBeenCalledTimes(permitted ? 1 : 0);
     expect(requests).toEqual(permitted ? [url] : []);

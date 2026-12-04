@@ -4,13 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { clearShellSessionCwd, readShellSessionCwd } from "../shell-session-cwd.js";
 import type { ToolExecutionContext } from "../base.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as windowsJobLauncher from "../../main/windows-job-launcher.js";
-import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import { runWithInvocationOrigin } from "../../plugins/runtime/origin-chain.js";
 import type { ObservationIdentity } from "../../shared/agent-observation.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationInput, type AgentTerminalObservationLease } from "../agent-terminal-observation.js";
@@ -56,7 +55,9 @@ afterEach(async () => {
 
 function execute(command: string, background = false, signal?: AbortSignal, timeoutSeconds = 5) {
   return new BashTool().execute({ command, timeoutSeconds, run_in_background: background }, {
-    cwd: directory, extraAllowedDirectories: [], metadata: { ...identity }, ...(signal ? { abortSignal: signal } : {}),
+    cwd: directory, extraAllowedDirectories: [], metadata: { ...identity },
+    hostShellExecutionPlan: getHostShellExecutionPlan(),
+    ...(signal ? { abortSignal: signal } : {}),
   });
 }
 function agent<T>(run: () => Promise<T>) {
@@ -121,7 +122,8 @@ describe("shell command observation provenance and lifetime", () => {
   it("decodes split UTF8 per pipe without cross-pipe corruption", async () => {
     const result = await agent(() => execute("printf '\\360\\237'; sleep 0.05; printf err >&2; sleep 0.05; printf '\\230\\200done\\n'"));
     expect(result.isError).toBe(false);
-    expect(runs[0].output.join("")).toBe("err😀done\n");
+    // The event loop can drain either pipe first once both are readable.
+    expect(runs[0].output.join("")).toMatch(/^(?:err😀done\n|😀done\nerr)$/u);
   });
 
   it("keeps direct background observation alive after invocation end and beyond model output retention", async () => {

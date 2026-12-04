@@ -1,5 +1,6 @@
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { conversationDeleteError } from "./utils/conversation-delete-error.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
@@ -1810,6 +1811,22 @@ export function App() {
       }
       await refreshSessions();
     };
+    const handleDeletedSession = async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {
+      if (!result.ok) {
+        if (!result.canceled) statusPushToast({ severity: "error", message: conversationDeleteError(result.error, t) });
+        return;
+      }
+      if (!result.wasLoaded) return;
+      // Restart the deleted conversation’s idle holder under its current project.
+      const holder = tileHoldingSession(tileSessions, sessionId);
+      const tile = holder ? chatGroupSessions.read(holder.chatGroupId) : undefined;
+      if (!holder || !tile) return;
+      const { projectRoot, projectName } = tile.currentSessionProject;
+      const scoped = projectRoot ? { projectRoot, projectName } : undefined;
+      const started = await tile.startNewChat(scoped);
+      if (!started && scoped) await tile.startNewChat(undefined);
+      if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
+    };
     return {
       isArchived: (sessionId) => Boolean(findSession(sessionId)?.archivedAt),
       isUnread: (sessionId) => Boolean(findSession(sessionId)?.unreadSince),
@@ -1835,30 +1852,20 @@ export function App() {
       onImport: handleImportAndLoad,
       onDelete: async (sessionId) => {
         const result = await api.chatSessionDelete(sessionId);
-        if (!result?.ok) {
-          if (result?.error === "terminal-cleanup-unproven") {
-            statusPushToast({ severity: "error", message: t("sidebar.deleteTerminalCleanupUnproven") });
-          } else if (result?.error === "shell-cleanup-unproven") {
-            statusPushToast({ severity: "error", message: t("sidebar.deleteShellCleanupUnproven") });
-          } else if (!("canceled" in result && result.canceled)) {
-            console.warn("[ave] conversation delete failed:", result?.error);
+        await handleDeletedSession(sessionId, result);
+        if (result?.ok) await refreshSessions();
+      },
+      onDeleteMany: async (sessionIds) => {
+        const result = await api.chatSessionDeleteMany(sessionIds);
+        if (result.ok) {
+          for (const entry of result.results) {
+            if (entry.ok) await handleDeletedSession(entry.sessionId, entry).catch((error: unknown) => {
+              console.warn("[ave] deleted conversation could not be closed:", error);
+            });
           }
-          return;
+          await refreshSessions().catch((error: unknown) => console.warn("[ave] conversation list refresh failed:", error));
         }
-        // After deleting a loaded session, restart its idle holder under the same project, even if another tile is focused.
-        if (result.wasLoaded) {
-          const holder = tileHoldingSession(tileSessions, sessionId);
-          const tile = holder ? chatGroupSessions.read(holder.chatGroupId) : undefined;
-          if (holder && tile) {
-            const { projectRoot, projectName } = tile.currentSessionProject;
-            const scoped = projectRoot ? { projectRoot, projectName } : undefined;
-            const started = await tile.startNewChat(scoped);
-            // If the deleted session's project is no longer authorized, restart its holder under the default project.
-            if (!started && scoped) await tile.startNewChat(undefined);
-            if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
-          }
-        }
-        await refreshSessions();
+        return result;
       },
     };
   }, [api, sessions, tileSessions, workingSessions, chatGroupSessions, refreshSessions, handleExport, handleImportAndLoad, setActiveView, statusPushToast, t]);

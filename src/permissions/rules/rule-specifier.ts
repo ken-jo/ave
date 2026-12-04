@@ -7,6 +7,7 @@ export type RuleSpecifier =
       tokens: readonly string[];
       // True for `Bash(<prefix> *)`: the prefix plus any further arguments (or none).
       wildcard: boolean;
+      gitBash?: "exact" | "prefix";
     }
   | {
       kind: "powershell";
@@ -52,7 +53,7 @@ export class RuleSpecifierError extends Error {
   }
 }
 
-const SPECIFIER_RE = /^(Bash|PowerShell|Edit|WebFetch|Network|Mcp)\(([\s\S]*)\)$/;
+const SPECIFIER_RE = /^(Bash|GitBash|GitBashPrefix|PowerShell|Edit|WebFetch|Network|Mcp)\(([\s\S]*)\)$/;
 const SPECIFIER_HEAD_RE = /^[A-Za-z]+\(/;
 // Characters that would make a prefix token shell syntax rather than a word.
 const SHELL_META_RE = /[\s;&|<>()$`'"\\*?[\]{}#~!]/;
@@ -126,10 +127,12 @@ export function parseRuleSpecifier(text: string): RuleSpecifier {
   if (typeof text !== "string") throw new RuleSpecifierError(String(text), "not a string");
   if (text.length > MAX_SPECIFIER_LENGTH) throw new RuleSpecifierError(text.slice(0, 64), "too long");
   const match = SPECIFIER_RE.exec(text);
-  if (!match) throw new RuleSpecifierError(text, "expected Bash(...), PowerShell(...), Edit(...), WebFetch(domain:...), Network(...), Mcp(...)");
+  if (!match) throw new RuleSpecifierError(text, "expected Bash(...), GitBash(...), GitBashPrefix(...), PowerShell(...), Edit(...), WebFetch(domain:...), Network(...), Mcp(...)");
   const [, kind, body] = match as unknown as [string, string, string];
   switch (kind) {
     case "Bash": return parseBash(text, body);
+    case "GitBash": return parseBash(text, body, "exact");
+    case "GitBashPrefix": return parseBash(text, body, "prefix");
     case "PowerShell": return parsePowerShell(text, body);
     case "Edit": return parseEdit(text, body);
     case "WebFetch": return parseWebFetch(text, body);
@@ -139,9 +142,11 @@ export function parseRuleSpecifier(text: string): RuleSpecifier {
   }
 }
 
-function parseBash(text: string, body: string): RuleSpecifier {
+function parseBash(text: string, body: string, gitBash?: "exact" | "prefix"): RuleSpecifier {
   const { tokens, wildcard } = shellRuleWords(text, body, "bash");
-  return { kind: "bash", tokens: Object.freeze([...tokens]), wildcard };
+  if (gitBash !== undefined && wildcard) throw new RuleSpecifierError(text, "Git Bash rules require literal tokens");
+  return { kind: "bash", tokens: Object.freeze([...tokens]), wildcard,
+    ...(gitBash === undefined ? {} : { gitBash }) };
 }
 
 function parsePowerShell(text: string, body: string): RuleSpecifier {
@@ -226,7 +231,8 @@ function parseMcp(text: string, body: string): RuleSpecifier {
 
 export function formatRuleSpecifier(spec: RuleSpecifier): string {
   switch (spec.kind) {
-    case "bash": return `Bash(${[...spec.tokens, ...(spec.wildcard ? ["*"] : [])].join(" ")})`;
+    case "bash": return spec.gitBash === undefined ? `Bash(${[...spec.tokens, ...(spec.wildcard ? ["*"] : [])].join(" ")})`
+      : `${spec.gitBash === "prefix" ? "GitBashPrefix" : "GitBash"}(${spec.tokens.join(" ")})`;
     case "powershell": return `PowerShell(${[...spec.tokens, ...(spec.wildcard ? ["*"] : [])].join(" ")})`;
     case "edit": return `Edit(${spec.recursive ? `${spec.path === "/" ? "" : spec.path}/**` : spec.path})`;
     case "webfetch": return `WebFetch(domain:${spec.subdomains ? "*." : ""}${spec.host}${spec.port === undefined ? "" : `:${spec.port}`})`;
@@ -243,7 +249,7 @@ export function canonicalRuleSpecifier(text: string): string {
 // Trim and canonicalize edited shell rules while preserving whitespace inside quotes. The approval dock and host save path share this spelling; the store still refuses non-canonical input from other paths.
 export function normalizeRuleSpecifierInput(text: string): string {
   const trimmed = text.trim();
-  const shell = /^(Bash|PowerShell)\((.*)\)$/s.exec(trimmed);
+  const shell = /^(Bash|GitBash|GitBashPrefix|PowerShell)\((.*)\)$/s.exec(trimmed);
   if (!shell) return trimmed;
   let body = "";
   let quote: string | undefined;

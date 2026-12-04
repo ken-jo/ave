@@ -1,5 +1,11 @@
 export interface VerifiedNativePlan {
   readonly executable: string;
+  readonly hostRead?: {
+    readonly cwd: import("../shell-working-directory-identity.js").ShellWorkingDirectoryIdentity;
+    readonly onlyForHostDecision: boolean;
+    readonly bashExecutable?: string;
+  };
+  readonly powerShellScript?: string;
   readonly args: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
   readonly prepareEnvironment?: (base: Readonly<Record<string, string>>) => Record<string, string>;
