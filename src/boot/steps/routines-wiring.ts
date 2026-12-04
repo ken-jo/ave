@@ -138,7 +138,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     }), async (): Promise<RunResult> => {
       const prompt = routine.prePrompt ?? "";
       const displayText = t("be_boot.routineWakeNote", { title, prompt });
-      const live = await wakeRoutineChat(targetSessionId, { input: prompt, displayText });
+      const scope = routineEngine.resolveScope(routine.scope);
+      const live = await wakeRoutineChat(targetSessionId, { input: prompt, displayText, scope });
       if (live.status === "ran") return { summary: "", sessionId: targetSessionId };
       if (live.status === "failed") return { summary: "", sessionId: targetSessionId, failureReason: live.reason };
       if (live.status === "busy") return { summary: "", skipped: "chat-busy" };
@@ -147,7 +148,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
         trigger: routine.trigger,
         prePrompt: prompt,
         title: routine.title,
-        scope: routine.scope,
+        scope,
         firedAt,
         targetSessionId,
         displayText,

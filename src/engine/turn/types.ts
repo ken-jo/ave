@@ -158,6 +158,8 @@ export interface TurnCallbacks {
 }
 
 export interface RunTurnOptions {
+  /** The host-resolved allow-list for a scheduled wake of an open conversation. */
+  routineScope?: import("../../shared/routines-types.js").RoutineScope;
   /** Request-local reasoning controls; never mutate persisted provider settings for a retry. */
   thinkingOverride?: Readonly<Pick<LLMVendorSettings, "enableThinking" | "thinkingBudgetTokens">>;
   // Omitted attachment parts leave plain-string user input.

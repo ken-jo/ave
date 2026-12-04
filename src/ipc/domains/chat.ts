@@ -717,7 +717,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
   // counts, with or without a window; an ask follows the approval gate's usual surface rules); a busy tile is skipped, never queued. The
   // routine wiring's policy context carries the withheld session authority into runStreamedTurn, and ConversationLoop.runTurn keeps it
   // for the turn (resolveTurnExtensionPolicy inherits it).
-  setRoutineChatWaker(async (sessionId, { input, displayText }) => {
+  setRoutineChatWaker(async (sessionId, { input, displayText, scope }) => {
     // The main conversation is a group too (registered before this waker), so this also finds a windowless main loop.
     const holder = groupHolding(sessionId);
     if (!holder) return { status: "not-open" };
@@ -730,7 +730,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         input,
         completion.sink,
         // Scheduled text is host-authored, not the user's keyboard; the row carries the scheduled-prompt marker.
-        { inputOrigin: "agent-message", displayText, hostSubmitted: true },
+        { inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope },
       );
     });
     if (!running) return { status: "busy" };

@@ -288,7 +288,7 @@ export class RoutineEngine {
    * deny-all, but the principled spot is here where we still have
    * access to the host's active plugin set.
    */
-  private normalizeScope(scope: RoutineScope | undefined): RoutineScope {
+  resolveScope(scope: RoutineScope | undefined): RoutineScope {
     if (!scope) {
       return {
         pluginIds: { mode: "deny-all" },
@@ -332,7 +332,7 @@ export class RoutineEngine {
     // (the safe default for headless routine sessions).
     const normalizedInput: Routine = {
       ...input,
-      scope: this.normalizeScope(input.scope),
+      scope: this.resolveScope(input.scope),
     };
     // Each fire gets its own loop — no history sharing with main chat.
     const loop = this.deps.createConversationLoop(normalizedInput);

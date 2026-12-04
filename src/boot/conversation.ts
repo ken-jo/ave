@@ -8,6 +8,7 @@ import type {
 } from "../memory/memory-capture-service.js";
 import type { MemoryReviewerService } from "../memory/memory-reviewer-service.js";
 import type { SkillCatalogEntry } from "../main/skill-store.js";
+import { routinePluginToolScope } from "../engine/turn/tool-scope.js";
 import type { ToolRegistry } from "../tools/registry.js";
 import type { RoutineEngine } from "../routines/routine-engine.js";
 import type { IdleSchedulerService } from "../main/idle-scheduler.js";
@@ -235,15 +236,7 @@ export function createRoutineConversationLoop(
 ): ConversationLoop {
   // Normalize scope before building the prompt so requestable plugins match the session allow-list.
   const scope = opts.scope;
-  let allowedPluginIds: Set<string>;
-  if (!scope || scope.pluginIds.mode === "inherit") {
-    // An unresolved inherited scope fails closed to an empty allow-list.
-    allowedPluginIds = new Set();
-  } else if (scope.pluginIds.mode === "deny-all") {
-    allowedPluginIds = new Set();
-  } else {
-    allowedPluginIds = new Set(scope.pluginIds.ids);
-  }
+  const pluginScope = routinePluginToolScope(scope, deps.toolRegistry);
   // Separate prompt builders keep routine summary mode from leaking into concurrent chat turns.
   const routineSystemPromptBuilder = createSystemPromptBuilder({
     memoryManager: deps.memoryManager,
@@ -252,18 +245,10 @@ export function createRoutineConversationLoop(
     // Routines read the same user memory store as the main builder, so they share its use log.
     memoryUsageLog: deps.systemPromptBuilder.memoryUsageRecorder,
     // Routine activation is session-local; persisted plugin enablement stays unchanged.
-    getActivatablePluginIds: () => allowedPluginIds,
+    getActivatablePluginIds: () => pluginScope.allowedPluginIds,
     // Skill overlay is interactive-only — routine sessions are headless.
   });
   routineSystemPromptBuilder.setRoutineMode(true);
-  const forcedActivePluginIds = new Set(scope?.forcedPluginIds ?? []);
-  const forcedActiveToolNames = new Set(
-    deps.toolRegistry
-      .listAll()
-      .filter((tool) => tool.source === "plugin" && tool.pluginId && forcedActivePluginIds.has(tool.pluginId),
-      )
-      .map((tool) => tool.name),
-  );
   return new ConversationLoop({
     settingsService: deps.settingsService,
     systemPromptBuilder: routineSystemPromptBuilder,
@@ -284,9 +269,7 @@ export function createRoutineConversationLoop(
     isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
     getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
     authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,
-    allowedPluginIds,
-    forcedActivePluginIds,
-    ...(forcedActiveToolNames.size > 0 ? { forcedActiveToolNames } : {}),
+    ...pluginScope,
     additionalDirectories: scope?.directories ?? [],
     subscriptionProviderFactory: deps.subscriptionProviderFactory,
     broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,

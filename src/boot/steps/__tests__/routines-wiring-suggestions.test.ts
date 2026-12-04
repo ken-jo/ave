@@ -78,9 +78,10 @@ function wire(
     markStopped: vi.fn(),
   };
   const notificationService = { fire: vi.fn() };
+  const scopeResolver = new RoutineEngine({ createConversationLoop: () => { throw new Error("Unexpected loop"); } });
   const ctx = {
     routinesScheduler,
-    routineEngine: { runRoutine: vi.fn(runRoutine) },
+    routineEngine: { runRoutine: vi.fn(runRoutine), resolveScope: scopeResolver.resolveScope.bind(scopeResolver) },
     conversationLoop: { deps: { skillMemory } },
     routinesStore: persistedStore ?? routinesStore,
     getMainWindow: () => window,

@@ -748,12 +748,14 @@ async function runTurnInSpan(
       }
     }
     // Carry newly activated plugin scope into the next turn; prompt-only scope ends here.
-    self.lastTurnScope = carriedPluginIds(scope);
-    // Carry only intentional plugin/MCP tool surface, not unused search promotions.
-    self.lastTurnToolNames = self.nextCarryForwardToolNames(
-      scope,
-      result.toolCalls,
-    );
+    if (!options?.routineScope) {
+      self.lastTurnScope = carriedPluginIds(scope);
+      // Carry only intentional plugin/MCP tool surface, not unused search promotions.
+      self.lastTurnToolNames = self.nextCarryForwardToolNames(
+        scope,
+        result.toolCalls,
+      );
+    }
     const postTurnToolExposure = self.buildToolExposureMetrics(
       scope,
       result.finalToolSchemas,
