@@ -2935,6 +2935,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.mcpDiagnostic.launch-path": "MCP 실행 경로가 없거나 사용이 거부되었습니다",
   "gitMarketplace.mcpDiagnostic.package-executable": "MCP 패키지 실행 파일이 없거나 실행할 수 없습니다",
   "gitMarketplace.mcpDiagnostic.approval-required": "MCP 서버가 승인을 기다리고 있습니다",
+  "gitMarketplace.mcpDiagnostic.connection-deferred": "MCP 연결 검사가 대기 중입니다",
+  "gitMarketplace.mcpDiagnostic.connection-check-failed": "MCP 연결 검사를 완료하지 못했습니다",
   "gitMarketplace.mcpDiagnostic.start-pending": "MCP 서버가 시작 권한을 기다리고 있습니다",
   "gitMarketplace.mcpDiagnostic.blocked-by-policy": "정책에 따라 MCP 서버가 차단되었습니다",
   "gitMarketplace.mcpDiagnostic.credential_required": "MCP 서버에 인증 정보가 필요합니다",

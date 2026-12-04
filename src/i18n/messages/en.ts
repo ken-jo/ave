@@ -2933,6 +2933,8 @@ export const en = {
   "gitMarketplace.mcpDiagnostic.launch-path": "An MCP launch path is missing or refused",
   "gitMarketplace.mcpDiagnostic.package-executable": "The MCP package executable is unavailable or cannot be executed",
   "gitMarketplace.mcpDiagnostic.approval-required": "MCP server is waiting for approval",
+  "gitMarketplace.mcpDiagnostic.connection-deferred": "MCP connection checks are queued",
+  "gitMarketplace.mcpDiagnostic.connection-check-failed": "MCP connection checks could not complete",
   "gitMarketplace.mcpDiagnostic.start-pending": "MCP server is waiting for launch authorization",
   "gitMarketplace.mcpDiagnostic.blocked-by-policy": "MCP server is blocked by policy",
   "gitMarketplace.mcpDiagnostic.credential_required": "MCP server needs a credential",

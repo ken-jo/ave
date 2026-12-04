@@ -27,6 +27,8 @@ export const MCP_DIAGNOSTIC_MESSAGES = {
     "package-executable": "The MCP package executable is unavailable or cannot be executed",
   },
   connection: {
+    "connection-deferred": "MCP connection checks are queued",
+    "connection-check-failed": "MCP connection checks could not complete",
     "approval-required": "MCP server is waiting for approval",
     "start-pending": "MCP server is waiting for launch authorization",
     "blocked-by-policy": "MCP server is blocked by policy",

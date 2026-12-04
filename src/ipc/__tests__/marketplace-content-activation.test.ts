@@ -109,7 +109,7 @@ describe("createContentActivation", () => {
     await cleanupTmpDir(userDataPath);
   });
 
-  it("keeps the captured skill and healthy server through selection, guarded IPC and reload", async () => {
+  it.each([false, true])("publishes selected MCP diagnostics during deferred connection checks (failure=%s)", async (refuseChecks) => {
     vi.stubEnv("AVE_HOME", userDataPath);
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const source = join(userDataPath, "source");
@@ -152,6 +152,17 @@ describe("createContentActivation", () => {
         policyRefreshIntervalMs: 60_000, allowUserApprovedServers: true } }));
     const manager = new McpManager(new McpGovernance(policyPath), registry, fetchProbe,
       join(userDataPath, "mcp-config.json"), undefined, undefined, settingsService);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const prepare = manager.prepareBundledGeneration.bind(manager);
+    const prepareSpy = vi.spyOn(manager, "prepareBundledGeneration").mockImplementation(async (...args) => {
+      if (args[1].length > 0) {
+        entered.resolve();
+        await release.promise;
+        if (refuseChecks) throw new Error("Shared connection check refused");
+      }
+      return prepare(...args);
+    });
     const disconnect = vi.spyOn(McpClient.prototype, "disconnect");
     const skills = vi.fn((_packages: unknown) => () => undefined);
     const hostDeps = { ...deps, mcpManager: manager, pluginBundleLifecycle: { listRoutineTemplates: () => [] },
@@ -179,6 +190,30 @@ describe("createContentActivation", () => {
       const installed = await runtime.store.install(staged, { componentConsents: consents });
       expect(installed.entry.origin.contentSha256).toBe(capture.record.installDigest);
       expect(installed.entry.origin.authoredVersion).toBeNull();
+      await entered.promise;
+      expect(await read()).toMatchObject({ ok: true, content: { mcpDiagnostics: [
+        { reason: "invalid-server" },
+        { reason: "unsupported-transport" },
+        { reason: "working-directory" },
+        { subject: "mcp.json#d-fails", reason: "connection-deferred" },
+        { subject: "mcp.json#e-health", reason: "connection-deferred" },
+        { subject: "mcp.json#f-no-consent", reason: "connection-deferred" },
+      ] } });
+      expect(calls).toEqual([]);
+      release.resolve();
+      if (refuseChecks) {
+        await vi.waitFor(async () => expect(await read()).toMatchObject({ ok: true, content: { mcpDiagnostics: [
+          { reason: "invalid-server" },
+          { reason: "unsupported-transport" },
+          { reason: "working-directory" },
+          { subject: "mcp.json#d-fails", reason: "connection-check-failed" },
+          { subject: "mcp.json#e-health", reason: "connection-check-failed" },
+          { subject: "mcp.json#f-no-consent", reason: "connection-check-failed" },
+        ] } }));
+        expect(registry.listAll()).toEqual([]);
+        expect(calls).toEqual([]);
+        return;
+      }
       await vi.waitFor(() => expect(registry.listAll()).toHaveLength(1));
       expect(registry.listAll()[0]?.name).toContain("e_health");
       expect(disconnect).toHaveBeenCalledTimes(1);
@@ -205,6 +240,8 @@ describe("createContentActivation", () => {
       expect(await read()).toMatchObject({ ok: true, content: { mcpDiagnostics: [] } });
       expect(registry.listAll()).toHaveLength(0);
     } finally {
+      release.resolve();
+      prepareSpy.mockRestore();
       await manager.disconnectAll();
       disconnect.mockRestore();
     }

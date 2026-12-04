@@ -303,7 +303,7 @@ export class AgentPluginMcpRuntime {
     if (deferConnections) {
       status.push(...projections.map(({ owner }, index): AgentPluginMcpDiagnostic => ({
         packageName: item.name, subject: mcpDiagnosticSubject(owner.localId, index + 1), stage: "connection",
-        reason: "start-pending", severity: "warning",
+        reason: "connection-deferred", severity: "warning",
       })));
     }
     const selectActivation = () => {
@@ -372,11 +372,20 @@ export class AgentPluginMcpRuntime {
     }
     if (deferConnections) {
       void this.serialize(async () => {
-        if (this.active.get(item.name)?.activationId === activationId) {
+        const active = this.active.get(item.name);
+        if (active?.activationId !== activationId) return;
+        try {
           await this.publishOne(item, [], true, undefined, false);
-          this.options.onConnectionChanged?.();
+        } catch {
+          active.diagnostics = active.diagnostics.map((diagnostic): AgentPluginMcpDiagnostic => {
+            if (diagnostic.stage !== "connection" || diagnostic.reason !== "connection-deferred") return diagnostic;
+            const failed = { ...diagnostic, reason: "connection-check-failed" } as const;
+            log.warn(failed, "Agent plugin MCP connection checks failed");
+            return failed;
+          });
         }
-      }).catch(() => log.warn("Selected agent plugin MCP servers are waiting for reconnect"));
+        this.options.onConnectionChanged?.();
+      }).catch(() => log.warn("Could not notify listeners of MCP connection changes"));
     }
     if (!commit) {
       selectActivation();
