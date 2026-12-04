@@ -213,10 +213,6 @@ export async function bootstrap(
   ctx.tracing = await configureTracing(telemetrySpec, getAveAppVersion());
 
   recordBootPhase("notification-and-tracing");
-  if (process.platform === "darwin") {
-    const { restoreMxcBackgroundShellPortPolicies } = await import("./permissions/mxc-background-shell-marker.js");
-    await restoreMxcBackgroundShellPortPolicies();
-  }
   await setupNetworkFetch(ctx);
   recordBootPhase("network-fetch");
 

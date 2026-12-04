@@ -45,8 +45,7 @@ export function buildSeatbeltShellRequest(input: {
   readonly model: PolicyModel;
   readonly lookups: PosixPolicyLookups;
   readonly proxyUrl: string;
-  readonly localPortDenies?: readonly number[];
-  readonly workloadLabel?: string;
+  readonly allowLocalPorts?: boolean;
 }) {
   const { lookups, model } = input;
   const proxyPort = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
@@ -62,7 +61,7 @@ export function buildSeatbeltShellRequest(input: {
     throw new SeatbeltShellRequestError("cwd-ungranted", `Container shell working directory is outside its filesystem grants: ${cwd}`);
   }
   const profileOverride = buildSeatbeltShellProfile({ model, grants, lookups, unixSocketRoots: [], proxyPort,
-    localPortDenies: input.localPortDenies, workloadLabel: input.workloadLabel });
+    allowLocalPorts: input.allowLocalPorts });
   const env = Object.entries(input.env).flatMap(([key, value]) => {
     if (!SEATBELT_ENV_NAME.test(key)) throw new SeatbeltShellRequestError("env-invalid", "Container environment name is not a plain identifier");
     return PROXY_ENV_KEYS.has(key.toLowerCase()) ? [] : [`${key}=${value}`];

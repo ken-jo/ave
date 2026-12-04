@@ -11,8 +11,6 @@ import { createLogger } from "../lib/logger.js";
 import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { parseProcStat } from "../lib/proc-stat.js";
 import { aveHome } from "../shared/ave-home.js";
-import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { UUID_PATTERN } from "../shared/uuid.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
@@ -45,7 +43,6 @@ export interface MxcRuntimeHost {
   processExists(pid: number): boolean;
   /** A value that differs between two processes that had the same pid, or null when it cannot be read. */
   processStart(pid: number): string | null;
-  darwinBootSession?(): string | null;
   /** How Windows creates and proves the root. Absent on the other platforms. */
   readonly windows?: MxcWindowsRuntimeHost | undefined;
 }
@@ -66,22 +63,6 @@ function linuxProcessStart(pid: number): string | null {
     // Ticks count from boot, so the boot is part of the identity.
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     return boot.length === 0 ? null : `${boot}:${startTicks}`;
-  } catch {
-    return null;
-  }
-}
-
-let bootSession: string | undefined;
-
-function darwinBootSession(): string | null {
-  if (bootSession !== undefined) return bootSession;
-  try {
-    const out = execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
-      encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.orphanProcessCleanupMs, stdio: ["ignore", "pipe", "ignore"],
-    }).trim().toLowerCase();
-    if (!UUID_PATTERN.test(out)) return null;
-    bootSession = out;
-    return bootSession;
   } catch {
     return null;
   }
@@ -139,7 +120,6 @@ export function currentMxcRuntimeHost(): MxcRuntimeHost {
     aveHome: aveHome(),
     processExists,
     processStart: platform === "linux" ? linuxProcessStart : platform === "darwin" ? darwinProcessStart : () => null,
-    darwinBootSession: platform === "darwin" ? darwinBootSession : undefined,
     windows: platform === "win32" ? WINDOWS_RUNTIME_HOST : undefined,
   };
 }

@@ -4,8 +4,6 @@
 //!   ave-holder-sweep watch <label> <control>   ignore HUP, INT, TERM and PIPE; read stdin to EOF; then `sweep`
 //!   ave-holder-sweep prove <label> <control>   check that a stale identity of one member is refused; signal nothing
 //!
-//!   ave-holder-sweep absent <label> <control>  check for surviving members without signalling
-//!
 //! A member is a process whose sandbox allows `mach-lookup` of <label> and denies it for <control>; an unsandboxed
 //! process allows both, so the control removes it. Every check and signal goes through one audit token per process
 //! per pass, built from the pid and its pid version, so a recycled pid is never signalled.
@@ -51,7 +49,6 @@ struct ProcBsdShortInfo {
     rfu: u32,
 }
 
-const PROC_RUID_ONLY: u32 = 5;
 const PROC_PIDT_SHORTBSDINFO: c_int = 13;
 const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
 const SANDBOX_FILTER_GLOBAL_NAME: c_int = 2;
@@ -61,7 +58,6 @@ const SIGKILL: c_int = 9;
 const SIGPIPE: c_int = 13;
 const SIGTERM: c_int = 15;
 const SIG_IGN: usize = 1;
-const EPERM: i32 = 1;
 const ESRCH: i32 = 3;
 const PASS_BOUND: usize = 50;
 const LIST_ATTEMPTS: usize = 8;
@@ -69,16 +65,12 @@ const PASS_PAUSE_MICROS: u32 = 5_000;
 
 unsafe extern "C" {
     static SANDBOX_CHECK_NO_REPORT: c_int;
-    fn geteuid() -> u32;
-    fn proc_listpids(kind: u32, info: u32, buffer: *mut c_void, buffersize: c_int) -> c_int;
     fn proc_listallpids(buffer: *mut c_void, buffersize: c_int) -> c_int;
     fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, buffersize: c_int) -> c_int;
     // Variadic on purpose: on arm64 macOS the name argument then goes on the stack, where the C function reads it.
     fn sandbox_check_by_audit_token(token: AuditToken, operation: *const c_char, kind: c_int, ...) -> c_int;
     fn proc_signal_with_audittoken(token: *const AuditToken, sig: c_int) -> c_int;
     fn getpid() -> c_int;
-    #[link_name = "kill"]
-    fn process_signal(pid: c_int, sig: c_int) -> c_int;
     fn usleep(micros: u32) -> c_int;
     fn signal(sig: c_int, handler: usize) -> usize;
 }
@@ -88,27 +80,15 @@ fn say(line: &str) {
     let _ = writeln!(std::io::stdout().lock(), "{line}");
 }
 
-fn list_pids(account_only: bool, buffer: *mut c_void, bytes: c_int) -> c_int {
-    unsafe {
-        if account_only {
-            let result = proc_listpids(PROC_RUID_ONLY, geteuid(), buffer, bytes);
-            if bytes == 0 { result / size_of::<c_int>() as c_int } else { result }
-        } else {
-            proc_listallpids(buffer, bytes)
-        }
-    }
-}
-
-fn pids(account_only: bool) -> Option<Vec<c_int>> {
+fn pids() -> Option<Vec<c_int>> {
     for _ in 0..LIST_ATTEMPTS {
-        let count = list_pids(account_only, std::ptr::null_mut(), 0);
+        let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
         if count <= 0 {
             return None;
         }
         let capacity = count as usize + 256;
         let mut buffer = vec![0 as c_int; capacity];
-        let result = list_pids(account_only, buffer.as_mut_ptr().cast(), (capacity * size_of::<c_int>()) as c_int);
-        let got = if account_only { result / size_of::<c_int>() as c_int } else { result };
+        let got = unsafe { proc_listallpids(buffer.as_mut_ptr().cast(), (capacity * size_of::<c_int>()) as c_int) };
         if got <= 0 {
             return None;
         }
@@ -135,13 +115,9 @@ fn token(pid: c_int) -> Option<AuditToken> {
     Some(AuditToken { val: [0, short.uid, short.gid, short.ruid, short.rgid, pid as u32, 0, uniq.idversion as u32] })
 }
 
-fn lookup(token: &AuditToken, name: &CString) -> c_int {
-    let filter = SANDBOX_FILTER_GLOBAL_NAME | unsafe { SANDBOX_CHECK_NO_REPORT };
-    unsafe { sandbox_check_by_audit_token(*token, c"mach-lookup".as_ptr(), filter, name.as_ptr()) }
-}
-
 fn allowed(token: &AuditToken, name: &CString) -> bool {
-    lookup(token, name) == 0
+    let filter = SANDBOX_FILTER_GLOBAL_NAME | unsafe { SANDBOX_CHECK_NO_REPORT };
+    unsafe { sandbox_check_by_audit_token(*token, c"mach-lookup".as_ptr(), filter, name.as_ptr()) == 0 }
 }
 
 fn is_member(token: &AuditToken, label: &CString, control: &CString) -> bool {
@@ -152,7 +128,7 @@ fn is_member(token: &AuditToken, label: &CString, control: &CString) -> bool {
 fn members(label: &CString, control: &CString) -> Option<Vec<(c_int, AuditToken)>> {
     let me = unsafe { getpid() };
     let mut found = Vec::new();
-    for pid in pids(false)? {
+    for pid in pids()? {
         if pid <= 1 || pid == me {
             continue;
         }
@@ -231,35 +207,6 @@ fn prove(label: &CString, control: &CString) -> i32 {
     if proven { 0 } else { 5 }
 }
 
-// Any unreadable process that could run as our account keeps the answer uncertain.
-fn may_share_account(pid: c_int) -> bool {
-    (unsafe { process_signal(pid, 0) == 0 })
-        || std::io::Error::last_os_error().raw_os_error().is_none_or(|errno| errno != ESRCH && errno != EPERM)
-}
-
-fn absent(label: &CString, control: &CString) -> Option<bool> {
-    let me = unsafe { getpid() };
-    for _ in 0..2 {
-        for pid in pids(true)? {
-            if pid <= 1 || pid == me || !may_share_account(pid) {
-                continue;
-            }
-            let Some(token) = token(pid) else {
-                if may_share_account(pid) { return None; }
-                continue;
-            };
-            let member = lookup(&token, label);
-            let control = lookup(&token, control);
-            if member < 0 || control < 0 {
-                if may_share_account(pid) { return None; }
-            } else if member == 0 && control != 0 {
-                return Some(false);
-            }
-        }
-    }
-    Some(true)
-}
-
 fn valid_name(name: &str) -> bool {
     let rest = name.strip_prefix("dev.ave.holder.").unwrap_or("");
     (1..=96).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
@@ -276,11 +223,6 @@ fn main() {
     let code = match args[1].as_str() {
         "sweep" => sweep(&label, &control),
         "prove" => prove(&label, &control),
-        "absent" => match absent(&label, &control) {
-            Some(true) => { say("result absent"); 0 }
-            Some(false) => { say("result present"); 5 }
-            None => { say("result uncertain"); 70 }
-        },
         "watch" => {
             for sig in [SIGHUP, SIGINT, SIGTERM, SIGPIPE] {
                 unsafe { signal(sig, SIG_IGN) };

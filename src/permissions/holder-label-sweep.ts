@@ -13,8 +13,6 @@ import { type BigIntStats, lstatSync, readFileSync, realpathSync } from "node:fs
 import { join } from "node:path";
 import { machoImageDigest } from "../../scripts/lib/macho-image-digest.mjs";
 import { createLogger } from "../lib/logger.js";
-import { getHostResources } from "../main/host-resources.js";
-import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { aveHome } from "../shared/ave-home.js";
 import { errorMessage } from "../shared/error-message.js";
 import { HOLDER_LABEL_PREFIX, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
@@ -131,7 +129,7 @@ const OUTPUT_LIMIT = 64 * 1024;
  * Run the helper once. `verified` only for exit 0 with a last line that says the same thing; any other exit, a last line
  * that disagrees, a timeout, a signal, a spawn failure or a changed helper is unverified, with the reason.
  */
-export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | "prove" | "absent", label: string, timeoutMs: number): Promise<HolderSweepOutcome> {
+export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | "prove", label: string, timeoutMs: number): Promise<HolderSweepOutcome> {
   try {
     assertHolderSweepHelperUnchanged(helper);
   } catch (error) {
@@ -170,10 +168,6 @@ export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | 
         log.error({ mode, label }, "holder sweep helper refused its arguments");
         return finish({ verified: false, reason: "the helper refused its arguments (64)" });
       }
-      if (mode === "absent") {
-        if (code === 0 && last === "result absent") return finish({ verified: true, signalled: 0 });
-        return finish({ verified: false, reason: `Label absence was not proved (exit ${code}: ${last})` });
-      }
       if (mode === "prove") {
         const proven = PROVE_RESULT.exec(last)?.[1];
         if (code !== 0 || proven !== "proven") return finish({ verified: false, reason: `the helper's proof failed (exit ${code}: ${last})` });
@@ -185,15 +179,4 @@ export async function runHolderSweep(helper: HolderSweepHelper, mode: "sweep" | 
       finish({ verified: true, signalled: Number(match[2]) });
     });
   });
-}
-
-
-/** Read-only native proof for a profile inherited across forks and exec. */
-export async function isSeatbeltWorkloadAbsent(label: string): Promise<boolean> {
-  try {
-    const helper = verifyHolderSweepHelper(getHostResources().resourcePath);
-    return (await runHolderSweep(helper, "absent", label, TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs)).verified;
-  } catch {
-    return false;
-  }
 }

@@ -177,7 +177,6 @@ export const TOOL_TIMEOUT_POLICY = {
   acpAbortGraceMs: 1_000,
   // Unreferenced polling retains detached groups until absence is observed.
   processGroupPollMs: 1_000,
-  mxcMacPortPolicyRecoveryPollMs: 30_000,
   // Warn on surviving groups without expiring cancellation or shutdown ownership.
   processGroupRetentionWarningMs: 5 * 60 * 1000,
 } as const;

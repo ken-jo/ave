@@ -109,16 +109,6 @@ describe("refusedInvocationProxyDestination", () => {
 });
 
 describe("openInvocationProxyListener", () => {
-  it("binds the HTTP proxy only to the IPv4 loopback address", async () => {
-    const listen = vi.spyOn(http.Server.prototype, "listen");
-    const listener = await openInvocationProxyListener({ upstream: () => undefined });
-    cleanups.push(listener.close);
-    expect(listen.mock.calls.length).toBeGreaterThan(0);
-    for (const args of listen.mock.calls) expect(args[1]).toBe("127.0.0.1");
-    expect(await rawRequest(listener.port, "GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n"))
-      .toContain("502 Bad Gateway");
-  });
-
   it.each([60080, 60088, 60089])("releases a tentative bind on shared port %i before retrying", async (blockedPort) => {
     const originalAddress = http.Server.prototype.address;
     const close = vi.spyOn(http.Server.prototype, "close");

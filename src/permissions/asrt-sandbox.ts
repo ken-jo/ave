@@ -1,4 +1,3 @@
-import type { Server } from "node:net";
 import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
 import { queryWindowsDocumentsDirectorySync } from "../main/windows-path-kind-launcher.js";
 
@@ -79,8 +78,6 @@ import {
   stopEgressRelayService,
   subscribeEgressRelayViolations,
 } from "./egress-relay/relay.js";
-import { isSeatbeltWorkloadAbsent } from "./holder-label-sweep.js";
-import { bindHostProxyLoopback, isSeatbeltListenerPortProtected } from "./seatbelt-local-ports.js";
 import { asrtInvocationListenersSupported, noteAsrtUnixSocketPolicy } from "./egress-identity.js";
 import {
   getExtensionBackendPlan,
@@ -314,10 +311,6 @@ function assertCommandId(caller: string, commandId: string): void {
   }
 }
 
-function bindMacRuntimeProxy(server: Server, isPortAvailable?: (port: number) => boolean): Promise<number> {
-  return bindHostProxyLoopback(server, undefined, isPortAvailable);
-}
-
 // Give the invocation its own proxy listener before it is wrapped (macOS and Linux; the carried ASRT patch). The wrap then pins that listener in the sandbox profile, and every connection that arrives there is attributed to this invocation by the kernel-enforced channel, not by the forgeable proxy username. A listener that cannot be opened (the per-session bound, an ended invocation) fails the wrap: falling back to the shared port would hand the ask callback an identity it does not trust, so the invocation would get no network at all without saying why.
 async function openEgressListener(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>>,
@@ -326,15 +319,7 @@ async function openEgressListener(
 ): Promise<void> {
   if (!asrtInvocationListenersSupported()) return;
   try {
-    const listener = await SandboxManager.openInvocationListener(commandId, bindMacRuntimeProxy, isSeatbeltWorkloadAbsent);
-    if (process.platform === "darwin" && listener.port !== undefined) {
-      if (!isSeatbeltListenerPortProtected(listener.port)) {
-        SandboxManager.closeInvocationListener(commandId);
-        throw new Error("Proxy port may be in use by an isolated command block");
-      }
-      // A wrapped process can retain its port across invocation release.
-      macWrappedProxyPorts.add(listener.port);
-    }
+    await SandboxManager.openInvocationListener(commandId);
   } catch (error) {
     const message = errorMessage(error);
     // Ended macOS listeners hold their ports for a quarantine (longer while their process group lives); an app restart releases them at once.
@@ -356,14 +341,6 @@ export function closeAllEgressConnections(): number {
 
 // Retained after initialization so revocation can close connections synchronously.
 let loadedSandboxManagerForRelease: Awaited<ReturnType<typeof loadSandboxManager>> | undefined;
-
-const macWrappedProxyPorts = new Set<number>();
-
-export function getAsrtMacProxyPorts(): number[] {
-  const manager = loadedSandboxManagerForRelease;
-  return [...macWrappedProxyPorts, manager?.getProxyPort(), manager?.getSocksProxyPort()]
-    .filter((port): port is number => port !== undefined);
-}
 
 function withTailnetPortDenies(network: NetworkConfig, ownerDenies: readonly string[]): NetworkConfig {
   const { deniedDomainReasons, ...rest } = network;
@@ -3615,7 +3592,7 @@ async function initializeSandboxRuntime(
         return askCb(destination, context?.attributionKey !== undefined && egressRelayOwnsKey(context.attributionKey)
           ? { ...context, attributionKey: undefined } : context);
       };
-    await SandboxManager.initialize(initialConfig, sharedAsk, enableLogMonitor, bindMacRuntimeProxy);
+    await SandboxManager.initialize(initialConfig, sharedAsk, enableLogMonitor);
     refreshTailnetPortDenies(SandboxManager);
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");

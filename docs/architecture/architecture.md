@@ -2138,13 +2138,13 @@ and, when retained, the output spill can be paged by the owning conversation.
 The desktop can stop individual tasks or every stoppable task in scope.
 Conversation close and app shutdown wait for the native exit and cleanup.
 
-The desktop-only local ports switch defaults off and lets new macOS isolated
-command blocks listen on any local address, including addresses reachable
-from the LAN, except reserved Tailnet listener and Ave proxy ports, with new
-Tailnet reservations refused if a live block can bind the port and no change
-to Linux’s private network namespace.
-The macOS profile keeps its per-invocation proxy egress boundary. Linux keeps
-its own network namespace and a running writable command can hold host Git
+The desktop-only local ports switch defaults off. When enabled, new isolated
+macOS commands can open ports reachable from this device’s network and connect
+to every service listening on localhost. A running block can take a port
+after Ave closes it. The command’s relay and proxy listen before its profile
+is built, and the Tailnet listener keeps its socket open while serving.
+Connections to external IP addresses still require a proxy. Linux keeps
+its private network namespace and a running writable command can hold host Git
 operations until post-exit cleanup. A Linux recovery marker binds a launcher
 to its process identity. An unconfirmed exit retains the staging marker.
 On macOS the supervisor handles owner loss, and a remaining marker is
@@ -3291,10 +3291,7 @@ without a restart and no tunnel outlives the setting that routed it.
 Sandboxed processes see only Ave's per-invocation proxy in their
 environment, never the upstream or its credentials. An ended
 invocation's macOS port stays bound, refusing connections, for 30 minutes,
-longer while its process group still runs. After quarantine, the allocator
-can reuse the port if no wrap was issued, or if a native check proves the
-launched workload's inherited profile label is gone. Uncertain exit keeps
-the port excluded. A wrap with `network.allowLocalBinding` is
+longer while its process group still runs, and its number is never reused. A wrap with `network.allowLocalBinding` is
 refused, and Ave never sets it. The macOS profile also denies process-info on other processes and
 the `kern.procargs` sysctls, and each non-PTY wrap starts in its own session
 (node-pty already starts one), so a sandboxed process cannot read another
@@ -3522,10 +3519,11 @@ A carved deny exempts only admitted descendants and metadata for exact
 chain folders. Protected names, linked targets, access-time patterns and
 ancestor create and unlink pins preserve the write floor after start,
 including names created during the command. Shells ship with an empty
-Unix-socket allowlist. The profile's only outbound allow is the proxy
-port and the proxy resolves names. DNS from inside the container is not
-measured, so its published coverage is `unknown`, never a constant `blocked`.
-Egress retains shared identity for approval scopes.
+Unix-socket allowlist. The default profile allows outbound IP connections
+to the invocation proxy port, and the proxy resolves names. The local ports
+setting adds direct connections to local services. The boot canary measures
+the default profile. DNS from inside the container is unmeasured, so its
+published coverage is `unknown`.
 
 Raw-IP coverage is measured, not assumed. After the availability checks pass,
 the same canary start runs a prober inside the container. The shared verdict
@@ -3575,14 +3573,6 @@ other sessions; the request timeout is the SDK's own deadline with the same
 kill. A stop the backend did not confirm, or a supervisor that exits without
 a terminal receipt, is reported as an error that the command was stopped
 but its processes could not be confirmed gone, never as cancelled.
-
-When a shell can bind local ports, the host writes its exact port policy,
-OS boot session UUID, native PID and start time, and inherited profile label
-before granting user code. Boot restores the policy before host listeners
-can bind. A different OS boot proves exit. During the same OS boot, the
-leader must be gone and the native label check must find no descendants.
-An unreferenced poll retries unresolved policies. A marker without enough
-evidence continues protecting its ports.
 
 ### macOS extension holders
 

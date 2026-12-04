@@ -287,20 +287,12 @@ interface SeatbeltProfileInput {
 
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   readonly proxyPort: number;
-  readonly localPortDenies?: readonly number[];
-  readonly workloadLabel?: string;
+  readonly allowLocalPorts?: boolean;
 }): string {
   let profile = buildSeatbeltProfile(input, input.proxyPort);
-  if (input.localPortDenies !== undefined) {
-    const ports = [...new Set([input.proxyPort, ...input.localPortDenies])].sort((a, b) => a - b);
-    if (ports.some(port => !Number.isInteger(port) || port < 1 || port > 65535)) {
-      throw new SeatbeltDenyError("proxy-invalid", "Container profile requires valid reserved local ports");
-    }
+  if (input.allowLocalPorts) {
     profile += '(allow network-bind network-inbound (local ip "*:*"))\n';
-    for (const port of ports) profile += `(deny network-bind network-inbound (local ip "*:${port}"))\n`;
-  }
-  if (input.workloadLabel !== undefined) {
-    profile += `(allow mach-lookup (global-name ${JSON.stringify(input.workloadLabel)}))\n`;
+    profile += '(allow network-outbound (remote ip "localhost:*"))\n';
   }
   return assertSeatbeltProfileSize(profile, "Container shell");
 }

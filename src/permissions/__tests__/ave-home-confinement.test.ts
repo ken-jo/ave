@@ -31,7 +31,7 @@ vi.mock("@anthropic-ai/sandbox-runtime", async () => {
     wrapWithSandboxArgv: runtime.wrap,
     reset: vi.fn(),
     // The macOS runtime probe opens an attributed listener and cleans up after its wrap.
-    openInvocationListener: vi.fn(async () => ({ port: 31_994 })),
+    openInvocationListener: vi.fn(async () => undefined),
     closeInvocationListener: vi.fn(),
     cleanupAfterCommand: vi.fn(),
     setParentProxyRouter: vi.fn(),

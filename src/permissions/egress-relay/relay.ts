@@ -8,7 +8,6 @@ import net from "node:net";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import type { InvocationProxyAdmission } from "../egress-invocation-listener.js";
-import { bindHostProxyLoopback } from "../seatbelt-local-ports.js";
 import { isTailnetListenerPort, onTailnetListenerPortsChanged, TAILNET_LOOPBACK_DESTINATION } from "../../shared/tailnet-listener-port.js";
 import { isLoopbackAddress, isLoopbackName } from "./address-set.js";
 import {
@@ -902,9 +901,14 @@ export async function openEgressRelay(token: string, admission?: InvocationProxy
   admission?.signal.addEventListener("abort", revoke, { once: true });
   let port: number;
   try {
-    const bound = bindHostProxyLoopback(server, () => {
-      if (state.ended) throw new Error("egress relay: invocation ended while opening");
-      admission?.assertCanBind();
+    const bound = new Promise<number>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        const address = server.address();
+        if (address === null || typeof address === "string") reject(new Error("egress relay: the listener has no TCP address"));
+        else resolve(address.port);
+      });
     });
     // Settles either way: the opener gets the failure, close only waits.
     binding = bound.then(() => {}, () => {});

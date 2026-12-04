@@ -892,7 +892,10 @@ describe("PermissionsTab — explicit-approval policy editability", () => {
 });
 
 describe("PermissionsTab — OS sandbox toggle and capability rendering", () => {
-  it.each(["en", "ko"] as const)("describes LAN exposure and saves through security settings in %s", async (locale) => {
+  it.each([
+    ["en", /this device’s network.*every service listening on localhost.*take a port after Ave closes it/u],
+    ["ko", /이 기기의 네트워크.*localhost에서 수신 중인 모든 서비스.*Ave가 닫은 포트/u],
+  ] as const)("describes local port access and saves through security settings in %s", async (locale, description) => {
     const previousLocale = getLocale();
     setLocale(locale);
     try {
@@ -902,7 +905,7 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
       await act(async () => { render(<PermissionsTab />); });
       const control = screen.getByRole("switch", { name: t("permissionsTab.localPortsLabel") });
       expect(control).toHaveAttribute("aria-checked", "false");
-      expect(control).toHaveAccessibleDescription(/LAN/u);
+      expect(control).toHaveAccessibleDescription(description);
       fireEvent.click(control);
       await waitFor(() => expect(control).toHaveAttribute("aria-checked", "true"));
       expect(settingsApi().updateSettings).toHaveBeenCalledWith({ features: { isolatedCommandLocalPorts: true } });

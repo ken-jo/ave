@@ -6,11 +6,11 @@ import { isAppShutdownStarted } from "../main/app-state.js";
 import { getHostResources } from "../main/host-resources.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
-  getAsrtMacProxyPorts, getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
+  getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/asrt-sandbox.js";
-import { holdSeatbeltLocalPortPolicy, seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
+import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
-import { finishMxcBackgroundShell, newMxcShellWorkloadLabel, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
+import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
@@ -104,30 +104,21 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const held = programs === undefined ? undefined : await holdMxcLinuxPlaceholders(lookups,
     (current) => rankPosixContainerRows(model, "bubblewrap", current));
   if (held !== undefined) lifecycle.defer(() => held.release());
-  const localPorts = !linux && seatbeltLocalPortsEnabled()
-    ? holdSeatbeltLocalPortPolicy(listener.port, getAsrtMacProxyPorts()) : undefined;
-  const workloadLabel = localPorts === undefined ? undefined : newMxcShellWorkloadLabel();
-  let startedMacShell = false;
-  let macGrantSent = true;
-  let verifiedExit = false;
-  lifecycle.defer(() => {
-    if (!startedMacShell || !macGrantSent || verifiedExit) localPorts?.release();
-  });
   const { request, grants, environment } = programs !== undefined && held !== undefined
     ? { grants: held.grants, ...buildBubblewrapShellRequest({
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
     : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
-      localPortDenies: localPorts?.reservedPorts, workloadLabel }), environment: undefined };
+      allowLocalPorts: seatbeltLocalPortsEnabled() }), environment: undefined };
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
   let marked = false;
+  let verifiedExit = false;
   lifecycle.defer(() => {
     if (!marked) return rm(staging, { recursive: true });
     if (verifiedExit) return finishMxcBackgroundShell(staging, isAppShutdownStarted());
   });
-  const recordOwner = (pid: number, executable: string, workloadPid?: number): void => {
-    const workload = workloadLabel !== undefined && workloadPid !== undefined ? { pid: workloadPid, label: workloadLabel } : undefined;
-    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle, localPorts, workload);
+  const recordOwner = (pid: number, executable: string): void => {
+    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle);
     marked = true;
   };
   // macOS stages the cwd identity its supervisor and workload compare again; Linux stages the request alone, as before.
@@ -219,20 +210,18 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       if (shellStart === undefined) throw new Error("macOS container shell request has no staged cwd identity");
       // A failed admission throws out of the final check, which withholds the grant.
       const launch = startMxcShellSupervisor(shellStart, input.timeoutMs, lifecycle.signal, revoke, label, undefined,
-        async (grant, workloadPid) => {
-          if (input.backgroundable || localPorts !== undefined) {
+        async (grant) => {
+          if (input.backgroundable) {
             const pid = launch.child.pid;
             if (pid === undefined) return false;
-            recordOwner(pid, process.execPath, workloadPid);
+            recordOwner(pid, process.execPath);
           }
           return authorize(() => {
             assertAdmission();
             return grant();
           });
         });
-      startedMacShell = launch.child.pid !== undefined;
       const completion = launch.completion.then((exit) => {
-        macGrantSent = exit.grantSent;
         verifiedExit = !exit.cleanupUnverified;
         return exit;
       });
