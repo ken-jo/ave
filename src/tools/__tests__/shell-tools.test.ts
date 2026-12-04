@@ -1254,15 +1254,16 @@ describe("background shells", () => {
       expect(backgroundShellManager.read("s1", id)).toBeDefined();
     });
 
-    it("caps total output and latches truncated", () => {
+    it("caps retained output and reports subsequent output after the tail fills", () => {
       const f = fakeChild();
       const id = backgroundShellManager.register({ sessionId: "s1", command: "x", child: f.child, startedAt: "t" });
       f.stdout.emit("data", Buffer.from("a".repeat(MAX_OUTPUT_CHARS + 500)));
       const r = backgroundShellManager.read("s1", id);
       expect(r?.truncated).toBe(true);
+      expect(r?.skipped).toBe(500);
       expect(r?.output.length).toBe(MAX_OUTPUT_CHARS);
       f.stdout.emit("data", Buffer.from("more"));
-      expect(backgroundShellManager.read("s1", id)?.output).toBe("");
+      expect(backgroundShellManager.read("s1", id)).toMatchObject({ output: "more", truncated: true });
     });
 
     it("disposeSession kills running shells of that session only", () => {

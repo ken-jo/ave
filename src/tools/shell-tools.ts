@@ -3337,14 +3337,14 @@ async function runPosixContainerShell(input: {
         const noExitCode = exit.code === -1;
         const format = interrupted || noExitCode
           ? collector.format() : collector.format({ code: exit.code, signal: null });
-        const ending = exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
-          : exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
+        const ending = exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
           : exit.timedOut ? `${t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })} ${TERMINAL_TAB_HINT}`
             : startFailed ? t("sandboxPolicy.containerShellStartFailed")
               : runFailed ? t("sandboxPolicy.linuxContainerRunFailed")
-              : "transportFailed" in exit && exit.transportFailed ? t("sandboxPolicy.containerShellTransportFailed")
-                  : failure ? t("sandboxPolicy.containerShellRefused", { reason: failure.code })
-                    : noExitCode ? t("sandboxPolicy.containerShellNoExitCode") : "";
+                : exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
+                  : "transportFailed" in exit && exit.transportFailed ? t("sandboxPolicy.containerShellTransportFailed")
+                    : failure ? t("sandboxPolicy.containerShellRefused", { reason: failure.code })
+                      : noExitCode ? t("sandboxPolicy.containerShellNoExitCode") : "";
         const output = await annotateWithSandboxViolations(egress.token, [format, ending].filter(Boolean).join("\n"), undefined, policyNotices);
         result = {
           output, isError: interrupted || exit.code !== 0,

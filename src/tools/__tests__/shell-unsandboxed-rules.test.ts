@@ -547,13 +547,14 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   it("leaves an existing background shell running when the route returns to contained", async () => {
     const taskSession = "unsandboxed-rules";
     try {
-      const { result, pm } = await run({ ...common, rules: [], background: true, command: "sleep 10" });
-      expect(result.is_error).toBeUndefined();
+      const { result, pm, cards } = await run({ ...common, rules: [], mode: "allow", background: true, command: "sleep 10" });
+      expect(result.is_error, String(result.content)).toBeUndefined();
+      expect(cards).toEqual([]);
       expect(result.executionPlan?.route).toEqual({ kind: "host", reason: "conversation-off" });
       const [task] = listShellTasks(taskSession);
       expect(task).toBeDefined();
       pm.setConversationShellRoute(taskSession, "contained");
-      expect(listShellTasks(taskSession)).toEqual([expect.objectContaining({ shellId: task?.shellId })]);
+      expect(listShellTasks(taskSession)).toEqual([expect.objectContaining({ shellId: task?.shellId, status: "running", backgrounded: true })]);
     } finally {
       for (const task of listShellTasks(taskSession)) controlShellTask(taskSession, "stop", task.shellId);
     }

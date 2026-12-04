@@ -12,6 +12,7 @@ import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execut
 import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
 import { EgressGrantStore } from "../../permissions/egress-grants.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
+import type { LinuxContainerShellExit } from "../../sandbox/linux-container-shell.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
@@ -68,7 +69,7 @@ function fixture(release?: () => void) {
         return {
           child: child as ReturnType<Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>["start"]>["child"],
           readiness: ready.promise,
-          completion: completion.promise.then((exit) => ({ ...exit, runFailed: false, environmentFailed: false })),
+          completion: completion.promise.then<LinuxContainerShellExit>((exit) => ({ ...exit, runFailed: false, environmentFailed: false })),
         };
       },
     };
