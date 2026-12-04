@@ -1,4 +1,6 @@
 import { isAgentPluginMcpServerProjection } from "../marketplace/catalog/validate.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
+import type { PayloadFile } from "../plugins/contribution-approval-digest.js";
 import { anchorBundledCommand, BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
 import { requireMcpSubject, type AgentPluginMcpDiagnostic } from "../shared/agent-plugin-mcp-diagnostic.js";
 import { isPortablePluginName } from "../shared/portable-plugin-name.js";
@@ -22,6 +24,7 @@ export interface AgentPluginMcpActivation {
   generationId: string;
   diagnosticSubjects: ReadonlyMap<string, string>;
   approvalDigests: Readonly<Record<string, string | null>>;
+  files: readonly Pick<PayloadFile, "path" | "data">[];
 }
 
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -58,6 +61,7 @@ export function resolveRuntimeMcp(
     : undefined;
   const packageRoot = dataRoot === undefined ? undefined : realpathSync(activation.generationRoot);
   if (packageRoot && !statSync(packageRoot).isDirectory()) throw new Error("Agent Plugin MCP generation is not a directory");
+  const files = new Map(activation.files.map(file => [file.path, file.data]));
   const projections: PreparedPluginMcpProjection[] = [];
   const diagnostics: PreparationFailure[] = [];
   for (const { localId, server, approvalDigest, diagnosticSubject } of entries) {
@@ -105,7 +109,13 @@ export function resolveRuntimeMcp(
         argv[operand.index] = `./${operand.path}`;
       }
       const baseFingerprint = legacy ? server.digest : portableStdioLaunchFingerprint(server.digest, operand?.path);
-      const anchored = anchorBundledCommand(generationReal, "plugin.json", argv, baseFingerprint, label, operand ? [operand.index] : []);
+      const anchored = anchorBundledCommand(generationReal, "plugin.json", argv, baseFingerprint, label, operand ? [operand.index] : [],
+        (path, digest) => {
+          const captured = files.get(path);
+          if (captured === undefined || sha256Hex(captured) !== digest) {
+            throw new BundledPathRefusalError("MCP code operand differs from the captured package bytes");
+          }
+        });
       const [command, ...args] = anchored.command;
       if (!command) throw new Error("Prepared MCP launch has no command");
       if (operand?.index === 0 && process.platform !== "win32") accessSync(command, constants.X_OK);

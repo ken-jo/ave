@@ -120,6 +120,7 @@ describe("installed agent plugin MCP publication", () => {
     expect(prepare).not.toHaveBeenCalled();
     await runtime.activate(item, [{ name: "notes", digest: "b".repeat(64) }]);
     expect(firstProjection && new PluginMcpTrustStore(trustPath).isApproved(firstProjection)).toBe(true);
+    writeFileSync(join(item.dir, "server", "run"), "other server payload");
     await runtime.activate({ ...item, version: "1.1.0", generationId: "c".repeat(64),
       content: { ...item.content, files: [{ path: "server/run", data: Buffer.from("other server payload") }] } } as InstalledAgentPluginRuntime);
     expect(admissions).toEqual([true, false]);

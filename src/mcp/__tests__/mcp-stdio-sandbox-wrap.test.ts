@@ -16,6 +16,9 @@ import { homedir } from "node:os";
 import { PassThrough } from "node:stream";
 import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
 import * as hostPrograms from "../../shared/host-program-path.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown
@@ -529,6 +532,11 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
       apiKey: "secret-key",
       apiKeyEnv: "MCP_API_KEY",
       sandboxRoot,
+      bundledPayloadRoot: "/tmp/package with spaces",
+      pluginDataDir: "/tmp/package-data",
+      cwd: "/tmp/package with spaces",
+      args: ["./literal", "--value=/tmp/package with spaces", "", `\${UNKNOWN}`],
+      env: { PLUGIN_ROOT: "/tmp/package with spaces", PLUGIN_DATA: "/tmp/package-data", CONFIG: "prefix=/tmp/package with spaces" },
     };
     const client = new McpClient(config, gov, new ToolRegistry(), unusedNetworkFetch);
 
@@ -545,6 +553,10 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
     // The approved per-server apiKey and the process HOME reach the server only through the target pipe.
     expect(assignments).toContain("MCP_API_KEY=secret-key");
     expect(assignments).toContain(`HOME=${SANDBOX_HOME}`);
+    expect(assignments).toContain("CONFIG=prefix=/tmp/package with spaces");
+    expect(assignments).toContain("PLUGIN_ROOT=/tmp/package with spaces");
+    expect(assignments).toContain("PLUGIN_DATA=/tmp/package-data");
+    expect(wrapWorkerCommandMock.mock.calls[0]?.[0]).toContain(`'./literal' '--value=/tmp/package with spaces' '' '\${UNKNOWN}'`);
     // A non-allow-listed host secret ASRT carried is NOT propagated.
     expect(assignments.some(entry => entry.includes("leaked-value"))).toBe(false);
 
@@ -746,6 +758,8 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
     process.env.SystemRoot = "C:\\Windows";
     gateActive = true;
     const sandboxRoot = join(aveHome(), "mcp", "fs", "sandbox");
+    const payload = "C:\\package with spaces";
+    const data = "C:\\data";
     wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["srt-win.exe", "exec", "--", "cmd.exe"], env: { ...process.env } });
     const broker = new FakeChildProcess();
     Object.assign(broker.responses, handshakeResponses("relayed-fs"));
@@ -763,15 +777,22 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
     });
 
     const gov = governanceWithPolicy(
-      buildPolicy([stdioApproval("fs", "ave-mcp-fs")]),
+      buildPolicy([stdioApproval("fs", "ave-mcp-fs", { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" })]),
     );
     const client = new McpClient(
       {
         id: "fs",
         transport: "stdio",
         command: "ave-mcp-fs",
-        args: ["--root", "C:\\data", "100%", 'say "hi"'],
+        args: ["--root", data, "100%", 'say "hi"', "", `\${UNKNOWN}`],
         sandboxRoot,
+        bundledPayloadRoot: payload,
+        pluginDataDir: data,
+        cwd: payload,
+        auth: "api-key",
+        apiKey: "fixture-token",
+        apiKeyEnv: "FS_TOKEN",
+        env: { PLUGIN_ROOT: payload, PLUGIN_DATA: data, fs_token: "fixture-overlay", Config: `prefix=${payload}` },
       },
       gov,
       new ToolRegistry(),
@@ -783,16 +804,20 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
       expect(holdGrantMock).toHaveBeenCalledTimes(1);
       const grant = holdGrantMock.mock.calls[0]![0] as { label: string; allowRead: string[]; allowWrite: string[] };
       expect(grant.label).toBe("mcp:fs:asrt-win-acl");
-      expect(grant.allowWrite).toEqual([SANDBOX_HOME, sandboxRoot]);
-      expect(grant.allowRead).toEqual([SANDBOX_HOME, sandboxRoot]);
+      expect(grant.allowWrite).toEqual([SANDBOX_HOME, sandboxRoot, data]);
+      expect(grant.allowRead).toEqual([SANDBOX_HOME, sandboxRoot, data, payload]);
       // The line srt-win runs carries the host's runtime only; the server's command and its arguments; `%` and `"` included; are in the request.
       const [cmdline] = wrapWorkerCommandMock.mock.calls[0] as [string];
       expect(cmdline).toContain('"--ave-child-transport=relay"');
       expect(cmdline).not.toContain("ave-mcp-fs");
       const request = await peer!.request;
       expect(request.command).toBe("ave-mcp-fs");
-      expect(request.args).toEqual(["--root", "C:\\data", "100%", 'say "hi"']);
-      expect((request.env as Record<string, string>).HOME).toBe(SANDBOX_HOME);
+      expect(request.args).toEqual(["--root", data, "100%", 'say "hi"', "", `\${UNKNOWN}`]);
+      expect(request.cwd).toBe(payload);
+      expect(request.env).toMatchObject({
+        HOME: SANDBOX_HOME, PLUGIN_ROOT: payload, PLUGIN_DATA: data, CONFIG: `prefix=${payload}`, FS_TOKEN: "fixture-token",
+      });
+      expect(request.env).not.toHaveProperty("fs_token");
       expect(isMcpServerWrapped("fs")).toBe(true);
 
       await client.disconnect();

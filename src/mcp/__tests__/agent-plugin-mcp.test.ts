@@ -27,7 +27,8 @@ function fixture(command: string, args: string[] = [], cwd?: string, env?: Recor
   const parsed = parsePortableMcp(JSON.stringify({ $schema: SCHEMA, mcpServers: { local: { type: "stdio", command, args, ...(cwd ? { cwd } : {}), ...(env ? { env } : {}) } } }));
   const projected = projectPortableMcp(parsed);
   const staticServers = { local: { ...projected.local!, digest: "a".repeat(64) } } as AgentPluginComponents["mcpServers"];
-  return { staticServers, generationRoot, dataDir, activation: { packageName: "kit", version: "1.0.0", generationRoot, dataDir, activationId: "run-a", generationId: "tree-a", diagnosticSubjects: new Map([["local", "mcp.json#local"]]), approvalDigests: { local: "c".repeat(64) } } };
+  const files = ["server/run", "server.js"].map(path => ({ path, data: Buffer.from("server payload") }));
+  return { staticServers, generationRoot, dataDir, activation: { packageName: "kit", version: "1.0.0", generationRoot, dataDir, activationId: "run-a", generationId: "tree-a", diagnosticSubjects: new Map([["local", "mcp.json#local"]]), approvalDigests: { local: "c".repeat(64) }, files } };
 }
 
 describe("agent plugin MCP runtime resolution", () => {
@@ -204,7 +205,7 @@ it("expands exact placeholders once while preserving opaque argument boundaries 
     "./server/./", { CONFIG: `pre:\${PLUGIN_ROOT}:\${PLUGIN_DATA}:\${UNKNOWN}`, LITERAL: "./config.json" });
   const generationRoot = join(item.generationRoot, `\${PLUGIN_DATA}`);
   mkdirSync(join(generationRoot, "server"), { recursive: true });
-  writeFileSync(join(generationRoot, "server", "run"), "script");
+  writeFileSync(join(generationRoot, "server", "run"), "server payload");
   const packageRoot = realpathSync(generationRoot);
   const dataRoot = realpathSync(item.dataDir);
   const { projections, diagnostics } = resolveRuntimeMcp(item.staticServers, { ...item.activation, generationRoot });
@@ -224,7 +225,8 @@ it.runIf(process.platform !== "win32")("refuses an escaping directory even when 
 
 it("admits dot segments whose lexical and physical walks stay within the selected root", () => {
   const item = fixture("./server/run", [], "./server/..");
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]?.config.cwd).toBe(realpathSync(item.generationRoot));
+  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]?.config)
+    .toMatchObject({ cwd: realpathSync(item.generationRoot) });
 });
 
 it.runIf(process.platform !== "win32")("substitutes an embedded cwd token before walking its directory", () => {
@@ -233,13 +235,21 @@ it.runIf(process.platform !== "win32")("substitutes an embedded cwd token before
   const generationRoot = realpathSync(item.generationRoot);
   const expanded = join(generationRoot, `prefix${dataRoot}`);
   mkdirSync(expanded, { recursive: true });
-  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]?.config.cwd).toBe(join(expanded, ".."));
+  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]?.config)
+    .toMatchObject({ cwd: join(expanded, "..") });
 });
 
 it("requires an absolute package anchor for interpreter code when cwd is writable data", () => {
   const item = fixture("node", ["./server/run"], `\${PLUGIN_DATA}`);
   mkdirSync(join(item.dataDir, "server"));
   writeFileSync(join(item.dataDir, "server", "run"), "mutable operand");
+  expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "launch-path" }]);
+});
+
+it("refuses an interpreter operand whose bytes differ from the captured cwd-relative file", () => {
+  const item = fixture("node", ["./run"], "./server");
+  expect(resolveRuntimeMcp(item.staticServers, item.activation).projections).toHaveLength(1);
+  writeFileSync(join(item.generationRoot, "server", "run"), "changed");
   expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "launch-path" }]);
 });
 

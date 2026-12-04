@@ -59,7 +59,13 @@ function normalizeWithinRoot(base: string, suffix: string): string {
 /** Only the executable and the interpreter's code operand are package paths. */
 export function portableStdioOperand(server: StdioDeclaration):
   { index: 0; path: string } | { index: 1; path: string; relativeToCwd: boolean; suffix: string } | undefined {
-  if (server.command.startsWith("./")) return { index: 0, path: server.command.slice(2) };
+  if (server.command.startsWith("./")) {
+    const path = server.command.slice(2);
+    if (!path || path !== normalizeWithinRoot("", path) || path.includes("\\") || path.includes("${") || CONTROL.test(path)) {
+      throw new BundledPathRefusalError("MCP executable is not a canonical package path");
+    }
+    return { index: 0, path };
+  }
   if (server.command !== "node" && server.command !== "bun") return undefined;
   const operand = server.args?.[0];
   if (!operand) throw new BundledPathRefusalError("MCP interpreter requires a package file");
