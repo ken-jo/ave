@@ -9,3 +9,10 @@ export const MXC_RELEASE_GATE_ROWS = Object.freeze({
 });
 export const MXC_RELEASE_GATE_PROBE = "packaged-extension-process";
 export const MXC_RELEASE_GATE_FIELDS = Object.freeze(Object.keys(MXC_RELEASE_GATE_ROWS));
+
+export const PACKAGED_OBSERVATIONS = Object.freeze([
+  "packaged-stdio-bytes-eof", "packaged-plugin-streams", "packaged-plugin-overflow-streams",
+  "dispose", "main-death", "supervisor-death", "cancel-during-native-spawn",
+  ...MXC_RELEASE_GATE_FIELDS.map((field) => MXC_RELEASE_GATE_ROWS[field]),
+  "planted-dll-before-load",
+]);

@@ -8,12 +8,7 @@ import { sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs
 import { DIRECTORY_MUTATION_RIGHTS, FILE_MUTATION_RIGHTS, IMAGE_MUTATION_RIGHTS, imagePathChain } from "./packaged-observer.mjs";
 import { cleanCapturedExit } from "./probe-common.mjs";
 
-export const PACKAGED_OBSERVATIONS = Object.freeze([
-  "packaged-stdio-bytes-eof", "packaged-plugin-streams", "packaged-plugin-overflow-streams",
-  "dispose", "main-death", "supervisor-death", "cancel-during-native-spawn",
-  ...MXC_RELEASE_GATE_FIELDS.map((field) => MXC_RELEASE_GATE_ROWS[field]),
-  "planted-dll-before-load",
-]);
+export { PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);

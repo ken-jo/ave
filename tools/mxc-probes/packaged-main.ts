@@ -8,7 +8,7 @@ import { once } from "node:events";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { configureHostResources } from "../../src/main/host-resources.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent } from "../../src/permissions/mxc-extension-process.js";
-import { MxcProcessCleanupError, MxcSupervisorLostError } from "../../src/permissions/mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcSupervisorLostError } from "../../src/permissions/mxc-extension-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { probePluginStreams } from "./plugin-stream-session.js";
 import { assertLaunchMatchesIntent } from "../../src/plugins/isolation/mxc-plugin-child.js";
@@ -46,6 +46,7 @@ async function run(): Promise<void> {
   const queued: string[] = [];
   let controlsClosed = false;
   let expectSupervisorLoss = false;
+  let preflightRequested = false;
   let expectedCleanupError: MxcProcessCleanupError | undefined;
   const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
   const failControl = (error: Error): void => {
@@ -71,6 +72,7 @@ async function run(): Promise<void> {
         return;
       }
       if (!["begin", "run", "release", "dispose"].includes(frame?.action)) throw new Error("Unknown packaged probe command");
+      if (frame.action === "begin" && mode === "echo") preflightRequested = frame.preflight === true;
       const waiter = waiting.get(frame.action);
       if (waiter) { waiting.delete(frame.action); waiter.resolve(); } else queued.push(frame.action);
     } catch (error) { failControl(error instanceof Error ? error : new Error(String(error))); }
@@ -156,7 +158,13 @@ async function run(): Promise<void> {
     // Inside the try so a refused intent still closes the controls and the loopback proxy in `finally`.
     if (mode.startsWith("plugin")) assertLaunchMatchesIntent(request, { command: process.execPath, args, cwd: runDirectory });
     await command("begin");
-    if (mode === "echo") assertMxcExtensionSupervisorPreflight(request, runtimeRoot, []);
+    if (preflightRequested) {
+      try { assertMxcExtensionSupervisorPreflight(request, runtimeRoot, []); }
+      catch (error) {
+        emit({ event: "qualification-unavailable", reason: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+    }
     const owned = await spawnMxcExtensionProcessForDiagnostics(request, { signal: controller.signal, onLifecycle });
     activeProcess = owned;
     const finishManaged = observeManagedProcess(owned);
@@ -197,7 +205,9 @@ async function run(): Promise<void> {
   } catch (error) {
     const failure = error instanceof Error ? { name: error.name, message: error.message } : { name: "Error", message: String(error) };
     const stopped = events.findLast((event) => event.type === "stopped");
-    if (mode === "cancel" && failure.name === "MxcProcessContractError" && failure.message === "Extension start was cancelled"
+    if (preflightRequested && error instanceof MxcCapabilityUnavailableError) {
+      emit({ event: "qualification-unavailable", reason: error.message });
+    } else if (mode === "cancel" && failure.name === "MxcProcessContractError" && failure.message === "Extension start was cancelled"
         && stopped?.type === "stopped" && stopped.spawnPendingAtCancellation) {
       emit({ event: "cancel", ...failure, pending: true });
     } else if (mode === "cancel" && advertised) {

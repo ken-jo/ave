@@ -11,7 +11,7 @@ import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json"
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
 import { readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
 
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "./lib/mxc-release-gate-probe-contract.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "./lib/mxc-release-gate-probe-contract.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -30,10 +30,15 @@ function assertProbeOutput(probeOutput, arch, payload) {
     const rows = observations.filter((row) => row?.name === MXC_RELEASE_GATE_ROWS[field]);
     if (rows.length !== 1 || rows[0].passed !== true) throw new Error(`Release gate did not observe ${field}`);
   }
+  if (observations.length !== PACKAGED_OBSERVATIONS.length || PACKAGED_OBSERVATIONS.some((name) =>
+    observations.filter((row) => row?.name === name && row.passed === true).length !== 1)) {
+    throw new Error("Packaged probe did not pass exactly one of every required observation");
+  }
   const egress = observations.find((row) => row?.name === MXC_RELEASE_GATE_ROWS.directEgressRefused);
   if (readMxcReleaseGateObserved(egress?.observed) === undefined) throw new Error("Release gate recorded no inbound observation");
   const named = probeOutput.payload;
-  if (named === null || typeof named !== "object" || Array.isArray(named) || !sameMxcReleasePayload(named, payload)) {
+  if (named === null || typeof named !== "object" || Array.isArray(named) || !sameMxcReleasePayload(named, payload)
+    || !probeOutput.payloadAfter || !sameMxcReleasePayload(probeOutput.payloadAfter, payload)) {
     throw new Error("Packaged probe measured another payload than this package");
   }
 }

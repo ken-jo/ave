@@ -8,3 +8,4 @@ export declare const MXC_RELEASE_GATE_ROWS: Readonly<{
 }>;
 export declare const MXC_RELEASE_GATE_FIELDS: readonly (keyof typeof MXC_RELEASE_GATE_ROWS)[];
 export declare const MXC_RELEASE_GATE_PROBE: "packaged-extension-process";
+export declare const PACKAGED_OBSERVATIONS: readonly string[];

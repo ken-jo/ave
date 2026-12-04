@@ -157,13 +157,13 @@ const swappedImage = (r: Receipts) => r.reparse.attempts.executable as Record<st
 const controlImage = (r: Receipts) => r.reparse.controls.executable as Record<string, unknown>;
 const renumber = (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { sample.seq = index; }); };
 const rows = (receipts: Receipts) => Object.fromEntries(releaseGateRows(receipts).map((row: { name: string; passed: boolean }) => [row.name, row.passed]));
-const only = (field: string) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name: string) => [MXC_RELEASE_GATE_ROWS[name], name !== field]));
-const all = (value: boolean) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name: string) => [MXC_RELEASE_GATE_ROWS[name], value]));
+const only = (field: string) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name) => [MXC_RELEASE_GATE_ROWS[name], name !== field]));
+const all = (value: boolean) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name) => [MXC_RELEASE_GATE_ROWS[name], value]));
 
 describe("packaged release-gate rows", () => {
   it("emits exactly one row per field, named as the record writer expects, all passing on complete receipts", () => {
     const emitted = releaseGateRows(passing());
-    expect(emitted.map((row: { name: string }) => row.name)).toEqual(MXC_RELEASE_GATE_FIELDS.map((field: string) => MXC_RELEASE_GATE_ROWS[field]));
+    expect(emitted.map((row: { name: string }) => row.name)).toEqual(MXC_RELEASE_GATE_FIELDS.map((field) => MXC_RELEASE_GATE_ROWS[field]));
     expect(rows(passing())).toEqual(all(true));
   });
 

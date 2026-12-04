@@ -1,8 +1,9 @@
-import { extractFile, listPackage } from "@electron/asar";
+import { extractFile, listPackage, uncache } from "@electron/asar";
 import path from "node:path";
 
 export function assertOrdinaryMxcReleaseArchive(resources) {
   const archive = path.join(resources, "app.asar");
+  uncache(archive);
   const entries = listPackage(archive).map((name) => name.replaceAll("\\", "/"));
   const manifest = JSON.parse(extractFile(archive, ["dist", "src", "main", "bundle-manifest.json"].join(path.sep)).toString("utf8"));
   if (manifest.mxcVerificationBuild !== false || entries.includes("/dist/src/main/mxc-packaged-probe.js")) {

@@ -18,7 +18,7 @@ const executable = path.join(appDirectory, "Ave.exe");
 const { GITHUB_SHA: sourceSha, GITHUB_RUN_ID: runId, GITHUB_OUTPUT: outputs } = process.env;
 const summary = { schema: 1, arch: "x64", sourceSha, runId, osBuild: release(), hostArchitecture: machine(), processArchitecture: process.arch, status: "failed" };
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const writeJson = (name, value) => writeFile(path.join(outputDirectory, name), JSON.stringify(value, null, 2) + "\n");
+const writeJson = (name, value) => writeFile(path.join(outputDirectory, name), `${JSON.stringify(value, null, 2)}\n`);
 let driverDirectory, receipt;
 
 await mkdir(outputDirectory, { recursive: true });
@@ -56,7 +56,9 @@ try {
     summary.reason = receipt.reason;
   } else {
     if (probe.status !== 0 || receipt.verdict !== "measured" || !sameMxcReleasePayload(receipt.payload, before)
-      || receipt.runtime?.sha256 !== summary.executableSha256) throw new Error(receipt.reason ?? "Native probe did not verify the retained payload");
+      || receipt.runtime?.sha256 !== summary.executableSha256) {
+      throw new Error(receipt.reason ?? "Native probe did not verify the retained payload");
+    }
     await writeJson("receipt.json", receipt);
     const { file, payloadSha256 } = await writeMxcReleaseGateRecord({
       arch: "x64", probeOutputFile: path.join(outputDirectory, "receipt.json"), packageResources: resources, root,

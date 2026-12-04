@@ -123,10 +123,16 @@ async function main(result) {
       });
       try { addRecord(run, "main", run.child.pid, handle); }
       catch (error) { native.close(handle); throw error; }
-      run.send({ action: "begin" });
+      const preflight = Boolean(driver && name === "stdio");
+      run.send({ action: "begin", preflight });
       // The diagnostic main pins this process synchronously in the public spawn
       // callback and retains it even if startup rejection made it exit already.
-      const supervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined), true);
+      const supervisor = await run.waitFor((frame) => (preflight && frame.event === "qualification-unavailable")
+        || (frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined)), true);
+      if (supervisor.event === "qualification-unavailable") {
+        run.qualificationFailure = supervisor.reason;
+        return run;
+      }
       const supervisorHandle = native.duplicateProcessHandle(handle, supervisor.handle);
       try {
         addRecord(run, "supervisor", supervisor.pid, supervisorHandle, supervisor);
@@ -211,7 +217,16 @@ async function main(result) {
     };
     await observe("packaged-stdio-bytes-eof", async () => {
       const run = await launch("stdio", "echo");
-      const owned = await run.waitFor((frame) => frame.event === "owned");
+      const owned = run.qualificationFailure
+        ? { event: "qualification-unavailable", reason: run.qualificationFailure }
+        : await run.waitFor((frame) => frame.event === "owned" || (driver && frame.event === "qualification-unavailable"));
+      if (owned.event === "qualification-unavailable") {
+        const accounting = await finishRun(run);
+        cleanupVerified &&= accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit);
+        result.qualificationFailed = true;
+        result.reason = owned.reason;
+        return { ...accounting, passed: false, reason: owned.reason };
+      }
       const containerObservationComplete = await pinFixtures(run, false);
       if (!containerObservationComplete) throw new Error("Cannot independently pin stdio container");
       await writeProbeJson(run.directory, "go.json", {}); run.send({ action: "run" });
@@ -222,8 +237,7 @@ async function main(result) {
           && ["mxc_ffi.dll", "koffi.node"].every((name) => owned.diagnostics.nativeModules.some((file) => path.basename(file).toLowerCase() === name)) };
     });
     if (driver && result.observations[0]?.passed !== true) {
-      result.qualificationFailed = true;
-      result.reason = "Exact-request MXC preflight and stdio control did not complete";
+      result.reason ??= "Exact-request MXC preflight and stdio control did not complete";
       return result;
     }
     // The real plugin child's listener ownership across its whole run feeds the no-worker-port row.
@@ -491,6 +505,7 @@ async function main(result) {
       const accounting = await finishRun(run);
       return { ...accounting, ...plantedDllObservation(run.frames, accounting, relative), planted, originalInstallationMutated: false };
     });
+    result.payloadAfter = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
   } catch (error) { cleanupVerified = false; result.reason = error.message; }
   finally {
     result.processCleanup = [];

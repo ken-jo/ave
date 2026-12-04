@@ -1,4 +1,4 @@
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -25,14 +25,17 @@ const PAYLOAD_A = { "app.asar": "a".repeat(64), "mxc/x64/wxc-exec.exe": "b".repe
 const PAYLOAD_B = { ...PAYLOAD_A, "app.asar": "c".repeat(64) };
 const IDENTITY_A = { asarHeaderSha256: "d".repeat(64), sizes: { "app.asar": 10, "mxc/x64/wxc-exec.exe": 20 } };
 const IDENTITY_B = { ...IDENTITY_A, asarHeaderSha256: "e".repeat(64) };
-const ROWS = [
-  { name: "packaged-stdio-bytes-eof", passed: true },
+const RELEASE_ROWS = [
   ...MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
     ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}) })),
 ];
+const ROWS = [
+  ...RELEASE_ROWS,
+  ...PACKAGED_OBSERVATIONS.filter((name) => !RELEASE_ROWS.some((row) => row.name === name)).map((name) => ({ name, passed: true })),
+];
 const probeOutput = (payload: Record<string, string>, arch = "x64", overrides: Record<string, unknown> = {}) => ({
   probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true,
-  runtime: { arch }, payload, observations: ROWS, ...overrides,
+  runtime: { arch }, payload, payloadAfter: payload, observations: ROWS, ...overrides,
 });
 const build = (arch: "x64" | "arm64", payload: Record<string, string>, appVersion = "1.2.3", payloadIdentity: { asarHeaderSha256: string; sizes: Record<string, number> } = IDENTITY_A) =>
   ({ appVersion, arch, launcherSha256: pinnedLauncherSha256(`win32-${arch}`), payload, payloadIdentity });
@@ -90,8 +93,11 @@ describe("release-gate record producer", () => {
     ["a missing row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.filter(row => row.name !== MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused) }), "did not observe reparseSubstitutionRefused"],
     ["a direct-egress row without its inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { name: row.name, passed: true } : row) }), "no inbound observation"],
     ["a malformed inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { ...row, observed: { inbound: { listening: "yes" } } } : row) }), "no inbound observation"],
-    ["a repeated row", probeOutput(PAYLOAD_A, "x64", { observations: [...ROWS, ROWS[1]] }), "did not observe ownProxySucceeded"],
-    ["only the packaged process rows", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.slice(0, 1) }), "did not observe ownProxySucceeded"],
+    ["a repeated row", probeOutput(PAYLOAD_A, "x64", { observations: [...ROWS, ROWS[0]] }), "did not observe ownProxySucceeded"],
+    ["only the packaged process rows", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.slice(6) }), "did not observe ownProxySucceeded"],
+    ["only release-gate rows", probeOutput(PAYLOAD_A, "x64", { observations: RELEASE_ROWS }), "every required observation"],
+    ["a missing post-probe payload", probeOutput(PAYLOAD_A, "x64", { payloadAfter: undefined }), "another payload"],
+    ["a changed post-probe payload", probeOutput(PAYLOAD_A, "x64", { payloadAfter: PAYLOAD_B }), "another payload"],
     ["a run that named no payload", probeOutput(PAYLOAD_A, "x64", { payload: undefined }), "another payload"],
     ["a run against another package", probeOutput(PAYLOAD_B), "another payload"],
   ])("writes nothing for %s", (_label, output, message) => {

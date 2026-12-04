@@ -8,15 +8,21 @@ import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
 import { readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
+// @ts-expect-error standalone release archive utilities have no declaration output
+import { assertOrdinaryMxcReleaseArchive } from "../../scripts/lib/mxc-release-archive.mjs";
 import { buildMxcReleaseGateRecord } from "../../scripts/write-mxc-release-gate-record.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { checkMxcReleaseGatePackage, checkSuppliedMxcReleaseGateRecord, parseArguments } from "../../scripts/check-mxc-release-gate-package.mjs";
 
 // The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
 const VERSION = "1.2.3";
-const ROWS = MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
+const RELEASE_ROWS = MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
   ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}) }));
+const ROWS = [
+  ...RELEASE_ROWS,
+  ...PACKAGED_OBSERVATIONS.filter((name) => !RELEASE_ROWS.some((row) => row.name === name)).map((name) => ({ name, passed: true })),
+];
 
 describe("post-package release-gate check", () => {
   const dirs: string[] = [];
@@ -37,11 +43,21 @@ describe("post-package release-gate check", () => {
     return resources;
   }
 
+  it("rejects a diagnostic archive even when its manifest and archive bytes can be measured", () => {
+    const resources = packageResources();
+    const file = join(resources, "app.asar");
+    const manifest = "dist/src/main/bundle-manifest.json";
+    plainFs.writeFileSync(file, asarFixture(manifest, JSON.stringify({ mxcVerificationBuild: false })));
+    expect(() => assertOrdinaryMxcReleaseArchive(resources)).not.toThrow();
+    plainFs.writeFileSync(file, asarFixture(manifest, JSON.stringify({ mxcVerificationBuild: true })));
+    expect(() => assertOrdinaryMxcReleaseArchive(resources)).toThrow("Diagnostic archive");
+  });
+
   async function shipRecord(resources: string, arch = "x64", edit: (record: Record<string, unknown>) => unknown = record => record): Promise<string> {
     const payload = await measureMxcReleasePayload(resources, "x64");
     const identity = await measureMxcReleasePayloadIdentity(resources, "x64");
     const record = buildMxcReleaseGateRecord({ appVersion: VERSION, arch, payload, identity, probeOutput: {
-      probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true, runtime: { arch }, payload, observations: ROWS,
+      probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true, runtime: { arch }, payload, payloadAfter: payload, observations: ROWS,
     } });
     const file = join(resources, "mxc-release-gate", "x64.json");
     mkdirSync(dirname(file), { recursive: true });
@@ -169,9 +185,9 @@ describe("post-package release-gate check", () => {
       return found[0] ?? "";
     };
     const expression = (name: string) => `${"$"}{{ ${name} }}`;
-    const verified = "if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''";
+    const verified = "if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''";
     expect(step("Require a complete release-gate input"))
-      .toContain("if: matrix.target == 'win' && (inputs.mxc_release_gate_run_id != '' || inputs.mxc_release_gate_payload_sha256 != '')");
+      .toContain("if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && (inputs.mxc_release_gate_run_id != '' || inputs.mxc_release_gate_payload_sha256 != '')");
     const fetch = step("Fetch the release-gate record");
     expect(fetch).toContain(verified);
     expect(fetch).toContain(`name: mxc-release-gate-x64-${expression("inputs.mxc_release_gate_payload_sha256")}`);
@@ -184,7 +200,7 @@ describe("post-package release-gate check", () => {
     expect(after).toContain(verified);
     expect(after).toContain('--package release/win-unpacked/resources --arch x64 --verified --payload-sha256 "$GATE_PAYLOAD"');
     const report = step("Report the Windows release gate");
-    expect(report).toContain("if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''");
+    expect(report).toContain("if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id == ''");
     expect(report).toMatch(/--package release\/win-unpacked\/resources --arch x64$/mu);
     expect(workflow.match(/check-mxc-release-gate-package\.mjs/gu)).toHaveLength(3);
     const producer = step("Validate the release-gate producer run");
@@ -192,7 +208,7 @@ describe("post-package release-gate check", () => {
     expect(producer).toContain('/actions/runs/$' + '{GATE_RUN}"');
     expect(producer).toContain('node scripts/check-mxc-release-gate-producer.mjs --run "$RUNNER_TEMP/mxc-release-gate-run.json" --run-id "$GATE_RUN" --repository "$GITHUB_REPOSITORY" --head-sha "$GITHUB_SHA"');
     const withhold = step("Withhold any release-gate record from an ungated build");
-    expect(withhold).toContain("if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''");
+    expect(withhold).toContain("if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id == ''");
     expect(withhold).toContain("rm -rf resources/mxc-release-gate");
     const order = ["Require a complete release-gate input", "Validate the release-gate producer run", "Fetch the release-gate record", "Check the supplied release-gate record", "Withhold any release-gate record from an ungated build", "Build installer",
       "Verify the release-gate record matches the Windows package"].map(name => steps.findIndex(block => block.startsWith(name)));
