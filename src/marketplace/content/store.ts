@@ -357,8 +357,12 @@ export class ContentStore {
       await this.ledger.reloadIfPending();
       await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
       const { plan, files, contentSha256 } = staged;
-      for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
-      for (const diagnostic of staged.projection?.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
+      for (const item of staged.diagnostics ?? []) {
+        if (!toMcpDiscoveryDiagnostic(item)) log.warn(item, "Agent plugin component refused");
+      }
+      if (staged.content.kind === "agent-plugin") {
+        for (const diagnostic of staged.content.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
+      }
       const state = this.ledger.lifecycle(plan.kind, plan.name);
       const repairing = state.state === "repairing" || state.state === "withheld-ambiguous";
       if ((repairing && (!options.repair || !state.target.canRepair || options.adopt))
@@ -689,8 +693,16 @@ export class ContentStore {
       };
       if (entry.kind === "agent-plugin" && entry.origin.sourceId === null) {
         const { components, diagnostics, mcpSubjects } = discoverAgentPluginComponents(files, context);
-        for (const item of diagnostics) log.warn(item, "Agent plugin component refused");
-        const mcpDiagnostics = diagnostics.flatMap(item => toMcpDiscoveryDiagnostic(item) ?? []);
+        const mcpDiagnostics = [];
+        for (const item of diagnostics) {
+          const diagnostic = toMcpDiscoveryDiagnostic(item);
+          if (diagnostic) {
+            mcpDiagnostics.push(diagnostic);
+            log.warn(diagnostic, "Agent plugin MCP discovery refused");
+          } else {
+            log.warn(item, "Agent plugin component refused");
+          }
+        }
         return { entry, content: { kind: "agent-plugin", components, mcpSubjects, files,
           ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}) }, dir };
       }

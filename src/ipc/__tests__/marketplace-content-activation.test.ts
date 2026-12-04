@@ -187,7 +187,19 @@ describe("createContentActivation", () => {
       await expect(runtime.store.install(staged, { componentConsents: [{ name: "a invalid", digest: "a".repeat(64) }] })).rejects.toThrow();
       expect(calls).toEqual([]);
       expect(runtime.store.list()).toEqual([]);
+      const warn = vi.spyOn(console, "warn");
+      onTestFinished(() => warn.mockRestore());
       const installed = await runtime.store.install(staged, { componentConsents: consents });
+      const logged = warn.mock.calls.filter(([message]) => String(message).startsWith("[marketplace-content-store]"));
+      expect(logged).toEqual([
+        ["[marketplace-content-store] Agent plugin MCP discovery refused", {
+          packageName: name, severity: "warning", stage: "discovery", subject: "mcp.json#@1", reason: "invalid-server",
+        }],
+        ["[marketplace-content-store] Agent plugin MCP discovery refused", {
+          packageName: name, severity: "warning", stage: "discovery", subject: "mcp.json#b-legacy", reason: "unsupported-transport",
+        }],
+      ]);
+      warn.mockRestore();
       expect(installed.entry.origin.contentSha256).toBe(capture.record.installDigest);
       expect(installed.entry.origin.authoredVersion).toBeNull();
       await entered.promise;
