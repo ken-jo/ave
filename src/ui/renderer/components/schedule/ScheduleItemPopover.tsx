@@ -134,7 +134,9 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
     return patch;
   };
 
+  const completed = Boolean(routine.dismissedAt);
   const save = async () => {
+    if (completed) return;
     const patch = buildPatch();
     if (!patch) {
       setError(t("routinePanel.errorInvalidSchedule"));
@@ -202,73 +204,80 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         </p>
       )}
 
-      <label className="space-y-1">
-        <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</span>
-        <Input value={form.title} onChange={(e) => set("title", e.target.value)} placeholder={t("routinePanel.titlePlaceholder")} />
-      </label>
-      <label className="space-y-1">
-        <span className="text-xs font-medium text-muted-foreground">
-          {t(routine.execution === "llm-session" ? "routinePanel.llmPromptLabel" : "routinePanel.notificationTitleLabel")}
-        </span>
-        {routine.execution === "llm-session"
-          ? <Textarea rows={3} value={form.text} onChange={(e) => set("text", e.target.value)} data-testid="schedule-edit-prompt" />
-          : <Input value={form.text} onChange={(e) => set("text", e.target.value)} />}
-      </label>
-
-      {connectable && (
-        <div className="flex items-end gap-2">
-          <div className="min-w-0 flex-1">
-            <ChatLinkField value={form.chat} onChange={(value) => set("chat", value)} chats={props.chats ?? []}
-              missing={Boolean(routine.orphanedAt) && form.chat === routine.targetSessionId} />
-          </div>
-          {routine.targetSessionId && !routine.orphanedAt && props.onOpenSession && (
-            <Button size="sm" variant="outline" className="h-8 shrink-0" onClick={() => props.onOpenSession?.(routine.targetSessionId!)}>
-              {t("schedulePanel.openChat")}
-            </Button>
-          )}
-        </div>
-      )}
-
-      {scheduled && (isCron ? (
+      <fieldset disabled={completed} className="flex min-w-0 flex-col gap-3">
         <label className="space-y-1">
-          <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.cronExpressionLabel")}</span>
-          <Input value={form.cron} onChange={(e) => setEdits({ ...edits, cron: e.target.value, repeat: "cron" })} />
+          <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</span>
+          <Input value={form.title} onChange={(e) => set("title", e.target.value)} placeholder={t("routinePanel.titlePlaceholder")} />
         </label>
-      ) : (
-        <div className="space-y-2">
-          <div className="grid grid-cols-[minmax(0,1fr)_8.5rem] gap-2">
-            <label className="min-w-0 space-y-1">
-              <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</span>
-              <Input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} />
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</span>
-              <Input type="time" value={form.time} onChange={(e) => set("time", e.target.value)} />
-            </label>
-          </div>
-          <div className="space-y-1">
-            <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</span>
-            <div className="flex flex-wrap gap-1 rounded-md bg-muted p-1" role="radiogroup" aria-label={t("routinePanel.repeatLabel")}>
-              {REPEATS.map(({ kind, labelKey }) => (
-                <button
-                  key={kind}
-                  type="button"
-                  role="radio"
-                  aria-checked={form.repeat === kind}
-                  className={`flex-1 rounded px-2 py-1 text-xs ${form.repeat === kind ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
-                  onClick={() => set("repeat", kind)}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
+        <label className="space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            {t(routine.execution === "llm-session" ? "routinePanel.llmPromptLabel" : "routinePanel.notificationTitleLabel")}
+          </span>
+          {routine.execution === "llm-session"
+            ? <Textarea rows={3} value={form.text} onChange={(e) => set("text", e.target.value)} data-testid="schedule-edit-prompt" />
+            : <Input value={form.text} onChange={(e) => set("text", e.target.value)} />}
+        </label>
+
+        {connectable && (
+          <div className="flex items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <ChatLinkField value={form.chat} onChange={(value) => set("chat", value)} chats={props.chats ?? []}
+                missing={Boolean(routine.orphanedAt) && form.chat === routine.targetSessionId} />
             </div>
-            {form.repeat === "interval" && (
-              <Input type="number" min="1" value={form.intervalMinutes} onChange={(e) => set("intervalMinutes", e.target.value)}
-                aria-label={t("routinePanel.intervalMinutesLabel")} />
+            {!completed && routine.targetSessionId && !routine.orphanedAt && props.onOpenSession && (
+              <Button size="sm" variant="outline" className="h-8 shrink-0" onClick={() => props.onOpenSession?.(routine.targetSessionId!)}>
+                {t("schedulePanel.openChat")}
+              </Button>
             )}
           </div>
-        </div>
-      ))}
+        )}
+
+        {scheduled && (isCron ? (
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.cronExpressionLabel")}</span>
+            <Input value={form.cron} onChange={(e) => setEdits({ ...edits, cron: e.target.value, repeat: "cron" })} />
+          </label>
+        ) : (
+          <div className="space-y-2">
+            <div className="grid grid-cols-[minmax(0,1fr)_8.5rem] gap-2">
+              <label className="min-w-0 space-y-1">
+                <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</span>
+                <Input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</span>
+                <Input type="time" value={form.time} onChange={(e) => set("time", e.target.value)} />
+              </label>
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</span>
+              <div className="flex flex-wrap gap-1 rounded-md bg-muted p-1" role="radiogroup" aria-label={t("routinePanel.repeatLabel")}>
+                {REPEATS.map(({ kind, labelKey }) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.repeat === kind}
+                    className={`flex-1 rounded px-2 py-1 text-xs ${form.repeat === kind ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+                    onClick={() => set("repeat", kind)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+              {form.repeat === "interval" && (
+                <Input type="number" min="1" value={form.intervalMinutes} onChange={(e) => set("intervalMinutes", e.target.value)}
+                  aria-label={t("routinePanel.intervalMinutesLabel")} />
+              )}
+            </div>
+          </div>
+        ))}
+      </fieldset>
+      {completed && routine.targetSessionId && !routine.orphanedAt && props.onOpenSession && (
+        <Button size="sm" variant="outline" className="self-start" onClick={() => props.onOpenSession?.(routine.targetSessionId!)}>
+          {t("schedulePanel.openChat")}
+        </Button>
+      )}
 
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted-foreground">{t("schedulePanel.nextRun")}</dt>
@@ -293,16 +302,16 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
       {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-        {routine.pausedAt
+        {!completed && (routine.pausedAt
           ? <Button size="sm" variant="outline" onClick={props.onResume}><Play className="mr-1 h-3.5 w-3.5" />{t("schedulePanel.resume")}</Button>
-          : <Button size="sm" variant="outline" onClick={props.onPause}><Pause className="mr-1 h-3.5 w-3.5" />{t("schedulePanel.pause")}</Button>}
+          : <Button size="sm" variant="outline" onClick={props.onPause}><Pause className="mr-1 h-3.5 w-3.5" />{t("schedulePanel.pause")}</Button>)}
         <Button size="sm" variant="outline" disabled={Boolean(routine.pausedAt) || Boolean(routine.orphanedAt) || props.running} onClick={props.onRunNow}>
           <Play className="mr-1 h-3.5 w-3.5" />{t("routinePanel.triggerNowButton")}
         </Button>
         <Button size="sm" variant="outline" className="text-destructive" onClick={props.onDelete}>
           <Trash2 className="mr-1 h-3.5 w-3.5" />{t("routinePanel.deleteButton")}
         </Button>
-        <Button size="sm" className="ml-auto" disabled={!dirty || saving} onClick={() => void save()}>
+        <Button size="sm" className="ml-auto" disabled={completed || !dirty || saving} onClick={() => void save()}>
           {t("schedulePanel.save")}
         </Button>
       </div>

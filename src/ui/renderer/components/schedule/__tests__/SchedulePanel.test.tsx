@@ -379,6 +379,7 @@ describe("SchedulePanel focus target (확인 필요 → 스케줄에서 열기)"
     const target = routine({
       id: "archived-schedule", title: "외부 범위 결과",
       targetSessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      schedule: { at: firedAt, repeat: { kind: "none" } },
       lastFiredAt: firedAt, dismissedAt: firedAt,
       runs: [{ routineId: "archived-schedule", firedAt, status: "done" }],
     });
@@ -388,6 +389,10 @@ describe("SchedulePanel focus target (확인 필요 → 스케줄에서 열기)"
     const detail = await view.findByTestId("schedule-item-popover");
     expect(within(detail).getByText("외부 범위 결과")).toBeTruthy();
     expect(within(detail).getByTestId("schedule-recent-runs").textContent).toContain("완료");
+    expect(within(detail).getByTestId("schedule-edit-prompt").matches(":disabled")).toBe(true);
+    expect(within(detail).getByTestId("schedule-chat-link").matches(":disabled")).toBe(true);
+    expect(within(detail).getByRole("button", { name: "저장" }).matches(":disabled")).toBe(true);
+    expect(within(detail).queryByRole("button", { name: "일시정지" })).toBeNull();
     expect(onFocusConsumed).toHaveBeenCalledTimes(1);
   });
 
