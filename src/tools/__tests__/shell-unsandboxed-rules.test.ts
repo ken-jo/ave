@@ -29,9 +29,16 @@ import {
 } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
+import { runWithAgentObservationTurn } from "../agent-observation-context.js";
+import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
+import { ObservationDaemon } from "../../observation/daemon.js";
+import { TerminalObservationAdapter } from "../../observation/terminal-adapter.js";
+import type { TerminalObservedCommand } from "../../shared/agent-observation.js";
+import { commandRouteLabel } from "../../shared/shell-execution-environment.js";
+import { t } from "../../i18n/index.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { BashTool, controlShellTask, listShellTasks, PowerShellTool } from "../shell-tools.js";
+import { BashTool, endShellSession, listShellTasks, PowerShellTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 
 withSourceHostResources();
@@ -594,18 +601,55 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("leaves an existing background shell running when the route returns to contained", async () => {
-    const taskSession = "unsandboxed-rules";
+  it("keeps a background task and its host block running through a route flip until session cleanup", async () => {
+    const sessionId = "unsandboxed-rules";
+    const daemon = new ObservationDaemon();
+    const adapter = new TerminalObservationAdapter(daemon);
+    setAgentTerminalObservationSink({
+      start: (identity, command) => adapter.start(identity, command),
+      egress: (token, decision) => adapter.recordEgress(token, decision),
+      releaseSessions: ended => adapter.releaseSessions(ended),
+    });
+    function observeCommands(viewId: string): () => TerminalObservedCommand[] {
+      let commands: TerminalObservedCommand[] = [];
+      adapter.registerView(viewId, sessionId, () => true, events => {
+        for (const event of events) if (event.kind === "snapshot") commands = event.after.commands;
+        const last = events.at(-1);
+        if (last) adapter.acknowledge(viewId, last.seq);
+      });
+      return () => commands;
+    }
     try {
-      const { result, pm } = await run({ ...common, rules: [], background: true, command: "sleep 10" });
-      expect(result.is_error).toBeUndefined();
-      expect(result.executionPlan?.route).toEqual({ kind: "host", reason: "conversation-off" });
-      const [task] = listShellTasks(taskSession);
-      expect(task).toBeDefined();
-      pm.setConversationShellRoute(taskSession, "contained");
-      expect(listShellTasks(taskSession)).toEqual([expect.objectContaining({ shellId: task?.shellId })]);
+      const beforeFlip = observeCommands("before-flip");
+      const { result, pm } = await runWithAgentObservationTurn({ sessionId, turnId: "background-turn" }, () =>
+        run({ ...common, rules: [], background: true, command: "sleep 10" }));
+      expect(result.is_error, result.content).toBeUndefined();
+      const tasks = listShellTasks(sessionId);
+      expect(tasks).toEqual([expect.objectContaining({ status: "running", backgrounded: true })]);
+      await vi.waitFor(() => expect(beforeFlip()).toHaveLength(1));
+      const originalBlock = beforeFlip()[0];
+      const hostRoute = { kind: "host", reason: "conversation-off" } as const;
+      expect(originalBlock).toMatchObject({ status: "running", route: hostRoute });
+
+      pm.setConversationShellRoute(sessionId, "contained");
+      expect(pm.conversationShellRoute(sessionId)).toBe("contained");
+      expect(listShellTasks(sessionId)).toEqual([
+        expect.objectContaining({ shellId: tasks[0]?.shellId, status: "running", backgrounded: true }),
+      ]);
+      const afterFlip = observeCommands("after-flip");
+      await vi.waitFor(() => expect(afterFlip()).toHaveLength(1));
+      const [retainedBlock] = afterFlip();
+      expect(retainedBlock).toMatchObject({ id: originalBlock?.id, status: "running", route: hostRoute });
+      expect(commandRouteLabel(retainedBlock!.route!, t)).toBe(commandRouteLabel(hostRoute, t));
+
+      await endShellSession(sessionId);
+      expect(listShellTasks(sessionId)).toEqual([]);
+      await vi.waitFor(() => expect(afterFlip()[0]?.status).not.toBe("running"));
     } finally {
-      for (const task of listShellTasks(taskSession)) controlShellTask(taskSession, "stop", task.shellId);
+      await endShellSession(sessionId);
+      setAgentTerminalObservationSink(undefined);
+      adapter.dispose();
+      daemon.dispose();
     }
   });
 
