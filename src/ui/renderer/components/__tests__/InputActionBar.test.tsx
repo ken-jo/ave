@@ -1478,6 +1478,7 @@ describe("conversation shell route control", () => {
   });
 
   it.each([
+    ["workload-broker-active", "inputActionBar.conversationIsolationWorkloadBroker"],
     ["environment-forced", "inputActionBar.conversationIsolationEnvironmentForced"],
     ["home-trust-pending", "inputActionBar.conversationIsolationHomeTrustPending"],
     ["session-authority-withheld", "inputActionBar.conversationIsolationWithheld"],

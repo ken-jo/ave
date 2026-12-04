@@ -1,6 +1,6 @@
 export type ConversationShellRoute = "contained" | "host";
 
-type ConversationShellRouteBlocker = "environment-forced" | "home-trust-pending" | "session-authority-withheld";
+export type ConversationShellRouteBlocker = "workload-broker-active" | "environment-forced" | "home-trust-pending" | "session-authority-withheld";
 export type ConversationShellRouteStatus = {
   readonly sessionId: string;
   readonly route: ConversationShellRoute;

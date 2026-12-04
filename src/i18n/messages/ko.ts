@@ -3522,6 +3522,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "inputActionBar.conversationIsolationEffect": "명령은 사용자 권한으로 파일과 네트워크에 접근합니다. 외부 통신 프록시는 적용되지 않으며 승인 규칙은 계속 적용됩니다.",
   "inputActionBar.conversationIsolationEnvironmentForced": "환경 설정에서 셸 격리를 강제하고 있습니다.",
   "inputActionBar.conversationIsolationHomeTrustPending": "앱 홈 신뢰 확인이 끝날 때까지 셸 격리가 필요합니다.",
+  "inputActionBar.conversationIsolationWorkloadBroker": "워크로드 브로커가 활성화되어 명령은 격리된 환경에서 실행됩니다.",
   "inputActionBar.conversationIsolationWithheld": "이 세션에서는 명령 격리를 바꿀 수 없습니다.",
   "inputActionBar.conversationIsolationUpdateFailed": "이 대화의 명령 격리를 바꾸지 못했습니다.",
   "inputActionBar.sandboxLabel": "샌드박스",

@@ -531,12 +531,6 @@ function PermissionQuickPicker({
   );
 }
 
-const CONVERSATION_ROUTE_BLOCKER_TEXT = {
-  "environment-forced": "inputActionBar.conversationIsolationEnvironmentForced",
-  "home-trust-pending": "inputActionBar.conversationIsolationHomeTrustPending",
-  "session-authority-withheld": "inputActionBar.conversationIsolationWithheld",
-} as const;
-
 function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<typeof useConversationShellRoute> }) {
   const { t } = useTranslation();
   const checkboxId = useId();
@@ -546,7 +540,7 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
   const checked = current.route === "host";
   const detail = current.availability === "available"
     ? checked ? t("inputActionBar.conversationIsolationEffect") : undefined
-    : t(CONVERSATION_ROUTE_BLOCKER_TEXT[current.availability]);
+    : formatIpcError(current.availability, undefined);
   return (
     <div className="border-t border-border/(--opacity-medium) px-3 py-2" data-testid="conversation-shell-route-row">
       <div className="flex items-center gap-2">

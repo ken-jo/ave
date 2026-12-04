@@ -1,3 +1,8 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
@@ -7,10 +12,11 @@ import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
 import { registerPermissionsHandlers } from "../permissions.js";
 
-const { handlers, ownerForSession, homeTrustPending } = vi.hoisted(() => ({
+const { handlers, ownerForSession, homeTrustPending, brokerActive } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   ownerForSession: vi.fn(),
   homeTrustPending: vi.fn(() => false),
+  brokerActive: vi.fn(() => false),
 }));
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) },
@@ -25,18 +31,27 @@ vi.mock("../../../shared/ave-home-trust.js", async original => ({
   isAveHomeTrustPendingAtBoot: homeTrustPending,
 }));
 
+vi.mock("../../../workload/runtime.js", async original => ({
+  ...await original<typeof import("../../../workload/runtime.js")>(),
+  isWorkloadBrokerActive: brokerActive,
+}));
+
 const SESSION = "a0000000-0000-4000-8000-000000000001";
 const OTHER = "a0000000-0000-4000-8000-000000000002";
 const ORIGINAL_PLATFORM = process.platform;
 
+let root: string;
 beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "ave-conversation-route-ipc-"));
+  brokerActive.mockReturnValue(false);
   handlers.clear();
   setProcessPlatform("darwin");
   setShellSandboxRequestedAtBoot(true);
   vi.stubEnv("AVE_SANDBOX_ENABLED", undefined);
   homeTrustPending.mockReturnValue(false);
 });
-afterEach(() => {
+afterEach(async () => {
+  await cleanupTmpDir(root);
   setProcessPlatform(ORIGINAL_PLATFORM);
   __resetSandboxRequestedAtBootForTest();
   vi.unstubAllEnvs();
@@ -47,12 +62,8 @@ function fixture() {
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, send: vi.fn() });
   const window = { webContents: contents, isDestroyed: () => false };
   ownerForSession.mockImplementation(sessionId => sessionId === SESSION ? contents : null);
-  let choice = "contained";
-  const manager = {
-    canSetConversationShellRoute: vi.fn(() => true),
-    conversationShellRoute: () => choice,
-    setConversationShellRoute: vi.fn((_sessionId: string, route: string) => { choice = route; }),
-  };
+  const manager = new PermissionManager(join(root, "permissions.json"));
+  const setRoute = vi.spyOn(manager, "setConversationShellRoute");
   registerPermissionsHandlers({
     conversationLoop: { permissionManager: manager },
     getMainWindow: () => window,
@@ -63,7 +74,7 @@ function fixture() {
     requiredFixture(handlers.get(channel))(sender, payload);
   const nativeClick = () => contents.emit("before-mouse-event", {}, { type: "mouseUp" });
   const request = { sessionId: SESSION, route: "host", intent: { inputOrigin: "user-keyboard", userActivation: true } };
-  return { manager, event, contents, invoke, nativeClick, request };
+  return { manager, setRoute, event, contents, invoke, nativeClick, request };
 }
 
 describe("desktop conversation shell route IPC", () => {
@@ -83,7 +94,22 @@ describe("desktop conversation shell route IPC", () => {
     expect(f.invoke(set, contained)).toEqual({ ok: false, error: "user-keyboard-required" });
     f.nativeClick();
     expect(f.invoke(set, contained)).toMatchObject({ ok: true, status: { route: "contained" } });
-    expect(f.manager.setConversationShellRoute.mock.calls).toEqual([[SESSION, "host"], [SESSION, "contained"]]);
+    expect(f.setRoute.mock.calls).toEqual([[SESSION, "host"], [SESSION, "contained"]]);
+  });
+
+  it("reports the exclusive broker and refuses the host route on the desktop", () => {
+    const f = fixture();
+    f.manager.setConversationShellRoute(SESSION, "host");
+    brokerActive.mockReturnValue(true);
+    f.setRoute.mockClear();
+    setShellSandboxRequestedAtBoot(false);
+    f.nativeClick();
+    expect(f.invoke(PERMISSIONS.getConversationShellRoute, SESSION)).toEqual({
+      ok: true, status: { sessionId: SESSION, route: "contained", availability: "workload-broker-active" },
+    });
+    expect(f.invoke(PERMISSIONS.setConversationShellRoute, f.request)).toEqual({ ok: false, error: "workload-broker-active" });
+    expect(f.setRoute).not.toHaveBeenCalled();
+    expect(f.contents.send.mock.calls.some(([channel]) => channel === PERMISSIONS.conversationShellRouteChanged)).toBe(false);
   });
 
   it("refuses Windows, boot-off, environment-forced, pending home trust and withheld sessions", () => {
@@ -105,8 +131,8 @@ describe("desktop conversation shell route IPC", () => {
     homeTrustPending.mockReturnValue(true);
     check("home-trust-pending", "home-trust-pending");
     homeTrustPending.mockReturnValue(false);
-    f.manager.canSetConversationShellRoute.mockReturnValue(false);
+    vi.spyOn(f.manager, "conversationShellRouteBlocker").mockReturnValue("session-authority-withheld");
     check("session-authority-withheld", "session-authority-withheld");
-    expect(f.manager.setConversationShellRoute).not.toHaveBeenCalled();
+    expect(f.setRoute).not.toHaveBeenCalled();
   });
 });
