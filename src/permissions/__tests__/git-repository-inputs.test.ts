@@ -4,9 +4,13 @@ import * as childProcess from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
+
+withSourceHostResources();
 
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
@@ -368,7 +372,7 @@ describe("checked repository metadata inputs", () => {
 
   it.each(["darwin", "linux", "win32"] as const)("accepts ordinary metadata with a fixed file backend on %s", platform => {
     setProcessPlatform(platform);
-    expect(inspectGitRepository(cwd)).toEqual({ gitDirectory: join(cwd, ".git"), workTree: cwd, referenceBackend: "files", stateFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(inspectGitRepository(cwd)).toEqual({ gitDirectory: join(cwd, ".git"), workTree: cwd, referenceBackend: "files", statusSupported: true, remoteListingSupported: true, stateFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
     if (platform === "win32") {
       // The cwd pin carries every ancestor component; each metadata directory pins its children in one batch.
       const metadata = join(cwd, ".git");
@@ -519,7 +523,7 @@ describe("checked repository metadata inputs", () => {
   it("accepts empty configuration, ordinary comments, CRLF and implicit booleans", () => {
     for (const text of ["", "# heading\n; comment\n", "[core] # heading\r\nfilemode\r\nbare = false ; comment\r\n"]) {
       configure(text);
-      expect(inspectGitRepository(cwd)).toEqual({ gitDirectory: join(cwd, ".git"), workTree: cwd, referenceBackend: "files", stateFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      expect(inspectGitRepository(cwd)).toEqual({ gitDirectory: join(cwd, ".git"), workTree: cwd, referenceBackend: "files", statusSupported: true, remoteListingSupported: true, stateFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
     }
   });
 

@@ -43,7 +43,7 @@ describe("createRoutineEngine", () => {
     );
     expect(mockLoop.runTurn).toHaveBeenCalledWith(
       "오늘 업무 맥락 정리",
-      undefined,
+      expect.objectContaining({ onToolEnd: expect.any(Function) }),
       undefined,
       { inputOrigin: "plugin-emitted" },
     );

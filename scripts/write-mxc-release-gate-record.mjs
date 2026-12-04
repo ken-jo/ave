@@ -6,27 +6,17 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { releaseGateRows } from "../tools/mxc-probes/packaged-release-gate.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
-import { readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
+import { MXC_RELEASE_GATE_RECORD_SCHEMA, readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
+
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "./lib/mxc-release-gate-probe-contract.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-export const MXC_RELEASE_GATE_FIELDS = Object.freeze([
-  "ownProxySucceeded", "otherListenerRefused", "directEgressRefused",
-  "forgedLabelsAttributed", "noWorkerPort", "reparseSubstitutionRefused",
-]);
-/** The packaged probe observation that measures each field. */
-export const MXC_RELEASE_GATE_ROWS = Object.freeze({
-  ownProxySucceeded: "release-gate-own-proxy",
-  otherListenerRefused: "release-gate-other-listener-refused",
-  directEgressRefused: "release-gate-direct-egress-refused",
-  forgedLabelsAttributed: "release-gate-forged-labels-attributed",
-  noWorkerPort: "release-gate-no-worker-port",
-  reparseSubstitutionRefused: "release-gate-reparse-substitution-refused",
-});
-export const MXC_RELEASE_GATE_PROBE = "packaged-extension-process";
 const ARCHES = ["x64", "arm64"];
 
 function assertProbeOutput(probeOutput, arch, payload) {
@@ -42,12 +32,42 @@ function assertProbeOutput(probeOutput, arch, payload) {
     const rows = observations.filter((row) => row?.name === MXC_RELEASE_GATE_ROWS[field]);
     if (rows.length !== 1 || rows[0].passed !== true) throw new Error(`Release gate did not observe ${field}`);
   }
+  if (observations.length !== PACKAGED_OBSERVATIONS.length || PACKAGED_OBSERVATIONS.some((name) =>
+    observations.filter((row) => row?.name === name && row.passed === true).length !== 1)) {
+    throw new Error("Packaged probe did not pass exactly one of every required observation");
+  }
   const egress = observations.find((row) => row?.name === MXC_RELEASE_GATE_ROWS.directEgressRefused);
-  if (readMxcReleaseGateObserved(egress?.observed) === undefined) throw new Error("Release gate recorded no inbound observation");
+  const row13 = observations.find((row) => row?.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused);
+  const observed = readMxcReleaseGateObserved({ inbound: egress?.observed?.inbound, row13: row13?.observed?.row13 });
+  if (observed === undefined) throw new Error("Release gate recorded invalid inbound or Row 13 observations");
   const named = probeOutput.payload;
-  if (named === null || typeof named !== "object" || Array.isArray(named) || !sameMxcReleasePayload(named, payload)) {
+  if (named === null || typeof named !== "object" || Array.isArray(named) || !sameMxcReleasePayload(named, payload)
+    || !probeOutput.payloadAfter || !sameMxcReleasePayload(probeOutput.payloadAfter, payload)) {
     throw new Error("Packaged probe measured another payload than this package");
   }
+  const measured = new Map();
+  for (const field of MXC_RELEASE_GATE_FIELDS) {
+    const name = MXC_RELEASE_GATE_ROWS[field];
+    const { receipts } = observations.find((row) => row.name === name);
+    let measurement;
+    if (receipts?.attestation?.candidate && sameMxcReleasePayload(receipts.attestation.candidate, payload)) {
+      try {
+        measurement = releaseGateRows(receipts).find((row) => row.name === name);
+      } catch {
+        // A malformed raw receipt cannot certify a row.
+      }
+    }
+    if (measurement?.passed !== true) throw new Error(`Release gate raw observations did not prove ${field}`);
+    measured.set(field, measurement.observed);
+  }
+  const recomputed = readMxcReleaseGateObserved({
+    inbound: measured.get("directEgressRefused")?.inbound,
+    row13: measured.get("reparseSubstitutionRefused")?.row13,
+  });
+  if (recomputed === undefined || !isDeepStrictEqual(observed, recomputed)) {
+    throw new Error("Release gate summary differs from the raw observations");
+  }
+  return recomputed;
 }
 
 export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, payload, identity, pins = PINS }) {
@@ -61,14 +81,14 @@ export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, paylo
   if (sizes === null || typeof sizes !== "object" || names(sizes) !== names(payload)) {
     throw new Error("Payload identity does not name the measured payload");
   }
-  assertProbeOutput(probeOutput, arch, payload);
+  const observed = assertProbeOutput(probeOutput, arch, payload);
   return {
-    schema: 3, platform: "win32", arch, appVersion, launcherSha256,
+    schema: MXC_RELEASE_GATE_RECORD_SCHEMA, platform: "win32", arch, appVersion, launcherSha256,
     payload: Object.fromEntries(Object.keys(payload).sort().map((key) => [key, payload[key]])),
     payloadIdentity: { asarHeaderSha256: identity.asarHeaderSha256, sizes: Object.fromEntries(Object.keys(sizes).sort().map((key) => [key, sizes[key]])) },
     observationsSha256: createHash("sha256").update(JSON.stringify(probeOutput.observations)).digest("hex"),
     evidence: Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((field) => [field, true])),
-    observed: readMxcReleaseGateObserved(probeOutput.observations.find((row) => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused).observed),
+    observed,
   };
 }
 
@@ -78,13 +98,15 @@ export function mxcReleaseGateRecordFile(root, arch) {
 
 export async function writeMxcReleaseGateRecord({ arch, probeOutputFile, packageResources, root = ROOT, pins = PINS }) {
   const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-  const probeOutput = JSON.parse(readFileSync(probeOutputFile, "utf8"));
+  const receipt = readFileSync(probeOutputFile);
+  const probeOutput = JSON.parse(receipt.toString("utf8"));
   const payload = await measureMxcReleasePayload(packageResources, arch);
   const identity = await measureMxcReleasePayloadIdentity(packageResources, arch);
   const record = buildMxcReleaseGateRecord({ appVersion: version, arch, probeOutput, payload, identity, pins });
+  const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
   const file = mxcReleaseGateRecordFile(root, arch);
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(file, `${JSON.stringify({ ...record, receiptSha256 }, null, 2)}\n`);
   return { file, payloadSha256: mxcReleasePayloadSha256(record.payload) };
 }
 

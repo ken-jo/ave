@@ -252,9 +252,11 @@ describe("installer smoke and packaging discipline", () => {
     const jobs = workflowJobs(readRepoFile(".github/workflows/build-installers.yml"));
     const installers = jobs.get("installers");
     if (installers === undefined) throw new Error("missing installers job");
-    const build = jobRunCommands(installers).find((command) => command.includes('args=("--${{ matrix.target }}")'));
+    expect(installers).toContain(`INSTALLER_TARGET: ${githubExpression("matrix.target")}`);
+    expect(installers).toContain(`INSTALLER_SCOPE: ${githubExpression("inputs.installer_scope")}`);
+    const build = jobRunCommands(installers).find((command) => command.includes('args=("--$INSTALLER_TARGET")'));
     if (build === undefined) throw new Error("missing installer build command");
-    expect(build.split("elif")[0]).toContain('if [ "${{ inputs.installer_scope }}" = "windows-disposable" ]; then');
+    expect(build.split("elif")[0]).toContain('if [ "$INSTALLER_SCOPE" = "windows-disposable" ]; then');
     expect(build.split("elif")[0]).toContain('args+=("--skip-code-sign" "--publish" "never")');
     expect(build.split("elif")[0]).toContain('echo "skip_sign=true" >> "$GITHUB_OUTPUT"');
     for (const id of ["publish-release", "publish-r2"]) {
@@ -322,7 +324,8 @@ describe("installer smoke and packaging discipline", () => {
 
     expect(workflow).toContain("Packaged escape gate");
     expect(workflow).toContain("xvfb-run -a node scripts/packaged-escape-gate.mjs --target linux");
-    expect(workflow).toContain('node scripts/packaged-escape-gate.mjs --target "${{ matrix.target }}"');
+    expect(workflow).toContain(`INSTALLER_TARGET: ${githubExpression("matrix.target")}`);
+    expect(workflow).toContain('node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"');
     expect(workflow.indexOf("Smoke launch packaged app")).toBeLessThan(workflow.indexOf("Packaged escape gate"));
     expect(workflow.indexOf("Packaged escape gate")).toBeLessThan(workflow.indexOf("Upload installers"));
 
@@ -425,7 +428,10 @@ describe("installer smoke and packaging discipline", () => {
     expect(r2).toMatch(/^ {6}contents: read$/mu);
     expect(r2).not.toContain("continue-on-error");
     expectPinnedAction(r2, "actions/download-artifact");
-    expect(r2).toContain("pattern: ave-*-installers");
+    expect(r2).toContain("name: ave-mac-installers\n          path: release-staging");
+    expect(r2).toContain("name: ave-linux-installers\n          path: release-staging");
+    expect(r2).toContain(`artifact-ids: ${githubExpression("needs.installers.outputs.windows_artifact_id")}\n`
+      + `          run-id: ${githubExpression("needs.installers.outputs.windows_run_id")}`);
 
     // The plan is printed with no secret in scope, then the upload runs with
     // all four; the script refuses a missing one rather than skipping.
@@ -436,8 +442,13 @@ describe("installer smoke and packaging discipline", () => {
       'set -euo pipefail\nnode scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG" --dry-run',
       'set -euo pipefail\naws --version\nnode scripts/upload-release-r2.mjs --dir release-staging --tag "$RELEASE_TAG"',
     ]);
+    const planAt = r2.indexOf("- name: Plan the R2 upload");
     const uploadAt = r2.indexOf("- name: Upload to R2");
-    expect(uploadAt).toBeGreaterThan(r2.indexOf("- name: Plan the R2 upload"));
+    expect(planAt).toBeGreaterThanOrEqual(0);
+    expect(uploadAt).toBeGreaterThan(planAt);
+    const tagBinding = `RELEASE_TAG: ${githubExpression("github.ref_name")}`;
+    expect(r2.slice(planAt, r2.indexOf("\n      - ", planAt + 1))).toContain(tagBinding);
+    expect(r2.slice(uploadAt)).toContain(tagBinding);
     for (const name of ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]) {
       expect(r2.slice(uploadAt)).toContain(`${name}: \${{ secrets.${name} }}`);
     }
@@ -1111,7 +1122,8 @@ describe("installer smoke and packaging discipline", () => {
 
     // The target arch is pinned, never inferred from the runner.
     const build = jobRunCommands(installers).find((command) => command.includes("node scripts/build-installers.mjs"));
-    expect(build).toContain('if [ "${{ matrix.target }}" = "linux" ]; then\n# Linux installers ship x64 whatever the runner\'s arch.\nargs+=("--arch" "x64")\nfi\n');
+    expect(installers).toContain(`INSTALLER_TARGET: ${githubExpression("matrix.target")}`);
+    expect(build).toContain('if [ "$INSTALLER_TARGET" = "linux" ]; then\n# Linux installers ship x64 whatever the runner\'s arch.\nargs+=("--arch" "x64")\nfi\n');
 
     // The arch audit is a plain, unconditional-on-success Linux step between
     // the build and anything that launches or uploads the package.
@@ -1125,7 +1137,7 @@ describe("installer smoke and packaging discipline", () => {
 
     // An ARM64 host cannot launch the x64 app without host-wide binfmt; the
     // launch gates skip only there, by the host's own arch.
-    expect(installers).toContain('if [ "${{ matrix.target }}" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then');
+    expect(installers).toContain('if [ "$INSTALLER_TARGET" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then');
     for (const step of ["Smoke launch packaged app", "Packaged escape gate"]) {
       const at = installers.indexOf(`- name: ${step}`);
       expect(installers.slice(at, installers.indexOf("\n      - ", at + 1)), step).toContain(
@@ -1182,6 +1194,7 @@ describe("installer smoke and packaging discipline", () => {
     // bun, and its last step proves the job-local pinned bun is on PATH.
     expect(installers).toContain(
       "      - uses: ./.github/actions/setup-bun\n"
+        + "        if: matrix.target != 'win' || github.event_name != 'push'\n"
         + "        env:\n"
         + `          GITHUB_TOKEN: ${githubExpression("github.token")}\n`
         + "        with:\n"

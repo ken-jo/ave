@@ -79,7 +79,7 @@ export type { PowerShellAstSummary } from "./powershell-ast.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "./powershell-launch.js";
 import { createPowerShellParserResponse } from "./powershell-parser-response.js";
-import { verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
+import { hasVerifiedHostRead, verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../shared/powershell-startup-policy.js";
 import {
@@ -136,6 +136,7 @@ import {
   holdHostShellSpawnDirectory,
   hostShellPermitDirectoryIdentity,
   HostShellDirectoryHoldError,
+  HeadlessHostRuleRequiredError,
   assertHostShellSpawnDirectory,
   assertHostShellSpawnDirectoryCurrent,
   type HostShellSpawnAuthorization,
@@ -1995,6 +1996,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       return { output: "spawn failed: shell preparation does not match this invocation.", isError: true };
     }
     const verifiedIdentity: VerifiedShellIdentity = { command: input.command, dialect: "bash", cwd: resolvedCwd };
+    if (ctx.verifiedHostRead) {
+      if (!ctx.hostShellExecutionPermit || !hasVerifiedHostRead(ctx.verifiedShellCommand, verifiedIdentity, hostShellPlan)) {
+        return { output: "Verified host read lost its execution proof.", isError: true };
+      }
+    }
     const holdsOutput = verifiedShellRequiresResultCheck(ctx.verifiedShellCommand, verifiedIdentity);
     // Checked native reads release only bounded final output after reinspection.
     const outputCapture = holdsOutput ? undefined : captureFactoryFromContext(ctx);
@@ -2011,6 +2017,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (
       commandPathViolation &&
       !(commandPathViolation.kind === "analysis-limit" && ctx.shellAnalysisLimitAdmitted === true) &&
+      !(commandPathViolation.kind === "recursive-traversal" && ctx.verifiedHostRead) &&
       !disposableGrantRelaxesPathPolicy(executionAuthority, commandPathViolation.kind)
     ) {
       return { output: commandPathViolation.reason, isError: true };
@@ -2125,13 +2132,13 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       return disposableExecution ? withDisposableExecutionMetadata(result) : result;
     }
 
-    const checked = await checkedShellResult(() => spawnWithTimeout(
+    const checked = await checkedShellResult((validateInputs) => spawnWithTimeout(
       input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd, input.timeoutSeconds, prepared, ctx.abortSignal,
       outputCapture, outputProgress, hostSpawnAuthorization,
       sessionIdFromContext(ctx), !holdsOutput && !hostShellPlan.requiresExplicitUserApproval && !disposableExecution && process.platform !== "win32",
-      holdsOutput,
+      holdsOutput, validateInputs,
     ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
-      { command: input.command, cwd: resolvedCwd, plan: hostShellPlan, disposable: disposableExecution });
+      { command: input.command, cwd: resolvedCwd, plan: hostShellPlan, disposable: disposableExecution }, ctx.verifiedHostRead);
     if (checked.refused) return checked.result;
     // A disposable route's directory belongs to its own lifecycle, not the
     // host session's.
@@ -2513,7 +2520,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
   if (control !== undefined && !await control.ready) {
     control.dispose();
     observation?.finish({ kind: "not-run", reason: "denied" });
-    throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
+    throw control.ruleRefusal ?? new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
   }
   return {
     output: JSON.stringify({
@@ -2574,17 +2581,33 @@ async function verifiedShellOutputRefusal(handle: VerifiedShellCommand | undefin
 
 /** Reinspect checked executions whether they return a result or fail to spawn. */
 async function checkedShellResult<T extends ToolExecutionResult>(
-  execute: () => Promise<T>, handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, signal: AbortSignal | undefined,
+  execute: (validateInputs?: () => Promise<boolean>) => Promise<T>,
+  handle: VerifiedShellCommand | undefined,
+  identity: VerifiedShellIdentity,
+  signal: AbortSignal | undefined,
   attempt: { command: string; cwd: string; plan: HostShellExecutionPlan; disposable?: boolean },
+  validateAtHandoff = false,
 ): Promise<{ result: T | SpawnResult; refused: boolean; observation?: AgentTerminalObservationLease }> {
   const requiresResultCheck = verifiedShellRequiresResultCheck(handle, identity);
   // Agent observation of a checked execution follows the same quarantine as its result: no output before revalidation, none at all on refusal.
   const leases: AgentTerminalObservationLease[] = [];
   const observationScope = { held: requiresResultCheck, attemptedObservation: false, leases };
+  let launchRefusal: SpawnResult | undefined;
+  const validateInputs = validateAtHandoff ? async () => {
+    launchRefusal = await verifiedShellOutputRefusal(handle, identity);
+    return launchRefusal === undefined;
+  } : undefined;
   let result: T | SpawnResult;
   try {
-    result = await shellObservations.run(observationScope, execute);
+    result = await shellObservations.run(observationScope, () => execute(validateInputs));
   } catch (error) {
+    if (error instanceof HeadlessHostRuleRequiredError) {
+      if (!observationScope.attemptedObservation && !attempt.disposable) {
+        startShellObservation(attempt.command, attempt.cwd)?.finish({ kind: "not-run", reason: "denied" });
+      }
+      for (const observation of leases) observation.releaseHeldOutput(false);
+      throw error;
+    }
     if (!requiresResultCheck) throw error;
     const prefix = identity.dialect === "powershell" ? "PowerShell " : "";
     result = { output: `${prefix}spawn failed: ${errorMessage(error)}`, isError: true, metadata: {} };
@@ -2594,7 +2617,7 @@ async function checkedShellResult<T extends ToolExecutionResult>(
     startShellObservation(attempt.command, attempt.cwd)?.finish({ kind: "not-run", reason });
   }
   const abortedBeforeCheck = signal?.aborted === true;
-  const refusal = await verifiedShellOutputRefusal(handle, identity);
+  const refusal = launchRefusal ?? await verifiedShellOutputRefusal(handle, identity);
   // A call cancelled while its repository evidence was re-read releases no held output.
   // Cancellation observed earlier keeps the execution's own result, as before.
   if (!abortedBeforeCheck && signal?.aborted) {
@@ -2638,6 +2661,7 @@ async function refreshShellRemoteAuthority(): Promise<void> {
 
 function assertShellRemoteAuthority(): void {
   const gate = currentEffectGateContext();
+  gate?.assertShellAttendance?.();
   if (!isRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
 }
 
@@ -3268,6 +3292,7 @@ async function spawnWithTimeout(
   sessionId?: string,
   backgroundable = false,
   waitForClose = false,
+  validateInputs?: () => Promise<boolean>,
 ): Promise<SpawnResult> {
   const releaseClaim = claimPreparedShellInvocation(prepared);
   try {
@@ -3276,7 +3301,7 @@ async function spawnWithTimeout(
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
   const { argv, probe } = preparedShellCwdProbe(prepared, prelude);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<SpawnResult> => new Promise((resolve) => {
+  const launch = (): Promise<SpawnResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:bash");
@@ -3298,7 +3323,7 @@ async function spawnWithTimeout(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, undefined, validateInputs);
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
     // Detached from the result, so a failure is logged.
     const releaseAfterClose = async (): Promise<void> => {
@@ -3377,6 +3402,10 @@ async function spawnWithTimeout(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(outcome);
+      if (control?.ruleRefusal !== undefined) {
+        reject(control.ruleRefusal);
+        return;
+      }
       const formatted = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
@@ -3420,7 +3449,7 @@ async function spawnWithTimeout(
   if (spawnAuthorization !== undefined && prelude === undefined) {
     // Keep listener registration in the synchronous handoff, without holding
     // the policy queue for the lifetime of the command's result promise.
-    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => { launchHold = hold; return { result: launch() }; }, refreshShellRemoteAuthority)
+    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => { launchHold = hold; return { result: launch() }; }, refreshShellRemoteAuthority, validateInputs)
       .catch(directoryHoldRefusal);
     if (handoff instanceof HostShellDirectoryHoldError) return { output: `spawn failed: ${handoff.message}`, isError: true, metadata: {} };
     return handoff === undefined
@@ -3952,6 +3981,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (execution === undefined) return { output: "PowerShell spawn failed: verified shell command does not match this invocation.", isError: true };
       verified = { ...execution, identity: verifiedIdentity, handle: ctx.verifiedShellCommand };
     }
+    if (ctx.verifiedHostRead) {
+      if (!ctx.hostShellExecutionPermit || !hasVerifiedHostRead(ctx.verifiedShellCommand, verifiedIdentity, hostShellPlan)) {
+        return { output: "Verified host read lost its execution proof.", isError: true };
+      }
+    }
     const holdsOutput = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
     const outputCapture = holdsOutput ? undefined : captureFactoryFromContext(ctx);
     const outputProgress = holdsOutput ? undefined : toolOutputProgressFromMetadata(ctx.metadata);
@@ -3988,6 +4022,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const startupPinned = isPowerShellStartupPinned(hostShellPlan.platform, hostShellPlan);
     if (!startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof HeadlessHostRuleRequiredError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -4045,6 +4080,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     // start only after the exact one-shot authority was verified and consumed.
     if (startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof HeadlessHostRuleRequiredError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -4119,12 +4155,12 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
 
     const command = workbookIdentity === undefined ? input.command : awaitedHostScriptCommand(input.command, commandAst.commands[0]);
     if (command === null) return { output: "PowerShell command blocked: host script runtime has no parser extent", isError: true };
-    const checked = await checkedShellResult(() => spawnPowerShell(
+    const checked = await checkedShellResult((validateInputs) => spawnPowerShell(
       command, spawnCwd, input.timeoutSeconds, ctx.abortSignal,
       outputCapture, outputProgress, hostSpawnAuthorization, verified,
-      sessionIdFromContext(ctx), workbookIdentity,
+      sessionIdFromContext(ctx), workbookIdentity, validateInputs,
     ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
-      { command: input.command, cwd: spawnCwd, plan: hostShellPlan, disposable: disposableExecution });
+      { command: input.command, cwd: spawnCwd, plan: hostShellPlan, disposable: disposableExecution }, ctx.verifiedHostRead);
     if (checked.refused) return checked.result;
     const plainResult = checked.result;
     if (disposableExecution) return withDisposableExecutionMetadata(plainResult);
@@ -4427,6 +4463,7 @@ async function parsePowerShellAstInMxc(command: string, cwd: string, identity: S
 
 interface VerifiedPowerShellExecution {
   readonly command: string;
+  readonly powerShellExecutable?: string;
   readonly executable: string;
   readonly identity: VerifiedShellIdentity;
   readonly handle: VerifiedShellCommand;
@@ -5173,13 +5210,14 @@ async function spawnPowerShell(
   verified?: VerifiedPowerShellExecution,
   sessionId?: string,
   workbookIdentity?: string,
+  validateInputs?: () => Promise<boolean>,
 ): Promise<ToolExecutionResult> {
   const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
   signal?.throwIfAborted();
-  const executable = resolvePowerShellExecutable();
+  const executable = verified?.powerShellExecutable ?? resolvePowerShellExecutable();
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "powershell", process.platform);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve) => {
+  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:powershell");
@@ -5199,7 +5237,7 @@ async function spawnPowerShell(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, undefined, validateInputs);
     if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:powershell" });
 
     const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, progress, observation });
@@ -5220,6 +5258,10 @@ async function spawnPowerShell(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(hostProcessOutcome(child, control, observedShellExit(code, signal, lifetime, failedPin(pin))));
+      if (control?.ruleRefusal !== undefined) {
+        reject(control.ruleRefusal);
+        return;
+      }
       const output = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
@@ -5254,7 +5296,7 @@ async function spawnPowerShell(
     }, fault);
   });
   if (spawnAuthorization !== undefined && prelude === undefined) {
-    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => { launchHold = hold; return { result: launch() }; }, refreshShellRemoteAuthority)
+    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => { launchHold = hold; return { result: launch() }; }, refreshShellRemoteAuthority, validateInputs)
       .catch(directoryHoldRefusal);
     if (handoff instanceof HostShellDirectoryHoldError) return { output: `PowerShell spawn failed: ${handoff.message}`, isError: true };
     return handoff === undefined

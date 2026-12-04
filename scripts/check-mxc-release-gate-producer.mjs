@@ -7,12 +7,13 @@ import { pathToFileURL } from "node:url";
 
 export const MXC_RELEASE_GATE_PRODUCER_WORKFLOW = ".github/workflows/mxc-native-verify.yml";
 
-export function checkMxcReleaseGateProducer(run, { runId, repository, headSha }) {
+export function checkMxcReleaseGateProducer(run, { runId, repository, headSha, workflow = MXC_RELEASE_GATE_PRODUCER_WORKFLOW }) {
   const refuse = (why) => { throw new Error(`Release-gate producer run ${runId} refused: ${why}`); };
   if (run === null || typeof run !== "object" || Array.isArray(run)) refuse("not a workflow run");
   if (run.id !== Number(runId)) refuse("another run");
   if (run.repository?.full_name !== repository || run.head_repository?.full_name !== repository) refuse("another repository");
-  if (run.path !== MXC_RELEASE_GATE_PRODUCER_WORKFLOW) refuse(`another workflow (${String(run.path)})`);
+  if (run.path !== workflow) refuse(`another workflow (${String(run.path)})`);
+  if (run.event !== "workflow_dispatch") refuse("not a dispatch run");
   if (run.status !== "completed" || run.conclusion !== "success") refuse("not a successful completed run");
   if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/u.test(headSha) || run.head_sha !== headSha) refuse("another commit");
   return { runId: run.id, headSha };

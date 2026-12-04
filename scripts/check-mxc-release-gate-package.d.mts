@@ -15,6 +15,7 @@ export declare function checkSuppliedMxcReleaseGateRecord(options: {
   directory: string;
   arch: string;
   payloadSha256: string;
+  receiptFile?: string;
   appVersion?: string;
   pins?: unknown;
 }): Promise<{ readonly status: "supplied"; readonly file: string }>;

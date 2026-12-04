@@ -103,7 +103,12 @@ function* isPosixEntryProtected(path: string): Checks<boolean> {
   const entry = yield* lstatEntry(path);
   if (entry.uid !== 0 || (entry.mode & 0o022) !== 0 || entry.isSymbolicLink()) return false;
   try { yield* check(() => accessSync(path, constants.W_OK), () => access(path, constants.W_OK)); return false; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "EACCES" || (error as NodeJS.ErrnoException).code === "EROFS"; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // System-protected entries can report EPERM. Ownership, mode and the
+    // separate ACL check remain necessary for every path component.
+    return code === "EACCES" || code === "EROFS" || process.platform === "darwin" && code === "EPERM";
+  }
 }
 
 function* everyPosixEntryProtected(paths: readonly string[]): Checks<boolean> {
@@ -183,7 +188,7 @@ function* hasNoDarwinExtendedAcl(paths: readonly string[]): Checks<boolean> {
     const output = yield* check(() => execFileSync(DARWIN_ACL_HELPER, args, darwinAclOptions), () => listDarwinAclsAsync(args));
     const rows = output.split("\n");
     if (rows.pop() !== "" || rows.length !== Math.min(32, paths.length - offset)
-      || !rows.every((row) => /^[d-][rwxstST-]{9} /.test(row))) return false;
+      || !rows.every((row) => /^[d-][rwxstST-]{9}@? /.test(row))) return false;
   }
   return true;
 }

@@ -54,7 +54,9 @@ function isInspectionResult(value: unknown): value is GitRepositoryInputs | null
   const result = value as Record<string, unknown>;
   return typeof result.gitDirectory === "string" && typeof result.workTree === "string"
     && result.referenceBackend === "files" && typeof result.stateFingerprint === "string"
-    && Object.keys(result).length === 4;
+    && (result.statusSupported === undefined || result.statusSupported === true)
+    && (result.remoteListingSupported === undefined || result.remoteListingSupported === true)
+    && Object.keys(result).every(key => ["gitDirectory", "workTree", "referenceBackend", "stateFingerprint", "statusSupported", "remoteListingSupported"].includes(key));
 }
 
 function workerEntry(): string {

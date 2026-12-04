@@ -4,12 +4,12 @@ import { admitApprovalAnswer, approvalReasonFields, hostApprovalDenialReason, ty
 import { errorMessage } from "../shared/error-message.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf } from "../shared/chat-origin.js";
 import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
-import { getHostShellExecutionPlanAuditProjection, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
+import { getHostShellExecutionPlanAuditProjection, isOrdinaryHostShellPlan, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, consumeHostShellExecutionPermit } from "../permissions/host-shell-execution-permit.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { buildPermissionEvaluationContext } from "../permissions/evaluation-context.js";
-import { offersFloorSessionAllow } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, offersFloorSessionAllow } from "../permissions/decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, toolUseAction, type StandingAnswer } from "../permissions/pending-answer-policy.js";
 import { t } from "../i18n/index.js";
 import { shellQuote } from "../lib/shell-resolver.js";
@@ -30,8 +30,8 @@ export type HookCommandAuthorizer = (
 
 // Enrollment supplies executable identity; the shared pipeline supplies authority.
 export function createHookCommandAuthorizer(deps: {
-  permissionManager: Pick<PermissionManager, "ensureProjectRulesLoaded" | "checkDetailed" | "dispatchReviewer" | "resolveReviewedPermission" | "getPolicyEpoch" | "getPolicyContextEpoch" | "getMode">;
-  approvalGate: Pick<ApprovalGate, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves">>;
+  permissionManager: Pick<PermissionManager, "ensurePermissionRulesLoaded" | "ensureProjectRulesLoaded" | "checkDetailed" | "dispatchReviewer" | "resolveReviewedPermission" | "getPolicyEpoch" | "getPolicyContextEpoch" | "getMode">;
+  approvalGate: Pick<ApprovalGate, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves" | "hasToolApprovalRecipient">>;
 }): HookCommandAuthorizer {
   return async (hook, payload, cwd, projectDir = cwd, attachWorkingDirectory) => {
     const command = hook.command.map(expandLeadingTilde).map(shellQuote).join(" ");
@@ -46,13 +46,23 @@ export function createHookCommandAuthorizer(deps: {
     if (!cwdIdentity) return { decision: "deny", reason: "Hook working directory is unavailable" };
     const plan = getHostShellExecutionPlan("default", "hook");
     const projectRulesCwd = projectDir === cwd ? cwdIdentity.realpath : projectDir;
-    await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
+    if (plan.mode === "plain") await deps.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
+    else await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
+    const noApprover = () => turnPolicy?.headless === true || turnPolicy?.approvalSurface === "unavailable" ||
+      (isOrdinaryHostShellPlan(plan) && turnPolicy?.autonomousHostCommands === true) ||
+      deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false;
+    if (plan.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
+      await deps.permissionManager.ensureProjectRulesLoaded(cwdIdentity.realpath);
+    }
+    const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
+      ...(hook.env ? { env: { ...hook.env } } : {}) };
     const context = {
+      invocationSubject: { ...args, hook: hook.id, event: payload.hookType }, invocationCwd: cwd,
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
-      projectRulesCwd,
+      get projectRulesCwd() { return plan.mode === "plain" && noApprover() ? cwdIdentity.realpath : projectRulesCwd; },
       hostShellCwdIdentity: cwdIdentity,
       sessionId: payload.sessionId,
-      headless: turnPolicy?.headless,
+      get headless() { return plan.mode === "plain" ? noApprover() : turnPolicy?.headless; },
       ownerUnattended: turnPolicy?.ownerUnattended,
       approvalSurface: turnPolicy?.approvalSurface,
       remoteControllerAuthority: turnPolicy?.remoteControllerAuthority,
@@ -71,8 +81,6 @@ export function createHookCommandAuthorizer(deps: {
     });
     const requestedEffect = effectIdentity(result);
     const id = randomUUID();
-    const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
-      ...(hook.env ? { env: { ...hook.env } } : {}) };
     const trustOrigin = payload.trustOrigin === "unknown" ? "llm-tool-arg" : payload.trustOrigin;
     const evaluationContext = buildPermissionEvaluationContext({
       policyMode: result.pipelineRequest?.mode ?? deps.permissionManager.getMode(),
@@ -161,16 +169,18 @@ export function createHookCommandAuthorizer(deps: {
       if (refusal !== undefined) return { decision: "deny", reason: refusal };
     }
     const policyEpoch = deps.permissionManager.getPolicyEpoch();
-    if (plan.requiresExplicitUserApproval) {
+    const requireSavedHeadlessRule = current.reasonCode === HEADLESS_HOST_RULE_REASON_CODE;
+    if (plan.requiresExplicitUserApproval || requireSavedHeadlessRule) {
       // `current` carries the proof of a non-human pass of the sandbox-unavailable ask: the session grant or an exact saved rule.
-      const permit = mintHostShellExecutionPermit({ plan, answer, allowRuleDecision: current, floorSessionDecision: current, permissionManager: deps.permissionManager, binding });
+      const permit = mintHostShellExecutionPermit({ plan, answer, requireSavedHeadlessRule, allowRuleDecision: current, floorSessionDecision: current, permissionManager: deps.permissionManager, binding });
       if (!consumeHostShellExecutionPermit({ ...binding, permit })) {
         return { decision: "deny", reason: "Hook host execution approval receipt is invalid" };
       }
     }
     const checkCurrent = (): void => {
       const current = check();
-      if (!controllerCurrent() || abortSignal?.aborted || current.decision === "deny" || effectIdentity(current) !== requestedEffect || deps.permissionManager.getPolicyEpoch() !== policyEpoch || !matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) {
+      if (!controllerCurrent() || abortSignal?.aborted || current.decision === "deny" || requireSavedHeadlessRule && current.reasonCode !== HEADLESS_HOST_RULE_REASON_CODE ||
+          (!requireSavedHeadlessRule && noApprover() && plan.mode === "plain") || effectIdentity(current) !== requestedEffect || deps.permissionManager.getPolicyEpoch() !== policyEpoch || !matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) {
         throw new Error(`Hook command permission changed: ${current.reason}`);
       }
     };

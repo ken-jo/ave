@@ -224,15 +224,13 @@ must be access denied (5), with sharing violation (32) also accepted for leaf
 DELETE. The boundary and substitution receipts must agree for every entry.
 
 Both cases must launch the original image and return the expected stdio reply.
-The live mapped-image query must match the retained leaf identity and identify
-the same process object as both the transferred pin and a separately sourced
-creator handle. Its PID must match `native-created`, and its PID and creation
-time must match the signaled container at teardown. The retained supervisor
-must also be signaled, every process must be accounted for, and the installed
-image chain and executable hash must be unchanged. For this observation, the
-SDK exposes a PID. Ave's supervisor opens the process using that PID to derive
-the transferred pin. The mapping evidence remains inconclusive, and Step 4
-remains pending.
+Ave's supervisor opens the SDK-returned PID after spawn and transfers the pin
+used to query the live mapped image. The query must match the retained leaf
+identity. Its PID must match `native-created`, and its PID and creation time
+must match the signaled container at teardown. The retained supervisor must also
+be signaled, every process must be accounted for, and the installed image chain
+and executable hash must be unchanged. Both executable observations record
+`creatorBound: false` with the current SDK.
 
 **Known launch-binding limit (owner accepted 2026-11-29).** Ave retains the
 ordinary ancestors and image leaf with read-only sharing and checks the install
@@ -241,9 +239,14 @@ and checks that reopening the exact SDK token yields the same file identity.
 These checks cover Ave's own opens for both SDK calls.
 
 The create gate measures the staged entry and the host runtime image before
-process creation, and replacement of the owner-only stage by a same-user
-process outside the sandbox between measurement and creation is an accepted
-known limit.
+process creation. Replacement of the owner-only stage by a same-user process
+outside the sandbox between measurement and creation is an accepted known
+limit.
+
+Row 13 requires a PID-based post-launch match of the mapped image to the held
+image and verified cleanup, with no claim of pre-launch image-identity proof
+or of name-based denies following an object renamed by a same-user host
+process while the holder lives.
 
 If an SDK lookup resolves `GLOBALROOT` through the caller's effective logon
 device map, an ordinary medium-integrity peer in the same logon session that
@@ -358,28 +361,22 @@ including interpreted scripts.
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
-writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
+writes `resources/mxc-release-gate/<arch>.json` (schema 4 with platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
-digest of the probe's observations, fields 8-13 and the inbound observation). The boot identity is each
-payload file's size and the sha256 of the `app.asar` header JSON. It writes nothing unless the output is the
-packaged probe's, measured, cleanup-verified, on the same architecture, names
-the same payload, and carries one passed row per field
-(`MXC_RELEASE_GATE_ROWS`). Bare booleans and earlier observations are refused.
-The Windows package ships the file as `<resources>/mxc-release-gate/<arch>.json`.
-`scripts/check-mxc-release-gate-package.mjs` checks a built package with the
-boot loader's own parser (`scripts/lib/mxc-release-gate-record-format.mjs`)
-against its measured payload. A record is never committed: an operator-run native-verify run
-(`.github/workflows/mxc-native-verify.yml`, which needs a self-hosted Windows
-x64 runner and is not yet in the tree) emits it as the workflow artifact
-`mxc-release-gate-<arch>-<payload digest>`, the digest being
-`mxcReleasePayloadSha256` of the manifest it measured. The installer workflow
-takes the run ID and digest as inputs, refuses the run unless
-`scripts/check-mxc-release-gate-producer.mjs` finds it a completed, successful
-run of that workflow in this repository at the build's commit, checks the
-fetched record before packaging and re-measures the packed bytes against the
-digest after. Without the inputs it withholds any record from the package,
-reports the build ungated and does not fail; the ordinary check never reports
-verified and reports a stray record unverified without reading it.
+digest of the probe's observations and of the complete native receipt, fields
+8-13, inbound observation and Row 13 observations). The boot identity is each
+payload file's size and the sha256 of the `app.asar` header JSON. The writer requires
+a cleanup-verified native receipt for the same architecture, one pass for every
+required observation, and matching pre- and post-probe payload measurements.
+It recomputes the six certified rows and their observations from the raw
+receipt. Candidate staging checks the retained receipt against the record's
+digest. The package ships `<resources>/mxc-release-gate/<arch>.json`.
+`scripts/check-mxc-release-gate-package.mjs` verifies the record with the boot
+loader's own parser and remeasures the package. See the
+[Windows release process](../development/release-process.md#windows-release-gates)
+for the producer, architecture status and installed acceptance required to
+promote an unchanged candidate.
+
 At the start of `initSandboxGate`, a packaged Windows process registers it
 through `registerMxcReleaseGateEvidence`. The process must pass
 `isPackagedElectronProcess()`, must not be a test, end-to-end or

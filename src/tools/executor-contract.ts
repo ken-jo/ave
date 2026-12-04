@@ -40,6 +40,7 @@ export interface ToolCallMeta {
   executionPlan?: HostShellExecutionPlanAuditProjection;
   // Renderer-only cancellation marker; model-facing is_error stays true because tool results have no cancellation state.
   cancelled?: boolean;
+  hostDenial?: "headless-host-rule-required";
   /** Renderer-only page thumbnail from a builtin browser tool. */
   browserPreview?: BrowserPreviewImage;
 }
@@ -119,6 +120,7 @@ export interface ToolPermissionContext {
   remoteControllerAuthority?: RemoteControllerAuthority;
   // Host-selected guest for grading process and filesystem effects; never supplied by tools or wire data.
   disposableSubstrate?: DisposableSubstrate;
+  disposableShellRoute?: boolean;
   /** Effective cwd from the issued guest route; never supplied by tools or wire data. */
   guestCwd?: string;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */

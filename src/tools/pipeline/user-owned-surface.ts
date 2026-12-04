@@ -1,3 +1,4 @@
+import { isDirectRuleAsk } from "../../permissions/decision-pipeline.js";
 import { t } from "../../i18n/runtime.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, type StandingAnswer, type StandingAnswerUse } from "../../permissions/pending-answer-policy.js";
 import { randomUUID } from "node:crypto";
@@ -22,7 +23,7 @@ export function userOwnedSurfaceCardFacts(
   permission: PermissionCheckResult,
 ): Pick<ApprovalRequestInput, "userOwnedSurface" | "userOwnedSurfaceReviewFallback" | "reasonCode"> {
   const request = permission.pipelineRequest;
-  if (!request?.userOwnedSurface || permission.forceModal || request.manualRerun) return {};
+  if (!request?.userOwnedSurface || permission.forceModal || request.manualRerun || isDirectRuleAsk(permission.reasonCode)) return {};
   const reviewFallback = request.exfiltration !== undefined || request.userOwnedSurface.choice === "auto" &&
     (request.reviewer !== undefined || request.userOwnedSurface.kind === "host-terminal" && request.automationPause !== undefined);
   return {

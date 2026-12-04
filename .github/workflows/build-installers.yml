@@ -94,12 +94,16 @@ jobs:
           fi
       - name: Verify immutable unsigned release profile
         shell: bash
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           node scripts/release-profile.mjs \
-            --event-name "${{ github.event_name }}" \
-            --ref-name "${{ github.ref_name }}" \
-            --source-sha "${{ github.sha }}"
+            --event-name "$RELEASE_EVENT" \
+            --ref-name "$RELEASE_REF" \
+            --source-sha "$RELEASE_SHA"
 
   installers:
     name: ${{ matrix.name }}
@@ -131,12 +135,17 @@ jobs:
             os: windows-2025
             target: win
     runs-on: ${{ matrix.os }}
+    outputs:
+      windows_run_id: ${{ steps.accepted-windows.outputs.run_id }}
+      windows_artifact_id: ${{ steps.accepted-windows.outputs.artifact_id }}
+      windows_tag_object_id: ${{ steps.accepted-windows.outputs.tag_object_id }}
     # One shell on every OS. On Windows `bash` is the image's Git for Windows
     # shell; an unset shell there would depend on which PowerShell is installed.
     defaults:
       run:
         shell: bash
     env:
+      INSTALLER_TARGET: ${{ matrix.target }}
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
@@ -173,11 +182,13 @@ jobs:
       # user's bun home; on Windows it is a checksum-verified release download
       # (see the action).
       - uses: ./.github/actions/setup-bun
+        if: matrix.target != 'win' || github.event_name != 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           bun-version-file: .bun-version
       - name: Restore package manager and installer caches
+        if: matrix.target != 'win' || github.event_name != 'push'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -189,6 +200,7 @@ jobs:
             ${{ runner.os }}-installers-${{ hashFiles('bun.lock') }}-
             ${{ runner.os }}-installers-
       - uses: ./.github/actions/cache-runtime-tools
+        if: matrix.target != 'win' || github.event_name != 'push'
       # electron-builder >= 26.14 extracts its icon-conversion helper
       # (icons@x.y.z/icon-tool.js — CommonJS, uses `require`) under
       # ELECTRON_BUILDER_CACHE, which this workflow places INSIDE the
@@ -204,6 +216,7 @@ jobs:
       # .cache/. Local builds are unaffected — the default cache lives in
       # the OS cache dir, outside any workspace package.json scope.
       - name: Scope electron-builder cache dir as CommonJS
+        if: matrix.target != 'win' || github.event_name != 'push'
         shell: bash
         run: |
           mkdir -p "$ELECTRON_BUILDER_CACHE"
@@ -237,19 +250,20 @@ jobs:
           fi
           dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' "${tools[@]#*:}" 2>/dev/null | sort -u || true
       - name: Install the pinned path helper toolchain
-        if: matrix.target == 'win'
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch'
         run: node .github/scripts/install-windows-path-kind-rust.mjs x64
       # The main bundle pins the macOS holder label sweep helper, so building it needs the pinned toolchain.
       - name: Install the pinned holder helper toolchain
         if: matrix.target == 'mac'
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --no-self-update --target aarch64-apple-darwin
       - name: Verify native owner token flow
-        if: matrix.target == 'win'
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch'
         run: node test/scripts/probes/windows-owner-flow.mjs
       - name: Verify native uninstall dialog automation
-        if: matrix.target == 'win'
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch'
         run: node test/scripts/probes/windows-uninstall-dialogs.mjs
       - name: Install dependencies
+        if: matrix.target != 'win' || github.event_name != 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
@@ -257,7 +271,7 @@ jobs:
       # of the native-verify run, keyed to the payload digest it measured, and
       # re-checks it against the packed bytes below. Records are never committed.
       - name: Require a complete release-gate input
-        if: matrix.target == 'win' && (inputs.mxc_release_gate_run_id != '' || inputs.mxc_release_gate_payload_sha256 != '')
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && (inputs.mxc_release_gate_run_id != '' || inputs.mxc_release_gate_payload_sha256 != '')
         shell: bash
         env:
           GATE_RUN: ${{ inputs.mxc_release_gate_run_id }}
@@ -270,7 +284,7 @@ jobs:
       # The artifact counts only from a completed, successful run of the native-verify
       # workflow in this repository at this build's commit.
       - name: Validate the release-gate producer run
-        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -284,7 +298,7 @@ jobs:
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GATE_RUN}"
           node scripts/check-mxc-release-gate-producer.mjs --run "$RUNNER_TEMP/mxc-release-gate-run.json" --run-id "$GATE_RUN" --repository "$GITHUB_REPOSITORY" --head-sha "$GITHUB_SHA"
       - name: Fetch the release-gate record
-        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mxc-release-gate-x64-${{ inputs.mxc_release_gate_payload_sha256 }}
@@ -292,35 +306,70 @@ jobs:
           github-token: ${{ github.token }}
           path: resources/mxc-release-gate
       - name: Check the supplied release-gate record
-        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
         shell: bash
         env:
           GATE_PAYLOAD: ${{ inputs.mxc_release_gate_payload_sha256 }}
         run: node scripts/check-mxc-release-gate-package.mjs --supplied resources/mxc-release-gate --arch x64 --payload-sha256 "$GATE_PAYLOAD"
       # An ungated build ships no record, whatever the tree holds.
       - name: Withhold any release-gate record from an ungated build
-        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id == ''
         shell: bash
         run: rm -rf resources/mxc-release-gate
+      - name: Fetch the retained release payload
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mxc-release-payload-x64
+          run-id: ${{ inputs.mxc_release_gate_run_id }}
+          github-token: ${{ github.token }}
+          path: retained-payload
+      - name: Fetch the measured x64 receipt and summary
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mxc-native-evidence-x64
+          run-id: ${{ inputs.mxc_release_gate_run_id }}
+          github-token: ${{ github.token }}
+          path: retained-evidence
+      - name: Package the retained Windows release payload
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
+        shell: pwsh
+        env:
+          GATE_RUN: ${{ inputs.mxc_release_gate_run_id }}
+          GATE_PAYLOAD: ${{ inputs.mxc_release_gate_payload_sha256 }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          New-Item -ItemType Directory -Path release/win-unpacked | Out-Null
+          tar -xf retained-payload/mxc-payload-x64.tar -C release/win-unpacked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/stage-mxc-windows-candidate.mjs prepare release retained-evidence
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bunx electron-builder --win nsis zip --x64 --prepackaged release/win-unpacked --publish=never -c.npmRebuild=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/stage-mxc-windows-candidate.mjs complete release retained-evidence "$env:RUNNER_TEMP/mxc-candidate-extraction"
       - name: Build installer
+        if: matrix.target != 'win' || (github.event_name != 'push' && inputs.mxc_release_gate_run_id == '')
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          INSTALLER_SCOPE: ${{ inputs.installer_scope }}
+          SKIP_CODE_SIGN: ${{ inputs.skip_code_sign }}
         id: build
         shell: bash
         run: |
           set -euo pipefail
-          args=("--${{ matrix.target }}")
-          if [ "${{ inputs.installer_scope }}" = "windows-disposable" ]; then
+          args=("--$INSTALLER_TARGET")
+          if [ "$INSTALLER_SCOPE" = "windows-disposable" ]; then
             args+=("--skip-code-sign" "--publish" "never")
             echo "skip_sign=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
             # Public tags are currently unsigned by deliberate policy. This is
             # event-fixed, not inferred from secrets or tagged source output.
             args+=("--skip-code-sign")
             echo "skip_sign=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ inputs.skip_code_sign }}" = "true" ] \
-            || { [ "${{ matrix.target }}" = "mac" ] && [ -z "${CSC_LINK:-}" ]; } \
-            || { [ "${{ matrix.target }}" = "win" ] && [ -z "${WIN_CSC_LINK:-}" ]; }; then
+          elif [ "$SKIP_CODE_SIGN" = "true" ] \
+            || { [ "$INSTALLER_TARGET" = "mac" ] && [ -z "${CSC_LINK:-}" ]; } \
+            || { [ "$INSTALLER_TARGET" = "win" ] && [ -z "${WIN_CSC_LINK:-}" ]; }; then
             # Manual candidates are secret-free; default to unsigned unless a
             # future protected workflow deliberately adds signing evidence.
             args+=("--skip-code-sign")
@@ -329,7 +378,7 @@ jobs:
             echo "skip_sign=false" >> "$GITHUB_OUTPUT"
           fi
           args+=("--skip-native-rebuild")
-          if [ "${{ matrix.target }}" = "linux" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ]; then
             # Linux installers ship x64 whatever the runner's arch.
             args+=("--arch" "x64")
           fi
@@ -339,7 +388,7 @@ jobs:
           node scripts/build-installers.mjs "${args[@]}"
       # The packed bytes must match the payload the supplied record is keyed to.
       - name: Verify the release-gate record matches the Windows package
-        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
         shell: bash
         env:
           GATE_PAYLOAD: ${{ inputs.mxc_release_gate_payload_sha256 }}
@@ -347,7 +396,7 @@ jobs:
       # Every other Windows build reports ungated: the record was withheld,
       # extension containers stay unavailable, and the build does not fail.
       - name: Report the Windows release gate
-        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id == ''
         run: node scripts/check-mxc-release-gate-package.mjs --package release/win-unpacked/resources --arch x64
       - name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
@@ -367,10 +416,11 @@ jobs:
       # Linux package is therefore not launched here; the arch audit above is
       # its gate.
       - name: Decide packaged launch gates
+        if: matrix.target != 'win' || github.event_name != 'push'
         id: launch
         shell: bash
         run: |
-          if [ "${{ matrix.target }}" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then
             echo "::warning::Linux x64 installer cross-built on $(uname -m): packaged smoke and escape gate cannot launch it here"
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -395,13 +445,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.target }}" = "linux" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ]; then
             dbus-run-session -- bash -euo pipefail -c "
               eval \"\$(printf %s packaged-smoke | gnome-keyring-daemon --unlock --components=secrets)\"
               xvfb-run -a node scripts/smoke-packaged-app.mjs --target linux
             "
           else
-            node scripts/smoke-packaged-app.mjs --target "${{ matrix.target }}"
+            node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
           fi
       # Admission's packaged gate for escape 3 (docs/history/plugin-hostapi-protocol-migration.md
       # A2, Gates (ii)): the plugin child's Electron view measured under the
@@ -414,15 +464,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.target }}" = "linux" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ]; then
             dbus-run-session -- bash -euo pipefail -c "
               eval \"\$(printf %s packaged-escape-gate | gnome-keyring-daemon --unlock --components=secrets)\"
               xvfb-run -a node scripts/packaged-escape-gate.mjs --target linux
             "
           else
-            node scripts/packaged-escape-gate.mjs --target "${{ matrix.target }}"
+            node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
           fi
       - name: Upload installers
+        if: matrix.target != 'win' || github.event_name != 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ave-${{ matrix.target }}-installers
@@ -445,6 +496,35 @@ jobs:
             release/latest*.yml
           if-no-files-found: error
           retention-days: 14
+      - name: Retain the immutable Windows candidate for installed acceptance
+        if: matrix.target == 'win' && github.event_name == 'workflow_dispatch' && inputs.mxc_release_gate_run_id != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mxc-windows-candidate-x64
+          path: release/mxc-candidate/
+          if-no-files-found: error
+
+      - name: Require a same-SHA accepted Windows candidate for the public tag
+        if: matrix.target == 'win' && github.event_name == 'push'
+        id: accepted-windows
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$REF_PROTECTED" = true
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/mxc-tag-ref.json"
+          tag_object="$(node -p 'const r = require(process.argv[1]); r.object.type === "tag" ? r.object.sha : ""' "$RUNNER_TEMP/mxc-tag-ref.json")"
+          [[ "$tag_object" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" > "$RUNNER_TEMP/mxc-tag.json"
+          [[ "$(node -p 'require(process.argv[1]).sha' "$RUNNER_TEMP/mxc-tag.json")" == "$tag_object" ]]
+          selection="$(node scripts/check-mxc-windows-promotion.mjs select "$RUNNER_TEMP/mxc-tag.json")"
+          read -r candidate_run candidate_artifact <<< "$selection"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate_run" > "$RUNNER_TEMP/mxc-candidate-run.json"
+          node scripts/check-mxc-windows-promotion.mjs check-run "$RUNNER_TEMP/mxc-tag.json" "$RUNNER_TEMP/mxc-candidate-run.json"
+          echo "run_id=$candidate_run" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$candidate_artifact" >> "$GITHUB_OUTPUT"
+          echo "tag_object_id=$tag_object" >> "$GITHUB_OUTPUT"
 
   # ─────────────────────────────────────────────────────────────────────
   # publish-release — atomic single-job publisher.
@@ -467,6 +547,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -491,11 +572,30 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/check-release-repository.mjs
-      - name: Verify protected annotated tag still resolves to event SHA
+      - name: Download macOS installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-mac-installers
+          path: release-staging
+      - name: Download Linux installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-linux-installers
+          path: release-staging
+      - name: Download the exact accepted Windows candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installers.outputs.windows_artifact_id }}
+          run-id: ${{ needs.installers.outputs.windows_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: accepted-windows
+      - name: Verify the accepted annotated tag object
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: ${{ github.sha }}
           EXPECTED_TAG: ${{ github.ref_name }}
+          EXPECTED_TAG_OBJECT: ${{ needs.installers.outputs.windows_tag_object_id }}
           REF_PROTECTED: ${{ github.ref_protected }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -511,8 +611,8 @@ jobs:
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/ref/tags/${EXPECTED_TAG}")"
           tag_object_type="$(jq --raw-output '.object.type // empty' <<<"$tag_ref")"
           tag_object_sha="$(jq --raw-output '.object.sha // empty' <<<"$tag_ref")"
-          if [ "$tag_object_type" != "tag" ] || [[ ! "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Public release tag must remain an annotated tag" >&2
+          if [ "$tag_object_type" != "tag" ] || [[ ! "$tag_object_sha" =~ ^[0-9a-f]{40}$ || "$tag_object_sha" != "$EXPECTED_TAG_OBJECT" ]]; then
+            echo "Public release tag must still name the accepted annotated tag object" >&2
             exit 1
           fi
 
@@ -520,18 +620,30 @@ jobs:
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "Accept: application/vnd.github+json" \
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}")"
+          printf '%s\n' "$tag_object" > "$RUNNER_TEMP/mxc-tag.json"
+          [[ "$(jq --raw-output '.sha // empty' <<<"$tag_object")" == "$EXPECTED_TAG_OBJECT" ]]
           target_type="$(jq --raw-output '.object.type // empty' <<<"$tag_object")"
           target_sha="$(jq --raw-output '.object.sha // empty' <<<"$tag_object")"
           if [ "$target_type" != "commit" ] || [ "$target_sha" != "$EXPECTED_SOURCE_SHA" ]; then
             echo "Annotated tag does not resolve to the immutable event source SHA" >&2
             exit 1
           fi
-      - name: Download all platform installers
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: release-staging
-          pattern: ave-*-installers
-          merge-multiple: true
+      - name: Verify and stage the exact accepted Windows assets
+        shell: bash
+        env:
+          CANDIDATE_ARTIFACT: ${{ needs.installers.outputs.windows_artifact_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT" > "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-artifact "$RUNNER_TEMP/mxc-tag.json" "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-assets "$RUNNER_TEMP/mxc-tag.json" accepted-windows
+          for asset in accepted-windows/assets/*; do
+            destination="release-staging/${asset##*/}"
+            test ! -e "$destination"
+            mv -- "$asset" "$destination"
+          done
       - name: List downloaded assets
         run: ls -la release-staging/
       - name: Attach assets to GitHub Release
@@ -574,6 +686,7 @@ jobs:
     environment: release
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -595,11 +708,30 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/check-release-repository.mjs
-      - name: Verify protected annotated tag still resolves to event SHA
+      - name: Download macOS installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-mac-installers
+          path: release-staging
+      - name: Download Linux installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-linux-installers
+          path: release-staging
+      - name: Download the exact accepted Windows candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installers.outputs.windows_artifact_id }}
+          run-id: ${{ needs.installers.outputs.windows_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: accepted-windows
+      - name: Verify the accepted annotated tag object
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: ${{ github.sha }}
           EXPECTED_TAG: ${{ github.ref_name }}
+          EXPECTED_TAG_OBJECT: ${{ needs.installers.outputs.windows_tag_object_id }}
           REF_PROTECTED: ${{ github.ref_protected }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -615,8 +747,8 @@ jobs:
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/ref/tags/${EXPECTED_TAG}")"
           tag_object_type="$(jq --raw-output '.object.type // empty' <<<"$tag_ref")"
           tag_object_sha="$(jq --raw-output '.object.sha // empty' <<<"$tag_ref")"
-          if [ "$tag_object_type" != "tag" ] || [[ ! "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Public release tag must remain an annotated tag" >&2
+          if [ "$tag_object_type" != "tag" ] || [[ ! "$tag_object_sha" =~ ^[0-9a-f]{40}$ || "$tag_object_sha" != "$EXPECTED_TAG_OBJECT" ]]; then
+            echo "Public release tag must still name the accepted annotated tag object" >&2
             exit 1
           fi
 
@@ -624,18 +756,30 @@ jobs:
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "Accept: application/vnd.github+json" \
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}")"
+          printf '%s\n' "$tag_object" > "$RUNNER_TEMP/mxc-tag.json"
+          [[ "$(jq --raw-output '.sha // empty' <<<"$tag_object")" == "$EXPECTED_TAG_OBJECT" ]]
           target_type="$(jq --raw-output '.object.type // empty' <<<"$tag_object")"
           target_sha="$(jq --raw-output '.object.sha // empty' <<<"$tag_object")"
           if [ "$target_type" != "commit" ] || [ "$target_sha" != "$EXPECTED_SOURCE_SHA" ]; then
             echo "Annotated tag does not resolve to the immutable event source SHA" >&2
             exit 1
           fi
-      - name: Download all platform installers
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: release-staging
-          pattern: ave-*-installers
-          merge-multiple: true
+      - name: Verify and stage the exact accepted Windows assets
+        shell: bash
+        env:
+          CANDIDATE_ARTIFACT: ${{ needs.installers.outputs.windows_artifact_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT" > "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-artifact "$RUNNER_TEMP/mxc-tag.json" "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-assets "$RUNNER_TEMP/mxc-tag.json" accepted-windows
+          for asset in accepted-windows/assets/*; do
+            destination="release-staging/${asset##*/}"
+            test ! -e "$destination"
+            mv -- "$asset" "$destination"
+          done
       - name: Plan the R2 upload
         shell: bash
         env:

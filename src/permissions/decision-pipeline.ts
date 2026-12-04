@@ -32,12 +32,15 @@ export interface PermissionDecisionRequest {
   exfiltration?: { reason: string };
   // `floorSession`: a "This session" allow approved on this floor's own card in this conversation; ordinary rules never pass a floor.
   // `exactHostRule`: the saved exact rule (its pattern) that matches this whole command when shell containment is unavailable and boot home privacy is verified.
-  rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string };
+  rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string; savedHostAllow?: string };
+  ruleAnalysisAsk?: string;
+  askRuleSubject?: string;
+  askRuleGranted?: true;
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -61,7 +64,21 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 // An exact saved rule passed the no-confinement floor; the reason names the rule.
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
 
+const VERIFIED_HOST_READ_REASON_CODE = "verified-host-read";
+export const HEADLESS_HOST_RULE_REASON_CODE = "headless-host-saved-rule";
+export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
+export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";
+
+export const RULE_ASK_NO_APPROVER_CODE = "rule-ask-no-approver";
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
+
+export function isNoApproverDenial(reasonCode: string | undefined): boolean {
+  return reasonCode === "no-approver" || reasonCode === RULE_ASK_NO_APPROVER_CODE;
+}
+
+export function isDirectRuleAsk(reasonCode: string | undefined): boolean {
+  return reasonCode === "rule-ask";
+}
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 
@@ -105,7 +122,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   if (request.floor) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.exactHostRule !== undefined &&
-      request.rules.ask === undefined && !request.manualRerun && !request.exfiltration) {
+      request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration) {
       const { floor: _floor, floorSessionEligible: _eligible, ...ordinary } = request;
       const hostTerminal = request.userOwnedSurface?.kind === "host-terminal" && request.tool.source === "builtin" && request.tool.name === "terminal_run";
       const decided = decidePermission({ ...ordinary, rules: { ...ordinary.rules, allow: request.rules.exactHostRule } });
@@ -116,7 +133,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       if (hostTerminal && decided.outcome === "ask") return decided;
     }
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.floorSession !== undefined &&
-      request.rules.ask === undefined && !request.manualRerun && !request.exfiltration) {
+      request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration) {
       // The grant answers only this floor: the ordinary stages still decide without a reviewer, and anything short of their allow keeps the floor's card.
       const { floor: _floor, floorSessionEligible: _eligible, reviewer: _reviewer, ...ordinary } = request;
       const decided = decidePermission(ordinary);
@@ -127,9 +144,21 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.manualRerun) return askHuman(request, "manual-rerun", "The rerun requires fresh human approval.");
   if (request.rules?.ask !== undefined) {
+    if (request.headless) return { outcome: "deny", reasonCode: RULE_ASK_NO_APPROVER_CODE, reason: NO_APPROVER_MESSAGE };
+    if (request.askRuleGranted && !request.exfiltration) {
+      return { outcome: "allow", reasonCode: "ask-rule-conversation-allow", reason: "The user approved this invocation for the conversation." };
+    }
+    return { outcome: "ask", reasonCode: "rule-ask", reason: request.rules.ask };
+  }
+  if (request.headless && request.shell?.ordinaryHost && !request.userOwnedSurface && !request.agentBrowser) {
+    return request.ruleAnalysisAsk !== undefined || request.rules?.savedHostAllow === undefined
+      ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
+      : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
+  }
+  if (request.ruleAnalysisAsk !== undefined) {
     return request.userOwnedSurface || request.agentBrowser
-      ? askHuman(request, "rule-ask", request.rules.ask)
-      : applyMode(request, "rule-ask", request.rules.ask);
+      ? askHuman(request, "rule-analysis-ask", request.ruleAnalysisAsk)
+      : applyMode(request, "rule-analysis-ask", request.ruleAnalysisAsk);
   }
   if (request.userOwnedSurface && request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.userOwnedSurface) {
@@ -173,6 +202,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     if (shell?.sandboxed && !shell.escalated && !shell.unproven && !shell.destructive) {
       if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
       if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
+    }
+    if (!request.headless && request.mode !== "allow" && shell?.ordinaryHost && shell.verifiedHostRead) {
+      return { outcome: "allow", reasonCode: VERIFIED_HOST_READ_REASON_CODE, reason: "The native launch is a verified local read." };
     }
     return applyMode(request, "shell-approval", "This shell action requires approval.");
   }

@@ -1,8 +1,9 @@
-import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -21,6 +22,8 @@ import {
   LIVE_OUTPUT_LIMIT_NOTICE,
   TOOL_OUTPUT_PROGRESS_METADATA_KEY,
 } from "../tool-output-progress.js";
+
+withSourceHostResources();
 
 describe("live output stream", () => {
   afterEach(() => {
@@ -342,10 +345,8 @@ describe.skipIf(process.platform === "win32")("bash live output", () => {
     registry.register(new BashTool());
     const token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
     const permissions = new PermissionManager(join(dir, "permissions.json"));
-    permissions.setRules([
-      { pattern: "Bash(printf progress)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION },
-      { pattern: `Bash(printf GH_TOKEN=%s ${token})`, action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION },
-    ]);
+    await permissions.addRulePersist({ pattern: "Bash(printf progress)", action: "allow" }, { kind: "user" });
+    await permissions.addRulePersist({ pattern: `Bash(printf GH_TOKEN=%s ${token})`, action: "allow" }, { kind: "user" });
     const executor = new ToolExecutor(
       registry, undefined, permissions, new BashAstValidator({ mode: "deny" }),
       undefined, undefined,

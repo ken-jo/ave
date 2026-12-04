@@ -1,4 +1,5 @@
 // One driver per chat group reclaims a released turn lease while its goal is running and budget remains; no timer or polling.
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { canReviveSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import type { SessionGoalStore } from "./session-goal-store.js";
 import { createLogger } from "../lib/logger.js";
@@ -58,10 +59,13 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     if (eligible(sessionId) === null) return;
     // Spent BEFORE the turn runs: a revival that fails still consumed its round, because the alternative is a failing goal that revives forever.
     const spent = await deps.goals.recordRevival(sessionId);
-    await deps.runTurn({
+    const inherited = turnExtensionPolicyContext.getStore();
+    await turnExtensionPolicyContext.run(Object.freeze({
+      ...inherited, allowExternalHooks: inherited?.allowExternalHooks !== false, autonomousHostCommands: true,
+    }), () => deps.runTurn({
       input: sessionGoalRevivalInput(spent),
       displayText: sessionGoalRevivalNote(spent),
-    });
+    }));
   };
 
   return {
