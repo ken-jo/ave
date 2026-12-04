@@ -1721,11 +1721,26 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     if (prerequisite === "residual account state") {
       runtime.probeAccount.mockResolvedValue({ errors: [], warnings: [] });
     }
-    const ask = vi.fn(async () => new Map<string, "no">());
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(
+      async requests => new Map(requests.map(request => [request.key, "no"])),
+    );
     setExtensionStartAsker({ ask, notify: () => {} });
 
     await expect(begin(launch)).rejects.toThrow();
     expect(ask).toHaveBeenCalledTimes(prerequisite === "all prerequisites" ? 1 : 0);
+    if (prerequisite === "all prerequisites") {
+      expect(ask).toHaveBeenCalledWith([expect.objectContaining({
+        trustedWindows: {
+          source: launch.source,
+          command: launch.command,
+          argv: launch.args,
+          cwd: launch.cwd,
+          reason: "mxc-base-container-unavailable",
+        },
+      })], expect.anything());
+      expect(startMxc).not.toHaveBeenCalled();
+      expect(runtime.accountSpawn).not.toHaveBeenCalled();
+    }
     if (prerequisite === "residual account state") expect(runtime.probeAccount).toHaveBeenCalledOnce();
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
