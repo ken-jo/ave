@@ -840,6 +840,27 @@ a renderer flag nor a process-wide capability can establish that a particular
 command will run sandboxed. This state contract does not redefine command-rule
 matching or approval precedence.
 
+On macOS and Linux, a local desktop gesture can turn isolation off for an
+open conversation's Bash and PowerShell commands while the shell sandbox was
+requested at boot. The conversation's choice is memory-only and ends with the
+conversation or process. The invocation runner reads the exact session's
+choice when issuing the shell plan. A bound remote owner in that conversation
+uses the same issued route and passes the existing live identity checks.
+Only the local desktop can change the route. Environment-forced shell
+isolation, pending Ave home trust and withheld session authority prevent a
+change.
+
+The conversation host plan records `disabled-for-conversation` without
+changing boot intent. Its path through the [permission decision
+tree](permission-decision-tree.md) preserves admission, deny and ask rules,
+approval memory, mode, the reviewer and all human-only floors. The approval
+card, block and audit identify the issued route. Host commands run with the
+desktop user's filesystem and network access, outside the shell egress proxy.
+The contained and conversation-host plans use distinct remembered-approval
+keys. A route change invalidates pending approvals through the existing
+policy epoch. A fresh request uses the current route. An already started
+command, including a background shell, keeps the plan it started with.
+
 A failed native filesystem sandbox attempt may have partially changed state. Only a host-branded, per-command attributed filesystem denial bound to the exact command and cwd can request escalation. The executor creates a distinct host invocation, reruns admission/rules/floors/mode/review and obtains any required normal approval before a single host effect. The card warns that the first attempt may have partially executed. No host replay occurs on cancellation, timeout, a newly applicable deny or a mismatched command. A headless ordinary request reviews first in auto; a human fallback denies with no-retry guidance.
 
 Stderr text, copied/serialized evidence, arbitrary metadata, unrelated native records and plugin/MCP results cannot mint escalation authority. Trusted native filesystem-denial attribution is currently supported only by the macOS monitor. The installed Linux monitor reports diagnostic attempts that are deliberately rejected as escalation authority; Windows also supplies no trusted record for this bridge. On those paths the original failure remains. The controlled executor tests exercise policy orchestration with issued evidence and do not demonstrate native Linux attribution. Worker capability grants and native protected-path denies are not relaxed in place; the host request is a fresh decision for a distinct execution plan. See the [executor escalation tests](../../src/tools/__tests__/executor-sandbox-escalation.test.ts) for request/result identity and effect-count coverage.
