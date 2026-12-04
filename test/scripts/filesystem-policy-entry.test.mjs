@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
@@ -11,7 +12,6 @@ import {
 import { parseSourceTexts } from "../../scripts/lib/ts7-ast.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const SOURCE_ROOT = join(ROOT, "src");
 const texts = new Map();
 const containerTexts = new Map();
 const nativeModules = [];
@@ -46,23 +46,17 @@ const producers = [
   ["permissions/windows-acl-grant-holder.ts", "holdWindowsFilesystemGrant", "grantWindowsWorkerFilesystemAccess"],
   ["sandbox/wrap-bundled-command.ts", "spawnWindowsBundledProcess", "holdWindowsFilesystemGrant"],
 ];
-function walk(directory) {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.name === "__tests__" || entry.name === "__probes__") continue;
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) walk(path);
-    else if (/\.[cm]?[jt]sx?$/u.test(entry.name) && !/\.test\.[cm]?[jt]sx?$/u.test(entry.name)) {
-      const module = relative(SOURCE_ROOT, path).replace(/\\/g, "/");
-      const text = readFileSync(path, "utf8");
-      if (NATIVE_REFERENCE.test(text)) containerTexts.set(relative(ROOT, path).replace(/\\/g, "/"), text);
-      if (module.startsWith("../") || !/\.tsx?$/u.test(entry.name)) continue;
-      if (text.includes("grantWindowsAcl")) nativeModules.push(module);
-      if (text.includes("SandboxManager.updateConfig")) configModules.push(module);
-      if (text.includes("grantWindowsAcl") || producers.some(([file]) => file === module)) texts.set(module, text);
-    }
-  }
+const tracked = execFileSync("git", ["ls-files", "-z", "src", "tools", "scripts"], { cwd: ROOT, encoding: "utf8" });
+for (const file of tracked.split("\0")) {
+  if (/\/(?:__tests__|__probes__)\//u.test(file) || !/\.[cm]?[jt]sx?$/u.test(file) || /\.test\.[cm]?[jt]sx?$/u.test(file)) continue;
+  const text = readFileSync(join(ROOT, file), "utf8");
+  if (NATIVE_REFERENCE.test(text)) containerTexts.set(file, text);
+  if (!file.startsWith("src/") || !/\.tsx?$/u.test(file)) continue;
+  const module = file.slice("src/".length);
+  if (text.includes("grantWindowsAcl")) nativeModules.push(module);
+  if (text.includes("SandboxManager.updateConfig")) configModules.push(module);
+  if (text.includes("grantWindowsAcl") || producers.some(([source]) => source === module)) texts.set(module, text);
 }
-for (const directory of ["src", "tools", "scripts"]) walk(join(ROOT, directory));
 const sources = parseSourceTexts(texts);
 assert.equal(sources.size, texts.size, "Every boundary source must parse");
 function descendants(node) {
