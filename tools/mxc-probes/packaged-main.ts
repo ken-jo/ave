@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { once } from "node:events";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { configureHostResources } from "../../src/main/host-resources.js";
-import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent } from "../../src/permissions/mxc-extension-process.js";
+import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent } from "../../src/permissions/mxc-extension-process.js";
 import { MxcProcessCleanupError, MxcSupervisorLostError } from "../../src/permissions/mxc-extension-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { probePluginStreams } from "./plugin-stream-session.js";
@@ -36,7 +36,7 @@ async function run(): Promise<void> {
   const resources = path.join(path.dirname(process.execPath), "resources");
   configureHostResources({ resourcePath: resources, isPackaged: true });
   // Fails closed through the top-level failure frame; no mode spawns without the root boot would establish.
-  establishProbeRuntimeRoot();
+  const runtimeRoot = establishProbeRuntimeRoot();
   // The independent pin inspector uses the untouched trusted package. The
   // public primitive below still launches and verifies the copied package.
   const inspector = openPackagedObserver(observerExecutable, PINS);
@@ -156,6 +156,7 @@ async function run(): Promise<void> {
     // Inside the try so a refused intent still closes the controls and the loopback proxy in `finally`.
     if (mode.startsWith("plugin")) assertLaunchMatchesIntent(request, { command: process.execPath, args, cwd: runDirectory });
     await command("begin");
+    if (mode === "echo") assertMxcExtensionSupervisorPreflight(request, runtimeRoot, []);
     const owned = await spawnMxcExtensionProcessForDiagnostics(request, { signal: controller.signal, onLifecycle });
     activeProcess = owned;
     const finishManaged = observeManagedProcess(owned);

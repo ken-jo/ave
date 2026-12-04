@@ -4,8 +4,9 @@ import { assertOrdinaryTree, withOrdinaryFilesystem } from "./packaged-filesyste
 import { cleanDiagnosticExit, PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
 export function packagedProbeOptions(argv) {
-  if (argv.length !== 2 || argv[0] !== "--app" || !path.isAbsolute(argv[1]) || !/\.exe$/i.test(argv[1])) throw new Error("Expected --app <absolute packaged executable>");
-  return { executable: path.resolve(argv[1]) };
+  const external = argv.length === 4 && argv[2] === "--driver" && path.isAbsolute(argv[3]) && /\.mjs$/i.test(argv[3]);
+  if ((!external && argv.length !== 2) || argv[0] !== "--app" || !path.isAbsolute(argv[1]) || !/\.exe$/i.test(argv[1])) throw new Error("Expected --app <absolute packaged executable>");
+  return { executable: path.resolve(argv[1]), ...(external && { driver: path.resolve(argv[3]) }) };
 }
 
 export function handleSnapshot(bytes) {
