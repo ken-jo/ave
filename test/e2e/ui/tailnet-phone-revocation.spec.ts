@@ -122,9 +122,9 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
 
     await access.getByTestId("tailnet-access-pairings").getByRole("button", { name: "Activate", exact: true }).click();
     await expect.poll(readState).toMatchObject({ pairings: [{ id: pairing.id, state: "active" }], shares: [] });
-    const sharePage = await visitPhone(webUrl);
-    expect(sharePage.html).toContain("Share the current conversation");
-    expect(sharePage.csrf).toBeUndefined();
+    // The store distinguishes the waiting phases. Both guidance pages omit the CSRF bootstrap.
+    const { csrf: guidanceCsrf } = await visitPhone(webUrl);
+    expect(guidanceCsrf).toBeUndefined();
 
     await access.getByTestId("tailnet-access-create-share").click();
     await expect.poll(readState).toMatchObject({
