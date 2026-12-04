@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
 import { execFileSync, type ChildProcess } from "node:child_process";
@@ -21,6 +21,7 @@ import { policySource } from "../../marketplace/__tests__/fixtures/policy.js";
 import { AgentProfileStore } from "../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { SkillStore } from "../../main/skill-store.js";
+import * as managedChildProcesses from "../../main/managed-child-processes.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../plugins/isolation/plugin-child-main.js";
@@ -42,8 +43,10 @@ import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plug
 import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
@@ -58,7 +61,7 @@ import { getWindowsContainerBackendLossEpoch, type WindowsBackendEvidence } from
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
-import type { startWindowsExtensionJob } from "../windows-extension-job.js";
+import { startWindowsExtensionJob } from "../windows-extension-job.js";
 import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startWindowsExtension, type WindowsExtensionDefinition, windowsExtensionPlatformCandidate } from "../windows-extension-launch.js";
 
 function approvalKey(request: { readonly key: string } | undefined): string {
@@ -277,7 +280,7 @@ vi.mock("../../plugins/isolation/mxc-plugin-child-launch.js", async original => 
 }));
 vi.mock("../windows-extension-job.js", async original => ({
   ...await original<typeof import("../windows-extension-job.js")>(),
-  startWindowsExtensionJob: mockHostStart,
+  startWindowsExtensionJob: vi.fn(mockHostStart),
 }));
 vi.mock("../windows-extension-trust.js", async (original) => {
   const actual = await original<typeof import("../windows-extension-trust.js")>();
@@ -726,7 +729,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await initializeAveHomeFixture(home);
     const pluginId = "linked-entry";
     const sourceBinding = "a".repeat(64);
-    const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot: join(home, "c") });
+    const cacheRoot = join(home, "c");
+    const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot });
     const shim = "node_modules/.bin/resource.txt";
     const sourceRoot = join(cwd, "source");
     const sourceEntry = join(sourceRoot, "entry.cjs");
@@ -735,6 +739,16 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       `if (require.main === module) process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(shim)}, "utf8"));`,
       "module.exports = async () => ({ handlers: {} });",
     ].join("\n"));
+    const sealDirectory = vi.fn<(destination: string, path: string, mode: number) => void>();
+    const readDacls = vi.spyOn(windowsPathFacts, "readWindowsDacls");
+    const bindAveHomeFiles = aveHomeAuthority.bindAveHomeFiles;
+    const protection = vi.spyOn(aveHomeAuthority, "bindAveHomeFiles").mockImplementation((destination, root) => {
+      const files = bindAveHomeFiles(destination, root);
+      return { ...files, chmod(path, mode) {
+        if (basename(destination) === "payload") sealDirectory(destination, path, mode);
+        return files.chmod(path, mode);
+      } };
+    });
     const capture = await store.retainLocalCapture(pluginId, { sourceBinding, files: [
       { path: "plugin.json", data: Buffer.from(JSON.stringify({
         $schema: AGENT_PLUGINS_SCHEMA_URL, name: pluginId, version: "1.0.0", description: "Fixture",
@@ -742,7 +756,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       })) },
       { path: "entry.cjs", data: readFileSync(sourceEntry) },
       { path: shim, data: Buffer.from("staged resource") },
-    ] });
+    ] }).finally(() => protection.mockRestore());
+    const homeDaclReads = readDacls.mock.calls.map(([paths, options], index) =>
+      paths[0] === home && options?.access ? readDacls.mock.results[index]?.value : undefined);
+    readDacls.mockRestore();
     const trust = new PluginContributionTrustStore("extensionEntry");
     const owner = {
       pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
@@ -771,11 +788,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const service = servePluginChild(consumePluginChildInput(holder.job.stdin, holder.job.stdout), holder.job.stdout);
     void holder.stopping.promise.then(holder.verifyExit);
     runtime.spawn.mockImplementation((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
-      if (outcome === "tamper") {
-        const input = join(capture.pluginRoot, shim);
-        chmodSync(input, 0o600);
-        writeFileSync(input, "tampered resource");
-      }
       if (outcome === "live-tree edit") writeFileSync(sourceEntry, 'throw new Error("Live entry was loaded");');
       admission.assertCreate();
       create(admission.cwd);
@@ -787,8 +799,71 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }));
     try {
       if (outcome === "tamper") {
-        await expect(launch()).rejects.toThrow();
-        expect(create).not.toHaveBeenCalled();
+        expect(sealDirectory).toHaveBeenCalledOnce();
+        const boundPath = sealDirectory.mock.calls[0]?.[0];
+        if (!boundPath) throw new Error("Expected the retained stage to be sealed");
+        expect(capture.pluginRoot.startsWith(`${cacheRoot}\\`)).toBe(true);
+        expect(dirname(dirname(boundPath))).toBe(dirname(dirname(capture.pluginRoot)));
+        expect(sealDirectory).toHaveBeenCalledWith(boundPath, boundPath, 0o500);
+        // The host cache inherits the owner-only grant from the protected home.
+        const [homeDacl] = homeDaclReads.find(rows => rows?.length) ?? [];
+        expect(homeDacl?.dacl).toMatchObject({
+          owner: homeDacl?.currentUserSid,
+          protected: true,
+          nullDacl: false,
+          aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid: homeDacl?.currentUserSid }],
+        });
+
+        const ownerPipe = new PassThrough();
+        const verdict = new PassThrough();
+        const job = Object.assign(new EventEmitter(), {
+          stdio: [ownerPipe, new PassThrough(), new PassThrough(), new PassThrough(), verdict],
+        });
+        const report = (kind: number, code: number) => {
+          const bytes = Buffer.alloc(16);
+          bytes.write("AVJ1");
+          bytes.writeUInt32LE(kind, 4);
+          bytes.writeUInt32LE(code, 12);
+          return bytes;
+        };
+        const createInstruction = vi.fn(() => verdict.write(report(0, 0)));
+        ownerPipe.on("data", createInstruction);
+        ownerPipe.once("close", () => {
+          verdict.end(report(2, 125));
+          job.emit("exit", 125);
+        });
+        const spawnManaged = vi.spyOn(managedChildProcesses, "spawnManaged").mockImplementationOnce(() => {
+          queueMicrotask(() => verdict.write(report(3, 0)));
+          return job as unknown as ChildProcess;
+        });
+        const actual = await vi.importActual<typeof import("../windows-extension-job.js")>("../windows-extension-job.js");
+        const mutateStage = vi.fn(() => {
+          // Same-user rewrites outside the sandbox are out of scope for confinement.
+          const input = join(capture.pluginRoot, shim);
+          chmodSync(input, 0o600);
+          writeFileSync(input, "tampered resource");
+          chmodSync(input, 0o500);
+        });
+        vi.mocked(startWindowsExtensionJob).mockImplementationOnce(input => actual.startWindowsExtensionJob({
+          ...input,
+          beforeCreate: async () => {
+            await input.beforeCreate?.();
+            mutateStage();
+          },
+        }));
+        try {
+          const started = launch();
+          await expect(started).rejects.toBeInstanceOf(MxcProcessContractError);
+          await expect(started).rejects.toMatchObject({
+            message: "Managed Windows extension launch was refused",
+            cause: { message: "Local build generation identity changed" },
+          });
+          expect(mutateStage).toHaveBeenCalledOnce();
+          expect(createInstruction).not.toHaveBeenCalled();
+          expect(spawnManaged).toHaveBeenCalledOnce();
+        } finally {
+          spawnManaged.mockRestore();
+        }
       } else {
         const child = await launch();
         try {
@@ -797,9 +872,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         } finally {
           await child.stop?.();
         }
+        expect(runtime.spawn).toHaveBeenCalledOnce();
       }
       expect(ask).toHaveBeenCalledOnce();
-      expect(runtime.spawn).toHaveBeenCalledOnce();
     } finally {
       service.hostGone();
       await capture.release();

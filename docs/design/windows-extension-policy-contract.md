@@ -87,6 +87,7 @@ Readiness evidence has thirteen fields, in three groups with different owners
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
 | 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
+| [Row 13 known limit](#row-13-filesystem-evidence) | A same-user process outside the sandbox can replace the sealed dev-reload stage in the owner-only host cache between capture and launch, even though the create gate rechecks the sealed definition before creation. | Documented limit | Outside the release gate |
 
 Per-start admission is the holder's own start, with no separate probe start.
 The supervisor's ready frame carries the digest of the request it started and
@@ -237,11 +238,6 @@ ordinary ancestors and image leaf with read-only sharing and checks the install
 chain and ACLs. It derives the native volume and path from the held leaf handle
 and checks that reopening the exact SDK token yields the same file identity.
 These checks cover Ave's own opens for both SDK calls.
-
-The create gate measures the staged entry and the host runtime image before
-process creation. Replacement of the owner-only stage by a same-user process
-outside the sandbox between measurement and creation is an accepted known
-limit.
 
 Row 13 requires a PID-based post-launch match of the mapped image to the held
 image and verified cleanup, with no claim of pre-launch image-identity proof
