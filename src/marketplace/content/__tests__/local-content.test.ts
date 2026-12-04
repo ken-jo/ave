@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,7 @@ import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 import { LocalExtensionExecution } from "../local-extension-execution.js";
 import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import { assertLocalExtensionStart, PluginContributionTrustStore, type LocalExtensionStartBinding } from "../../../plugins/plugin-contribution-trust.js";
+import { resolveBundledArgv } from "../../../plugins/resolve-bundled-argv.js";
 
 const watched = new Map<string, FSWatcher>();
 vi.mock("node:fs", async (original) => {
@@ -222,6 +223,42 @@ describe("local content publication", () => {
       expect(retireLocalArtifact).toHaveBeenCalledOnce();
       await content.decideExtension(changed.id, { kind: "extension", digest: changed.digest, action: "use" }, undefined, confirm);
       expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("resolves a process directory argument containing only declared contribution text", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await mkdir(join(root, "review"), { recursive: true });
+    const launch = { command: "./worker", args: [`\${PLUGIN_ROOT}/review`] };
+    await writeFile(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "local-build", description: "Local build", version: "1.0.0",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: {
+        displayName: "Local Build", process: launch, tools: [], skills: [{ id: "review", path: "review" }],
+      } },
+    }));
+    await writeFile(join(root, "worker"), "fixture executable");
+    await writeFile(join(root, "review", "SKILL.md"), "---\nname: review\ndescription: Review builds\n---\nReview changes");
+    const { content, extensions, current } = linkedExtensions(home);
+    try {
+      await content.add(root, "plugins");
+      const review = (await content.reload())[0]?.extensionBuilds?.[0];
+      if (!review) throw new Error("Local extension review is missing");
+      await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, async () => true);
+      const admitted = current();
+      if (!admitted) throw new Error("Local build was not admitted");
+      const generationRoot = await realpath(admitted.capture.pluginRoot);
+      const { argv } = resolveBundledArgv({
+        generationRoot, dataDir: home, argv: [launch.command, ...launch.args],
+        baseFingerprint: review.digest, label: "process entry", policy: "process",
+      });
+      expect(argv).toEqual([join(generationRoot, "worker"), join(generationRoot, "review")]);
+      expect(await readdir(join(generationRoot, "review"))).toEqual(["SKILL.md"]);
     } finally {
       await extensions.withdraw();
       content.close();

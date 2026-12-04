@@ -18,7 +18,6 @@ import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mx
 import { consumePluginChildInput } from "../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../plugins/isolation/plugin-child-main.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
@@ -273,8 +272,6 @@ vi.mock("../windows-extension-trust.js", async (original) => {
 withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("ordinary Windows target admission", () => {
-  withSourceHostResources();
-
   let cwd: string;
   let command: string;
   let signal: AbortController;
