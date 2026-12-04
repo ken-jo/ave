@@ -75,7 +75,9 @@ In the historical peer probe, main-module realpath failed at `lstat D:\` before 
 
 A later marketplace MCP comparison on PSEC with SDK 1.1.0 showed recursive name access: with ancestor grants present, the child listed the shared data parent and the contents of an ungranted sibling directory. Removing the grants that covered that subtree made both listings fail with `EPERM`. MCP initialization, the tool call, own reads, and sibling-content and own-write denials kept their outcomes. A query grant at a volume root can therefore expose names recursively across the volume, subject to effective denies. This comparison kept queries outside the data subtree and did not test the empty policy.
 
-The extension holder request now requires an explicit empty `enumeratePaths` list. The supervisor still requires the SDK enumeration capability bit. Native acceptance runs the shipped runtimes with their original file-entry arguments and verifies listing denials at the data parent, the sibling, the staging parent and the involved volume roots.
+On PSEC with SDK 1.1.0, an enumeration entry on a write-granted directory removed write access there. The tested enumeration configurations did not create `Packages\<moniker>\AC\Temp` under `LOCALAPPDATA`. A write through the effective temp path failed with both the empty list and the tested ancestor chain.
+
+Every extension holder request requires an explicit empty `enumeratePaths` list. The supervisor still requires the SDK enumeration capability bit. Native acceptance runs the shipped runtimes with their original file-entry arguments and verifies listing denials at the data parent, the sibling, the staging parent and the involved volume roots.
 
 ### Mapping by holder
 

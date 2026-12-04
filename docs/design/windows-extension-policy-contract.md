@@ -845,17 +845,17 @@ nesting and the lifetime registry stay row 2's.
     `HOME`/`USERPROFILE`/`TEMP`: the request builder sets both to the holder's
     staging HOME, after the forwarded and holder variables, so neither the
     host's value nor a configured one reaches the container.
-  - Effective temp. Inside the AppContainer, Windows ignores the passed
-    `TEMP` and places the process's temp at
-    `<LOCALAPPDATA>\Packages\<sandbox moniker>\AC\Temp`. Under MXC that
-    is therefore `<staging home>\Packages\sandbox.{GUID}\AC\Temp`, inside
-    the staging tree (peer evidence: Windows 10.0.26300.9818, the row-5 MCP
-    probe). The planned `<opaque-id>\temp` root stays granted, because row 2
-    requires distinct HOME and temp, but it may go unused. Nothing depends on
-    writes landing there: rows 2 and 3 only require it admitted, writable and
-    private. Staging removal deletes the `home\Packages\…` subtree with the
-    same link-refusing walk. Open for row 7: drop the planned temp root, or
-    point `TEMP` elsewhere.
+  - Effective temp. In the native probes, Windows rewrote `TEMP` to
+    `<LOCALAPPDATA>\Packages\<sandbox moniker>\AC\Temp`. Under MXC this
+    resolved to `<staging home>\Packages\sandbox.{GUID}\AC\Temp`. None of
+    the tested enumeration configurations created that directory. A write
+    through `os.tmpdir()` failed with `ENOENT` under both the empty policy
+    and the tested ancestor chain. The host creates the separate
+    `<opaque-id>\temp` directory in the staging write grant. Native
+    acceptance requires the workload's effective temp to resolve to a
+    pre-existing directory inside that grant and a write through
+    `os.tmpdir()` to succeed. Verified staging removal covers the entire
+    holder directory, including any `home\Packages\…` subtree.
   - Loader overrides (`NODE_OPTIONS`, `NODE_PATH`, SDK directory overrides
     `MXC_FFI_DIR`/`MXC_BIN_DIR`/`AVE_MXC_*`) and a non-`1`
     `ELECTRON_RUN_AS_NODE` are refused by the adapter before admission, staging
