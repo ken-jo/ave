@@ -683,6 +683,7 @@ export type AvePreloadApi = {
   /** Custom slash commands visible from this tile's session project. */
   chatListCustomCommands?: () => Promise<{ commands: import("../../shared/custom-command.js").CustomCommandEntry[] }>;
   captureUserKeyboardIntent: () => import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot;
+  sendRoutineRequest: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot) => Promise<unknown>;
   chatSend: (
     input: string,
     attachments: import("../../engine/llm/types.js").UserContentPart[] | undefined,

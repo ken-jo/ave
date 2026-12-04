@@ -741,6 +741,7 @@ describe("preload contextBridge world shape lock", () => {
           "runWorkBoardBriefing": "function",
           "runWorkBoardItem": "function",
           "savePersonaPrompt": "function",
+          "sendRoutineRequest": "function",
           "setActiveSurface": "function",
           "setApiKey": "function",
           "setPluginContributionTrust": "function",

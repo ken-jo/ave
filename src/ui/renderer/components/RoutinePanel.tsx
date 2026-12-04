@@ -267,15 +267,13 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
     setNaturalParsing(true);
     setNaturalError("");
     try {
-      // Natural language → LLM parses and calls routine_schedule directly. Fence the user input so it cannot influence the
-      // system prompt region. Cap at 1000 chars to prevent oversized payloads.
+      // Main wraps the text in the schedule request before admitting the turn.
       const fencedInput = naturalInput.trim().slice(0, 1000);
-      await api.chatSend(
-        t("routinePanel.naturalRoutinePrompt", { input: fencedInput }),
-        undefined,
-        "user-keyboard",
-        userIntent,
-      );
+      const result = await api.sendRoutineRequest(fencedInput, userIntent);
+      if (result && typeof result === "object" && "error" in result) {
+        setNaturalError(t("routinePanel.errorNaturalParseFailed"));
+        return;
+      }
       onAdded();
       onClose();
     } catch (err) {

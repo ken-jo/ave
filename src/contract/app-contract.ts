@@ -87,6 +87,7 @@ export const CHANNELS = {
     hasProvider: "ave:chat:has-provider",
     listCustomCommands: "ave:chat:list-custom-commands",
     send: "ave:chat:send",
+    sendRoutineRequest: "ave:chat:send-routine-request",
     guide: "ave:chat:guide",
     abort: "ave:chat:abort",
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.

@@ -1,3 +1,4 @@
+import { isRoutinePanelRequest } from "../shared/routine-panel-request.js";
 // Persist future-triggered routines across restarts; calendar-event lookup belongs to plugins.
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
@@ -107,7 +108,7 @@ function routineScheduleApprovalCacheKey(rawInput: unknown): string {
   if (!action) return "action:invalid";
   // An agent update or remove only ever reaches an item connected to its own chat.
   if (action !== "add") return `action:${action}:connect:this-chat:item:${typeof input.routineId === "string" ? input.routineId : "invalid"}`;
-  const connect = requestsScheduleChatLink(input.execution, input.connectToThisChat) ? "this-chat" : "no";
+  const connect = !isRoutinePanelRequest() && requestsScheduleChatLink(input.execution, input.connectToThisChat) ? "this-chat" : "no";
   const allowedPlugins = parseAllowedPlugins(input.allowedPlugins);
   if (!allowedPlugins) return `action:add:connect:${connect}:scope:invalid`;
   if (allowedPlugins.length === 0) return `action:add:connect:${connect}:scope:deny-all`;
@@ -264,8 +265,8 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
       if (a.connectToThisChat === true && a.execution !== "llm-session") {
         return errorResult("connectToThisChat needs execution='llm-session': a notification has no turn");
       }
-      if (requestsScheduleChatLink(a.execution, a.connectToThisChat)) {
-        targetSessionId = typeof sessionId === "string" && sessionId ? deps.chatForSession(sessionId) : undefined;
+      if (typeof sessionId === "string" && !isRoutinePanelRequest() && requestsScheduleChatLink(a.execution, a.connectToThisChat)) {
+        targetSessionId = deps.chatForSession(sessionId);
         if (!targetSessionId && a.connectToThisChat === true) return errorResult("connectToThisChat needs a saved chat to connect to");
       }
 

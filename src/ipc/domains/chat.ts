@@ -1,3 +1,4 @@
+import { runRoutinePanelRequest } from "../../shared/routine-panel-request.js";
 import { routineTurnFailure } from "../../routines/routine-turn-outcome.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
@@ -1103,6 +1104,22 @@ export function registerChatHandlers(deps: IpcDeps): void {
       }
       throw error;
     }
+  });
+
+  ipcMain.handle(CHANNELS.chat.sendRoutineRequest, async (e, input: unknown, userActivation: unknown, chatGroupId?: unknown) => {
+    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.sendRoutineRequest); return UNAUTHORIZED_FRAME; }
+    if (typeof input !== "string" || !input.trim() || input.length > 1000 || userActivation !== true) {
+      return { ok: false, error: "invalid-content" };
+    }
+    const group = groupOf(e, chatGroupId, CHANNELS.chat.sendRoutineRequest);
+    return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
+      kind: "message.send",
+      payload: {
+        input: t("routinePanel.naturalRoutinePrompt", { input }),
+        inputOrigin: "user-keyboard",
+        userActivation: true,
+      },
+    }));
   });
 
   // Guide input queues for the next assistant-round boundary without interrupting the turn.
