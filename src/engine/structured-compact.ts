@@ -226,6 +226,7 @@ export interface CompactRecapReviewer {
 
 export interface CompactWithBoundaryArgs {
   messages: GenericMessage[];
+  buildProviderMessages?: (messages: GenericMessage[]) => GenericMessage[];
   memoryReviewer: CompactRecapReviewer;
 
   preserveRecentTokens: number;
@@ -369,7 +370,7 @@ async function dropOldestUntilUnderBudget(
   while (currentTotal > budget && surviving.length > 1) {
     const oldest = surviving.shift();
     if (oldest === undefined) break;
-    dropped.push(oldest);
+    if (oldest.meta?.requestOnly !== true) dropped.push(oldest);
     currentTotal -= perMessageTokens[cursor];
     cursor += 1;
   }
@@ -395,6 +396,7 @@ export async function compactWithBoundary(
 ): Promise<CompactWithBoundaryResult> {
   const {
     messages,
+    buildProviderMessages,
     memoryReviewer,
     preserveRecentTokens,
     preserveRecentTurns = DEFAULT_PRESERVE_RECENT_TURNS,
@@ -448,18 +450,22 @@ export async function compactWithBoundary(
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
   const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
+  const projected = buildProviderMessages?.(toCompact) ?? toCompact;
+  // The shared projection appends later records after the last transcript row.
+  const lastCompacted = projected.findLastIndex((message) => message.meta?.requestOnly !== true);
+  const recapMessages = projected.slice(0, lastCompacted + 1);
   const reverseBudgetResult = await dropOldestUntilUnderBudget(
-    toCompact,
+    recapMessages,
     llmInputBudget,
     sessionId,
     compactNum,
     summaryInputTokens !== undefined,
   );
-  const finalToCompact = reverseBudgetResult.messages;
+  const finalToCompact = reverseBudgetResult.messages.filter((message) => message.meta?.requestOnly !== true);
   const reverseBudgetDir = reverseBudgetResult.truncatedDir;
   const totalTruncatedCount = truncatedCount + reverseBudgetResult.droppedCount + reverseBudgetResult.clippedCount;
 
-  const conversationText = renderConversation(finalToCompact);
+  const conversationText = renderConversation(reverseBudgetResult.messages);
   let summary: ParsedCompactSummary | null = null;
   let lastRawText = "";
   for (let attempt = 0; attempt <= MAX_PARSE_RETRY; attempt++) {
@@ -758,7 +764,9 @@ function renderConversation(messages: GenericMessage[]): string {
   const lines: string[] = [];
   for (const msg of messages) {
     if (msg.role === "user") {
-      lines.push(`[user] ${userContentText(msg.content).slice(0, 800)}`);
+      const text = userContentText(msg.content);
+      // Keep request-only host envelopes intact, including their provenance and closing fence.
+      lines.push(msg.meta?.requestOnly === true ? text : `[user] ${text.slice(0, 800)}`);
     } else if (msg.role === "assistant") {
       const tool = msg.toolCalls && msg.toolCalls.length > 0
         ? ` (called: ${msg.toolCalls.map((t) => t.name).join(", ")})`
