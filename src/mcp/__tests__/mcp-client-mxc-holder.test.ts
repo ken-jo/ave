@@ -597,7 +597,7 @@ describe("contained MCP stdio server", () => {
 
   it("allows a pure MXC retry under the same runtime ID after unverified startup cleanup", async () => {
     const id = "fs-startup-cleanup";
-    const mcp = client({ id, command: process.execPath });
+    const mcp = client({ id, command: "C:\\runtime\\fixture-server.exe" });
     const next = containedServer(LEGACY_HANDSHAKE);
     state.holderSpawn.mockImplementationOnce(async (spec: { windowsAttempt: WindowsExtensionAttempt }) => {
       spec.windowsAttempt.commitCreate({

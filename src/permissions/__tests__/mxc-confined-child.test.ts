@@ -39,6 +39,8 @@ import { ToolRegistry } from "../../tools/registry.js";
 import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 
+const FIXTURE_RESOURCES = join(process.cwd(), "fixture-ave", "resources");
+
 const state = vi.hoisted(() => ({
   plan: { selectedBackend: "mxc", readiness: "ready" },
   realPlan: false,
@@ -171,7 +173,7 @@ vi.mock("node:fs", async (original) => {
     ...actual, existsSync: () => true, realpathSync, lstatSync,
     statSync: (path: string, options: Parameters<typeof actual.statSync>[1]) => {
       if (path === "C:\\runtime\\node.exe") return lstatSync(path);
-      if (typeof path === "string" && path.startsWith("C:\\fixture-ave\\resources")) {
+      if (typeof path === "string" && path.startsWith(FIXTURE_RESOURCES)) {
         return { isFile: () => path.endsWith(".js") && !state.supervisorArtifactMissing, isDirectory: () => !path.endsWith(".js") };
       }
       if (path === win32.join(SYNTHETIC_MXC_STAGING_PARENT, "supervisor-state") && state.supervisorStateObstructed) {
@@ -264,7 +266,7 @@ const ORIGINAL_PLATFORM = process.platform;
 it.runIf(ORIGINAL_PLATFORM === "win32").each(["leaf", "parent"] as const)(
   "refuses a cwd replacement during holder footprint admission (%s)",
   async (replacement) => {
-    configureHostResources({ resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
     const { tmpdir } = await import("node:os");
     const root = fs.realpathSync.native(fs.mkdtempSync(win32.join(tmpdir(), "mxc-holder-cwd-")));
@@ -355,7 +357,7 @@ describe("native confined holder admission", () => {
     const argv = mode === "invalid argv" ? [...input.args, "line\nbreak"] : [...input.args];
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previous = getConfiguredHostResources();
-    configureHostResources({ resourcePath: "C:\\fixture-ave\\resources", isPackaged: true });
+    configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
     const owner = {};
     const secretValues = new Map<string, string>();
     configureWindowsExtensionDesktop({
@@ -409,7 +411,7 @@ describe("native confined holder admission", () => {
       state.spawnBundledHolder.mockReset();
       setExtensionStartAsker(undefined);
       vi.unstubAllEnvs();
-      configureHostResources(previous ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+      configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     }
   });
 
@@ -440,7 +442,7 @@ describe("native confined holder admission", () => {
         expect(refusal).toMatchObject({ name: "MxcImagePathUnverifiedError", code: "image-path-unverified" });
       }
     } finally {
-      configureHostResources(resources ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+      configureHostResources(resources ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     }
   });
 
@@ -598,7 +600,7 @@ describe("native confined holder admission", () => {
     const { assertMxcExtensionSupervisorPreflight } = await vi.importActual<typeof import("../mxc-extension-process.js")>("../mxc-extension-process.js");
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previous = getConfiguredHostResources();
-    configureHostResources({ resourcePath: "C:\\fixture-ave\\resources", isPackaged: true });
+    configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
     state.resolveSupervisor.mockImplementation((request, root, paths) => {
       if (scenario === "unmeasurable release root") state.missing.add(root);
       assertMxcExtensionSupervisorPreflight(request, root, paths, {
@@ -746,12 +748,12 @@ describe("native confined holder admission", () => {
       setExtensionStartAsker(undefined);
       state.resolveSupervisor.mockReset();
       vi.unstubAllEnvs();
-      configureHostResources(previous ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+      configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     }
   });
 
   it.each([true, false])("preflights supervisor availability (%s) for a protected-name conflict", async supervisorPresent => {
-    configureHostResources({ resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const deny = "D:\\work\\.ave\\commands";
     state.missing.add(deny);
     state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
@@ -839,7 +841,7 @@ describe("native confined holder admission", () => {
       expect(state.spawn).not.toHaveBeenCalled();
       expect(ask).not.toHaveBeenCalled();
     } finally {
-      configureHostResources(previousResources ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+      configureHostResources(previousResources ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       state.resolveSupervisor.mockReset();
       state.spawnBundledHolder.mockReset();
       setExtensionStartAsker(undefined);
@@ -926,7 +928,7 @@ describe("native confined holder admission", () => {
         expect(state.spawn).not.toHaveBeenCalled();
         expect(ask).not.toHaveBeenCalled();
       } finally {
-        configureHostResources(previousResources ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+        configureHostResources(previousResources ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
         state.resolveSupervisor.mockReset();
         state.spawnBundledHolder.mockReset();
         setExtensionStartAsker(undefined);
