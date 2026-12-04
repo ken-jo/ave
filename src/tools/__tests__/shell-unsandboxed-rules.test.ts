@@ -15,6 +15,8 @@ import {
   type ApprovalChoice,
   type ApprovalRequest,
 } from "../../permissions/approval-gate.js";
+import { planApprovalCardRule } from "../../permissions/approval-rule-save.js";
+import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import * as verifiedShell from "../../permissions/verified-shell-command.js";
 import { HookRunner } from "../../hooks/hook-runner.js";
 import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
@@ -81,6 +83,7 @@ async function run(input: {
   conversationHost?: boolean;
   onCard?: (pm: PermissionManager, gate: ApprovalGate, request: ApprovalRequest, answer: (choice: ApprovalChoice) => unknown) => void;
   background?: boolean;
+  abortSignal?: AbortSignal;
   hookRunner?: HookRunner;
   remoteControllerAuthority?: RemoteControllerAuthority;
   rules: readonly PermissionRule[];
@@ -150,7 +153,7 @@ async function run(input: {
   };
   const [result] = await runWithToolExecutionCwd(dir, () => executor.executeAll(
     [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: "bash", input: toolInput }],
-    { sessionId: "unsandboxed-rules", permissionContext: userPermissionContext({
+    { sessionId: "unsandboxed-rules", abortSignal: input.abortSignal, permissionContext: userPermissionContext({
       ...(input.headless ? { headless: true } : {}),
       ...(input.remoteControllerAuthority ? { trustOrigin: "tailnet-surface", remoteControllerAuthority: input.remoteControllerAuthority } : {}),
     }) },
@@ -631,6 +634,99 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     expect(result.is_error).toBe(true);
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it("withholds a background child's final grant and reauthorizes the same command", async () => {
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    const handoff = shellPermit.withHostShellExecutionHandoff;
+    const holdGrant = vi.spyOn(shellPermit, "withHostShellExecutionHandoff").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await resume.promise;
+      return handoff(...args);
+    });
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    pm.setMode("strict");
+    const marker = join(dir, "background-start-marker");
+    const pending = run({ ...common, pm, background: true, command: "touch background-start-marker", mockContainedOutput: "contained fixture" });
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before its final grant"); })]);
+      expect(existsSync(marker)).toBe(false);
+      pm.setConversationShellRoute("unsandboxed-rules", "contained");
+      resume.resolve();
+      const { result, cards, execute } = await pending;
+      expect(result.is_error, result.content).toBeUndefined();
+      expect(result.tool_use_id).toBe("unsandboxed-sandbox-active-default");
+      expect(cards.map(card => card.commandRoute?.kind)).toEqual(["host", "contained"]);
+      expect(execute.mock.calls.map(([, ctx]) => ctx.hostShellExecutionPlan?.sandboxed)).toEqual([false, true]);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      resume.resolve();
+      try { await pending; } finally {
+        holdGrant.mockRestore();
+        await endShellSession("unsandboxed-rules");
+      }
+    }
+  });
+
+  it.each(["route flip", "save failure", "turn cancellation"] as const)(
+    "settles a staged allow interrupted by %s",
+    async outcome => {
+      const entered = deferred<void>();
+      const resume = deferred<void>();
+      const controller = new AbortController();
+      const pm = new PermissionManager(join(dir, "permissions.json"));
+      pm.setMode("strict");
+      const write = vi.spyOn(pm, "addRulePersist");
+      const pending = run({
+        ...common, pm, abortSignal: controller.signal, command: "touch staged-approval", mockContainedOutput: "contained fixture",
+        onCard: (manager, gate, request, answer) => {
+          if (request.commandRoute?.kind !== "host") {
+            answer("allow-once");
+            return;
+          }
+          const snapshot = requiredFixture(gate.getRequestSnapshot(request.id));
+          const plan = planApprovalCardRule(snapshot, { action: "allow", scope: "always" }, {
+            decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval,
+          }, manager);
+          if (!plan.ok) throw new Error(plan.error);
+          const staged = gate.stageAllowSave(request.id, async guard => {
+            entered.resolve();
+            await resume.promise;
+            if (outcome === "save failure") return { ok: false, error: "Fixture persistence failed" };
+            const from = pm.getPolicyEpoch();
+            const result = await plan.persist(guard);
+            return result.ok
+              ? { ok: true, store: "rules", from, to: pm.getPolicyEpoch(), scope: result.scope }
+              : { ok: false, error: result.error };
+          });
+          expect(staged).toBe(true);
+          expect(answer("allow-always")).not.toBeNull();
+        },
+      });
+      try {
+        await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before saving the answer"); })]);
+        pm.setConversationShellRoute("unsandboxed-rules", "contained");
+        if (outcome === "turn cancellation") controller.abort();
+        resume.resolve();
+        const { result, cards, execute } = await pending;
+        expect(write).not.toHaveBeenCalled();
+        expect(result.tool_use_id).toBe("unsandboxed-sandbox-active-default");
+        if (outcome === "route flip") {
+          expect(result.is_error, result.content).toBeUndefined();
+          expect(cards.map(card => card.commandRoute?.kind)).toEqual(["host", "contained"]);
+          expect(execute.mock.calls.map(([, ctx]) => ctx.hostShellExecutionPlan?.sandboxed)).toEqual([true]);
+        } else {
+          expect(result.is_error).toBe(true);
+          expect(cards).toHaveLength(1);
+          expect(execute).not.toHaveBeenCalled();
+          if (outcome === "save failure") expect(result.content).toContain("Fixture persistence failed");
+        }
+      } finally {
+        resume.resolve();
+        await pending;
+      }
+    },
+  );
 
   it("keeps a background task and its host block running through a route flip until session cleanup", async () => {
     const sessionId = "unsandboxed-rules";

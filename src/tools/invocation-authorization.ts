@@ -1300,7 +1300,12 @@ export async function authorizeToolInvocation(
             : answerVerdict?.kind === "denied" ? answerVerdict.fresh.reason
               : staleAllow ? t("be_executor.answerQuestionChanged") : undefined);
         // The allow the person asked this card to remember is written only now: the answer stands and nothing above refuses the call.
-        if (approvalInvalidationReason === undefined && approvalCard) approvalInvalidationReason = (await saveStandingAnswerRule(approvalCard, decision)).refusal;
+        if (approvalInvalidationReason === undefined && approvalCard) {
+          approvalInvalidationReason = (await saveStandingAnswerRule(approvalCard, decision)).refusal;
+          if (abortSupersedesApprovalDecision(abortSignal, decision)) {
+            return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
+          }
+        }
         if (approvalInvalidationReason !== undefined) {
           const reason = approvalInvalidationReason;
           const msg = t("be_executor.permBlockDeny", {

@@ -1228,6 +1228,7 @@ export async function executeAuthorizedToolInvocation(
       const invalidationReason = verdict.kind === "policy-changed" ? policyChanged : verdict.kind === "denied" ? verdict.fresh.reason : undefined;
       // The allow the person asked this card to remember is written only now that its answer stands; the policy it moved is the approved one.
       const save = invalidationReason === undefined ? await saveStandingAnswerRule(card, decision) : undefined;
+      if (abortSupersedesApprovalDecision(abortSignal, decision)) abortSignal?.throwIfAborted();
       if (save?.saved) currentEpoch = manager.getPolicyEpoch();
       const refusalReason = invalidationReason ?? save?.refusal;
       if (refusalReason !== undefined) {
@@ -1276,8 +1277,6 @@ export async function executeAuthorizedToolInvocation(
   const attemptHandler = async (signal: AbortSignal): Promise<Awaited<ReturnType<Tool["execute"]>>> => {
     terminalWriteRefused = false;
     terminalReapproval = undefined;
-    // Renew route admission after every asynchronous wait, including a card.
-    assertIssuedConversationShellRoute(hostShellExecutionPlan);
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
@@ -1312,7 +1311,6 @@ export async function executeAuthorizedToolInvocation(
             },
             () => {
               signal.throwIfAborted();
-              assertIssuedConversationShellRoute(hostShellExecutionPlan);
               assertHandlerAdmission(signal);
               if (context.replayRootBinding) {
                 const replayRoot = checkReplayRootBinding(context.replayRootBinding);

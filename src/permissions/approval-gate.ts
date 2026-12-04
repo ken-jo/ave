@@ -821,6 +821,7 @@ interface PendingEntry {
   /** The pending-answer owner judges this card: an allow its person asks to remember is held until that answer stands. */
   defersAllowSaves?: true;
   stagedAllowSave?: StagedAllowSave;
+  turnSignal?: AbortSignal;
   /** Unattributed cards stay with their recipient until that window leaves. */
   unattributedOwner?: WebContents;
   projectDelivery?: { project: WorkBoardApprovalProject; recipient: WebContents | null };
@@ -1163,7 +1164,7 @@ export class ApprovalGate {
   private readonly approvedPolicyMutations = new WeakMap<ApprovalDecision, ApprovalPolicyMutation>();
   private readonly authenticatedDirectoryAnswers = new WeakSet<ApprovalDecision>();
   private readonly exactSaveTokens = new WeakMap<object, { requestId: string; entry: PendingEntry; before: string }>();
-  private readonly stagedAllowSaves = new WeakMap<ApprovalDecision, { save: StagedAllowSave; controller: ApprovalPersistenceGuard }>();
+  private readonly stagedAllowSaves = new WeakMap<ApprovalDecision, { save: StagedAllowSave; entry: PendingEntry }>();
   private readonly approvedBrowserSites = new WeakMap<ApprovalDecision, { sessionId: string; origin: string; choice: BrowserSiteChoice }>();
 
   consumeBrowserSiteChoice(decision: ApprovalDecision, sessionId: string, origin: string): BrowserSiteChoice | undefined {
@@ -1262,13 +1263,31 @@ export class ApprovalGate {
   }
 
   /** Spend the standing answer's rule-save use to write the card's held allow and record its mutation. */
-  async commitStagedAllowSaves(decision: ApprovalDecision, answer: StandingAnswer, action: string): Promise<{ readonly saved: boolean; readonly refusal?: string }> {
+  async commitStagedAllowSaves(decision: ApprovalDecision, answer: StandingAnswer, action: string): Promise<
+    | { readonly saved: boolean; readonly refusal?: string; readonly routeChanged?: never }
+    | { readonly saved: false; readonly refusal?: never; readonly routeChanged: true }
+  > {
     const staged = this.stagedAllowSaves.get(decision);
     if (!staged) return { saved: false };
     this.stagedAllowSaves.delete(decision);
     if (spendStandingAnswer(answer, "rule-save", action)?.decision !== decision) return { saved: false, refusal: POLICY_CHANGED_WHILE_PENDING };
-    const result = await staged.save(staged.controller);
-    if (!result.ok) return { saved: false, refusal: result.error };
+    const { entry } = staged;
+    let routeWithheld = false;
+    const isLive = () => !this.lifetime.signal.aborted && !entry.turnSignal?.aborted &&
+      isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId);
+    const result = await staged.save({
+      refresh: () => refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
+      isCurrent: () => {
+        if (!isLive()) return false;
+        routeWithheld = !isIssuedConversationShellRouteCurrent(entry.hostShellExecutionPlan);
+        return !routeWithheld;
+      },
+    });
+    if (!result.ok) {
+      // Only a save blocked by the issued route guard can restart authorization.
+      if (routeWithheld && isLive()) return { saved: false, routeChanged: true };
+      return { saved: false, refusal: result.error };
+    }
     let mutation: ApprovalPolicyMutation;
     if (result.store === "rules") {
       if (!isRuleSaveStep(result.from, result.to, result.scope)) return { saved: true, refusal: POLICY_CHANGED_WHILE_PENDING };
@@ -2072,6 +2091,7 @@ export class ApprovalGate {
         // Carried from the request, not re-derived: the pending entry outlives the request object and is the only copy the decided/timeout/cancelled rows can read.
         remoteControllerOrigin,
         remoteControllerAuthority,
+        turnSignal: req.abortSignal,
         toolName: fullReq.toolName,
         args: fullReq.args,
         category: fullReq.category,
@@ -2639,11 +2659,7 @@ export class ApprovalGate {
       this.approvedBrowserSites.set(resolvedDecision, { sessionId: entry.sessionId, origin: entry.browserSite, choice: resolvedDecision.browserSiteChoice });
     }
     if (nativeRenderer && entry.stagedAllowSave !== undefined && resolvedDecision.choice.startsWith("allow")) {
-      this.stagedAllowSaves.set(resolvedDecision, { save: entry.stagedAllowSave, controller: {
-        refresh: () => refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
-        isCurrent: () => isIssuedConversationShellRouteCurrent(entry.hostShellExecutionPlan) &&
-          isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
-      } });
+      this.stagedAllowSaves.set(resolvedDecision, { save: entry.stagedAllowSave, entry });
     }
     const exactTransition = entry.exactSaveTransition;
     if (nativeRenderer && entry.kind === "out-of-allowed-dir" && resolvedDecision.choice.startsWith("allow")) {
