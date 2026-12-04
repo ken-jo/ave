@@ -80,12 +80,12 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
 });
 
 import { initSandboxGate } from "../steps/sandbox-init.js";
-import { SrtWinIntegrityError } from "../../permissions/srt-win-integrity.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxBootOutcomeForTest,
   __resetSandboxRequestedAtBootForTest,
   detectSandboxCapability,
+  getWindowsSandboxSubstrate,
   getSandboxBootOutcome,
   isPluginWorkerConfinementRequestedAtBoot,
   isShellSandboxRequestedAtBoot,
@@ -128,17 +128,21 @@ afterEach(() => {
 });
 
 describe("boot sandbox outcome", () => {
-  it.each([
-    ["srt-win-not-found", "windows-sandbox-missing"],
-    ["srt-win-integrity-mismatch", "windows-sandbox-integrity-failed"],
-  ] as const)("preserves %s through the dependency check and a wrapped cause at boot", async (code, cause) => {
-    setProcessPlatform("win32");
-    const dependencyFailure = new Error("Dependency preparation failed", { cause: new SrtWinIntegrityError(code) });
-    h.checkDeps.mockResolvedValue({ errors: [dependencyFailure.message], warnings: [], dependencyFailure });
-    await initSandboxGate(harness.context(true));
-    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", causes: [cause] });
-    expect(h.initialize).not.toHaveBeenCalled();
-  });
+  it.each(["srt-win-not-found", "srt-win-integrity-mismatch"] as const)(
+    "starts the proxy when the retired account dependency would report %s", async code => {
+      setProcessPlatform("win32");
+      h.checkDeps.mockRejectedValue(new Error("Dependency preparation failed", { cause: new Error(code) }));
+      await initSandboxGate(harness.context(true));
+      expect(h.checkDeps).not.toHaveBeenCalled();
+      expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
+      expect(getSandboxBootOutcome()).toMatchObject({
+        action: "activate", reason: "activate-windows-mxc-proxy-only", dependencyErrors: [], causes: [],
+      });
+      expect(getWindowsSandboxSubstrate()).toMatchObject({
+        mxc: { state: "unavailable", reason: "container-unavailable" }, shells: "approved-host", extensions: "none",
+      });
+    },
+  );
   it("forces both confinement scopes while Ave folder content is pending review, whatever the settings say", async () => {
     h.homeTrustPending = true;
     await initSandboxGate(harness.context(false));
@@ -158,11 +162,10 @@ describe("boot sandbox outcome", () => {
     expect(getSandboxBootOutcome()).toBeNull();
   });
 
-  it("records the Windows degrade with the dependency errors that name the fix", async () => {
+  it("records the Windows degrade when proxy initialization fails", async () => {
     setProcessPlatform("win32");
-    const depError =
-      "Sandbox user is not provisioned (user=true, cred=false). Windows sandbox needs a one-time install";
-    h.checkDeps.mockResolvedValue({ errors: [depError], warnings: [] });
+    const initError = "Windows sandbox proxy failed to start";
+    h.initialize.mockRejectedValue(new Error(initError));
 
     await expect(initSandboxGate(harness.context(true))).resolves.toBeUndefined();
 
@@ -170,10 +173,10 @@ describe("boot sandbox outcome", () => {
 
     expect(getSandboxBootOutcome()).toEqual({
       action: "degrade",
-      reason: "degrade-windows-not-installed",
+      reason: "degrade-windows-init-failed",
       onSignal: "default-settings",
-      dependencyErrors: [depError],
-      causes: ["windows-setup-incomplete"],
+      dependencyErrors: [initError],
+      causes: ["init-failed"],
     });
   });
 
