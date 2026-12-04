@@ -12,11 +12,20 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 const events = vi.hoisted(() => [] as string[]);
 
 const spawnConfinedChild = vi.hoisted(() => vi.fn());
-const startTrusted = vi.hoisted(() => vi.fn());
-vi.mock("../../../permissions/windows-extension-launch.js", async (original) => ({
-  ...await original<typeof import("../../../permissions/windows-extension-launch.js")>(),
-  startTrustedWindowsExtension: async (...args: unknown[]) => startTrusted(...args),
-}));
+const dispatchManaged = vi.hoisted(() => vi.fn());
+vi.mock("../../../permissions/windows-extension-launch.js", async original => {
+  const actual = await original<typeof import("../../../permissions/windows-extension-launch.js")>();
+  return {
+    ...actual,
+    startWindowsExtension: (input: Parameters<typeof actual.startWindowsExtension>[0], adapter: Parameters<typeof actual.startWindowsExtension>[1]) =>
+      dispatchManaged.getMockImplementation() && adapter.mxcSelected()
+        ? adapter.managed(async managed => {
+          await expect(managed.mxc({ allowProtectedNameLimitation: true })).rejects.toMatchObject({ name: "MxcProtectedNameLimitationError" });
+          return dispatchManaged(input, managed.readDefinition());
+        })
+        : actual.startWindowsExtension(input, adapter),
+  };
+});
 
 const spawnNativeChild = vi.hoisted(() => vi.fn());
 // The staging parent start-up establishes under the runtime root, as a synthetic path.
@@ -251,7 +260,7 @@ afterEach(() => {
   loopback.channel = undefined;
   spawnConfinedChild.mockReset();
   spawnNativeChild.mockReset();
-  startTrusted.mockReset();
+  dispatchManaged.mockReset();
   if (previousAveHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousAveHome;
   rmSync(root, { recursive: true, force: true });
@@ -356,7 +365,7 @@ it.runIf(process.platform === "win32")("keeps ordinary plugin entry consent with
     expect(takeExtensionStart).toHaveBeenCalledOnce();
     expect(spawnConfinedChild).not.toHaveBeenCalled();
     expect(spawnNativeChild).not.toHaveBeenCalled();
-    expect(startTrusted).not.toHaveBeenCalled();
+    expect(dispatchManaged).not.toHaveBeenCalled();
     expect(error).toBeInstanceOf(ExtensionStartConsentRequiredError);
     expect(error).toMatchObject({ unconfinedCause: "no-backend" });
   } finally {
@@ -381,15 +390,15 @@ it.runIf(process.platform === "win32")("uses the ordinary boundary and framed pr
     exit.resolve(outcome);
     return outcome;
   });
-  startTrusted.mockResolvedValue({ route: "ordinary-windows", process: {
+  dispatchManaged.mockResolvedValue({ route: "ordinary-windows", process: {
     pid: 42, stdin: pipes.hostToChild, stdout: pipes.childToHost, stderr: new PassThrough(), exit: exit.promise, stop,
   } });
   const pluginRoot = join(root, "plugin");
   const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild, registerSandboxEnvelope: register, onChildSpawned }));
   const instance = await factory(runtimeContext({ pluginRoot, pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets") }));
   try {
-    expect(startTrusted).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ kind: "plugin-child", cwd: pluginRoot, limitation }), expect.any(Function));
+    expect(dispatchManaged).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "plugin-child" }), expect.objectContaining({ cwd: pluginRoot }));
     expect(onChildSpawned).toHaveBeenCalledWith("unconfined");
     expect(spawnConfinedChild).not.toHaveBeenCalled();
     expect(spawnNativeChild).not.toHaveBeenCalled();
@@ -416,7 +425,7 @@ it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine 
     return register();
   };
   const failure = new MxcProcessCleanupError("Windows extension job cleanup was not confirmed");
-  startTrusted.mockRejectedValueOnce(failure);
+  dispatchManaged.mockRejectedValueOnce(failure);
   spawnNativeChild.mockRejectedValueOnce(new Error("Unexpected MXC replacement"));
   const context = runtimeContext({
     pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
@@ -427,7 +436,7 @@ it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine 
   expect(firstFailure).toMatchObject({ code: "plugin-child-termination-unverified", cause: failure });
   expect(holder.quarantine).toHaveBeenCalledOnce();
   expect(holder.dispose).not.toHaveBeenCalled();
-  expect(startTrusted).toHaveBeenCalledOnce();
+  expect(dispatchManaged).toHaveBeenCalledOnce();
   expect(prepareMxcChild).toHaveBeenCalledOnce();
   expect(spawnNativeChild).not.toHaveBeenCalled();
 });
