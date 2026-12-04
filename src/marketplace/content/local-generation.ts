@@ -40,7 +40,7 @@ export async function stageLocalGeneration(
   const directories = new Set([dir]);
   const payload = join(dir, "package");
   const componentRoots = new Map<string, string>();
-  const members = new Map<string, { length: number; digest: string }>();
+  const members = new Map<string, { length: number; digest: string; dev: bigint; ino: bigint }>();
   const isSameDirectory = (current: BigIntStats | undefined) =>
     current?.isDirectory() === true && current.dev === root.dev && current.ino === root.ino;
   const discard = async (isUnreachable: () => boolean) => {
@@ -61,7 +61,8 @@ export async function stageLocalGeneration(
         }
         await writeNewNamespaceFile(CACHE, `${slot}/${root}/${file.path}`, file.data);
         await bindAveHomeFiles(path).chmod(path, 0o500);
-        members.set(path, { length: file.data.length, digest: createHash("sha256").update(file.data).digest("hex") });
+        const { dev, ino } = lstatSync(path, { bigint: true });
+        members.set(path, { length: file.data.length, digest: createHash("sha256").update(file.data).digest("hex"), dev, ino });
       }
     };
     await stageFiles("package", files);
@@ -80,13 +81,24 @@ export async function stageLocalGeneration(
       }
       componentRoots.set(key, join(dir, root));
     }
-    for (const path of directories) await bindAveHomeFiles(path).chmod(path, 0o500);
+    const sealedDirectories = new Map<string, BigIntStats>();
+    for (const path of directories) {
+      await bindAveHomeFiles(path).chmod(path, 0o500);
+      sealedDirectories.set(path, lstatSync(path, { bigint: true }));
+    }
 
     const verify = () => {
       const current = lstatSync(dir, { bigint: true });
       if (!current.isDirectory() || current.dev !== root.dev || current.ino !== root.ino) throw new Error("Local generation identity changed");
       let seen = 0;
+      let directoriesSeen = 0;
       const visit = (parent: string) => {
+        const sealed = sealedDirectories.get(parent);
+        const current = lstatSync(parent, { bigint: true });
+        if (!sealed || !current.isDirectory() || current.dev !== sealed.dev || current.ino !== sealed.ino) {
+          throw new Error("Local generation directory identity changed");
+        }
+        directoriesSeen += 1;
         for (const entry of readdirSync(parent, { withFileTypes: true })) {
           const path = join(parent, entry.name);
           if (entry.isDirectory() && directories.has(path)) {
@@ -100,7 +112,8 @@ export async function stageLocalGeneration(
           try {
             const opened = fstatSync(fd, { bigint: true });
             if (!before.isFile() || !opened.isFile() || opened.nlink !== 1n || opened.size !== BigInt(expected.length)
-              || opened.dev !== before.dev || opened.ino !== before.ino) throw new Error("Local generation file identity changed");
+              || opened.dev !== before.dev || opened.ino !== before.ino
+              || opened.dev !== expected.dev || opened.ino !== expected.ino) throw new Error("Local generation file identity changed");
             const data = Buffer.alloc(expected.length + 1);
             let count = 0;
             while (count < data.length) {
@@ -118,7 +131,7 @@ export async function stageLocalGeneration(
         }
       };
       visit(dir);
-      if (seen !== members.size) throw new Error("Local generation is incomplete");
+      if (seen !== members.size || directoriesSeen !== sealedDirectories.size) throw new Error("Local generation is incomplete");
     };
     verify();
     const componentDir = (key: string): string => {

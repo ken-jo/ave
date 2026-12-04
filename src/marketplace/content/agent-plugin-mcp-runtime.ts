@@ -110,6 +110,13 @@ export class AgentPluginMcpRuntime {
     return current !== undefined && (this.activations.get(current.activationId)?.leases ?? 0) > 0;
   }
 
+  async approvedDisconnectedServers(name: string, connected: ReadonlySet<string>): Promise<readonly PreparedPluginMcpProjection[]> {
+    const disconnected = this.active.get(name)?.projections.filter(({ serverId }) => !connected.has(serverId));
+    if (!disconnected?.length) return [];
+    const trust = await this.trustStore();
+    return disconnected.filter((projection) => trust.isApproved(projection));
+  }
+
   degraded(name: string) {
     const active = this.active.get(name);
     return active ? this.manager.getBundledGenerationDegraded(this.ownerPrefix + name, active.activationId) : [];
@@ -399,9 +406,9 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publish inside the store transaction so refusal rolls back the ledger; retirement waits for draining. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections?: boolean; signal?: AbortSignal }): Promise<{ retired: Promise<void> }> {
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections?: boolean; signal?: AbortSignal; restoreApprovals?: boolean }): Promise<{ retired: Promise<void> }> {
     const stageCredentials = commit === undefined || item.localExecution !== undefined;
-    return this.serialize(() => this.publishOne(item, consents, false, commit, stageCredentials, options));
+    return this.serialize(() => this.publishOne(item, consents, options?.restoreApprovals, commit, stageCredentials, options));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {

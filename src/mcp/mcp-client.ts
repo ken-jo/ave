@@ -1,6 +1,6 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtensionMxcAdmission } from "../permissions/windows-extension-launch.js";
+import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtensionMxcAdmission, type WindowsExtensionLocalEvidence } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -461,6 +461,7 @@ export class McpClient {
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly windowsLifecycle?: WindowsStdioLifecycle,
+    private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
   ) {
     this.state = {
       id: config.id,
@@ -515,7 +516,7 @@ export class McpClient {
             openWindowsExtensionAttempt(key, this.windowsLifecycle),
             admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject, this.marketplacePackage)
+            }, this.windowsProject, this.marketplacePackage, this.localWindowsEvidence)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, portableHttp, startup?.signal));
 
@@ -1837,6 +1838,7 @@ class StdioTransport implements McpTransport {
     private readonly assertWindowsLaunchAllowed?: () => void,
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
+    private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1925,6 +1927,10 @@ class StdioTransport implements McpTransport {
               generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
               ...(this.marketplacePackage ? { packageHash: this.marketplacePackage.digest, assertPackageCurrent: this.marketplacePackage.assertCurrent } : {}),
               command: resolveHostProgram(current.command, currentEnvironment), commandDefinition: command,
+              ...(this.localWindowsEvidence ? {
+                ...this.localWindowsEvidence,
+                generation: JSON.stringify([identity, this.localWindowsEvidence.generation]),
+              } : {}),
               args: current.args, cwd: this.config.cwd ?? this.config.sandboxRoot ?? cwd, environment: currentEnvironment,
               ...(this.windowsProject ? { project: this.windowsProject } : {}),
             };

@@ -87,6 +87,7 @@ Readiness evidence has thirteen fields, in three groups with different owners
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
 | 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
+| [Row 13 known limit](#row-13-filesystem-evidence) | A same-user process outside the sandbox can replace the sealed dev-reload stage in the owner-only host cache between capture and launch, even though the create gate rechecks the sealed definition before creation. | Documented limit | Outside the release gate |
 
 Per-start admission is the holder's own start, with no separate probe start.
 The supervisor's ready frame carries the digest of the request it started and
@@ -178,6 +179,10 @@ trace session is not available to the standard user: an endpoint that opens and 
 one sample span is the residual this row cannot see.
 
 ### Row 13 filesystem evidence
+
+An approved, unconfined Windows child can still read or execute live-source
+bytes and other files its desktop account can access, including bytes changed
+after approval. The seal and re-approval cover the staged launch definition.
 
 After launch stamps the grant root, working directory and denied
 folder, the host tries to replace them with junctions to a canary folder. The

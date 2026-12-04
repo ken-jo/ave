@@ -473,11 +473,14 @@ export async function runOneHookScript(
             assertConfiguredLauncherEnvironment(runnable.env ?? {});
             const owner = runnable.pluginOwner;
             if (!owner) throw new Error("Plugin hook owner is unavailable");
+            const evidence = local?.componentLaunchEvidence("hook", owner.localId);
             return {
               source: confinement?.generationRoot ?? cwd,
-              generation: extensionStartIdentity({ generationId: owner.generationId, version: owner.pluginVersion, fingerprint: owner.fingerprint }),
+              generation: extensionStartIdentity({ generationId: owner.generationId, version: owner.pluginVersion, fingerprint: owner.fingerprint,
+                ...(evidence ? { localGeneration: evidence.generation } : {}) }),
               project: { id: projectDir, root: projectDir },
-              command: resolveHostProgram(spawnCmd, spawnEnv), commandDefinition: runnable.command[0],
+              command: resolveHostProgram(spawnCmd, spawnEnv), commandDefinition: evidence?.commandDefinition ?? runnable.command[0],
+              ...(evidence ? { packageHash: evidence.packageHash, assertPackageCurrent: evidence.assertPackageCurrent } : {}),
               args: runnable.command.slice(1).map(expandLeadingTilde),
               scripts: runnable.fileDependencies?.map(file => resolve(cwd, file)) ?? [],
               cwd, environment: Object.fromEntries(Object.entries(spawnEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),

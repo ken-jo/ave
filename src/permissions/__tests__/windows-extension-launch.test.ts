@@ -1,23 +1,39 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
-import type { ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { initializeAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
+import { createConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
+import { LocalExecution, type LocalExecutionCandidate } from "../../marketplace/content/local-execution.js";
+import { LocalContent } from "../../marketplace/content/local-content.js";
+import { LocalExtensionExecution } from "../../marketplace/content/local-extension-execution.js";
+import { policySource } from "../../marketplace/__tests__/fixtures/policy.js";
+import { AgentProfileStore } from "../../main/agent-profile-store.js";
+import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
+import { SkillStore } from "../../main/skill-store.js";
+import * as managedChildProcesses from "../../main/managed-child-processes.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../plugins/isolation/plugin-child-main.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
+import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
+import type { PluginRuntimeGenerationProjection } from "../../plugins/plugin-host-generation.js";
+import { PluginContributionTrustStore, type LocalExtensionStartBinding } from "../../plugins/plugin-contribution-trust.js";
+import type { RuntimePlugin } from "../../plugins/types.js";
+import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import type { ConfinedChildSpec, MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
@@ -27,20 +43,25 @@ import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plug
 import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
+import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
+import { probeExtensionStart } from "../asrt-sandbox.js";
 import { MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import * as mxcExtensionProcess from "../mxc-extension-process.js";
 import { isMcpServerWrapped } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
-import type { startWindowsExtensionJob } from "../windows-extension-job.js";
+import { startWindowsExtensionJob } from "../windows-extension-job.js";
 import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startWindowsExtension, type WindowsExtensionDefinition, windowsExtensionPlatformCandidate } from "../windows-extension-launch.js";
 
 function approvalKey(request: { readonly key: string } | undefined): string {
@@ -55,7 +76,8 @@ const runtime = vi.hoisted(() => {
   }) };
   const probeContainer = vi.fn();
   return {
-    account, container, probeContainer, probeAccount: vi.fn(), realEvidence: false, helperIdentity: "fixture helper",
+    account, container, probeContainer, probeAccount: vi.fn(), realEvidence: false, realDacls: false, helperIdentity: "fixture helper",
+    launchAccount: undefined as { cwd: string; elevated: boolean } | undefined,
     unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
     offPlan: { selectedBackend: "none", readiness: "off" },
     checkingPlan: { selectedBackend: "none", readiness: "checking" },
@@ -112,10 +134,25 @@ vi.mock("node:fs", async original => {
   };
 });
 
-vi.mock("../../shared/windows-path-facts.js", async (original) => ({
-  ...await original<typeof import("../../shared/windows-path-facts.js")>(),
-  readWindowsDacls: () => [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }],
-}));
+vi.mock("../../shared/windows-path-facts.js", async (original) => {
+  const actual = await original<typeof import("../../shared/windows-path-facts.js")>();
+  return {
+    ...actual,
+    readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => {
+      if (!runtime.realDacls) return [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
+      const rows = actual.readWindowsDacls(...args);
+      const [paths, options] = args;
+      const [path] = paths;
+      // Vary the desktop token independently of the runner while keeping native package DACL checks.
+      const account = runtime.launchAccount;
+      if (account && options === undefined && paths.length === 1 && path !== undefined
+        && actual.windowsPathKey(path) === actual.windowsPathKey(account.cwd)) {
+        return rows.map((row) => ({ ...row, elevated: account.elevated }));
+      }
+      return rows;
+    },
+  };
+});
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
 vi.mock("../../main/host-resources.js", async original => {
   const actual = await original<typeof import("../../main/host-resources.js")>();
@@ -160,7 +197,7 @@ vi.mock("../admitted-obligation.js", async original => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
     path, { target: runtime.imageAlias?.path === path ? runtime.imageAlias.target : path,
-      kind: /\.[jt]s$/iu.test(path) && !existsSync(path) ? "missing" : /\.(exe|asar|[jt]s)$/iu.test(path) ? "file" : "dir", identity: {
+      kind: /\.[cm]?[jt]s$/iu.test(path) && !existsSync(path) ? "missing" : /\.(exe|asar|[cm]?[jt]s)$/iu.test(path) ? "file" : "dir", identity: {
       volumeSerial: "fixture", fileId: runtime.projectIdentity?.root === path ? runtime.projectIdentity.fileId : path,
     } },
   ])),
@@ -243,26 +280,28 @@ vi.mock("../../plugins/isolation/mxc-plugin-child-launch.js", async original => 
 }));
 vi.mock("../windows-extension-job.js", async original => ({
   ...await original<typeof import("../windows-extension-job.js")>(),
-  startWindowsExtensionJob: mockHostStart,
+  startWindowsExtensionJob: vi.fn(mockHostStart),
 }));
-vi.mock("../windows-extension-trust.js", async (original) => ({
-  ...await original<typeof import("../windows-extension-trust.js")>(),
-  WindowsExtensionTrust: class {
-    epoch = 0;
-    revision(id: string) { return runtime.revisions.get(id); }
-    remember(id: string, isCurrent: () => boolean) {
-      if (!isCurrent()) throw new Error("Fixture trust became stale");
-      runtime.revisions.set(id, id);
-      return id;
-    }
-  },
-  windowsExtensionFingerprintKey: () => Buffer.alloc(32, 7),
-  prepareWindowsExtensionTrustStorage: async () => {},
-}));
+vi.mock("../windows-extension-trust.js", async (original) => {
+  const actual = await original<typeof import("../windows-extension-trust.js")>();
+  return {
+    ...actual,
+    WindowsExtensionTrust: class extends actual.WindowsExtensionTrust {
+      constructor() {
+        super({
+          read: () => ({ version: 1, receipts: Object.fromEntries(runtime.revisions) }),
+          write: ({ receipts }) => { runtime.revisions = new Map(Object.entries(receipts)); },
+        });
+      }
+    },
+    windowsExtensionFingerprintKey: () => Buffer.alloc(32, 7),
+    prepareWindowsExtensionTrustStorage: async () => {},
+  };
+});
+
+withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("ordinary Windows target admission", () => {
-  withSourceHostResources();
-
   let cwd: string;
   let command: string;
   let signal: AbortController;
@@ -299,7 +338,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   beforeEach(() => {
     runtime.deniedPaths = [];
     runtime.deniedWritePaths = [];
-    cwd = mkdtempSync(join(tmpdir(), "ordinary-windows-start-"));
+    cwd = mkdtempSync(join(tmpdir(), "win-ext-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
     policyEpoch = "first policy";
@@ -335,10 +374,12 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     vi.stubEnv("SystemRoot", "C:\\Windows");
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
-  afterEach(() => {
+  afterEach(async () => {
+    runtime.realDacls = false;
+    runtime.launchAccount = undefined;
     setExtensionStartAsker(undefined);
     vi.unstubAllEnvs();
-    rmSync(cwd, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   });
   const answer = (response: "yes" | "no", beforeAnswer = () => {}) => {
     setExtensionStartAsker({ ask: async (starts) => {
@@ -346,6 +387,18 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       return new Map(starts.map(start => [start.key, response]));
     }, notify: () => {} });
   };
+
+  it("audits a preflight package seal refusal", async () => {
+    const audit = vi.spyOn(permissionLog, "logPermissionEvent");
+    try {
+      await expect(begin({ ...input(), assertPackageCurrent: () => { throw new Error("Local package seal changed"); } }))
+        .rejects.toThrow("Local package seal changed");
+      expect(audit).toHaveBeenCalledWith("windows_extension_launch", expect.objectContaining({ disposition: "refused" }));
+      expect(runtime.spawn).not.toHaveBeenCalled();
+    } finally {
+      audit.mockRestore();
+    }
+  });
 
   it.each(["deny", "cancelled", "required isolation"] as const)("creates no target for %s", async reason => {
     answer(reason === "deny" ? "no" : "yes", () => {
@@ -669,6 +722,276 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     return { job: { pid: 5, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop }, stopping, verifyExit };
   }
 
+  it.each(["launch", "tamper", "live-tree edit"] as const)("dispatches a retained linked entry with its package seal for %s", async outcome => {
+    const home = join(cwd, "p");
+    vi.stubEnv("AVE_HOME", home);
+    runtime.realDacls = true;
+    await initializeAveHomeFixture(home);
+    const pluginId = "linked-entry";
+    const sourceBinding = "a".repeat(64);
+    const cacheRoot = join(home, "c");
+    const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot });
+    const shim = "node_modules/.bin/resource.txt";
+    const sourceRoot = join(cwd, "source");
+    const sourceEntry = join(sourceRoot, "entry.cjs");
+    mkdirSync(sourceRoot);
+    writeFileSync(sourceEntry, [
+      `if (require.main === module) process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(shim)}, "utf8"));`,
+      "module.exports = async () => ({ handlers: {} });",
+    ].join("\n"));
+    const sealDirectory = vi.fn<(destination: string, path: string, mode: number) => void>();
+    const readDacls = vi.spyOn(windowsPathFacts, "readWindowsDacls");
+    const bindAveHomeFiles = aveHomeAuthority.bindAveHomeFiles;
+    const protection = vi.spyOn(aveHomeAuthority, "bindAveHomeFiles").mockImplementation((destination, root) => {
+      const files = bindAveHomeFiles(destination, root);
+      return { ...files, chmod(path, mode) {
+        if (basename(destination) === "payload") sealDirectory(destination, path, mode);
+        return files.chmod(path, mode);
+      } };
+    });
+    const capture = await store.retainLocalCapture(pluginId, { sourceBinding, files: [
+      { path: "plugin.json", data: Buffer.from(JSON.stringify({
+        $schema: AGENT_PLUGINS_SCHEMA_URL, name: pluginId, version: "1.0.0", description: "Fixture",
+        extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Fixture", entry: "entry.cjs", tools: [] } },
+      })) },
+      { path: "entry.cjs", data: readFileSync(sourceEntry) },
+      { path: shim, data: Buffer.from("staged resource") },
+    ] }).finally(() => protection.mockRestore());
+    const homeDaclReads = readDacls.mock.calls.map(([paths, options], index) =>
+      paths[0] === home && options?.access ? readDacls.mock.results[index]?.value : undefined);
+    readDacls.mockRestore();
+    const trust = new PluginContributionTrustStore("extensionEntry");
+    const owner = {
+      pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
+      localId: "entry", fingerprint: capture.receipt.artifactSha256,
+      localExecution: { sourceId: "linked-source", receiptScope: { child: "", physicalPath: sourceRoot } },
+    };
+    trust.approveLocal(owner, capture.receipt.artifactSha256);
+    const localCapture = trust.bindLocalExtensionStart(owner, capture, signal.signal, () => {});
+    runtime.launchAccount = { cwd: capture.pluginRoot, elevated: false };
+    const entry = join(capture.pluginRoot, "entry.cjs");
+    const bootstrap = join(cwd, "child.js");
+    writeFileSync(bootstrap, "fixture bootstrap");
+    const pluginDataDir = join(cwd, "data");
+    mkdirSync(join(cwd, "storage"));
+    const manifest = { id: pluginId, name: pluginId, version: capture.receipt.version, entry, description: "Fixture",
+      requires: { hostProtocol: "5" }, tools: [] };
+    const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
+    const factory = createOutOfProcessPluginFactory({ manifest, localCapture, principal: localExtensionPrincipal(sourceBinding),
+      registerSandboxEnvelope: () => registration,
+      launch: { kind: "entry", entryPath: entry }, childEntryPath: bootstrap });
+    const create = vi.fn((workingDirectory: string) =>
+      execFileSync(process.execPath, [entry], { cwd: workingDirectory, encoding: "utf8" }));
+    const ask = vi.fn(() => "yes");
+    answer("yes", ask);
+    const holder = hostJobFixture(() => service.hostGone());
+    const service = servePluginChild(consumePluginChildInput(holder.job.stdin, holder.job.stdout), holder.job.stdout);
+    void holder.stopping.promise.then(holder.verifyExit);
+    runtime.spawn.mockImplementation((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
+      if (outcome === "live-tree edit") writeFileSync(sourceEntry, 'throw new Error("Live entry was loaded");');
+      admission.assertCreate();
+      create(admission.cwd);
+      return holder.job;
+    });
+    const launch = () => runWithWindowsExtensionDesktopOwner("local", signal.signal, () => factory({
+      pluginId, pluginRoot: capture.pluginRoot, hostRoot: cwd, pluginDataDir, pluginSocketDir: join(cwd, "sockets"),
+      userHome: cwd, aveHome: home, config: {}, hostApi: createNoopHostApiForTests(pluginId, manifest, pluginDataDir),
+    }));
+    try {
+      if (outcome === "tamper") {
+        expect(sealDirectory).toHaveBeenCalledOnce();
+        const boundPath = sealDirectory.mock.calls[0]?.[0];
+        if (!boundPath) throw new Error("Expected the retained stage to be sealed");
+        expect(capture.pluginRoot.startsWith(`${cacheRoot}\\`)).toBe(true);
+        expect(dirname(dirname(boundPath))).toBe(dirname(dirname(capture.pluginRoot)));
+        expect(sealDirectory).toHaveBeenCalledWith(boundPath, boundPath, 0o500);
+        // The host cache inherits the owner-only grant from the protected home.
+        const [homeDacl] = homeDaclReads.find(rows => rows?.length) ?? [];
+        expect(homeDacl?.dacl).toMatchObject({
+          owner: homeDacl?.currentUserSid,
+          protected: true,
+          nullDacl: false,
+          aces: [{ type: 0, flags: 3, mask: 0x1f01ff, sid: homeDacl?.currentUserSid }],
+        });
+
+        const ownerPipe = new PassThrough();
+        const verdict = new PassThrough();
+        const job = Object.assign(new EventEmitter(), {
+          stdio: [ownerPipe, new PassThrough(), new PassThrough(), new PassThrough(), verdict],
+        });
+        const report = (kind: number, code: number) => {
+          const bytes = Buffer.alloc(16);
+          bytes.write("AVJ1");
+          bytes.writeUInt32LE(kind, 4);
+          bytes.writeUInt32LE(code, 12);
+          return bytes;
+        };
+        const createInstruction = vi.fn(() => verdict.write(report(0, 0)));
+        ownerPipe.on("data", createInstruction);
+        ownerPipe.once("close", () => {
+          verdict.end(report(2, 125));
+          job.emit("exit", 125);
+        });
+        const spawnManaged = vi.spyOn(managedChildProcesses, "spawnManaged").mockImplementationOnce(() => {
+          queueMicrotask(() => verdict.write(report(3, 0)));
+          return job as unknown as ChildProcess;
+        });
+        const actual = await vi.importActual<typeof import("../windows-extension-job.js")>("../windows-extension-job.js");
+        const mutateStage = vi.fn(() => {
+          // Same-user rewrites outside the sandbox are out of scope for confinement.
+          const input = join(capture.pluginRoot, shim);
+          chmodSync(input, 0o600);
+          writeFileSync(input, "tampered resource");
+          chmodSync(input, 0o500);
+        });
+        vi.mocked(startWindowsExtensionJob).mockImplementationOnce(input => actual.startWindowsExtensionJob({
+          ...input,
+          beforeCreate: async () => {
+            await input.beforeCreate?.();
+            mutateStage();
+          },
+        }));
+        try {
+          const started = launch();
+          await expect(started).rejects.toBeInstanceOf(MxcProcessContractError);
+          await expect(started).rejects.toMatchObject({
+            message: "Managed Windows extension launch was refused",
+            cause: { message: "Local build generation identity changed" },
+          });
+          expect(mutateStage).toHaveBeenCalledOnce();
+          expect(createInstruction).not.toHaveBeenCalled();
+          expect(spawnManaged).toHaveBeenCalledOnce();
+        } finally {
+          spawnManaged.mockRestore();
+        }
+      } else {
+        const child = await launch();
+        try {
+          expect(create).toHaveBeenCalledExactlyOnceWith(capture.pluginRoot);
+          expect(create).toHaveReturnedWith("staged resource");
+        } finally {
+          await child.stop?.();
+        }
+        expect(runtime.spawn).toHaveBeenCalledOnce();
+      }
+      expect(ask).toHaveBeenCalledOnce();
+    } finally {
+      service.hostGone();
+      await capture.release();
+      _resetAveHomePrivacyForTest();
+    }
+  });
+
+  it.each(["retry", "Reload", "unlink", "revoke"] as const)("settles a deferred linked entry after %s", async action => {
+    const home = join(cwd, "p");
+    vi.stubEnv("AVE_HOME", home);
+    runtime.realDacls = true;
+    await initializeAveHomeFixture(home);
+    const limitation = setupProtectedNameLimitation();
+    runtime.resourcePath = undefined;
+    const supervisor = vi.spyOn(mxcExtensionProcess, "assertMxcExtensionSupervisorArtifacts").mockImplementation(() => {});
+    const pluginId = "deferred-entry";
+    const manifest = { id: pluginId, name: pluginId, entry: "entry.cjs", version: "1.0.0", description: "Fixture",
+      requires: { hostProtocol: "5" }, tools: [] };
+    const root = join(cwd, "source");
+    mkdirSync(root);
+    writeFileSync(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: pluginId, version: manifest.version, description: manifest.description,
+      extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Fixture", entry: manifest.entry, tools: [] } },
+    }));
+    const reviewed = "module.exports = async () => ({ handlers: {} });";
+    const sourceEntry = join(root, manifest.entry);
+    writeFileSync(sourceEntry, reviewed);
+    const bootstrap = join(cwd, "child.js");
+    writeFileSync(bootstrap, "fixture bootstrap");
+    mkdirSync(join(cwd, "storage"));
+    const pluginDataDir = join(cwd, "data");
+    const holder = hostJobFixture(() => service.hostGone());
+    const service = servePluginChild(consumePluginChildInput(holder.job.stdin, holder.job.stdout), holder.job.stdout);
+    void holder.stopping.promise.then(holder.verifyExit);
+    const create = vi.fn();
+    runtime.spawn.mockImplementation((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
+      admission.assertCreate();
+      create(readFileSync(join(admission.cwd, manifest.entry), "utf8"));
+      return holder.job;
+    });
+    const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
+    const activity = createConversationActivityCoordinator();
+    const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot: join(home, "c") });
+    let admitted: { instance: RuntimePlugin; localCapture: LocalExtensionStartBinding } | undefined;
+    const extensions = new LocalExtensionExecution(store, {
+      activateLocalArtifact: async ({ localCapture, assertPublicationAllowed }) => {
+        const { capture } = localCapture;
+        runtime.launchAccount = { cwd: capture.pluginRoot, elevated: false };
+        try {
+          const factory = createOutOfProcessPluginFactory({
+            manifest, localCapture, principal: localExtensionPrincipal(capture.receipt.sourceBinding),
+            launch: { kind: "entry", entryPath: join(capture.pluginRoot, manifest.entry) }, childEntryPath: bootstrap,
+            registerSandboxEnvelope: () => registration, prepareMxcChild: async () => { throw limitation; },
+          });
+          const instance = await factory({
+            pluginId, pluginRoot: capture.pluginRoot, hostRoot: cwd, pluginDataDir, pluginSocketDir: join(cwd, "sockets"),
+            userHome: cwd, aveHome: home, config: {}, hostApi: createNoopHostApiForTests(pluginId, manifest, pluginDataDir),
+          });
+          assertPublicationAllowed();
+          admitted = { instance, localCapture };
+          return { result: undefined, completion: Promise.resolve(), retirement: Promise.resolve(), retirementDeferred: false };
+        } catch (error) {
+          await capture.release();
+          throw error;
+        } finally {
+          runtime.launchAccount = undefined;
+        }
+      },
+      retireLocalArtifact: async () => {
+        await admitted?.instance.stop?.();
+        await admitted?.localCapture.capture.release();
+        admitted = undefined;
+      },
+      getRuntimeGenerationProjection: () => admitted as PluginRuntimeGenerationProjection | undefined,
+    }, activity, new PluginContributionTrustStore("extensionEntry"), () => undefined, (_name, run) => run());
+    const content = new LocalContent({
+      activity, extensions, skills: new SkillStore({ userDir: join(home, "skills") }),
+      prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+      agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+      policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    });
+    const ask = vi.fn();
+    answer("yes", ask);
+    try {
+      const source = await content.add(root, "plugins");
+      const review = (await content.reload())[0]?.extensionBuilds?.[0];
+      if (!review) throw new Error("Local extension review is missing");
+      const decide = async () => true;
+      expect(probeExtensionStart()).toBe("refused");
+      await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, decide);
+      expect(listPendingExtensionStarts()).toHaveLength(1);
+      expect(ask).not.toHaveBeenCalled();
+      writeFileSync(sourceEntry, `${reviewed}\n// Edited source`);
+      if (action === "Reload") await content.reload();
+      if (action === "unlink") await content.detach(source.id);
+      if (action === "revoke") {
+        await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action }, undefined, decide);
+      }
+      const session = { sessionId: "local", attended: true, abortSignal: signal.signal };
+      await runWithWindowsExtensionDesktopOwner(session.sessionId, signal.signal, async () => {
+        await settlePendingExtensionStarts(session);
+        await settlePendingExtensionStarts(session);
+      });
+      expect(listPendingExtensionStarts()).toHaveLength(0);
+      if (action === "retry") expect(create).toHaveBeenCalledExactlyOnceWith(reviewed);
+      else expect(create).not.toHaveBeenCalled();
+      expect(ask).toHaveBeenCalledTimes(action === "retry" ? 1 : 0);
+    } finally {
+      await content.close();
+      await extensions.withdraw();
+      service.hostGone();
+      supervisor.mockRestore();
+      __resetExtensionStartsForTest();
+      _resetAveHomePrivacyForTest();
+    }
+  });
+
   it.each(["MXC", "host"] as const)("blocks plugin-child host-to-%s activation until verified exit", async route => {
     const { run, registration } = pluginChildFixture(`plugin-host-to-${route.toLowerCase()}`);
     const incumbent = hostJobFixture(() => service.hostGone());
@@ -761,6 +1084,132 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     publish("first activation");
     return { manager, publish, run };
   }
+
+  it("refuses stdio MCP creation when the local package seal changes during handoff", async () => {
+    const id = "local-package-seal";
+    let sealed = true;
+    const assertPackageCurrent = vi.fn(() => {
+      if (!sealed) throw new Error("Local package seal changed");
+    });
+    const evidence = { generation: "local generation", commandDefinition: command,
+      packageHash: "a".repeat(64), assertPackageCurrent };
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
+    const client = new McpClient({ id, transport: "stdio", command, cwd, bundledPayloadRoot: cwd },
+      governance, new ToolRegistry(), unusedNetworkFetch, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, evidence);
+    const create = vi.fn();
+    answer("yes", () => { expect(assertPackageCurrent).toHaveBeenCalled(); });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      sealed = false;
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    await expect(runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect()))
+      .rejects.toThrow("Local package seal changed");
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("remembers a local hook definition across text reload and refuses altered staged bytes", async () => {
+    const home = join(cwd, "profile");
+    vi.stubEnv("AVE_HOME", home);
+    runtime.realDacls = true;
+    await initializeAveHomeFixture(home);
+    const mcp = new McpManager(new McpGovernance(join(cwd, "policy.json")), new ToolRegistry(), unusedNetworkFetch,
+      join(home, "mcp.json"), undefined, undefined, { getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {} });
+    const hooks = new ScriptHookManager();
+    const local = new LocalExecution(mcp, hooks, createConversationActivityCoordinator(), () => undefined);
+    const hookDigest = "a".repeat(64);
+    const script = (edit: string) => `const support = require("./support.json"); process.stdout.write(JSON.stringify({action:"allow",reason:support})); // ${edit}`;
+    const candidate = (program: string, text: string): LocalExecutionCandidate => ({
+      name: "local-hook", path: cwd, version: "1.0.0",
+      source: {
+        sourceId: "linked-source", source: "linked", scope: "profile",
+        receiptScope: { child: "", physicalPath: cwd }, isCurrent: () => true, refreshPolicy: async () => {},
+      },
+      content: { kind: "agent-plugin",
+        mcpSubjects: { waiting: "mcp.json#waiting" },
+        files: [{ path: "hook.cjs", data: Buffer.from(program) }, { path: "prompts/review.md", data: Buffer.from(text) },
+          { path: "support.json", data: Buffer.from('"staged"') }],
+        components: { skills: [], prompts: [], agents: [], routineTemplates: [],
+          hooks: [{ event: "pre", command: ["node", "$" + "{PLUGIN_ROOT}/hook.cjs"], digest: hookDigest, timeoutMs: 2_000 }],
+          mcpServers: { waiting: { transport: "http", url: "https://example.test/mcp", digest: "b".repeat(64) } },
+        },
+      },
+    });
+    const approveHook = async () => {
+      const review = local.reviews("linked-source")[0];
+      if (!review) throw new Error("Local hook review is missing");
+      await local.approve(review.previewId, [{ kind: "hook", index: 0, digest: hookDigest }], undefined, signal.signal);
+    };
+    const runHook = async (elevated = false) => {
+      const configDir = hooks.hooksOfType("pre")[0]?.configDir;
+      if (!configDir) throw new Error("Local hook working directory is missing");
+      runtime.launchAccount = { cwd: configDir, elevated };
+      try {
+        return await runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
+          hooks.runPreToolUse({ toolName: "fs_write", source: "builtin", category: "write", input: {},
+            sessionId: "local", trustOrigin: "user-keyboard" }, { cwd }));
+      } finally {
+        runtime.launchAccount = undefined;
+      }
+    };
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) =>
+      new Map([[approvalKey(request), "trust-definition"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    const allow = ({ assertCreate, cwd: workingDirectory, args }: Parameters<typeof startWindowsExtensionJob>[0]) => {
+      assertCreate();
+      create();
+      const fixture = hostJobFixture();
+      fixture.job.stdout.end(execFileSync(process.execPath, [...args], { cwd: workingDirectory, encoding: "utf8" }));
+      fixture.job.stderr.end();
+      fixture.verifyExit();
+      return fixture.job;
+    };
+    runtime.spawn.mockImplementation(allow);
+
+    try {
+      await local.replace(candidate(script("first"), "First text"), signal.signal);
+      await approveHook();
+      expect((await runHook(true)).results[0]?.reason).toBe("sandbox unavailable: Trusted Windows extension start was refused");
+      expect(ask).not.toHaveBeenCalled();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect((await runHook()).results[0]?.reason).toBe("staged");
+      expect(ask).toHaveBeenCalledOnce();
+      expect(runtime.revisions.size).toBe(1);
+
+      await local.replace(candidate(script("first"), "Second text"), signal.signal);
+      expect((await runHook()).results[0]?.reason).toBe("staged");
+      expect(ask).toHaveBeenCalledOnce();
+
+      await local.replace(candidate(script("second"), "Second text"), signal.signal);
+      await approveHook();
+      expect((await runHook()).results[0]?.reason).toBe("staged");
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(runtime.revisions.size).toBe(2);
+
+      const authority = hooks.hooksOfType("pre")[0]?.owner?.localExecution;
+      if (!authority) throw new Error("Local hook generation is missing");
+      // Change the sealed package copy, outside the dispatcher's image and script snapshots.
+      const staged = join(dirname(authority.componentDir("hook", "0")), "package", "hook.cjs");
+      runtime.spawn.mockImplementationOnce((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
+        chmodSync(staged, 0o600);
+        writeFileSync(staged, script("edited"));
+        return allow(admission);
+      });
+      expect((await runHook()).results[0]?.reason).toContain("Local generation bytes changed");
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(runtime.spawn).toHaveBeenCalledTimes(4);
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      await local.close();
+      await mcp.disconnectAll();
+      _resetAveHomePrivacyForTest();
+    }
+  });
 
   it.each(["hook", "entry child"] as const)("asks again when the %s definition changes during its card", async caller => {
     const version = "1.0.0";
