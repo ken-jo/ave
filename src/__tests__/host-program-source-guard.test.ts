@@ -80,6 +80,7 @@ const LAUNCH_FILES = [
   "permissions/srt-win-integrity.ts",
   "permissions/verified-shell-command.ts",
   "permissions/windows-acl-grant-holder.ts",
+  "permissions/windows-extension-job.ts",
   "permissions/windows-process-start-time.ts",
   "permissions/worker-spawn.ts",
   "plugins/installed-entry-fs.ts",
