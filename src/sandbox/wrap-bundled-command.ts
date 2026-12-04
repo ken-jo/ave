@@ -1017,6 +1017,31 @@ interface OfflineHolderInput {
   readonly holderEnv?: Readonly<Record<string, string>>;
 }
 
+/** Own the staging until the holder stops, or keep it with the quarantined label for recovery. */
+async function startOfflineHolder<Holder extends { dispose(): Promise<unknown> }>(
+  label: string,
+  start: () => Promise<Holder>,
+  holderProcess: (holder: Holder) => MxcHolderProcess,
+  removeStaging: () => void | Promise<void>,
+): Promise<OfflineHolder> {
+  let holder: Holder;
+  try {
+    holder = await start();
+  } catch (error) {
+    if (error instanceof MxcProcessCleanupError) quarantinedOfflineHolders.add(label);
+    else await removeStaging();
+    throw error;
+  }
+  let releasing: Promise<void> | undefined;
+  return Object.freeze({
+    process: holderProcess(holder),
+    release: () => releasing ??= holder.dispose().then(removeStaging, (error: unknown) => {
+      quarantinedOfflineHolders.add(label);
+      throw new MxcProcessCleanupError(`${label}: offline holder termination is unverified`, { cause: error });
+    }),
+  });
+}
+
 /**
  * A host-owned offline child on macOS (the memory inference child) once its holder route is on: a holder whose profile
  * has no network rule, with no egress invocation, no lease, no proxy variable and no extension-start consent. Its only
@@ -1031,8 +1056,7 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
   if (quarantinedOfflineHolders.has(input.label)) throw new MxcHolderQuarantinedError(input.label);
   assertManagedChildProcessAdmissionOpen(input.label);
   const staging = createHolderStaging();
-  let holder: Awaited<ReturnType<typeof startSeatbeltHolder>>;
-  try {
+  return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.root];
     const boundary = createAveHomeBoundarySnapshot();
     const floors = await boundary.run(() => captureSeatbeltHolderFloors({ cwd: staging.home, writeRoots }));
@@ -1050,7 +1074,7 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
       if (getMacHolderCapability()?.state !== "ready") revoked.abort();
     });
     try {
-      holder = await startSeatbeltHolder(launch, {
+      return await startSeatbeltHolder(launch, {
         label: input.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
         assertStillValid: () => {
           assertManagedChildProcessAdmissionOpen(input.label);
@@ -1062,20 +1086,7 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
     } finally {
       unsubscribe();
     }
-  } catch (error) {
-    // An unverified refused start may have left a process: its staging stays, and so does the quarantine.
-    if (error instanceof MxcProcessCleanupError) quarantinedOfflineHolders.add(input.label);
-    else await removeHolderStaging(staging.root);
-    throw error;
-  }
-  let releasing: Promise<void> | undefined;
-  return Object.freeze({
-    process: seatbeltHolderProcess(holder),
-    release: () => releasing ??= holder.dispose().then(() => removeHolderStaging(staging.root), (error: unknown) => {
-      quarantinedOfflineHolders.add(input.label);
-      throw new MxcProcessCleanupError(`${input.label}: offline holder termination is unverified`, { cause: error });
-    }),
-  });
+  }, seatbeltHolderProcess, () => removeHolderStaging(staging.root));
 }
 
 /** Start the host-owned inference child in the bridge-free Linux holder proved at boot. */
@@ -1094,15 +1105,14 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
   };
   checkAdmission();
   const staging = createMxcRunStaging();
-  let holder: Awaited<ReturnType<typeof startLinuxContainerHolder>>;
-  try {
+  return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.home, staging.temp];
     const boundary = createAveHomeBoundarySnapshot();
     const rows = await boundary.run(() => captureLinuxHolderRows({
       readRoots: [], writeRoots, floorPierces: [], longLived: true, route, signal: input.signal,
     }));
     const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
-    holder = await startLinuxContainerHolder({
+    const holder = await startLinuxContainerHolder({
       label: input.label, route, rows, staging: { folder: staging.root },
       argv: [input.command, ...input.args], cwd: staging.home,
       env: seatbeltHolderEnvironment({ baseEnv: input.baseEnv, holderEnv: input.holderEnv, home: staging.home, temp: staging.temp, cwd: staging.home }),
@@ -1125,19 +1135,8 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
       await holder.dispose("offline holder admission changed before it was ready");
       throw error;
     }
-  } catch (error) {
-    if (error instanceof MxcProcessCleanupError) quarantinedOfflineHolders.add(input.label);
-    else removeMxcRunStaging(staging);
-    throw error;
-  }
-  let releasing: Promise<void> | undefined;
-  return Object.freeze({
-    process: linuxHolderProcess(holder),
-    release: () => releasing ??= holder.dispose().then(() => removeMxcRunStaging(staging), (error: unknown) => {
-      quarantinedOfflineHolders.add(input.label);
-      throw new MxcProcessCleanupError(`${input.label}: offline holder termination is unverified`, { cause: error });
-    }),
-  });
+    return holder;
+  }, linuxHolderProcess, () => removeMxcRunStaging(staging));
 }
 
 // @internal — test teardown only.
