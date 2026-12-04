@@ -57,7 +57,8 @@ async function visitPhone(url: string) {
   let html = "";
   for await (const chunk of page) html += chunk;
   const csrf = /"csrfToken":"([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
-  return { cookie, csrf };
+  const canControl = /"canControl":(true|false)/.exec(html)?.[1] === "true";
+  return { cookie, csrf, canControl };
 }
 
 async function launchPhoneListener(bin: string, port: number): Promise<SeededElectronContext | null> {
@@ -150,6 +151,7 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     if (!pairing) throw new Error("Pending pairing was not persisted");
 
     await access.getByTestId("tailnet-access-pairings").getByRole("button", { name: "Activate", exact: true }).click();
+    await expect(access.getByTestId("tailnet-access-create-share")).toBeEnabled();
     await expect.poll(readState).toMatchObject({ pairings: [{ id: pairing.id, state: "active" }], shares: [] });
     // The store distinguishes the waiting phases. Both guidance pages omit the CSRF bootstrap.
     const { csrf: guidanceCsrf } = await visitPhone(webUrl);
@@ -158,6 +160,8 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     await access.getByTestId("tailnet-access-share-permission").selectOption("control");
     await access.getByTestId("tailnet-access-create-share").click();
     await access.getByTestId("tailnet-access-control-confirm-accept").click();
+    // The store persists the grant before publishing it to the listener's in-memory state.
+    await expect(access.getByTestId("tailnet-access-shares").getByRole("button", { name: "Revoke share", exact: true })).toBeEnabled();
     await expect.poll(readState).toMatchObject({
       pairings: [{ id: pairing.id, state: "active" }],
       shares: [{ pairingId: pairing.id, permission: "control", state: "active" }],
@@ -166,8 +170,9 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     if (!share) throw new Error("Control share was not persisted");
 
     const openSession = async () => {
-      const { cookie, csrf } = await visitPhone(webUrl);
-      if (!cookie?.startsWith(`${COOKIE_NAME}=`) || !csrf) throw new Error("Shared conversation session credentials are unavailable");
+      const { cookie, csrf, canControl } = await visitPhone(webUrl);
+      expect(canControl, "The phone document admits the confirmed control share").toBe(true);
+      if (!cookie?.startsWith(`${COOKIE_NAME}=`) || !csrf) throw new Error("Control document did not issue a session cookie and CSRF token");
       return {
         cookie,
         origin: PHONE_ORIGIN,
