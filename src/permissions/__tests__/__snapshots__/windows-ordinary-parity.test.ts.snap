@@ -1,5 +1,282 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`ordinary Windows trace at b06e62407 > MXC lost release quarantines only its runtime ID 1`] = `
+{
+  "afterRelease": {
+    "quarantined": true,
+    "tools": [],
+  },
+  "creates": 2,
+  "events": [
+    "create mxc mcp:parity-mxc-before-release 1",
+    "release mcp:parity-mxc-before-release",
+    "close mcp:parity-mxc-before-release 1",
+    "create mxc mcp:parity-mxc-new-runtime 2",
+    "release mcp:parity-mxc-new-runtime",
+    "close mcp:parity-mxc-new-runtime 2",
+  ],
+  "firstStart": {
+    "tools": [
+      "mcp_parity-mxc-before-release_tool_1",
+    ],
+  },
+  "newId": {
+    "tools": [
+      "mcp_parity-mxc-new-runtime_tool_2",
+    ],
+  },
+  "sameId": {
+    "error": {
+      "code": "holder-quarantined",
+      "name": "MxcHolderQuarantinedError",
+    },
+    "tools": [],
+  },
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > bundled-stdio-deferred-reconnect-MXC 1`] = `
+{
+  "creates": 2,
+  "events": [
+    "create legacy parity-mcp 1",
+    "incumbent mcp_local_fixture_fa93ea3d1c1f_tool_1",
+    "deferred ",
+    "at candidate create ",
+    "create mxc mcp:plugin_603517423d718f28871421d5 2",
+    "at incumbent close mcp_local_fixture_fa93ea3d1c1f_tool_2",
+    "close parity-mcp 1",
+    "resumed mcp_local_fixture_fa93ea3d1c1f_tool_2",
+    "release mcp:plugin_603517423d718f28871421d5",
+    "close mcp:plugin_603517423d718f28871421d5 2",
+  ],
+  "pendingAfter": [],
+  "pendingBefore": [
+    "mcp-stdio:plugin_603517423d718f28871421d5",
+  ],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > bundled-stdio-replacement 1`] = `
+{
+  "creates": 2,
+  "events": [
+    "create legacy parity-mcp 1",
+    "prepared ",
+    "published mcp_parity_bundle_fixture_tool_1",
+    "create legacy parity-mcp 2",
+    "prepared mcp_parity_bundle_fixture_tool_1",
+    "published mcp_parity_bundle_fixture_tool_2",
+    "close parity-mcp 1",
+    "retired mcp_parity_bundle_fixture_tool_2",
+    "close parity-mcp 2",
+  ],
+  "outcomes": [
+    {
+      "degraded": [],
+      "servers": 1,
+    },
+    {
+      "degraded": [],
+      "servers": 1,
+    },
+  ],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > bundled-stdio-start-failure 1`] = `
+{
+  "creates": 1,
+  "events": [
+    "create legacy parity-mcp 1",
+    "close parity-mcp 1",
+    "prepared ",
+    "published ",
+  ],
+  "outcomes": [
+    {
+      "degraded": [
+        {
+          "code": "connection_failed",
+          "retryable": true,
+        },
+      ],
+      "servers": 0,
+    },
+  ],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MCP MXC reports missing supervisor 1`] = `
+{
+  "creates": 0,
+  "events": [
+    "prepare mcp:parity-missing-supervisor",
+  ],
+  "failure": {
+    "code": null,
+    "message": "Native extension supervisor is unavailable",
+    "name": "MxcCapabilityUnavailableError",
+  },
+  "tools": [],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MCP MXC reports obstructed supervisor state 1`] = `
+{
+  "creates": 0,
+  "events": [
+    "prepare mcp:parity-obstructed-supervisor-state",
+  ],
+  "failure": {
+    "code": null,
+    "message": "Native extension supervisor state path is not a directory",
+    "name": "MxcCapabilityUnavailableError",
+  },
+  "tools": [],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MCP waits for the MXC holder after startup cancellation 1`] = `
+{
+  "creates": 1,
+  "events": [
+    "create mxc mcp:parity-mxc-startup-cancellation 1",
+    "release started",
+    "close mcp:parity-mxc-startup-cancellation 1",
+    "release completed",
+  ],
+  "failure": {
+    "code": null,
+    "name": "Error",
+  },
+  "settledBeforeRelease": false,
+  "tools": [],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MXC deny ranking and provenance for configured overlap 1`] = `
+{
+  "denied": [
+    "<root>\\.ave\\commands",
+  ],
+  "origins": [
+    {
+      "kind": "product",
+      "path": "<root>\\.ave\\commands",
+      "source": "per-command",
+    },
+  ],
+  "result": {
+    "code": "writable-deny-ancestor",
+    "denied": "<root>\\.ave\\commands",
+    "grant": "<root>",
+    "name": "MxcWritableDenyAncestorError",
+  },
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MXC deny ranking and provenance for direct child 1`] = `
+{
+  "denied": [
+    "<root>\\direct",
+  ],
+  "origins": [
+    {
+      "kind": "product",
+      "path": "<root>\\direct",
+      "source": "per-command",
+    },
+  ],
+  "result": {
+    "admitted": true,
+  },
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MXC deny ranking and provenance for nested product deny 1`] = `
+{
+  "denied": [
+    "<root>\\.ave\\commands",
+  ],
+  "origins": [
+    {
+      "kind": "product",
+      "path": "<root>\\.ave\\commands",
+      "source": "per-command",
+    },
+  ],
+  "result": {
+    "code": "writable-deny-ancestor",
+    "denied": "<root>\\.ave\\commands",
+    "grant": "<root>",
+    "name": "MxcWritableDenyAncestorError",
+  },
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary MXC deny ranking and provenance for second deeper deny 1`] = `
+{
+  "denied": [
+    "<root>\\direct",
+    "<root>\\.ave\\commands",
+  ],
+  "origins": [
+    {
+      "kind": "product",
+      "path": "<root>\\direct",
+      "source": "per-command",
+    },
+    {
+      "kind": "product",
+      "path": "<root>\\.ave\\commands",
+      "source": "per-command",
+    },
+  ],
+  "result": {
+    "code": "writable-deny-ancestor",
+    "denied": "<root>\\.ave\\commands",
+    "grant": "<root>",
+    "name": "MxcWritableDenyAncestorError",
+  },
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > plugin-child entry 1`] = `
+{
+  "creates": 1,
+  "events": [
+    "create legacy plugin child",
+    "connected",
+    "close plugin child",
+    "retired",
+  ],
+  "failure": undefined,
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > plugin-child process 1`] = `
+{
+  "creates": 0,
+  "events": [],
+  "failure": {
+    "code": "process-entry-unconfined",
+    "name": "ProcessEntryUnconfinedError",
+  },
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > plugin-child process with holder 1`] = `
+{
+  "creates": 0,
+  "events": [],
+  "failure": {
+    "code": "process-entry-unconfined",
+    "name": "ProcessEntryUnconfinedError",
+  },
+}
+`;
+
 exports[`ordinary Windows trace at b06e62407 > plugin-command-hook 1`] = `
 {
   "creates": 1,
@@ -13,6 +290,37 @@ exports[`ordinary Windows trace at b06e62407 > plugin-command-hook 1`] = `
 }
 `;
 
+exports[`ordinary Windows trace at b06e62407 > user stdio account route with handshake failure 1`] = `
+{
+  "creates": 1,
+  "events": [
+    "create account parity-mcp 1",
+    "close parity-mcp 1",
+  ],
+  "failure": {
+    "code": null,
+    "name": "Error",
+  },
+  "tools": [],
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user stdio account route with ready 1`] = `
+{
+  "creates": 1,
+  "events": [
+    "create account parity-mcp 1",
+    "close parity-mcp 1",
+    "release account hold",
+    "release account hold",
+  ],
+  "failure": undefined,
+  "tools": [
+    "mcp_parity-account_tool_1",
+  ],
+}
+`;
+
 exports[`ordinary Windows trace at b06e62407 > user-command-hook 1`] = `
 {
   "creates": 1,
@@ -23,6 +331,70 @@ exports[`ordinary Windows trace at b06e62407 > user-command-hook 1`] = `
   ],
   "reason": "fixture",
   "route": "legacy",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=false record=missing 1`] = `
+{
+  "creates": 0,
+  "decision": "deny",
+  "events": [],
+  "reason": "sandbox unavailable: Windows container route is unavailable for the admitted hook",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=false record=refused 1`] = `
+{
+  "creates": 0,
+  "decision": "deny",
+  "events": [],
+  "reason": "sandbox unavailable: Windows container route is unavailable for the admitted hook",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=true record=missing 1`] = `
+{
+  "creates": 0,
+  "decision": "deny",
+  "events": [
+    "account launch",
+  ],
+  "reason": "sandbox unavailable: fixture account launch",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=true record=refused 1`] = `
+{
+  "creates": 0,
+  "decision": "deny",
+  "events": [],
+  "reason": "sandbox unavailable: Windows container route is unavailable for the admitted hook",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-stdio-deferred-reconnect-MXC 1`] = `
+{
+  "creates": 2,
+  "events": [
+    "create legacy parity-mcp 1",
+    "incumbent mcp_user_46d20e33689c_tool_1",
+    "deferred mcp_user_46d20e33689c_tool_1",
+    "at candidate create mcp_user_46d20e33689c_tool_1",
+    "create mxc mcp:parity-deferred 2",
+    "at incumbent close mcp_user_46d20e33689c_tool_2",
+    "close parity-mcp 1",
+    "resumed mcp_user_46d20e33689c_tool_2",
+    "release mcp:parity-deferred",
+    "close mcp:parity-deferred 2",
+  ],
+  "pendingAfter": [],
+  "pendingBefore": [
+    "mcp-stdio:parity-deferred",
+  ],
+  "refusal": {
+    "code": "extension-start-consent-required",
+    "name": "ExtensionStartConsentRequiredError",
+  },
 }
 `;
 
