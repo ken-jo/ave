@@ -1,3 +1,6 @@
+vi.mock("../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
+
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -7,6 +10,9 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { resolveShell } from "../../lib/shell-resolver.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { toolUseAnswer } from "../../__tests__/support/standing-answer.js";
 import { ApprovalGate, type ApprovalDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -51,11 +57,12 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import * as hostShellPermit from "../../permissions/host-shell-execution-permit.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, HOST_SHELL_DIRECTORY_HOLD_ERROR, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../../permissions/host-shell-execution-permit.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
-import { backgroundShellManager, BashTool, createBashOutputTool, PowerShellTool } from "../shell-tools.js";
-import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses, sealManagedChildProcessAdmission } from "../../main/managed-child-processes.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { backgroundShellManager, BashTool, PowerShellTool } from "../shell-tools.js";
+import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses, getManagedChildProcessCount, sealManagedChildProcessAdmission } from "../../main/managed-child-processes.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import type { WindowsHoldVerdict } from "../../shared/windows-path-facts.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import * as powerShellExecutable from "../../shared/powershell-executable.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { ToolExecutor } from "../executor.js";
@@ -91,7 +98,7 @@ afterEach(async () => {
 async function authorizedContext(cwd: string, command = "touch marker", rulePatterns: readonly string[] = ["Bash(touch marker)"], background = false) {
   const plan = getHostShellExecutionPlan(background ? "default" : "host");
   const input = background
-    ? { command, cwd, run_in_background: true as const, timeoutSeconds: 10 }
+    ? { command, cwd, run_in_background: true as const, timeoutSeconds: 30 }
     : { command, cwd, executionMode: "host" as const, justification: "Run in the approved directory", timeoutSeconds: 10 };
   const manager = new PermissionManager(join(directory, "permissions.json"));
   manager.setRules(rulePatterns.map((pattern) => ({ pattern, action: "allow" as const, shellRuleVersion: SHELL_RULE_CANONICAL_VERSION })));
@@ -484,23 +491,53 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
     expect(spawnBoundary.commands).toEqual([]);
     expect(existsSync(join(directory, "current", "marker"))).toBe(false);
   });
+});
 
-  it("does not start a background job when the call is cancelled during hold acquisition", async () => {
+describe("Windows host cwd handoff lifecycle", () => {
+  const platform = process.platform;
+  beforeEach(() => {
+    // Keep the real host interpreter for the analysis probe, and simulate Windows path facts on other hosts.
+    resolveShell("bash");
+    setProcessPlatform("win32");
     setShellSandboxRequestedAtBoot(false);
     mkdirSync(join(directory, "current"));
+  });
+  afterEach(() => setProcessPlatform(platform));
+
+  it("observes cancellation during hold acquisition while the unused hold is being released", async () => {
     const { input, context } = await authorizedContext("current", "touch marker", ["Bash(touch marker)"], true);
     const abort = new AbortController();
-    spawnBoundary.onHelper = () => abort.abort();
-    const outcome = await new BashTool().execute(input, { ...context, abortSignal: abort.signal }).catch((error: unknown) => error);
-    expect(abort.signal.aborted).toBe(true);
-    expect(outcome).not.toMatchObject({ isError: false });
-    expect(spawnBoundary.commands).toEqual([]);
-    expect(existsSync(join(directory, "current", "marker"))).toBe(false);
+    const releasing = deferred<void>();
+    const released = deferred<void>();
+    const acquire = windowsPathFacts.holdWindowsDirectory;
+    const holdSpy = vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockImplementationOnce(async (...args) => {
+      abort.abort();
+      const hold = await acquire(...args);
+      if (hold === undefined) throw new Error("Could not acquire the fixture cwd hold");
+      return { ...hold, async release() {
+        releasing.resolve();
+        await released.promise;
+        await hold.release();
+      } };
+    });
+    const pending = new BashTool().execute(input, { ...context, abortSignal: abort.signal });
+    const outcome = pending.catch((error: unknown) => error);
+    try {
+      await Promise.race([releasing.promise, outcome.then(() => { throw new Error("Call settled before releasing the cwd hold"); })]);
+      // Leave the release pending through the runtime's unhandled-rejection check.
+      await afterQueuedCallbacks();
+      released.resolve();
+      expect(await outcome).toBe(abort.signal.reason);
+      expect(spawnBoundary.commands).toEqual([]);
+      expect(existsSync(join(directory, "current", "marker"))).toBe(false);
+    } finally {
+      released.resolve();
+      await outcome;
+      holdSpy.mockRestore();
+    }
   });
 
-  it.each(["before spawn", "after bind"] as const)("honors quit %s during a deferred background handoff", async (order) => {
-    setShellSandboxRequestedAtBoot(false);
-    mkdirSync(join(directory, "current"));
+  it.each(["before spawn", "after bind"] as const)("honors quit %s during a deferred handoff for a background request with a permit", async (order) => {
     const { input, context } = await authorizedContext("current", "touch marker", ["Bash(touch marker)"], true);
     const entered = deferred<void>();
     const resume = deferred<void>();
@@ -511,7 +548,9 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
       return verdict.promise;
     });
     const bind = vi.fn(() => ({ verdict: verdict.promise, stop }));
-    spawnBoundary.launcher = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill }) as unknown as ChildProcess;
+    spawnBoundary.launcher = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null, kill, stdout: new PassThrough(), stderr: new PassThrough(),
+    }) as unknown as ChildProcess;
     const handoffSpy = vi.spyOn(hostShellPermit, "withHostShellExecutionHandoff").mockImplementationOnce(async (_authorization, handoff) => {
       if (order === "before spawn") {
         entered.resolve();
@@ -519,7 +558,7 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
       }
       const started = handoff({
         bind, launcherArgs: [], assertHeld() {}, dispose() {}, stdio: undefined,
-        command: (executable, args) => ({ executable, args: [...args] }),
+        command: (_executable, args) => ({ executable: "ave-job.exe", args: [...args] }),
       });
       if (order === "after bind") {
         entered.resolve();
@@ -527,13 +566,13 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
       }
       return started;
     });
+    vi.useFakeTimers();
     const pending = new BashTool().execute(input, { ...context, metadata: { ...context.metadata, sessionId: "owner" } });
     const outcome = pending.catch((error: unknown) => error);
     let quitting: Promise<unknown> | undefined;
     const drain = vi.fn(() => forceKillAndDrainManagedChildProcesses("test quit"));
     try {
       await Promise.race([entered.promise, pending.then(() => { throw new Error("background handoff was not entered"); })]);
-      vi.useFakeTimers();
       sealManagedChildProcessAdmission("test quit");
       quitting = backgroundShellManager.stopAllHeldShells(new AbortController().signal).then(drain);
       if (order === "before spawn") {
@@ -545,6 +584,8 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
       } else {
         expect(bind).toHaveBeenCalledOnce();
         expect(stop).toHaveBeenCalledOnce();
+        expect(spawnBoundary.commands).toEqual(["ave-job.exe"]);
+        expect(getManagedChildProcessCount()).toBe(0);
         expect(drain).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsHoldStopMs - 1);
         expect(drain).not.toHaveBeenCalled();
@@ -557,9 +598,14 @@ describe.runIf(process.platform === "win32")("Windows host cwd hold at launch", 
         expect(kill).not.toHaveBeenCalled();
         resume.resolve();
         const result = await pending;
-        const output = await createBashOutputTool().execute({ shellId: result.metadata?.shellId }, { ...context, metadata: { sessionId: "owner" } });
-        expect(output).toMatchObject({ isError: true, notice: expect.stringContaining("cwd-pin-unconfirmed") });
-        expect(JSON.parse(output.output)).toMatchObject({ status: "failed" });
+        expect(result).toMatchObject({
+          isError: true,
+          output: expect.stringContaining("cwd-pin-unconfirmed"),
+          notice: expect.stringContaining("cwd-pin-unconfirmed"),
+          metadata: { cwdPinUnconfirmed: true, backgroundUnavailable: true },
+        });
+        expect(result.metadata).not.toHaveProperty("shellId");
+        expect(result.metadata).not.toHaveProperty("returncode");
       }
     } finally {
       resume.resolve();

@@ -3776,6 +3776,12 @@ function directoryHoldRefusal(error: unknown): HostShellDirectoryHoldError {
   throw error;
 }
 
+function shellResultDuringHandoff<T extends ToolExecutionResult>(result: Promise<T>): { result: Promise<T> } {
+  // The handoff awaits hold disposal before returning. Observe early rejections while preserving the caller's result.
+  void result.catch(() => {});
+  return { result };
+}
+
 async function spawnWithTimeout(
   command: string,
   cwd: string,
@@ -3969,8 +3975,10 @@ async function spawnWithTimeout(
   if (spawnAuthorization !== undefined && prelude === undefined) {
     // Keep listener registration in the synchronous handoff, without holding
     // the policy queue for the lifetime of the command's result promise.
-    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => { launchHold = hold; return { result: launch() }; }, refreshShellRemoteAuthority, validateInputs)
-      .catch(directoryHoldRefusal);
+    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => {
+      launchHold = hold;
+      return shellResultDuringHandoff(launch());
+    }, refreshShellRemoteAuthority, validateInputs).catch(directoryHoldRefusal);
     if (handoff instanceof HostShellDirectoryHoldError) return { output: `spawn failed: ${handoff.message}`, isError: true, metadata: {} };
     return handoff === undefined
       ? { output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true, metadata: {} } : await handoff.result;
@@ -5850,8 +5858,10 @@ async function spawnPowerShell(
     }, fault);
   });
   if (spawnAuthorization !== undefined && prelude === undefined) {
-    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => { launchHold = hold; return { result: launch() }; }, refreshShellRemoteAuthority, validateInputs)
-      .catch(directoryHoldRefusal);
+    const handoff = await withHostShellExecutionHandoff(spawnAuthorization, (hold) => {
+      launchHold = hold;
+      return shellResultDuringHandoff(launch());
+    }, refreshShellRemoteAuthority, validateInputs).catch(directoryHoldRefusal);
     if (handoff instanceof HostShellDirectoryHoldError) return { output: `PowerShell spawn failed: ${handoff.message}`, isError: true };
     return handoff === undefined
       ? { output: `PowerShell spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true } : handoff.result;
