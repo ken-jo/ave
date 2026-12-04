@@ -31,14 +31,15 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function fixture() {
+function fixture(release?: () => void) {
   const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true, shellSubstrate: "mxc",
     activeCapability: { kind: "asrt", platform: "darwin", confidence: "verified", reason: "test container",
       confines: { filesystem: true, process: true, network: true } } });
   const cwd = process.cwd();
   const command = "printf ready";
   const prepared = prepareSandboxFixture(command, cwd);
-  const home = preparedShellCommand(prepared).homePath!;
+  const home = preparedShellCommand(prepared).homePath;
+  if (!home) throw new Error("Sandbox fixture has no owned HOME");
   const ready = deferred<boolean>();
   const completion = deferred<{ code: number; cancelled: boolean; timedOut: boolean; cleanupUnverified: boolean; rejected: boolean }>();
   const out = new PassThrough();
@@ -57,6 +58,7 @@ function fixture() {
   });
   vi.mocked(prepareMxcPosixShellLaunch).mockImplementation(async (_input, lifecycle) => {
     lifecycle.onRevoke(stop);
+    if (release) lifecycle.defer(release);
     return {
       proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
       spendsPermitAtGrant: false, checkBackend: () => {},
@@ -89,7 +91,8 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     run.ready.resolve(true);
     const result = await start;
     const shellId = JSON.parse(result.output).shellId as string;
-    const setup = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0]![0];
+    const [setup] = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0] ?? [];
+    if (!setup) throw new Error("Expected a prepared container launch");
     expect(setup.timeoutMs).toBe(0);
     expect(run.markBackground).toHaveBeenCalledExactlyOnceWith(shellId, false);
     expect(listShellTasks(owner.sessionId)[0]).toMatchObject({ route, backgrounded: true, status: "running" });
@@ -129,13 +132,32 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
       const result = await start;
       expect(result.metadata.backgrounded).toBe(true);
       expect(prepareMxcPosixShellLaunch).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0]![0].timeoutMs).toBe(deadline);
+      expect(prepareMxcPosixShellLaunch).toHaveBeenCalledWith(
+        expect.objectContaining({ timeoutMs: deadline }), expect.anything(),
+      );
       run.controller.abort();
       expect(run.stop).not.toHaveBeenCalled();
       run.completion.resolve({ code: 0, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: false });
       await endShellSession(owner.sessionId);
     },
   );
+
+  it("BG3 BG10 reports failed cleanup in both the task and its issued block", async () => {
+    const run = fixture(() => { throw new Error("Cleanup failed"); });
+    const start = run.start(true);
+    await run.started.promise;
+    run.ready.resolve(true);
+    const result = await start;
+    const shellId = JSON.parse(result.output).shellId as string;
+    const stopped = endShellSession(owner.sessionId, { forDeletion: true });
+    run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false });
+    await expect(stopped).rejects.toMatchObject({ code: "shell-cleanup-unproven" });
+    expect(listShellTasks(owner.sessionId).find((task) => task.shellId === shellId))
+      .toMatchObject({ status: "failed", endedBy: "cleanup-unverified" });
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "ran", status: "failed", cleanupUnverified: true,
+    }));
+  });
 
   it("BG4 keeps the start failure on the selected route and issues no background handle", async () => {
     const run = fixture();

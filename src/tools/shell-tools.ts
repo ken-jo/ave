@@ -9,7 +9,7 @@ import type {
   ToolOutputCapture,
 } from "../shared/tool-output-artifact.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
-import { isUnicodeBoundary, readBoundedTextWindow } from "../shared/bounded-tool-output.js";
+import { isUnicodeBoundary, readBoundedTextWindow, TOOL_RESULT_WIRE_PREVIEW_CHARS } from "../shared/bounded-tool-output.js";
 import type { ConversationShellTask, ShellTask, ShellTaskAction, ShellTaskActionResult, ShellTaskEndReason } from "../shared/shell-tasks.js";
 import { SHELL_TASK_OUTPUT_PREVIEW_CHARS } from "../shared/shell-tasks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -798,7 +798,7 @@ export interface BackgroundShellManager {
     observation?: AgentTerminalObservationLease;
   }): string;
   isBrokerShell(sessionId: string, shellId: string): boolean;
-  isContainedShell(shellId: string): boolean;
+  isOwnedContainedShell(sessionId: string, shellId: string): boolean;
   readBroker(
     sessionId: string,
     shellId: string,
@@ -1580,7 +1580,7 @@ function createManager(): BackgroundShellManager {
     isBrokerShell(sessionId, shellId): boolean {
       return ownedBroker(sessionId, shellId) !== undefined;
     },
-    isContainedShell(shellId) { return shells.get(shellId)?.contained !== undefined; },
+    isOwnedContainedShell(sessionId, shellId) { return owned(sessionId, shellId)?.contained !== undefined; },
 
     async readBroker(sessionId, shellId, waitMs, actor, signal, waitFor) {
       const entry = ownedBroker(sessionId, shellId);
@@ -1671,7 +1671,7 @@ function createManager(): BackgroundShellManager {
       const text = spill?.capture.read?.(spill.artifact);
       if (text == null) return { output: "Background shell output spill is unavailable.", isError: true };
       if (offset > text.length || !isUnicodeBoundary(text, offset)) return { output: "Invalid background shell spill offset.", isError: true };
-      const window = readBoundedTextWindow(text, offset, OUTPUT_CAP);
+      const window = readBoundedTextWindow(text, offset, TOOL_RESULT_WIRE_PREVIEW_CHARS);
       return { output: JSON.stringify({ shellId, ...window, partial: spill?.artifact.status === "partial" }), isError: false };
     },
 
@@ -3237,11 +3237,15 @@ async function runPosixContainerShell(input: {
           shellId = backgroundShellManager.registerContained({
             sessionId, command: input.command, cwd: input.cwd, startedAt, route,
             stop: () => lifecycle.revoke(),
-            checkBackend: launch.checkBackend,
+            checkBackend: () => { if (!nativeSettled) launch.checkBackend(); },
             outputCapture: outputCollector.outputCapture,
             initialOutput: initial.output, outputStart: initial.outputStart,
             completion: settled.then((final) => {
               if (nativeExit === undefined) throw new Error("Contained shell completed without an exit verdict");
+              if (final.metadata.sandboxCleanupFailed === true) {
+                return { ...nativeExit, status: "failed", cleanupUnverified: true,
+                  completion: t("sandboxPolicy.containerShellCleanupUnverified"), metadata: final.metadata };
+              }
               return { ...nativeExit, metadata: final.metadata };
             }),
           });
@@ -3278,15 +3282,17 @@ async function runPosixContainerShell(input: {
       const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
       const startFailed = "startFailed" in exit && exit.startFailed;
       const refused = "grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected;
+      const cleanupNotice = "cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? exit.cleanupNotice : undefined;
+      const completionNotice = exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
+        : exit.timedOut ? t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })
+          : refused ? t("sandboxPolicy.containerShellNotStarted") : undefined;
       nativeExit = {
         status: interrupted || refused ? exit.cancelled && !exit.cleanupUnverified && !refused ? "killed" : "failed"
           : exit.code === -1 ? "failed" : "exited",
         exitCode: exit.code === -1 ? null : exit.code,
         cleanupUnverified: exit.cleanupUnverified,
         endedBy: exit.timedOut ? "timed-out" : exit.cancelled && detached ? "backend-lost" : undefined,
-        completion: exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
-          : exit.timedOut ? t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })
-            : refused ? t("sandboxPolicy.containerShellNotStarted") : undefined,
+        completion: [completionNotice, cleanupNotice].filter(Boolean).join("\n") || undefined,
       };
       observedOutcome = refused
         ? { kind: "not-run", reason: exit.cancelled ? "cancelled-before-start" : "container-refused" }
@@ -3294,6 +3300,18 @@ async function runPosixContainerShell(input: {
           status: exit.cleanupUnverified ? "failed" : exit.cancelled ? "cancelled" : interrupted ? "failed" : undefined,
           timedOut: exit.timedOut ? true : undefined, cleanupUnverified: exit.cleanupUnverified ? true : undefined };
       const artifact = await collector.finish(interrupted);
+      if (detached) {
+        const failures = await lifecycle.dispose();
+        if (failures.length > 0 && observedOutcome.kind === "ran") {
+          observedOutcome = { ...observedOutcome, status: "failed", cleanupUnverified: true };
+        }
+        collector.finishObservation(observedOutcome);
+        return withReleaseFailures({
+          output: "",
+          isError: nativeExit.status === "failed",
+          metadata: { ...artifact, returncode: exit.code, timedOut: exit.timedOut, sandboxed: true },
+        }, failures, "code");
+      }
       collector.finishObservation(observedOutcome);
       if (("cwdChanged" in exit && exit.cwdChanged) || ("grantWithheld" in exit && exit.grantWithheld)) {
         // Nothing ran. A permit's refusal reads as the host route's revoked approval.
@@ -3305,7 +3323,7 @@ async function runPosixContainerShell(input: {
           output: ["environmentFailed" in exit && exit.environmentFailed ? t("sandboxPolicy.linuxContainerEnvironmentFailed")
             : process.platform === "linux" ? t("sandboxPolicy.linuxContainerStartRefused") : t("sandboxPolicy.containerStartRefused"),
             // A launcher that failed after the command began still had its writes quarantined; say so.
-            ...("cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? [exit.cleanupNotice] : [])].join("\n"), isError: true,
+            ...(cleanupNotice === undefined ? [] : [cleanupNotice])].join("\n"), isError: true,
           metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
         };
       } else {
@@ -3313,7 +3331,7 @@ async function runPosixContainerShell(input: {
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
           ...launch.narrowedWriteRoots.map(({ root, link }) => link === undefined
             ? t("sandboxPolicy.containerWriteWithheld", { root }) : t("sandboxPolicy.containerWriteWithheldLink", { root, link })),
-          ...("cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? [exit.cleanupNotice] : []),
+          ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
         ];
         // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
         const noExitCode = exit.code === -1;
@@ -4031,7 +4049,9 @@ export function createBashKillTool(
       "Returns the shell's final status and any remaining unread output.",
     source: "builtin",
     category: "shell",
-    isReadOnly: (input) => manager.isContainedShell(shellIdOf(input)),
+    // An owned contained stop can only revoke the existing lifecycle.
+    categoryForInput: (input, ctx) => ctx?.sessionId !== undefined && !isWorkloadBrokerActive()
+      && manager.isOwnedContainedShell(ctx.sessionId, shellIdOf(input)) ? "read" : "shell",
     jsonSchema: {
       type: "object",
       required: ["shellId"],

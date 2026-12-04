@@ -1,8 +1,11 @@
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, getManagedChildProcessCount } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { TOOL_RESULT_WIRE_PREVIEW_CHARS } from "../../shared/bounded-tool-output.js";
+import type { ToolOutputArtifactInfo } from "../../shared/tool-output-artifact.js";
 import type { ToolExecutionContext } from "../base.js";
 import { backgroundShellManager as manager, createBashKillTool, createBashOutputTool, endShellSession, listShellTasks, MAX_OUTPUT_CHARS } from "../shell-tools.js";
 import { t } from "../../i18n/index.js";
@@ -177,6 +180,30 @@ describe("background output bounded waiting", () => {
     expect(JSON.parse((await pending).output)).toMatchObject({ output: "new output", truncated: true, status: "running" });
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("BG12 pages the owned spill within the tool result preview budget", async () => {
+    const text = `${"x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1)}😀 tail`;
+    const capturedBytes = Buffer.byteLength(text);
+    const completion = {
+      version: 1, captureId: randomUUID(), status: "complete", capturedBytes, observedBytes: capturedBytes,
+      capturedChars: text.length, sha256: "a".repeat(64),
+    } satisfies ToolOutputArtifactInfo;
+    const captureRead = vi.fn(() => text);
+    const id = manager.registerContained({
+      sessionId: "owner", command: "work", cwd: process.cwd(), startedAt: "t",
+      initialOutput: "tail", outputStart: 1, stop: vi.fn(),
+      completion: Promise.resolve({ status: "exited", exitCode: 0, cleanupUnverified: false,
+        metadata: { outputArtifact: completion } }),
+      outputCapture: () => ({ captureId: completion.captureId, read: captureRead, append: () => true,
+        waitForDrain: async () => {}, finish: async () => completion }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.readSpill("other", id, 0).isError).toBe(true);
+    expect(captureRead).not.toHaveBeenCalled();
+    const first = JSON.parse(manager.readSpill("owner", id, 0).output);
+    expect(first.text).toBe("x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1));
+    expect(JSON.parse(manager.readSpill("owner", id, first.nextOffset).output).text).toBe("😀 tail");
+    expect(manager.readSpill("owner", id, first.nextOffset + 1).isError).toBe(true);
+  });
   it.each([-1, 0.5, 30001, Infinity, NaN, "100", null])("rejects invalid wait %s during execution", async (waitMs) => {
     const f = register(); expect((await read(f.shellId, waitMs)).isError).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -248,7 +275,7 @@ describe("background completion waiting", () => {
     expect(vi.getTimerCount()).toBe(1);
     f.child.emit("close", 0);
     expect(JSON.parse((await pending).output)).toMatchObject({
-      status: "exited", output: "x".repeat(MAX_OUTPUT_CHARS - 8) + "retained", truncated: true, skipped: 9,
+      status: "exited", output: `${"x".repeat(MAX_OUTPUT_CHARS - 8)}retained`, truncated: true, skipped: 9,
     });
     expect(manager.read("owner", f.shellId)?.output).toBe("");
     expect(vi.getTimerCount()).toBe(0);
@@ -426,7 +453,8 @@ describe("contained background shell ownership", () => {
     expect(manager.kill("other", run.shellId)).toBeUndefined();
     expect(listShellTasks("owner").map((task) => task.shellId)).toEqual([run.shellId]);
     expect(manager.stop("owner", run.shellId)).toBe(true);
-    const pending = manager.kill("owner", run.shellId)!;
+    const pending = manager.kill("owner", run.shellId);
+    if (!pending) throw new Error("Expected an owned shell to stop");
     expect(pending.status).toBe("running");
     expect(run.stop).toHaveBeenCalledOnce();
     expect(other.stop).not.toHaveBeenCalled();
@@ -447,9 +475,11 @@ describe("contained background shell ownership", () => {
   });
 
   it("BG4 reports owned ids at four tasks per conversation and twelve contained tasks globally", async () => {
-    const active = Array.from({ length: 12 }, (_, index) => contained("owner-" + Math.floor(index / 4)));
-    expect(manager.capacityRefusal("owner-0", true)).toContain(active[0]!.shellId);
-    expect(manager.capacityRefusal("owner-3", true)).toContain(active[11]!.shellId);
+    const active = Array.from({ length: 12 }, (_, index) => contained(`owner-${Math.floor(index / 4)}`));
+    const localRefusal = manager.capacityRefusal("owner-0", true);
+    const globalRefusal = manager.capacityRefusal("owner-3", true);
+    for (const run of active.slice(0, 4)) expect(localRefusal).toContain(run.shellId);
+    for (const run of active) expect(globalRefusal).toContain(run.shellId);
     expect(manager.capacityRefusal("owner-3", false)).toBeUndefined();
     for (const run of active) run.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
     await vi.advanceTimersByTimeAsync(0);
