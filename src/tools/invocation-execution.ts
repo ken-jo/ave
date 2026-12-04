@@ -1299,7 +1299,7 @@ export async function executeAuthorizedToolInvocation(
         runWithEffectLedger(effectLedger, () =>
           runWithEffectGateContext(
             {
-              headless: permissionResult?.pipelineRequest?.headless ?? invocationPermissionContext.headless === true,
+              headless: invocationPermissionContext.headless === true,
               ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
