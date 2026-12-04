@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -270,6 +270,30 @@ it("cancels a running local hook when its source is revoked", async () => {
   const result = await running;
   expect(result.results[0]?.reason).toMatch(/cancelled/iu);
   expect((await runHook(workspace)).results).toHaveLength(0);
+});
+
+it("restages verified source bytes when the retained generation is invalid", async () => {
+  const original = 'process.stdout.write(JSON.stringify({action:"allow", reason:"original"}));';
+  const item = candidate(original);
+  delete item.content.components.mcpServers.review;
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ kind: "hook", index: 0, digest: HOOK_DIGEST }], workspace, reloadSignal);
+  const owner = hooks.hooksOfType("pre")[0]?.owner;
+  if (!owner?.localExecution) throw new Error("Expected an admitted hook generation");
+  const prior = owner.localExecution;
+  const staged = join(prior.componentDir("hook", "0"), "scripts", "check.cjs");
+  await chmod(staged, 0o600);
+  await writeFile(staged, original.replace("original", "modified"));
+  expect(prior.assertStart).toThrow("Local generation bytes changed");
+
+  await runtime.replace(item, reloadSignal);
+
+  const recovered = hooks.hooksOfType("pre")[0]?.owner;
+  expect(recovered?.generationId).toBeDefined();
+  expect(recovered?.generationId).not.toBe(owner.generationId);
+  expect(prior.signal.aborted).toBe(true);
+  expect(runtime.reviews("source")).toEqual([]);
+  recovered?.localExecution?.assertStart();
 });
 
 it("retains hook admission while retrying eligible disconnected MCP servers", async () => {

@@ -124,22 +124,20 @@ export class LocalExecution {
       mcp: Object.fromEntries(Object.entries(components.mcpServers).map(([id, { digest }]) => [id, [digest, digests.mcpServers[id]]])),
     });
     const active = this.active.get(candidate.name);
-    if (active?.definition === definition && !active.revoked.signal.aborted && candidate.source.isCurrent(candidate.source.workspace)) {
-      const connected = new Set(this.manager.listServers().filter(({ status }) => status === "connected").map(({ id }) => id));
-      active.item.localExecution.assertStart();
-      const disconnected = await this.mcp.approvedDisconnectedServers(candidate.name, connected);
-      for (const { owner, serverId } of disconnected) {
-        try {
-          await this.mcp.reconnectLocal(candidate.name, owner.localId, serverId, signal);
-        } catch (error) {
-          signal.throwIfAborted();
-          active.item.localExecution.assertStart();
-          if (candidateCleanupUnverified(error)) throw error;
-          log.warn({ server: owner.localId }, "Local MCP server is still disconnected");
-        }
+    if (active?.definition === definition && active.item.localExecution.isCurrent(candidate.source.workspace)
+      && candidate.source.isCurrent(candidate.source.workspace)) {
+      try {
+        active.generation.verify();
+      } catch (error) {
+        active.revoked.abort(error);
+        await this.deactivate(candidate.name);
+        signal.throwIfAborted();
       }
-      await this.updateReview(active);
-      return;
+      if (!active.revoked.signal.aborted) {
+        await this.retryDisconnectedMcp(active, signal);
+        await this.updateReview(active);
+        return;
+      }
     }
     const componentFiles = new Map([
       ...components.hooks.map((_, index) => [`hook:${index}`, reachableHooks.get(index) ?? null] as const),
@@ -200,6 +198,21 @@ export class LocalExecution {
         if (!published && !cleanupUnverified) await this.discardGeneration(next);
       } finally {
         finishStaging();
+      }
+    }
+  }
+
+  private async retryDisconnectedMcp(active: LocalActivation, signal: AbortSignal): Promise<void> {
+    const connected = new Set(this.manager.listServers().filter(({ status }) => status === "connected").map(({ id }) => id));
+    const disconnected = await this.mcp.approvedDisconnectedServers(active.candidate.name, connected);
+    for (const { owner, serverId } of disconnected) {
+      try {
+        await this.mcp.reconnectLocal(active.candidate.name, owner.localId, serverId, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        active.item.localExecution.assertStart();
+        if (candidateCleanupUnverified(error)) throw error;
+        log.warn({ server: owner.localId }, "Local MCP server is still disconnected");
       }
     }
   }
