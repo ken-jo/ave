@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { isCallExpression, isFunctionDeclaration, isIdentifier, isPropertyAccessExpression, isStringLiteral } from "typescript/unstable/ast";
+import { isCallExpression, isFunctionDeclaration, isIdentifier, isPropertyAccessExpression, isStringLiteral, isVariableDeclaration } from "typescript/unstable/ast";
 import { parseSourceTexts } from "../../scripts/lib/ts7-ast.mjs";
 
 const SOURCE_ROOT = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -16,7 +16,15 @@ const producers = [
   ["permissions/asrt-sandbox.ts", "grantWindowsWorkerFilesystemAccess", "grantWindowsWorkerFilesystemAccessInTurn"],
   ["permissions/asrt-sandbox.ts", "grantWindowsWorkerFilesystemAccessInTurn", "grantWindowsWorkerFilesystemAccessTurnBody"],
   ["permissions/asrt-sandbox.ts", "grantWindowsWorkerFilesystemAccessTurnBody", "admitFilesystemPolicy"],
-  ["permissions/worker-spawn.ts", "spawnWorker", "grantWindowsWorkerFilesystemAccess"],
+  ["permissions/worker-spawn.ts", "spawnWorker", "spawnContainedWorker"],
+  ["permissions/worker-spawn.ts", "spawnContainedWorker", "spawnMxcBundledHolder"],
+  ["plugins/isolation/out-of-process-plugin.ts", "createOutOfProcessPluginFactory", "spawnMxcPluginChild"],
+  ["plugins/isolation/mxc-plugin-child.ts", "spawnMxcPluginChild", "spawnMxcConfinedChild"],
+  ["main/memory-map/inference-child-win32.ts", "spawnInferenceChild", "spawnMxcBundledHolder"],
+  ["sandbox/wrap-bundled-command.ts", "spawnMxcBundledHolder", "spawnMxcConfinedChild"],
+  ["permissions/confined-child.ts", "composeFilesystem", "admitMxcExtensionFilesystem"],
+  ["permissions/asrt-sandbox.ts", "admitMxcExtensionFilesystem", "admitMxcExtensionFilesystemInSnapshot"],
+  ["permissions/asrt-sandbox.ts", "admitMxcExtensionFilesystemInSnapshot", "admitFilesystemPolicy"],
   ["permissions/windows-acl-grant-holder.ts", "holdWindowsFilesystemGrant", "grantWindowsWorkerFilesystemAccess"],
   ["sandbox/wrap-bundled-command.ts", "spawnWindowsBundledProcess", "holdWindowsFilesystemGrant"],
 ];
@@ -30,7 +38,7 @@ function walk(directory) {
       const text = readFileSync(path, "utf8");
       if (text.includes("grantWindowsAcl")) nativeModules.push(module);
       if (text.includes("SandboxManager.updateConfig")) configModules.push(module);
-      if (text.includes("grantWindowsAcl") || producers.some(([file]) => file === module) || module === "plugins/isolation/out-of-process-plugin.ts") texts.set(module, text);
+      if (text.includes("grantWindowsAcl") || producers.some(([file]) => file === module)) texts.set(module, text);
     }
   }
 }
@@ -45,10 +53,17 @@ function descendants(node) {
 }
 function callsIn(module, name) {
   // The implementation, not an overload signature: only it has a body.
-  const declaration = descendants(sources.get(module)).find(node => isFunctionDeclaration(node) && node.name?.text === name && node.body !== undefined);
+  const declaration = descendants(sources.get(module)).find(node =>
+    ((isFunctionDeclaration(node) && node.body !== undefined) || (isVariableDeclaration(node) && node.initializer !== undefined))
+    && node.name?.text === name);
   assert.ok(declaration, `${module}: ${name}`);
   return descendants(declaration).filter(isCallExpression).map(call => isIdentifier(call.expression) ? call.expression.text
     : isPropertyAccessExpression(call.expression) ? call.expression.name.text : undefined);
+}
+function assertCallBefore(calls, earlier, later) {
+  const first = calls.indexOf(earlier);
+  const second = calls.indexOf(later);
+  assert.ok(first >= 0 && second > first, `${earlier} must precede ${later}`);
 }
 test("native ACL grants have one producer admitted before account lookup", () => {
   assert.deepEqual(nativeModules, ["permissions/asrt-sandbox.ts"]);
@@ -84,6 +99,14 @@ for (const [module, producer, recipient] of producers) {
   });
 }
 test("the plugin holder uses the admitted grant chain", () => {
-  const calls = descendants(sources.get("plugins/isolation/out-of-process-plugin.ts")).filter(isCallExpression);
-  assert.equal(calls.filter(call => isIdentifier(call.expression) && call.expression.text === "holdWindowsFilesystemGrant").length, 1);
+  const calls = callsIn("plugins/isolation/out-of-process-plugin.ts", "createOutOfProcessPluginFactory");
+  assert.equal(calls.filter(name => name === "spawnMxcPluginChild").length, 1);
+});
+test("container holders admit filesystem grants before ranking, leasing or native creation", () => {
+  const policy = callsIn("permissions/confined-child.ts", "composeFilesystem");
+  assertCallBefore(policy, "admitMxcExtensionFilesystem", "rankMxcFilesystem");
+  const creation = callsIn("permissions/confined-child.ts", "spawnMxcConfinedChild");
+  assertCallBefore(creation, "runWithSandboxWritePreflight", "composeFilesystem");
+  assertCallBefore(creation, "composeFilesystem", "openMxcEgressLease");
+  assertCallBefore(creation, "composeFilesystem", "spawnMxcExtensionProcess");
 });
