@@ -363,8 +363,7 @@ async function dropOldestUntilUnderBudget(
     return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
   }
   const dropped: GenericMessage[] = [];
-  // A successful recap advances the schedule cutoff, so keep every covered
-  // record intact while archiving transcript rows to make room.
+  // Keep schedule records intact while archiving transcript rows to make room.
   let remainingHistory = toCompact.filter((message) => message.meta?.scheduleRunId === undefined).length;
   const surviving = toCompact.filter((message, index) => {
     if (currentTotal <= budget || remainingHistory <= 1 || message.meta?.scheduleRunId !== undefined) return true;
@@ -514,22 +513,17 @@ export async function compactWithBoundary(
   );
   const stubRemovedMessages = finalToCompact.length + reverseBudgetResult.droppedCount;
   const boundaryCreatedAtMs = new Date(boundary.createdAt).getTime();
-  // The recap takes records placed ahead of compacted rows, with the same
-  // exclusive timestamp comparison as the transcript merge.
-  let scheduleRunsCompactedBefore: number | undefined;
-  for (const { role, meta } of toCompact) {
-    if (meta?.scheduleRunsCompactedBefore !== undefined) {
-      scheduleRunsCompactedBefore = meta.scheduleRunsCompactedBefore;
-    } else if (role !== "tool_result" && meta?.requestOnly !== true && meta?.createdAt !== undefined) {
-      scheduleRunsCompactedBefore = Math.max(scheduleRunsCompactedBefore ?? -Infinity, meta.createdAt);
-    }
+  const priorBoundary = toCompact.findLast((message) => message.meta?.compactedScheduleRunIds !== undefined);
+  const compactedScheduleRunIds = new Set(priorBoundary?.meta?.compactedScheduleRunIds);
+  for (const { meta } of reverseBudgetResult.messages) {
+    if (meta?.scheduleRunId !== undefined) compactedScheduleRunIds.add(meta.scheduleRunId);
   }
   const stubMessage: GenericMessage = {
     role: "user",
     content: boundaryContent,
     meta: {
       compactBoundary: true,
-      ...(scheduleRunsCompactedBefore !== undefined ? { scheduleRunsCompactedBefore } : {}),
+      compactedScheduleRunIds: [...compactedScheduleRunIds],
       compactNum,
       removedCount: stubRemovedMessages,
       compactedAt: boundary.createdAt,

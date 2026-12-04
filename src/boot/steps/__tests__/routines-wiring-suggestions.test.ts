@@ -466,6 +466,54 @@ it.each(["startup", "failed append"] as const)("recovers missing connected run r
   }
 })());
 
+it("recovers a failed transcript append once after 21 later fires and a restart", withRoutinesStore(async ({ store, dir }) => {
+  const target = "22222222-2222-4222-8222-222222222222";
+  const chats = { [target]: {} };
+  const memory = new MemoryManager({ aveDir: dir });
+  const restarted = new MemoryManager({ aveDir: dir });
+  const run = vi.fn(async () => ({ summary: "Done", sessionId: target }));
+  try {
+    await memory.sessions.saveSession(target, []);
+    const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+      title: routine.title, prePrompt: "check the build", targetSessionId: target, schedule: { at: futureIso(), repeat: { kind: "daily" } },
+    });
+    const { handlers, appendScheduleRunRecord, send } = wire(run, chats, store, undefined, memory);
+    const failure = new Error("Transcript unavailable");
+    appendScheduleRunRecord.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const fired = requiredFixture(await store.markFired(item.id));
+    requiredFixture(handlers.llm)({ routine: { ...fired } });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    expect(appendScheduleRunRecord).toHaveBeenCalledTimes(2);
+    expect(memory.sessions.listScheduleRunRecords(target)).toEqual([]);
+
+    const strandedAt = requiredFixture(fired.lastFiredAt);
+    const laterFires = Array.from({ length: 21 }, (_, index) =>
+      new Date(Date.parse(strandedAt) + (index + 1) * 1_000).toISOString());
+    for (const firedAt of laterFires) {
+      const persisted = requiredFixture(await store.recordRunOutcome(item.id, firedAt, { ok: true }, undefined, target, target));
+      await memory.sessions.appendScheduleRunRecord(target, routine.title, requiredFixture(persisted.runs?.at(-1)));
+    }
+    expect(memory.sessions.listScheduleRunRecords(target).map(({ run }) => run.firedAt)).toEqual(laterFires);
+
+    await store.load();
+    restarted.load();
+    const startup = wire(run, chats, store, undefined, restarted);
+    await startup.ready;
+    expect(startup.appendScheduleRunRecord).toHaveBeenCalledExactlyOnceWith(
+      target, routine.title, expect.objectContaining({ firedAt: strandedAt }),
+    );
+    const nextStartup = wire(run, chats, store, undefined, restarted);
+    await nextStartup.ready;
+    expect(nextStartup.appendScheduleRunRecord).not.toHaveBeenCalled();
+    expect(restarted.sessions.listScheduleRunRecords(target).map(({ run }) => run.firedAt))
+      .toEqual([...laterFires, strandedAt]);
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    memory.sessions.closeSearchIndex();
+    restarted.sessions.closeSearchIndex();
+  }
+}));
+
 it.each(["during the turn", "before startup recovery"] as const)("delivers to the fire's chat after a relink %s", (relinkAt) => withRoutinesStore(async ({ store, dir }) => {
   const owner = "22222222-2222-4222-8222-222222222222";
   const replacement = "33333333-3333-4333-8333-333333333333";

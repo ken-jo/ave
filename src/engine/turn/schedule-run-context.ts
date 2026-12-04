@@ -3,10 +3,10 @@ import { MAX_ROUTINE_FAILURE_REASON_LENGTH, mergeScheduleRunRecords, type Schedu
 import type { GenericMessage } from "../llm/types.js";
 
 export function projectScheduleRunHistory(messages: GenericMessage[], records: ScheduleRunRecord[]): GenericMessage[] {
-  const boundaryIndex = messages.findLastIndex((message) => message.meta?.scheduleRunsCompactedBefore !== undefined);
-  const cutoff = messages[boundaryIndex]?.meta?.scheduleRunsCompactedBefore;
-  const start = cutoff === undefined ? 0 : boundaryIndex + 1;
-  const eligible = cutoff === undefined ? records : records.filter((record) => record.recordedAt >= cutoff);
+  const boundaryIndex = messages.findLastIndex((message) => message.meta?.compactedScheduleRunIds !== undefined);
+  const coveredIds = new Set(messages[boundaryIndex]?.meta?.compactedScheduleRunIds);
+  const start = boundaryIndex + 1;
+  const eligible = records.filter((record) => !coveredIds.has(record.id));
   const projected = mergeScheduleRunRecords(messages.slice(start), eligible, ({ id, title, run }): GenericMessage => ({
     role: "user",
     meta: { requestOnly: true, scheduleRunId: id },

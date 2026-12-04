@@ -128,8 +128,8 @@ export interface MessageMeta {
   requestOnlyParts?: number;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
-  /** Exclusive recording-time cutoff for schedule runs covered by this recap. */
-  scheduleRunsCompactedBefore?: number;
+  /** Schedule run IDs supplied to this recap or carried forward from an earlier recap. */
+  compactedScheduleRunIds?: string[];
 
   removedCount?: number;
   /** Compact boundary #N in the numbered checkpoint chain. */

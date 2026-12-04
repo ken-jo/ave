@@ -17,7 +17,6 @@ import { fireScheduledTemplate } from "../../main/routines-template-run.js";
 import { mayFire } from "../../work-board/workflow/schedule-breaker.js";
 
 const log = createLogger("ave");
-const SCHEDULE_RUN_RECONCILE_LIMIT = 20;
 
 export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   const { routinesScheduler, routineEngine, routinesStore, getMainWindow, notificationService, memoryManager } = ctx;
@@ -46,7 +45,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   };
   const reconcile = async (routine: RoutineRecord): Promise<void> => {
     const recordedByChat = new Map<string, Set<string>>();
-    for (const run of routine.runs?.slice(-SCHEDULE_RUN_RECONCILE_LIMIT) ?? []) {
+    for (const run of routine.runs ?? []) {
       const target = run.owningChatId;
       if (!target) continue;
       try {

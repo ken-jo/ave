@@ -8,6 +8,7 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
 import { SessionRepository } from "../../memory/session-repository.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
+import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -15,8 +16,9 @@ import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import type { GenericMessage, LLMProvider, ProviderConfig, StreamTurnParams } from "../llm/types.js";
-import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
+import { compactWithBoundary, type CompactRecapReviewer, SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
 import { systemSubagentModelOptions } from "../system-subagent-route.js";
+import { projectScheduleRunHistory } from "../turn/schedule-run-context.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 
 withSourceHostResources();
@@ -38,6 +40,35 @@ afterEach(async () => {
 });
 
 describe("hidden compaction instance persistence", () => {
+  it("keeps unsupplied records when the clock moves backward between appends", async () => {
+    const messages: GenericMessage[] = [{ role: "user", content: "Older conversation", meta: { createdAt: 150 } }];
+    const records: ScheduleRunRecord[] = [100, 190, 110].map((recordedAt) => ({
+      kind: "schedule-run",
+      id: String(recordedAt),
+      title: `Run at ${recordedAt}`,
+      recordedAt,
+      run: { routineId: "digest", firedAt: new Date(recordedAt).toISOString(), status: "done" },
+    }));
+    const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
+    const markerIds = (history: GenericMessage[]) => history.flatMap(({ meta }) =>
+      meta?.scheduleRunId === undefined ? [] : [meta.scheduleRunId]);
+    expect(markerIds(buildProviderMessages(messages))).toEqual(["100", "190", "110"]);
+    const review = vi.fn<CompactRecapReviewer["review"]>(async () =>
+      SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nSummary`).join("\n\n"));
+    const { newHistory } = await compactWithBoundary({
+      messages, buildProviderMessages, memoryReviewer: { review },
+      preserveRecentTurns: 0, preserveRecentTokens: 0, preflightTokens: 0,
+      compactNum: 1, sessionId: "backward-clock",
+    });
+    expect(review).toHaveBeenCalledOnce();
+    const prompt = requiredFixture(review.mock.calls[0])[1];
+    expect(prompt).toContain("Run at 100");
+    expect(prompt).not.toContain("Run at 190");
+    expect(prompt).not.toContain("Run at 110");
+    expect(newHistory[0]?.meta?.compactedScheduleRunIds).toEqual(["100"]);
+    expect(markerIds(buildProviderMessages(newHistory))).toEqual(["190", "110"]);
+  });
+
   it.each([
     { trigger: "manual", selected: false, raw: false },
     { trigger: "manual", selected: true, raw: false },
@@ -203,6 +234,7 @@ describe("hidden compaction instance persistence", () => {
     expect(metadata?.checkpoints).toHaveLength(2);
     const savedHistory = reopenedMain.loadSession(sessionId) as GenericMessage[] | null;
     const savedBoundary = requiredFixture(savedHistory).find((message) => message.meta?.compactBoundary);
+    expect(savedBoundary?.meta?.compactedScheduleRunIds).toEqual([...firstIds, preservedId]);
     expect(markerIds(loop.buildProviderMessages(requiredFixture(savedHistory)))).toEqual([secondPreservedId]);
     const liveBoundary = liveHistory.find((message) => message.meta?.compactBoundary);
     for (const saved of [liveBoundary, savedBoundary, metadata?.checkpoints?.[1], metadata?.summaryPreamble]) {
