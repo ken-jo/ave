@@ -1,4 +1,4 @@
-import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
@@ -307,7 +307,7 @@ export async function authorizeToolInvocation(
       message,
       true,
       startTime,
-      refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE),
+      blockedPermission.reasonCode === RULE_ASK_NO_APPROVER_CODE ? blockedPermission : refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE),
       Infinity,
       invocationPermissionContext,
       invocationCategory,
@@ -754,7 +754,7 @@ export async function authorizeToolInvocation(
     const unattendedReview = permissionResult.pipelineRequest?.unattended !== undefined &&
       permissionResult.reviewer?.route === "headless" && permissionResult.reviewer.verdict === undefined;
     if (permissionResult.decision === "deny" && !unattendedReview) {
-      if (permissionResult.reasonCode === "no-approver" && invocationPermissionContext.headless !== true &&
+      if (isNoApproverDenial(permissionResult.reasonCode) && invocationPermissionContext.headless !== true &&
           invocationPermissionContext.approvalSurface === "unavailable") {
         return returnAuthorizationRequired(permissionResult);
       }

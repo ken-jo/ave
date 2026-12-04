@@ -131,6 +131,48 @@ describe("ToolExecutor authorization-required control", () => {
     });
   });
 
+  it("terminates a saved ask when the host has no approval surface", async () => {
+    const execute = vi.fn(async () => ({ output: "executed", isError: false }));
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: "write_probe",
+      description: "Write probe",
+      source: "builtin",
+      category: "write",
+      jsonSchema: { type: "object", properties: {} },
+      execute,
+    }));
+    const requestAndWait = vi.fn();
+    const manager = askingPermissionManager();
+    await manager.addAlwaysAskedPersist("write_probe");
+    const executor = new ToolExecutor(
+      registry,
+      undefined,
+      manager,
+      undefined,
+      { requestAndWait } as never,
+    );
+
+    const [result] = await executor.executeAll(
+      [{ id: "ordinary-ask", name: "write_probe", input: {} }],
+      {
+        sessionId: "authorization-required",
+        permissionContext: userPermissionContext({ approvalSurface: "unavailable" }),
+      },
+    );
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(result.is_error).toBe(true);
+    expect(authorizationRequiredStateOf(result.authorizationRequired)).toEqual({
+      kind: "tool",
+      toolName: "write_probe",
+      source: "builtin",
+      category: "write",
+      reason: "approval-surface-unavailable",
+    });
+  });
+
   it("preserves the desktop approval flow when an interactive surface exists", async () => {
     const execute = vi.fn(async () => ({ output: "executed", isError: false }));
     const registry = new ToolRegistry();

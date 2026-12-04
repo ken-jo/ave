@@ -5,7 +5,7 @@ import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
-import { HEADLESS_HOST_RULE_REASON_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -486,6 +486,7 @@ export async function executeAuthorizedToolInvocation(
   let authorizationRequired: AuthorizationRequiredControl | undefined;
   let effectAuthorizationRequired: AuthorizationRequiredControl | undefined;
   let effectNoApprover = false;
+  let effectAskRuleDenial: PermissionCheckResult | undefined;
   let effectApprovalRefusal: EffectApprovalRefusal | undefined;
   let latePermissionHookChain: import("./pipeline/permission-decision.js").HookResult[] | undefined;
   let handlerAdmissionBlocked = true;
@@ -1331,7 +1332,8 @@ export async function executeAuthorizedToolInvocation(
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);
             },
-            () => {
+            (permission) => {
+              if (permission.reasonCode === RULE_ASK_NO_APPROVER_CODE) effectAskRuleDenial ??= permission;
               effectAuthorizationRequired ??= issueAuthorizationRequiredControl({
                 kind: "tool", toolName: toolUse.name, source, category: invocationCategory,
                 reason: "approval-surface-unavailable",
@@ -1856,7 +1858,7 @@ export async function executeAuthorizedToolInvocation(
     latePermissionHookChain,
   );
   const auditedPermissionResult = authorizationRequired || effectNoApprover
-    ? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
+    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
     : permissionResult;
   await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, displayContent, isError, startTime, auditedPermissionResult, rateResult.remaining, invocationPermissionContext, invocationCategory, executionCwd, targetFilePath, terminationReason, successHookChain);
   if (rationaleResumeContext?.started) {

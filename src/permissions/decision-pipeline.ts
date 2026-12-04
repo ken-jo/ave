@@ -69,7 +69,12 @@ export const HEADLESS_HOST_RULE_REASON_CODE = "headless-host-saved-rule";
 export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
 export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";
 
+export const RULE_ASK_NO_APPROVER_CODE = "rule-ask-no-approver";
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
+
+export function isNoApproverDenial(reasonCode: string | undefined): boolean {
+  return reasonCode === "no-approver" || reasonCode === RULE_ASK_NO_APPROVER_CODE;
+}
 
 export function isDirectRuleAsk(reasonCode: string | undefined): boolean {
   return reasonCode === "rule-ask";
@@ -139,7 +144,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.manualRerun) return askHuman(request, "manual-rerun", "The rerun requires fresh human approval.");
   if (request.rules?.ask !== undefined) {
-    if (request.headless) return { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE };
+    if (request.headless) return { outcome: "deny", reasonCode: RULE_ASK_NO_APPROVER_CODE, reason: NO_APPROVER_MESSAGE };
     if (request.askRuleGranted && !request.exfiltration) {
       return { outcome: "allow", reasonCode: "ask-rule-conversation-allow", reason: "The user approved this invocation for the conversation." };
     }
