@@ -119,6 +119,8 @@ export interface MessageMeta {
   requestOnly?: true;
   /** Identity of a stored schedule run projected into a provider request. */
   scheduleRunId?: string;
+  /** Last stored record suppressed by the projection limit, in transcript append order. */
+  omittedScheduleRunsThrough?: string;
   /**
    * The last N content parts of this user row exist only in the request being
    * sent (the turn context, a round nudge). The row's own content precedes

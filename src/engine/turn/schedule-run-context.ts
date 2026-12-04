@@ -2,12 +2,19 @@ import { escapeJsonForFence } from "../../shared/fence-sanitizer.js";
 import { MAX_ROUTINE_FAILURE_REASON_LENGTH, mergeScheduleRunRecords, type ScheduleRunRecord } from "../../shared/routines-types.js";
 import type { GenericMessage } from "../llm/types.js";
 
+export const MAX_PROJECTED_SCHEDULE_RUNS = 20;
+
 export function projectScheduleRunHistory(messages: GenericMessage[], records: ScheduleRunRecord[]): GenericMessage[] {
   const boundaryIndex = messages.findLastIndex((message) => message.meta?.compactedScheduleRunIds !== undefined);
   const coveredIds = new Set(messages[boundaryIndex]?.meta?.compactedScheduleRunIds);
   const start = boundaryIndex + 1;
-  const eligible = records.filter((record) => !coveredIds.has(record.id));
-  const projected = mergeScheduleRunRecords(messages.slice(start), eligible, ({ id, title, run }): GenericMessage => ({
+  const omittedThrough = messages[boundaryIndex]?.meta?.omittedScheduleRunsThrough;
+  const priorOmittedEnd = records.findIndex(({ id }) => id === omittedThrough) + 1;
+  const eligible = records.slice(priorOmittedEnd).filter(({ id }) => !coveredIds.has(id));
+  const newlyOmitted = Math.max(0, eligible.length - MAX_PROJECTED_SCHEDULE_RUNS);
+  const omittedCount = records.slice(0, priorOmittedEnd).filter(({ id }) => !coveredIds.has(id)).length + newlyOmitted;
+  const lastOmitted = newlyOmitted > 0 ? eligible[newlyOmitted - 1]?.id : records[priorOmittedEnd - 1]?.id;
+  const projected = mergeScheduleRunRecords(messages.slice(start), eligible.slice(newlyOmitted), ({ id, title, run }): GenericMessage => ({
     role: "user",
     meta: { requestOnly: true, scheduleRunId: id },
     content: [
@@ -25,5 +32,13 @@ export function projectScheduleRunHistory(messages: GenericMessage[], records: S
       "</ave-schedule-result>",
     ].join("\n"),
   }));
-  return messages.slice(0, start).concat(projected);
+  const prefix = messages.slice(0, start);
+  if (lastOmitted !== undefined) {
+    prefix.push({
+      role: "user",
+      meta: { requestOnly: true, omittedScheduleRunsThrough: lastOmitted },
+      content: `${omittedCount} earlier schedule results omitted (see the schedule panel)`,
+    });
+  }
+  return prefix.concat(projected);
 }

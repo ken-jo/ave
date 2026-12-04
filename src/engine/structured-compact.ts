@@ -365,11 +365,17 @@ async function dropOldestUntilUnderBudget(
   const dropped: GenericMessage[] = [];
   // Keep schedule records intact while archiving transcript rows to make room.
   let remainingHistory = toCompact.filter((message) => message.meta?.scheduleRunId === undefined).length;
-  const surviving = toCompact.filter((message, index) => {
+  let surviving = toCompact.filter((message, index) => {
     if (currentTotal <= budget || remainingHistory <= 1 || message.meta?.scheduleRunId !== undefined) return true;
     dropped.push(message);
     currentTotal -= perMessageTokens[index];
     remainingHistory--;
+    return false;
+  });
+  // A small recap route may need to leave some projected results for a later recap.
+  surviving = surviving.filter((message) => {
+    if (currentTotal <= budget || message.meta?.scheduleRunId === undefined) return true;
+    currentTotal -= estimateMessageTokensForWire(message);
     return false;
   });
   const droppedCount = dropped.length;
@@ -449,7 +455,11 @@ export async function compactWithBoundary(
     ? Math.floor(summaryInputTokens * 0.9) - estimateTokens(SUMMARY_TEMPLATE_PROMPT_V1) - estimateTokens(focus ?? "")
     : Infinity;
   const llmInputBudget = Math.max(1, Math.min(preflightTokens > 0 ? Math.floor(preflightTokens * 0.9) : Infinity, summaryBudget));
-  const projected = buildProviderMessages(toCompact);
+  // The omission marker belongs to request context and carries the projection's cutoff into the checkpoint.
+  const projection = buildProviderMessages(toCompact);
+  const omittedThrough = projection.find(({ meta }) =>
+    meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined)?.meta?.omittedScheduleRunsThrough;
+  const projected = projection.filter(({ meta }) => !(meta?.requestOnly && meta.omittedScheduleRunsThrough !== undefined));
   // The shared projection appends later records after the last transcript row.
   const lastCompacted = projected.findLastIndex((message) => message.meta?.scheduleRunId === undefined);
   const recapMessages = projected.slice(0, lastCompacted + 1);
@@ -524,6 +534,9 @@ export async function compactWithBoundary(
     meta: {
       compactBoundary: true,
       compactedScheduleRunIds: [...compactedScheduleRunIds],
+      ...((omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough) !== undefined
+        ? { omittedScheduleRunsThrough: omittedThrough ?? priorBoundary?.meta?.omittedScheduleRunsThrough }
+        : {}),
       compactNum,
       removedCount: stubRemovedMessages,
       compactedAt: boundary.createdAt,

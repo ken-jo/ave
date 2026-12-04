@@ -19,6 +19,8 @@ import type { GenericMessage, LLMProvider, ProviderConfig, StreamTurnParams } fr
 import { compactWithBoundary, type CompactRecapReviewer, SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
 import { systemSubagentModelOptions } from "../system-subagent-route.js";
 import { projectScheduleRunHistory } from "../turn/schedule-run-context.js";
+import { estimateMessagesTokens } from "../auto-compact.js";
+import { CompressionStatus } from "../../shared/compact-status.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 
 withSourceHostResources();
@@ -40,6 +42,35 @@ afterEach(async () => {
 });
 
 describe("hidden compaction instance persistence", () => {
+  it("bounds 500 skip records before and after a short-history compaction", async () => {
+    const messages: GenericMessage[] = [{ role: "user", content: "Check the schedule", meta: { createdAt: 501 } }];
+    const records: ScheduleRunRecord[] = Array.from({ length: 500 }, (_, recordedAt) => ({
+      kind: "schedule-run", id: String(recordedAt), title: "Scheduled digest", recordedAt,
+      run: { routineId: "digest", firedAt: new Date(recordedAt).toISOString(), status: "skipped", reason: { code: "plugins-missing" } },
+    }));
+    const buildProviderMessages = (history: GenericMessage[]) => projectScheduleRunHistory(history, records);
+    const review = vi.fn<CompactRecapReviewer["review"]>(async () =>
+      SUMMARY_TEMPLATE_HEADERS_V1.map((header) => `## ${header}\nSummary`).join("\n\n"));
+    const compact = (preserveRecentTurns: number) => compactWithBoundary({
+      messages, buildProviderMessages, memoryReviewer: { review },
+      preserveRecentTurns, preserveRecentTokens: 0, preflightTokens: 8192, compactNum: 1, sessionId: "many-skips",
+    });
+    const { status, newHistory } = await compact(1);
+    expect(status).toBe(CompressionStatus.NOOP);
+    expect(review).not.toHaveBeenCalled();
+    const request = buildProviderMessages(newHistory);
+    expect(estimateMessagesTokens(request)).toBeLessThan(2500);
+    expect(request.flatMap(({ meta }) => meta?.scheduleRunId ?? [])).toEqual(records.slice(-20).map(({ id }) => id));
+    const line = "480 earlier schedule results omitted (see the schedule panel)";
+    expect(request.filter(({ content }) => content === line)).toHaveLength(1);
+
+    const summarized = await compact(0);
+    expect(summarized.status).toBe(CompressionStatus.SUMMARIZED);
+    const next = buildProviderMessages(summarized.newHistory);
+    expect(next.some(({ meta }) => meta?.scheduleRunId !== undefined)).toBe(false);
+    expect(next.filter(({ content }) => content === line)).toHaveLength(1);
+  });
+
   it("keeps unsupplied records when the clock moves backward between appends", async () => {
     const messages: GenericMessage[] = [{ role: "user", content: "Older conversation", meta: { createdAt: 150 } }];
     const records: ScheduleRunRecord[] = [100, 190, 110].map((recordedAt) => ({
