@@ -168,8 +168,6 @@ export const PERMISSIONS = {
   // MUTATING (sender-frame-guarded + user-gesture intent): change it. The only writer of `upstreamProxy`; `settings:update` refuses the key.
   upstreamProxySet: "ave:permissions:upstream-proxy-set",
   updateSecuritySettings: "ave:permissions:update-security-settings",
-  // MUTATING (sender-frame-guarded): the ONLY user-consented privilege escalation entry point;
-  // triggers ASRT installWindowsSandbox's single self-elevating UAC prompt. Never auto-triggered.
   // Home content review: the read serves one snapshot; approve and remove act only on its rows and need a user gesture.
   homeTrustReview: "ave:permissions:home-trust-review",
   homeTrustApprove: "ave:permissions:home-trust-approve",

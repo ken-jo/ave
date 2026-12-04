@@ -694,8 +694,6 @@ export function buildInternalApiSurface() {
       resolvesNames?: boolean;
       clearCredentials?: boolean;
     }) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
-    /** MUTATING: trigger the one-time Windows srt-win install (one self-elevating UAC prompt). The ONLY user-consented privilege-escalation entry
-     * point; only ever called from an explicit "Install now" click. Auto-injects the user-keyboard intent the sender-guarded handler requires. */
     homeTrustReview: async () => ipcRenderer.invoke(PERMISSIONS.homeTrustReview),
     /** MUTATING: approve rows of the served review snapshot; without keys, approve all (offered only for a clean legacy home). */
     homeTrustApprove: async (snapshotId: string, keys?: readonly string[]) =>
