@@ -4,7 +4,7 @@ import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
-import { HEADLESS_HOST_RULE_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -681,7 +681,7 @@ export async function executeAuthorizedToolInvocation(
     if (attendedHostDecision && invocationPermissionContext.headless) throw new Error("The approval recipient disconnected before host execution.");
   };
   const requireSavedHeadlessRule = permissionResult?.reasonCode === HEADLESS_HOST_RULE_REASON_CODE;
-  const verifiedHostRead = permissionResult?.reasonCode === VERIFIED_HOST_READ_REASON_CODE;
+  const verifiedHostRead = permissionResult?.pipelineRequest?.shell?.verifiedHostRead === true;
   const requiresShellPermit = () => verifiedHostRead || requireSavedHeadlessRule || hostShellRequiresExplicitApproval ||
     (processCwd !== undefined && "directory" in processCwd && processCwd.directory.held);
   const hostShellExecutionPermit =

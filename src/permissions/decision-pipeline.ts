@@ -64,7 +64,7 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 // An exact saved rule passed the no-confinement floor; the reason names the rule.
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
 
-export const VERIFIED_HOST_READ_REASON_CODE = "verified-host-read";
+const VERIFIED_HOST_READ_REASON_CODE = "verified-host-read";
 export const HEADLESS_HOST_RULE_REASON_CODE = "headless-host-saved-rule";
 export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
 export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";

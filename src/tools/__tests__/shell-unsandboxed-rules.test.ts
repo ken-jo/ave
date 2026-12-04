@@ -469,6 +469,25 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
     expect(result.result.content).toContain(output);
   });
 
+  it.each([
+    { mode: "allow", rules: [], reasonCode: "allow-mode", cardCount: 0 },
+    { mode: "default", rules: [{ pattern: "**", action: "allow" }], reasonCode: "rule-allow", cardCount: 0 },
+    { mode: "default", rules: [{ pattern: "Bash(find *)", action: "ask" }], reasonCode: "rule-ask", cardCount: 1 },
+  ] as const)("executes the same proved traversal after $reasonCode", async ({ mode, rules, reasonCode, cardCount }) => {
+    writeFileSync(join(dir, "input.txt"), "one\n");
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    pm.setMode(mode);
+    pm.setRules(rules.map(rule => withCurrentShellRuleVersion(rule)));
+    pm.setBlockReadsOutsideWorkingDirectories(true);
+    const result = await run({ substrate: "sandbox-off", rules: [], pm,
+      command: "find . -maxdepth 1 -name '*.txt' -print", executionMode: "default", answer: "allow-once" });
+    expect(result.decision?.reasonCode).toBe(reasonCode);
+    expect(result.cards).toHaveLength(cardCount);
+    expect(result.review).not.toHaveBeenCalled();
+    expect(result.result.is_error, String(result.result.content)).toBeUndefined();
+    expect(result.result.content).toContain("./input.txt");
+  });
+
   it("runs verified host status against the real index without refreshing it", async ({ skip, onTestFinished }) => {
     if (!isSupportedGitVersion(execFileSync("git", ["--version"], { encoding: "utf8" }))) {
       return skip("Native Git is below the recipe version floor");
