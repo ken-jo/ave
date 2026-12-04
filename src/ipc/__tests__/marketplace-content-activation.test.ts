@@ -128,10 +128,10 @@ describe("createContentActivation", () => {
     const writeMcp = (mcpServers: Record<string, unknown>) =>
       writeFileSync(join(source, "mcp.json"), JSON.stringify({ $schema: `${schema}/mcp.schema.json`, mcpServers }));
     writeMcp({
-      "a-invalid": { type: "stdio", command: ["raw-secret-probe"] },
+      "a invalid": { type: "stdio", command: ["raw-secret-probe"] },
       "b-legacy": { type: "sse", url: `${origin}/legacy?key=raw-secret-probe` },
       "c-cwd": { type: "stdio", command: "node", args: ["./server/entry.mjs"], cwd: "./missing" },
-      "d-fails": endpoint("fails"), "e-health": endpoint("health"), "f-no-consent": endpoint("unchecked"),
+      "d-fails": endpoint("fails"), "e-health": endpoint("health"), "f unchecked": endpoint("unchecked"),
     });
     const calls: string[] = [];
     const fetchProbe: typeof fetch = async (input, init) => {
@@ -184,7 +184,7 @@ describe("createContentActivation", () => {
         return { name: server, digest: entry.digest };
       });
       expect(await handler(isolatedAppFrameEvent())).toMatchObject({ ok: false, error: "unauthorized-frame" });
-      await expect(runtime.store.install(staged, { componentConsents: [{ name: "a-invalid", digest: "a".repeat(64) }] })).rejects.toThrow();
+      await expect(runtime.store.install(staged, { componentConsents: [{ name: "a invalid", digest: "a".repeat(64) }] })).rejects.toThrow();
       expect(calls).toEqual([]);
       expect(runtime.store.list()).toEqual([]);
       const installed = await runtime.store.install(staged, { componentConsents: consents });
@@ -197,7 +197,7 @@ describe("createContentActivation", () => {
         { reason: "working-directory" },
         { subject: "mcp.json#d-fails", reason: "connection-deferred" },
         { subject: "mcp.json#e-health", reason: "connection-deferred" },
-        { subject: "mcp.json#f-no-consent", reason: "connection-deferred" },
+        { subject: "mcp.json#@6", reason: "connection-deferred" },
       ] } });
       expect(calls).toEqual([]);
       release.resolve();
@@ -208,7 +208,7 @@ describe("createContentActivation", () => {
           { reason: "working-directory" },
           { subject: "mcp.json#d-fails", reason: "connection-check-failed" },
           { subject: "mcp.json#e-health", reason: "connection-check-failed" },
-          { subject: "mcp.json#f-no-consent", reason: "connection-check-failed" },
+          { subject: "mcp.json#@6", reason: "connection-check-failed" },
         ] } }));
         expect(registry.listAll()).toEqual([]);
         expect(calls).toEqual([]);
@@ -221,11 +221,11 @@ describe("createContentActivation", () => {
       expect(skills.mock.calls.at(-1)?.[0]).toMatchObject([{ content: { components: { skills: [{ name: "review" }] } } }]);
       const result = await read();
       expect(result).toMatchObject({ ok: true, content: { mcpDiagnostics: [
-        { reason: "invalid-server", subject: "mcp.json#a-invalid" },
+        { reason: "invalid-server", subject: "mcp.json#@1" },
         { reason: "unsupported-transport", subject: "mcp.json#b-legacy" },
         { reason: "working-directory", subject: "mcp.json#c-cwd" },
         { reason: "connection_failed", subject: "mcp.json#d-fails" },
-        { reason: "approval-required", subject: "mcp.json#f-no-consent" },
+        { reason: "approval-required", subject: "mcp.json#@6" },
       ] } });
       expect(JSON.stringify(result)).not.toContain("raw-secret-probe");
       await runtime.reload();
@@ -357,7 +357,7 @@ describe("createContentActivation", () => {
     });
     Object.defineProperty(process, "platform", { ...platformProperty, value: platform });
     const approval = createContentActivation(deps, mcp, hooks).approveComponents(selected, {
-      kind: "agent-plugin", files: [],
+      kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" }, files: [],
       components: {
         skills: [], agents: [], prompts: [], routineTemplates: [],
         hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test", method: "POST" }, timeoutMs: 1500, digest }],
@@ -405,7 +405,7 @@ describe("createContentActivation", () => {
     const mcp = new AgentPluginMcpRuntime(mcpManager, { dataDirForPackage });
     const activation = createContentActivation(deps, mcp, hooks);
     const approval = activation.approveComponents(selected, {
-      kind: "agent-plugin", files: [],
+      kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" }, files: [],
       components: {
         skills: [], agents: [], prompts: [], routineTemplates: [],
         hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test", method: "POST" }, timeoutMs: 1500, digest }],
@@ -452,7 +452,7 @@ describe("createContentActivation", () => {
       return {
         plan: { kind: "agent-plugin", name, version, sourceId: "acme", sourceOrigin: "custom", snapshotCommit: pin, versionCommit: pin, packagePath: `plugins/${name}`, minAppVersion: "0.1.0" },
         files, contentSha256: treeDigest(files), minAppVersion: "0.1.0", hostProtocol: null,
-        content: { kind: "agent-plugin", files, components: {
+        content: { kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" }, files, components: {
           skills: [], agents: [], prompts: [], routineTemplates: [],
           hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test", method: "POST" }, timeoutMs: 1500, digest }],
           mcpServers: { notes: { transport: "http", url: "https://mcp.example.test", digest } },

@@ -1,6 +1,6 @@
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
 import { HostProgramNotFoundError } from "../shared/host-program-path.js";
-import { MCP_DIAGNOSTIC_MESSAGES, mcpDiagnosticSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
+import { MCP_DIAGNOSTIC_MESSAGES } from "../shared/agent-plugin-mcp-diagnostic.js";
 import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { proveRemoval, removeContent } from "../marketplace/content/removal.js";
 import { MCP_OAUTH_INDEX_KEY } from "../data/secret-document-store.js";
@@ -1470,8 +1470,9 @@ export class McpManager {
       degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId, localId, code,
         message: message ?? MCP_DIAGNOSTIC_MESSAGES.connection[code], retryable, lastAttemptAt: new Date().toISOString() }));
       if (portable) {
-        const ordinal = projections.findIndex((entry) => entry.owner.localId === localId) + 1;
-        log.warn({ reason: code, subject: mcpDiagnosticSubject(localId, ordinal) }, "Agent plugin MCP connection status");
+        const subject = projection.owner.diagnosticSubject;
+        if (subject === undefined) throw new Error("Portable MCP projection has no diagnostic subject");
+        log.warn({ reason: code, subject }, "Agent plugin MCP connection status");
       }
     };
     const reconnect = this.bundledReconnect.getStore();

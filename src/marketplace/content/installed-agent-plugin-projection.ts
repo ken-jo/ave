@@ -1,4 +1,4 @@
-import { isAgentPluginMcpDiagnostic, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
+import { isAgentPluginMcpDiagnostic, isMcpEntrySubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { sanitizeZipEntryPath } from "../../plugins/zip-entry-path.js";
@@ -21,6 +21,7 @@ export interface InstalledAgentPluginProjection {
   executablePaths: string[];
   diagnostics: Array<{ subject: string; message: string }>;
   skipped: string[];
+  mcpSubjects?: Record<string, string>;
   mcpDiagnostics?: AgentPluginMcpDiagnostic[];
 }
 
@@ -59,6 +60,14 @@ function isProjection(value: unknown): value is InstalledAgentPluginProjection {
     if (!Array.isArray(value.mcpDiagnostics) || value.mcpDiagnostics.length > 129
       || !value.mcpDiagnostics.every((item: unknown) => isAgentPluginMcpDiagnostic(item)
         && (item.stage === "capture" || item.stage === "discovery"))) return false;
+  }
+  if (Object.hasOwn(value, "mcpSubjects")) {
+    fields.push("mcpSubjects");
+    if (!isAgentPluginComponentProjection(value.components) || !isRecord(value.mcpSubjects)) return false;
+    const subjects = value.mcpSubjects;
+    const names = Object.keys(value.components.mcpServers);
+    if (!hasFields(subjects, names) || !Object.values(subjects).every(isMcpEntrySubject)
+      || new Set(Object.values(subjects)).size !== names.length) return false;
   }
   return hasFields(value, fields)
     && value.format === 1 && typeof value.recordDigest === "string" && SHA256.test(value.recordDigest)

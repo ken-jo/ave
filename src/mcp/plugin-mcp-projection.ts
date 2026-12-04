@@ -20,6 +20,7 @@ export interface PluginMcpOwner {
   activationId: string;
   generationId: string;
   localId: string;
+  diagnosticSubject?: string;
   fingerprint: string;
 }
 

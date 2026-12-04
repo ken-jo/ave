@@ -23,7 +23,7 @@ function fixture(command: string, args: string[] = [], cwd?: string, env?: Recor
   const parsed = parsePortableMcp(JSON.stringify({ $schema: SCHEMA, mcpServers: { local: { type: "stdio", command, args, ...(cwd ? { cwd } : {}), ...(env ? { env } : {}) } } }));
   const projected = projectPortableMcp(parsed);
   const staticServers = { local: { ...projected.local!, digest: "a".repeat(64) } } as AgentPluginComponents["mcpServers"];
-  return { staticServers, generationRoot, dataDir, activation: { packageName: "kit", version: "1.0.0", generationRoot, dataDir, activationId: "run-a", generationId: "tree-a", approvalDigests: { local: "c".repeat(64) } } };
+  return { staticServers, generationRoot, dataDir, activation: { packageName: "kit", version: "1.0.0", generationRoot, dataDir, activationId: "run-a", generationId: "tree-a", diagnosticSubjects: new Map([["local", "mcp.json#local"]]), approvalDigests: { local: "c".repeat(64) } } };
 }
 
 describe("agent plugin MCP runtime resolution", () => {
@@ -167,7 +167,8 @@ it.each(["./missing", "./server/run"])("isolates a missing or non-directory cwd 
   const result = resolveRuntimeMcp({
     "a-refused": { ...healthy, cwd }, local: healthy,
   } as AgentPluginComponents["mcpServers"], {
-    ...item.activation, approvalDigests: { "a-refused": null, local: item.activation.approvalDigests.local },
+    ...item.activation, diagnosticSubjects: new Map([["a-refused", "mcp.json#a-refused"], ["local", "mcp.json#local"]]),
+    approvalDigests: { "a-refused": null, local: item.activation.approvalDigests.local },
   });
   expect(result.diagnostics).toEqual([{ packageName: "kit", severity: "warning", stage: "preparation",
     subject: "mcp.json#a-refused", reason: "working-directory" }]);
@@ -195,7 +196,7 @@ it("refuses HTTP URL controls at discovery and prepares the healthy sibling", ()
   const servers = Object.fromEntries(Object.entries(discovery.projected)
     .map(([name, server]) => [name, { ...server, digest: "a".repeat(64) }]));
   const { projections, diagnostics } = resolveRuntimeMcp(servers, {
-    ...item.activation, approvalDigests: { healthy: null },
+    ...item.activation, diagnosticSubjects: discovery.subjects, approvalDigests: { healthy: null },
   });
   expect(diagnostics).toEqual([]);
   expect(projections.map(({ config }) => config)).toMatchObject([{ transport: "http", url: "https://example.test/healthy" }]);

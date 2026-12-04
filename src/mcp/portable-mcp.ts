@@ -1,5 +1,5 @@
 import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
-import { mcpDiagnosticSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
+import { mcpDiagnosticSubject, requireMcpSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
 import packageSchema from "../../schemas/marketplace/package.schema.json" with { type: "json" };
 import { isRecord } from "../shared/is-record.js";
 import * as Ajv2020Module from "ajv/dist/2020.js";
@@ -192,7 +192,6 @@ function projectServer(name: string, server: PortableMcpServer, declaration: Bun
 function projectEntries(servers: Record<string, unknown>, auth: BundledMcpAuth) {
   const { accepted, failures, names } = readEntries(servers);
   const projected = Object.create(null) as StaticBundledMcp;
-  const ordinals = new Map(names.map((name, index) => [name, index + 1]));
   for (const [index, name] of names.entries()) {
     const server = accepted[name];
     if (!server) continue;
@@ -204,22 +203,36 @@ function projectEntries(servers: Record<string, unknown>, auth: BundledMcpAuth) 
   }
   for (const name of Object.keys(auth).sort()) {
     if (!Object.hasOwn(servers, name)) {
-      failures.push({ name, ordinal: ordinals.size + 1, reason: "invalid-auth", message: "mcpAuth names no MCP server" });
-      ordinals.set(name, ordinals.size + 1);
+      names.push(name);
+      failures.push({ name, ordinal: names.length, reason: "invalid-auth", message: "mcpAuth names no MCP server" });
     }
   }
-  return { projected, failures: failures.sort((a, b) => a.ordinal - b.ordinal), ordinals };
+  return { projected, failures: failures.sort((a, b) => a.ordinal - b.ordinal), names };
 }
 
-export function discoverPortableMcp(bytes: Buffer | string | undefined, auth: BundledMcpAuth) {
+function diagnosticSubjects(names: readonly string[]): ReadonlyMap<string, string> {
+  return new Map(names.map((name, index) => [name, mcpDiagnosticSubject(name, index + 1)]));
+}
+
+/** Recover subjects from the retained declarations of receipts written before subjects were stored. */
+export function readPortableMcpSubjects(bytes: Buffer | undefined): ReadonlyMap<string, string> {
+  if (bytes === undefined) return new Map();
+  const root = readEnvelope(bytes);
+  if (!root.ok) throw new Error("Invalid retained MCP document");
+  return diagnosticSubjects(Object.keys(root.servers).sort());
+}
+
+export function discoverPortableMcp(bytes: Buffer | string | undefined, auth: BundledMcpAuth,
+  capturedSubjects?: ReadonlyMap<string, string>) {
   const root = bytes === undefined ? { ok: true as const, servers: {} } : readEnvelope(bytes);
   if (!root.ok) return { ok: false as const, reason: root.failure.reason };
-  const { projected, failures, ordinals } = projectEntries(root.servers, auth);
+  const { projected, failures, names } = projectEntries(root.servers, auth);
+  const subjects = capturedSubjects ?? diagnosticSubjects(names);
   return {
     ok: true as const,
     projected,
-    failures: failures.map(({ name, ordinal, reason }) => ({ subject: mcpDiagnosticSubject(name, ordinal), reason })),
-    ordinals: new Map([...ordinals].filter(([name]) => Object.hasOwn(projected, name))),
+    failures: failures.map(({ name, reason }) => ({ subject: requireMcpSubject(subjects, name), reason })),
+    subjects,
   };
 }
 

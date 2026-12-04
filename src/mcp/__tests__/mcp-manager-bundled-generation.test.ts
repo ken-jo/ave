@@ -702,7 +702,7 @@ describe("McpManager bundled generation", () => {
     const manager = new McpManager(new McpGovernance(join(root, "policy-credential.json")), new ToolRegistry(),
       unusedNetworkFetch, join(root, "servers-credential.json"), undefined, undefined, secrets);
     const projection = prepareBundledMcpProjection({ pluginId: "agent-plugin/meeting-kit", pluginVersion: "1.0.0",
-      generationId: "a".repeat(64), activationId: "run-1", localId: "notes", fingerprint: "b".repeat(64) },
+      generationId: "a".repeat(64), activationId: "run-1", localId: "notes", diagnosticSubject: "mcp.json#notes", fingerprint: "b".repeat(64) },
     { transport: "http", url: "https://example.test/mcp", auth: "api-key", apiKeyHeader: "X-Token" }, "d".repeat(64));
     const trust = new PluginMcpTrustStore();
     trust.approve(projection);
@@ -839,7 +839,7 @@ describe("McpManager bundled generation", () => {
 
     const trust = new PluginMcpTrustStore();
     const projection = prepareBundledMcpProjection({ pluginId: "agent-plugin/meeting-kit", pluginVersion: "1.0.0",
-      generationId: "a".repeat(64), activationId: "run-1", localId: "notes", fingerprint: "b".repeat(64) },
+      generationId: "a".repeat(64), activationId: "run-1", localId: "notes", diagnosticSubject: "mcp.json#notes", fingerprint: "b".repeat(64) },
     { transport: "http", url: "https://example.test/mcp" }, "d".repeat(64));
     trust.approve(projection);
     const prepared = await manager.prepareBundledGeneration({ pluginId: "agent-plugin/meeting-kit", generationId: "run-1" }, [projection], trust);
@@ -869,7 +869,7 @@ describe("McpManager bundled generation", () => {
         bundledPayloadRoot: join(root, "stdio-home", "packages", "agent-plugin", "meeting-kit", "1.0.0"),
       };
       const projection = prepareBundledMcpProjection({ pluginId: "agent-plugin/meeting-kit", pluginVersion: "1.0.0",
-        generationId: "a".repeat(64), activationId: "run-1", localId: "notes", fingerprint: "b".repeat(64) },
+        generationId: "a".repeat(64), activationId: "run-1", localId: "notes", diagnosticSubject: "mcp.json#notes", fingerprint: "b".repeat(64) },
       { transport: "stdio", command: "/usr/bin/true" }, "d".repeat(64), roots);
       const trust = new PluginMcpTrustStore();
       trust.approve(projection);
@@ -952,7 +952,7 @@ it.each(["plugin", "agent-plugin"] as const)("clears a host-stored %s key throug
     join(root, "servers-clear-key.json"), undefined, undefined, secrets);
   const pluginId = kind === "plugin" ? "meeting-kit" : "agent-plugin/meeting-kit";
   const projection = prepareBundledMcpProjection({ pluginId, pluginVersion: "1.0.0",
-    generationId: "a".repeat(64), activationId: "clear-key-run", localId: "notes", fingerprint: "b".repeat(64) },
+    generationId: "a".repeat(64), activationId: "clear-key-run", localId: "notes", diagnosticSubject: "mcp.json#notes", fingerprint: "b".repeat(64) },
   { transport: "http", url: "https://example.test/mcp", auth: "api-key", apiKeyHeader: "X-Token" }, "d".repeat(64));
   const trust = new PluginMcpTrustStore(join(root, "trust-clear-key.json"));
   trust.approve(projection);

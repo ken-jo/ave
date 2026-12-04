@@ -16,7 +16,7 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { MarketplaceError } from "../errors.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { ContentKind } from "./rules.js";
-import { deriveAgentPluginComponents } from "./agent-plugin-components.js";
+import { requireAgentPluginDiscovery } from "./agent-plugin-components.js";
 import type { AgentPluginComponents } from "../catalog/types.js";
 import type { AgentPluginEntryReferences } from "../sources/agent-plugin-package-record.js";
 
@@ -53,6 +53,7 @@ interface AgentPluginContent {
   components: AgentPluginComponents;
   files: readonly ContentFile[];
   references?: AgentPluginEntryReferences;
+  mcpSubjects?: Readonly<Record<string, string>>;
   mcpDiagnostics?: readonly AgentPluginMcpDiagnostic[];
 }
 
@@ -247,11 +248,11 @@ export function parseContent(kind: DataContentKind, files: readonly ContentFile[
   switch (kind) {
     case "agent-plugin": {
       if (!context.version) throw new MarketplaceError("MANIFEST_MISMATCH", "agent-plugin version is required to verify plugin.json");
-      const components = deriveAgentPluginComponents(files, context);
+      const { components, mcpSubjects } = requireAgentPluginDiscovery(files, context);
       if (context.payload !== null && canonicalStringify(context.payload.components) !== canonicalStringify(components)) {
         throw new MarketplaceError("MANIFEST_MISMATCH", "agent-plugin components differ from the package tree");
       }
-      return { kind, components, files: files.map(({ path, data }) => ({ path, data: Buffer.from(data) })) };
+      return { kind, components, mcpSubjects, files: files.map(({ path, data }) => ({ path, data: Buffer.from(data) })) };
     }
     case "skill":
     case "agent":

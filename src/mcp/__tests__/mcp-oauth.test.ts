@@ -285,7 +285,7 @@ describe("remote authorization", () => {
     // supplied directly, outside the portable package parser.
     const item = {
       name: "oauth-kit", version: "1.0.0", dir: root, generationId: "a".repeat(64),
-      content: { kind: "agent-plugin", files: [], components: {
+      content: { kind: "agent-plugin", mcpSubjects: { remote: "mcp.json#remote" }, files: [], components: {
         skills: [], prompts: [], agents: [], routineTemplates: [], hooks: [],
         mcpServers: { remote: { ...declaration, digest } },
       } },

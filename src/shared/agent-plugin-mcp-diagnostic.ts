@@ -56,11 +56,22 @@ export function mcpDiagnosticSubject(name: string, ordinal: number): string {
   return `mcp.json#${SAFE_ID.test(name) && !holdsCredential(name) ? name : `@${ordinal}`}`;
 }
 
+export function requireMcpSubject(subjects: ReadonlyMap<string, string>, name: string): string {
+  const subject = subjects.get(name);
+  if (subject === undefined) throw new Error("MCP declaration has no diagnostic subject");
+  return subject;
+}
+
+export function isMcpEntrySubject(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("mcp.json#") && SAFE_SUBJECT.test(value)
+    && !holdsCredential(value.slice("mcp.json#".length));
+}
+
 export function isAgentPluginMcpDiagnostic(value: unknown): value is AgentPluginMcpDiagnostic {
   return isRecord(value) && Object.keys(value).length === 5
     && ["packageName", "subject", "stage", "reason", "severity"].every(key => Object.hasOwn(value, key))
     && typeof value.packageName === "string" && isPortablePluginName(value.packageName) && !holdsCredential(value.packageName)
-    && typeof value.subject === "string" && SAFE_SUBJECT.test(value.subject) && !holdsCredential(value.subject.slice("mcp.json#".length))
+    && (value.subject === "mcp.json" || isMcpEntrySubject(value.subject))
     && typeof value.stage === "string" && Object.hasOwn(MCP_DIAGNOSTIC_MESSAGES, value.stage)
     && typeof value.reason === "string" && Object.hasOwn(MCP_DIAGNOSTIC_MESSAGES[value.stage as AgentPluginMcpDiagnostic["stage"]], value.reason)
     && value.severity === "warning";

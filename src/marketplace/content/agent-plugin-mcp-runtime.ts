@@ -1,8 +1,9 @@
-import { mcpDiagnosticSubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
+import type { AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
+import { readPortableMcpSubjects } from "../../mcp/portable-mcp.js";
 import { resolveRuntimeMcp } from "../../mcp/agent-plugin-mcp.js";
 import type { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, type PreparedPluginMcpProjection } from "../../mcp/plugin-mcp-projection.js";
@@ -117,11 +118,11 @@ export class AgentPluginMcpRuntime {
   diagnostics(name: string, generationId: string): readonly AgentPluginMcpDiagnostic[] {
     const active = this.active.get(name);
     if (!active || active.generationId !== generationId) return [];
-    const ordinals = new Map(active.projections.map(({ owner }, index) => [owner.localId, index + 1]));
+    const subjects = new Map(active.projections.map(({ owner }) => [owner.localId, owner.diagnosticSubject]));
     return [...active.diagnostics, ...this.degraded(name).map(({ localId, code }): AgentPluginMcpDiagnostic => {
-      const ordinal = ordinals.get(localId);
-      if (ordinal === undefined) throw new Error("MCP connection status has no active projection");
-      return { packageName: name, subject: mcpDiagnosticSubject(localId, ordinal), stage: "connection",
+      const subject = subjects.get(localId);
+      if (subject === undefined) throw new Error("MCP connection status has no active diagnostic subject");
+      return { packageName: name, subject, stage: "connection",
         reason: code, severity: "warning" };
     })];
   }
@@ -280,6 +281,9 @@ export class AgentPluginMcpRuntime {
       dataDir: await this.dataDir(item.name),
       activationId,
       generationId: item.generationId,
+      diagnosticSubjects: item.content.mcpSubjects === undefined
+        ? readPortableMcpSubjects(item.content.files.find(({ path }) => path === "mcp.json")?.data)
+        : new Map(Object.entries(item.content.mcpSubjects)),
       approvalDigests: agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).mcpServers,
     });
     if (!deferConnections) {
@@ -301,10 +305,11 @@ export class AgentPluginMcpRuntime {
     this.activations.set(activationId, leases);
     const status: AgentPluginMcpDiagnostic[] = [...diagnostics];
     if (deferConnections) {
-      status.push(...projections.map(({ owner }, index): AgentPluginMcpDiagnostic => ({
-        packageName: item.name, subject: mcpDiagnosticSubject(owner.localId, index + 1), stage: "connection",
-        reason: "connection-deferred", severity: "warning",
-      })));
+      status.push(...projections.map(({ owner }): AgentPluginMcpDiagnostic => {
+        if (owner.diagnosticSubject === undefined) throw new Error("Portable MCP projection has no diagnostic subject");
+        return { packageName: item.name, subject: owner.diagnosticSubject, stage: "connection",
+          reason: "connection-deferred", severity: "warning" };
+      }));
     }
     const selectActivation = () => {
       leases.projections = projections;

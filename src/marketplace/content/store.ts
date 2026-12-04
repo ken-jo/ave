@@ -68,7 +68,7 @@ type StagedAgentPlugin = StagedContent & { authoredVersion: string | null; conte
 
 function projectedContent(projection: InstalledAgentPluginProjection, files: readonly ContentFile[]): StagedAgentPlugin["content"] {
   verifyAgentPluginProjectionFiles(projection, files);
-  return { kind: "agent-plugin", components: projection.components, references: projection.references, files,
+  return { kind: "agent-plugin", components: projection.components, mcpSubjects: projection.mcpSubjects, references: projection.references, files,
     ...(projection.mcpDiagnostics ? { mcpDiagnostics: projection.mcpDiagnostics } : {}) };
 }
 
@@ -90,6 +90,7 @@ export function stageAgentPluginRecord(record: AgentPluginPackageRecord, reviewe
     format: 1, recordDigest: record.recordDigest,
     minAppVersion: reviewedPlan ? descriptor.minAppVersion : record.declaredMinimum, hostProtocol: descriptor.hostProtocol ?? null,
     components: descriptor.payload.components as AgentPluginComponents, references: record.entryReferences(),
+    mcpSubjects: { ...record.mcpSubjects },
     ...(record.mcpDiagnostics.length ? { mcpDiagnostics: [...record.mcpDiagnostics] } : {}),
     executablePaths: files.filter(({ executable }) => executable).map(({ path }) => path),
     diagnostics: record.diagnostics.map((item) => ({ ...item })), skipped: [...record.skipped],
@@ -119,10 +120,10 @@ export function stageLocalAgentPlugin(
   const parsed = parseAgentPluginManifest(manifest.data);
   const contentSha256 = digestOf(files);
   const version = localAgentPluginVersion(parsed.version, contentSha256);
-  const { components, diagnostics } = discoverAgentPluginComponents(files, {}, evidence);
+  const { components, diagnostics, mcpSubjects } = discoverAgentPluginComponents(files, {}, evidence);
   const captured = files.map((file) => ({ ...file, data: Buffer.from(file.data) }));
   const mcpDiagnostics = diagnostics.flatMap(item => toMcpDiscoveryDiagnostic(item) ?? []);
-  const content = { kind: "agent-plugin" as const, components, files: captured,
+  const content = { kind: "agent-plugin" as const, components, mcpSubjects, files: captured,
     ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}) };
   return {
     plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
@@ -687,10 +688,10 @@ export class ContentStore {
         sourceOrigin: entry.origin.sourceOrigin ?? "direct" as const,
       };
       if (entry.kind === "agent-plugin" && entry.origin.sourceId === null) {
-        const { components, diagnostics } = discoverAgentPluginComponents(files, context);
+        const { components, diagnostics, mcpSubjects } = discoverAgentPluginComponents(files, context);
         for (const item of diagnostics) log.warn(item, "Agent plugin component refused");
         const mcpDiagnostics = diagnostics.flatMap(item => toMcpDiscoveryDiagnostic(item) ?? []);
-        return { entry, content: { kind: "agent-plugin", components, files,
+        return { entry, content: { kind: "agent-plugin", components, mcpSubjects, files,
           ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}) }, dir };
       }
       const content = parseContent(entry.kind, files, context);

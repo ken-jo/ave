@@ -1,6 +1,6 @@
 import { isAgentPluginMcpServerProjection } from "../marketplace/catalog/validate.js";
 import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
-import { mcpDiagnosticSubject, type AgentPluginMcpDiagnostic } from "../shared/agent-plugin-mcp-diagnostic.js";
+import { requireMcpSubject, type AgentPluginMcpDiagnostic } from "../shared/agent-plugin-mcp-diagnostic.js";
 import { isPortablePluginName } from "../shared/portable-plugin-name.js";
 import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
@@ -19,6 +19,7 @@ export interface AgentPluginMcpActivation {
   dataDir: string;
   activationId: string;
   generationId: string;
+  diagnosticSubjects: ReadonlyMap<string, string>;
   approvalDigests: Readonly<Record<string, string | null>>;
 }
 
@@ -84,7 +85,7 @@ export function resolveRuntimeMcp(
       || !isAgentPluginMcpServerProjection(server) || !localId || CONTROL.test(localId)) {
       throw new Error("Invalid Agent Plugin MCP projection or approval digest");
     }
-    return { localId, server, approvalDigest: digest };
+    return { localId, server, approvalDigest: digest, diagnosticSubject: requireMcpSubject(activation.diagnosticSubjects, localId) };
   });
   if (Object.keys(activation.approvalDigests).length !== entries.length) throw new Error("Unexpected Agent Plugin MCP approval digest");
 
@@ -96,7 +97,7 @@ export function resolveRuntimeMcp(
   if (packageRoot && !statSync(packageRoot).isDirectory()) throw new Error("Agent Plugin MCP generation is not a directory");
   const projections: PreparedPluginMcpProjection[] = [];
   const diagnostics: PreparationFailure[] = [];
-  for (const [index, { localId, server, approvalDigest }] of entries.entries()) {
+  for (const { localId, server, approvalDigest, diagnosticSubject } of entries) {
     const owner = {
       pluginId: `${activation.localExecution ? "local-agent-plugin" : "agent-plugin"}/${activation.packageName}`,
       ...(activation.localExecution ? { localExecution: activation.localExecution } : {}),
@@ -104,6 +105,7 @@ export function resolveRuntimeMcp(
       activationId: activation.activationId,
       generationId: activation.generationId,
       localId,
+      diagnosticSubject,
       fingerprint: server.digest,
     };
     if (server.transport === "http") {
@@ -151,7 +153,7 @@ export function resolveRuntimeMcp(
       fingerprint = resolved.fingerprint;
     } catch (error) {
       if (!isPathRefusal(error)) throw error;
-      diagnostics.push({ packageName: activation.packageName, subject: mcpDiagnosticSubject(localId, index + 1),
+      diagnostics.push({ packageName: activation.packageName, subject: diagnosticSubject,
         stage: "preparation", reason, severity: "warning" });
       continue;
     }

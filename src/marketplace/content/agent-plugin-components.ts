@@ -1,4 +1,4 @@
-import { isAgentPluginMcpDiagnostic, MCP_DIAGNOSTIC_MESSAGES, mcpDiagnosticSubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
+import { isAgentPluginMcpDiagnostic, MCP_DIAGNOSTIC_MESSAGES, requireMcpSubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { isAgentPluginMcpServerProjection } from "../catalog/validate.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { parseAgentFrontmatter } from "../../main/agent-profile-store.js";
@@ -321,10 +321,14 @@ function discoverSkills(
 
 /** Strict entry point for authored or pinned packages. */
 export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], expected: AgentPluginManifestIdentity = {}, evidence?: AgentPluginFolderEvidence): AgentPluginComponents {
+  return requireAgentPluginDiscovery(files, expected, evidence).components;
+}
+
+export function requireAgentPluginDiscovery(files: readonly AgentPluginFile[], expected: AgentPluginManifestIdentity, evidence?: AgentPluginFolderEvidence) {
   const result = discoverAgentPluginComponents(files, expected, evidence);
   const first = result.diagnostics[0];
   if (first) fail(first.subject, agentPluginDiagnosticMessage(first));
-  return result.components;
+  return result;
 }
 
 export function windowsStudioMcpPaths(server: { command: string; cwd?: string }) {
@@ -348,7 +352,8 @@ export function projectWindowsStudioComponents<T extends AgentPluginFile>(files:
   const isSkillDenied = (name: string) => isDenied(`skills/${name}/SKILL.md`);
   const removedServers = new Set<string>();
   const mcpDenied = isDenied("mcp.json");
-  if (!omitted.length) return { files, isSkillDenied, mcpDenied, removedServers };
+  let capturedSubjects: ReadonlyMap<string, string> | undefined;
+  if (!omitted.length) return { files, isSkillDenied, mcpDenied, removedServers, capturedSubjects };
 
   const manifestFile = files.find(file => file.path === "plugin.json");
   const mcpFile = files.find(file => file.path === "mcp.json");
@@ -363,7 +368,8 @@ export function projectWindowsStudioComponents<T extends AgentPluginFile>(files:
       if (!(command && isDenied(command)) && !(cwd && isDenied(cwd))) continue;
       removedServers.add(name);
     }
-    if (removedServers.size) {
+    if (discovery.ok && removedServers.size) {
+      capturedSubjects = discovery.subjects;
       const document = parseStrictJson(mcpFile.data.toString("utf8"), { inertPrototypeKeys: true }) as { mcpServers: Record<string, unknown> };
       for (const name of removedServers) delete document.mcpServers[name];
       mcpBytes = Buffer.from(JSON.stringify(document));
@@ -386,7 +392,7 @@ export function projectWindowsStudioComponents<T extends AgentPluginFile>(files:
     const data = file === manifestFile ? manifestBytes : file === mcpFile ? mcpBytes : undefined;
     return [data ? { ...file, data } : file];
   });
-  return { files: projected, isSkillDenied, mcpDenied, removedServers };
+  return { files: projected, isSkillDenied, mcpDenied, removedServers, capturedSubjects };
 }
 
 /** Read only captured package bytes and their structural evidence. */
@@ -396,7 +402,8 @@ export function discoverAgentPluginComponents(
   evidence?: AgentPluginFolderEvidence,
   projectSkips = false,
   recognizedManifest?: ReturnType<typeof parseAgentPluginManifest>,
-): { components: AgentPluginComponents; diagnostics: ComponentDiagnostic[]; skipped: ReadonlySet<string>; manifest: ReturnType<typeof parseAgentPluginManifest> } {
+  capturedSubjects?: ReadonlyMap<string, string>,
+): { components: AgentPluginComponents; diagnostics: ComponentDiagnostic[]; skipped: ReadonlySet<string>; manifest: ReturnType<typeof parseAgentPluginManifest>; mcpSubjects: Record<string, string> } {
   const index = new PackageEntryIndex();
   for (const path of evidence?.directories ?? []) index.add(path, "directory");
   for (const { path } of evidence?.omissions ?? []) index.add(path, "excluded");
@@ -478,17 +485,16 @@ export function discoverAgentPluginComponents(
   agents.sort((a, b) => a.name.localeCompare(b.name));
   const mcpServers = Object.create(null) as AgentPluginComponents["mcpServers"];
   const acceptedAuth = Object.create(null) as BundledMcpAuth;
+  const mcpSubjects = Object.create(null) as Record<string, string>;
   const reportMcp = (subject: string, reason: keyof typeof MCP_DIAGNOSTIC_MESSAGES.discovery) =>
     diagnostics.push({ subject, reason, stage: "discovery", packageName: manifest.name, severity: "warning" });
   if (!skipped.has("mcp.json")) {
-    const discovery = discoverPortableMcp(map.get("mcp.json"), auth);
+    const discovery = discoverPortableMcp(map.get("mcp.json"), auth, capturedSubjects);
     if (!discovery.ok) reportMcp("mcp.json", discovery.reason);
     else {
       for (const { subject, reason } of discovery.failures) reportMcp(subject, reason);
       for (const [name, server] of Object.entries(discovery.projected)) {
-        const ordinal = discovery.ordinals.get(name);
-        if (ordinal === undefined) throw new Error("Discovered MCP server has no ordinal");
-        const subject = mcpDiagnosticSubject(name, ordinal);
+        const subject = requireMcpSubject(discovery.subjects, name);
         if (server.transport === "stdio" && server.command.startsWith("./")) {
           const commandPath = server.command.slice(2);
           if (!commandPath.startsWith("server/") || !map.has(commandPath)) {
@@ -502,6 +508,7 @@ export function discoverAgentPluginComponents(
           continue;
         }
         mcpServers[name] = entry;
+        mcpSubjects[name] = subject;
         const binding = Object.hasOwn(auth, name) ? auth[name] : undefined;
         if (binding) acceptedAuth[name] = binding;
       }
@@ -510,7 +517,7 @@ export function discoverAgentPluginComponents(
   const routineBytes = map.get("ai.agent-connector.ave/routines.json");
   const hookBytes = map.get("ai.agent-connector.ave/hooks.json");
   return {
-    diagnostics, skipped: removed, manifest,
+    diagnostics, skipped: removed, manifest, mcpSubjects,
     components: {
       skills, mcpServers,
       ...(Object.keys(acceptedAuth).length > 0 ? { mcpAuth: acceptedAuth } : {}),
