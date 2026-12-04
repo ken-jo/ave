@@ -1884,7 +1884,8 @@ export class PermissionManager {
     const unattended = registeredUnattendedStageOf(context.sessionId);
     const gitBashHost = category === "shell" && source === "builtin" && toolName === "bash" &&
       context.disposableSubstrate === undefined && isGitBashHostPlan(context.hostShellExecutionPlan);
-    if (gitBashHost && (context.headless || context.ownerUnattended || unattended || context.approvalSurface === "unavailable" ||
+    if (gitBashHost && (context.headless || context.ownerUnattended || unattended ||
+        turnExtensionPolicyContext.getStore()?.unattendedStage === true || context.approvalSurface === "unavailable" ||
         context.remoteControllerAuthority !== undefined || context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge")) {
       return this.pipelineResult({
         tool: { name: toolName, source, kind: category },

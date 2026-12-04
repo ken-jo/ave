@@ -13,6 +13,8 @@ import { VerdictCache } from "../reviewer/verdict-cache.js";
 import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { ProjectRuleScopes } from "../rules/rule-scopes.js";
 
 // The expected behavior comes from docs/architecture/permission-decision-tree.md.
 describe("permission manager pipeline integration", () => {
@@ -25,6 +27,26 @@ describe("permission manager pipeline integration", () => {
     manager = new PermissionManager(join(directory, "permissions.json"));
   });
   afterEach(() => cleanupTmpDir(directory));
+
+  it("skips project rule lookup during an inherited unattended turn", () => {
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
+      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+        confines: { filesystem: true, process: true, network: true } },
+      bashInterpreter: { cmd: "C:\\Shell\\bin\\bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
+    });
+    const lookup = vi.spyOn(ProjectRuleScopes.prototype, "stateFor");
+    try {
+      const result = turnExtensionPolicyContext.run({ allowExternalHooks: false, unattendedStage: true }, () =>
+        manager.checkDetailed("bash", "builtin", "shell", undefined, {
+          hostShellExecutionPlan: plan, projectRulesCwd: directory,
+        }));
+      expect(result).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
 
   function pauseSession(sessionId: string): void {
     for (let index = 0; index < 3; index += 1) manager.getJudgeBreaker().record(sessionId, "ask", `block-${index}`);
