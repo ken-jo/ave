@@ -169,6 +169,8 @@ export type RoutineRun = {
   firedAt: string;
   metrics?: RoutineRunMetrics;
   sessionId?: string;
+  /** Chat linked at fire time. Older rows may lack a recorded owner. */
+  owningChatId?: string | null;
 }
   & ({ status: "done" } | { status: "failed"; reason?: string } | { status: "skipped"; reason: RoutineSkipReason });
 

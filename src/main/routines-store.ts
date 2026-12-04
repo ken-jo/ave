@@ -291,9 +291,9 @@ function isDirectoryAtOrBelow(rootKey: string, directory: string): boolean {
   return isWorkspaceKeyAtOrBelow(rootKey, candidate);
 }
 
-export function routineRunFromOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string): RoutineRun {
+export function routineRunFromOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string, owningChatId: string | null = null): RoutineRun {
   const run: RoutineRun = {
-    routineId: id, firedAt,
+    routineId: id, firedAt, owningChatId,
     ...(outcome.ok ? { status: "done" as const }
       : outcome.kind === "template-skipped" ? { status: "skipped" as const, reason: outcome.skip }
       : { status: "failed" as const, ...(outcome.kind === "error" ? { reason: sanitizeRoutineFailureReason(outcome.reason) } : {}) }),
@@ -853,7 +853,7 @@ export class RoutinesStore {
 
   /** Notification delivery retains its existing outcome behavior: timing never creates or clears attention state. */
   async recordNotificationRunMetrics(id: string, firedAt: string, metrics: RoutineRunMetrics): Promise<RoutineRecord | null> {
-    const run: RoutineRun = { routineId: id, firedAt, status: "done", metrics };
+    const run: RoutineRun = { routineId: id, firedAt, status: "done", metrics, owningChatId: null };
     if (!isValidStoredRun(run, id)) throw new Error("Invalid routine run metrics");
     return this.mutate(id, (record) => {
       if (record.execution !== "notification-only") throw new Error("Expected a notification routine");
@@ -865,8 +865,8 @@ export class RoutinesStore {
   // Keep metrics by fire even when runs overlap. Only the current fire may change the item's attention state.
   // Success clears the failure. A failed scheduled one-shot is restored for review, but lastFiredAt prevents another fire.
   // Shutdown routines stay dismissed so they cannot run again at every quit.
-  async recordRunOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string): Promise<RoutineRecord | null> {
-    const run = routineRunFromOutcome(id, firedAt, outcome, metrics, sessionId);
+  async recordRunOutcome(id: string, firedAt: string, outcome: RoutineRunOutcome, metrics?: RoutineRunMetrics, sessionId?: string, owningChatId: string | null = null): Promise<RoutineRecord | null> {
+    const run = routineRunFromOutcome(id, firedAt, outcome, metrics, sessionId, owningChatId);
     return this.mutate(id, (r) => {
       if (outcome.ok === false && outcome.kind === "template-skipped" && r.execution !== "template-run") {
         throw new Error("Invalid template routine skip");
@@ -909,9 +909,9 @@ export class RoutinesStore {
 
   // The fire at `firedAt` did not run because its connected chat was busy. A one-shot stays listed as skipped instead of done; it is not
   // fired again by itself. A later fire is left as it is; null when the item is gone.
-  async markChatBusy(id: string, firedAt: string, sessionId?: string): Promise<RoutineRecord | null> {
+  async markChatBusy(id: string, firedAt: string, owningChatId: string | null): Promise<RoutineRecord | null> {
     return this.mutate(id, (r) => {
-      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" }, ...(sessionId ? { sessionId } : {}) });
+      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" }, owningChatId, ...(owningChatId ? { sessionId: owningChatId } : {}) });
       if (r.lastFiredAt !== firedAt) return true;
       r.lastSkippedReason = "chat-busy";
       if (isOneShot(r) && r.dismissedAt === r.lastFiredAt) delete r.dismissedAt;
@@ -1102,7 +1102,7 @@ export class RoutinesStore {
       r.lastSkippedReason = "plugins-missing";
       r.needsAttention = { missingPluginIds: [...missingPluginIds] };
       if (minuteUTC !== undefined) r.lastSkippedMinuteUTC = minuteUTC;
-      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "plugins-missing" }, ...(r.targetSessionId ? { sessionId: r.targetSessionId } : {}) });
+      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "plugins-missing" }, owningChatId: r.targetSessionId ?? null, ...(r.targetSessionId ? { sessionId: r.targetSessionId } : {}) });
       advanceRepeatingSchedule(r, firedAt);
       return true;
     });

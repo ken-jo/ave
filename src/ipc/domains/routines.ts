@@ -326,8 +326,12 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
         && sessionExists(sessionId);
       for (const run of routine.runs ?? []) {
         if (!inRange(run.firedAt)) continue;
-        const { sessionId, ...stored } = run;
-        runs.push({ ...stored, ...(sessionId !== undefined && canOpenSession(sessionId) ? { sessionId } : {}) });
+        const { sessionId, owningChatId, ...stored } = run;
+        runs.push({
+          ...stored,
+          ...(sessionId !== undefined && canOpenSession(sessionId) ? { sessionId } : {}),
+          ...(owningChatId === null || (owningChatId !== undefined && canOpenSession(owningChatId)) ? { owningChatId } : {}),
+        });
         seen.add(run.firedAt);
       }
       if (routine.execution === "llm-session") {

@@ -264,6 +264,11 @@ export type GenericMessage =
   | { role: "tool_result"; toolUseId: string; toolName?: string; content: string; isError?: boolean; image?: ToolResultImage; meta?: MessageMeta;
     };
 
+/** Wire-only context can use a user-role envelope without becoming the latest prompt. */
+export function latestUserPromptIndex(messages: readonly GenericMessage[]): number {
+  return messages.findLastIndex((message) => message.role === "user" && message.meta?.requestOnly !== true);
+}
+
 /**
  * Flatten a user-message `content` (string or multimodal parts) into a plain
  * text string for code paths that operate on textual content only — summary

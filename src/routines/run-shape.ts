@@ -18,7 +18,8 @@ export function isValidStoredRun(value: unknown, routineId: unknown): value is R
   if (!isRecord(value) || typeof value.routineId !== "string") return false;
   const run = value as unknown as RoutineRun;
   if (run.routineId !== routineId || !(typeof run.firedAt === "string" && Number.isFinite(Date.parse(run.firedAt)))
-    || (run.sessionId !== undefined && typeof run.sessionId !== "string")) return false;
+    || (run.sessionId !== undefined && typeof run.sessionId !== "string")
+    || (run.owningChatId != null && (typeof run.owningChatId !== "string" || run.owningChatId.length === 0))) return false;
   if (run.status === "failed") {
     if (run.reason !== undefined && (typeof run.reason !== "string" || run.reason.length > MAX_ROUTINE_FAILURE_REASON_LENGTH)) return false;
   } else if (run.status === "skipped") {

@@ -465,7 +465,7 @@ export class ConversationLoop {
     return this.deps.systemPromptBuilder.buildTurnContext?.(memoryQuery, originSource, memoryUse) ?? "";
   }
 
-  projectTranscriptHistory(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
+  buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
     if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return history;
     const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
     return projectScheduleRunHistory(history, records);
@@ -479,7 +479,7 @@ export class ConversationLoop {
     const history = this.history.getMessages();
     return this.projectProviderRequestInput({
       systemPrompt: params.systemPrompt,
-      messages: this.projectTranscriptHistory(params.turnContext && history.at(-1)?.role === "user"
+      messages: this.buildProviderMessages(params.turnContext && history.at(-1)?.role === "user"
         ? appendRequestOnlyText(history, [params.turnContext])
         : history),
       toolSchemas: params.toolSchemas,

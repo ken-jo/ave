@@ -6,7 +6,11 @@ export function projectOpenAiMessages(messages: GenericMessage[]): GenericMessag
   return prepareMarkedToolResultsForWire(messages).map((message) => {
     switch (message.role) {
       case "user":
-        return { role: message.role, content: message.content };
+        return {
+          role: message.role,
+          content: message.content,
+          ...(message.meta?.requestOnly === true ? { meta: { requestOnly: true as const } } : {}),
+        };
       case "assistant":
         // Display reasoning and foreign signed blocks cannot replay; registry provenance stays local.
         return {

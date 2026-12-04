@@ -1246,6 +1246,13 @@ describe("ConversationLoop queryLoop", () => {
         getSecret: () => "test-key",
       },
       toolRegistry,
+      memoryManager: { sessions: {
+        saveSession: () => {}, listSessions: () => [],
+        listScheduleRunRecords: () => provider.messages.length === 0 ? [] : [{
+          kind: "schedule-run", id: "schedule-result", title: "Check status", recordedAt: Date.now(),
+          run: { routineId: "status", firedAt: new Date().toISOString(), status: "skipped", reason: { code: "chat-busy" } },
+        }],
+      } },
     }));
     (loop as { provider: LLMProvider | null }).provider = provider;
 
@@ -1267,6 +1274,7 @@ describe("ConversationLoop queryLoop", () => {
       "Part one and part two.",
     );
     const round2 = provider.messages[1];
+    expect(round2.at(-2)?.content).toEqual(expect.stringContaining("chat-busy"));
     expect(round2.at(-1)).toEqual({ role: "assistant", content: "Part one " });
   });
 

@@ -1006,14 +1006,14 @@ describe("routine run metrics", () => {
     const second = new Date().toISOString();
     await store.update(item.id, { lastFiredAt: second });
     const metrics = { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } };
-    await store.recordRunOutcome(item.id, second, { ok: true }, { ...metrics, startedAt: second }, "chat");
-    await store.recordRunOutcome(item.id, first, { ok: false, kind: "error", reason: "failed after spend" }, metrics, "chat");
+    await store.recordRunOutcome(item.id, second, { ok: true }, { ...metrics, startedAt: second }, "chat", "chat");
+    await store.recordRunOutcome(item.id, first, { ok: false, kind: "error", reason: "failed after spend" }, metrics, "chat", "chat");
     metrics.tokens.input = 1;
     const reloaded = new RoutinesStore(filePath);
     await reloaded.load();
     expect(reloaded.list()[0]!.runs).toEqual([
-      { routineId: item.id, firedAt: first, status: "failed", reason: "failed after spend", sessionId: "chat", metrics: { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
-      { routineId: item.id, firedAt: second, status: "done", sessionId: "chat", metrics: { startedAt: second, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
+      { routineId: item.id, firedAt: first, status: "failed", reason: "failed after spend", sessionId: "chat", owningChatId: "chat", metrics: { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
+      { routineId: item.id, firedAt: second, status: "done", sessionId: "chat", owningChatId: "chat", metrics: { startedAt: second, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
     ]);
     expect(reloaded.list()[0]!.lastFailure).toBeUndefined();
     reloaded.list()[0]!.runs![0]!.metrics!.tokens!.input = 2;
@@ -1103,14 +1103,14 @@ describe("schedule run history", () => {
       { routineId: routine.id, firedAt: failed, status: "failed" },
     ] }] }));
     await store.load();
-    await store.markChatBusy(routine.id, skipped);
+    await store.markChatBusy(routine.id, skipped, null);
     await store.recordRunOutcome(routine.id, failedWithReason, { ok: false, kind: "error", reason: "Service unavailable" });
     await store.load();
     expect(store.list()[0]?.runs).toEqual([
       { routineId: routine.id, firedAt: done, status: "done" },
       { routineId: routine.id, firedAt: failed, status: "failed" },
-      { routineId: routine.id, firedAt: skipped, status: "skipped", reason: { code: "chat-busy" } },
-      { routineId: routine.id, firedAt: failedWithReason, status: "failed", reason: "Service unavailable" },
+      { routineId: routine.id, firedAt: skipped, status: "skipped", reason: { code: "chat-busy" }, owningChatId: null },
+      { routineId: routine.id, firedAt: failedWithReason, status: "failed", reason: "Service unavailable", owningChatId: null },
     ]);
   }));
 

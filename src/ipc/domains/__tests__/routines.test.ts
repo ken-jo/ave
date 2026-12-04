@@ -444,16 +444,17 @@ describe("routine occurrence session checks", () => {
     if (availability === "transcript-deleted") deps.memoryManager.sessions.hasSessionTranscript.mockReturnValue(false);
     const records = ["routine-a", "routine-b"].map((routineId, group) => ({
       id: routineId, trigger: "schedule", execution: "llm-session", targetSessionId: "shared-chat",
-      runs: Array.from({ length: 250 }, (_, index) => ({ routineId, status: "done", sessionId: "shared-chat",
+      runs: Array.from({ length: 250 }, (_, index) => ({ routineId, status: "done", sessionId: "shared-chat", owningChatId: "shared-chat",
         firedAt: new Date(Date.parse("2026-11-03T00:00:00.000Z") + (group * 250 + index) * 60_000).toISOString(),
       })),
     }));
     deps.routinesStore.list.mockReturnValue(records as never);
     const query = { from: "2026-11-02T00:00:00.000Z", to: "2026-11-09T00:00:00.000Z" };
-    const result = await invoke(ROUTINES.listOccurrences, query) as { ok: boolean; runs: Array<{ sessionId?: string }> };
+    const result = await invoke(ROUTINES.listOccurrences, query) as { ok: boolean; runs: Array<{ sessionId?: string; owningChatId?: string }> };
     expect(result.ok).toBe(true);
     expect(result.runs).toHaveLength(500);
-    expect(result.runs.every((run) => run.sessionId === (availability === "available" ? "shared-chat" : undefined))).toBe(true);
+    const expectedSession = availability === "available" ? "shared-chat" : undefined;
+    expect(result.runs.every((run) => run.sessionId === expectedSession && run.owningChatId === expectedSession)).toBe(true);
     expect(deps.memoryManager.sessions.loadSessionMetadata).toHaveBeenCalledTimes(1);
     expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(availability === "metadata-deleted" ? 0 : 1);
     // A later request must check again; a prior positive or negative result is not durable.

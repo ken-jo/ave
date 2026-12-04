@@ -496,6 +496,16 @@ export async function queryLoop(
         len: delivery.joined.length,
       });
     };
+    const assembleProviderMessages = (
+      prepare?: (history: GenericMessage[]) => GenericMessage[],
+      assistantPrefill?: string,
+    ): GenericMessage[] => {
+      const history = self.history.getMessages();
+      const messages = self.buildProviderMessages(prepare ? prepare(history) : history, effectiveSessionId);
+      // Prefill is wire-only and must follow every transcript row, including a late schedule result.
+      return assistantPrefill === undefined ? messages : [...messages, { role: "assistant", content: assistantPrefill }];
+    };
+
     const loopRoundBound = effectiveMaxRounds;
     try {
     for (let round = 0; round < loopRoundBound; round++) {
@@ -518,9 +528,10 @@ export async function queryLoop(
           t("be_conversationLoop.roundCapError", { max: effectiveMaxRounds }),
         );
         // Round-cap is resumable budget exhaustion, not natural completion.
+        await self.activeTurnJournal?.settled();
         const finalized = await finalizeAfterRoundCap({
           provider: turnProvider, model, systemPrompt,
-          messages: self.history.getMessages(),
+          messages: assembleProviderMessages(),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
           ...(abortSignal ? { abortSignal } : {}),
         });
@@ -702,17 +713,11 @@ export async function queryLoop(
       const turnContextForRound = (): string =>
         (roundTurnContext ??= self.buildTurnContext(bounds.memoryQuery ?? "", stagedOrigin, turnMemoryUse));
       // Assembly is pure over history so compaction can rebuild without consuming state.
-      const assembleRoundMessages = (
+      const prepareRoundHistory = (
         base: GenericMessage[],
       ): GenericMessage[] => {
-        // Continuations end with wire-only assistant prefill and carry no extra user context.
-        // Open reasoning stays open so the model can finish it without a second generated think block.
-        if (continuationPrefillText !== undefined) {
-          return [
-            ...self.projectTranscriptHistory(base, effectiveSessionId),
-            { role: "assistant" as const, content: continuationPrefillText },
-          ];
-        }
+        // Continuations carry no extra user context.
+        if (continuationPrefillText !== undefined) return base;
         const rows: GenericMessage[] = [...base];
         // Replay bounded reasoning as wire assistant text; otherwise empty-row filtering loses it and breaks alternation.
         for (let i = rows.length - 1; i >= 0; i--) {
@@ -738,8 +743,9 @@ export async function queryLoop(
         if (progressNudgeText !== undefined) appendedUserText.push(progressNudgeText);
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
         if (skillMemory) appendedUserText.push(skillMemory);
-        return self.projectTranscriptHistory(appendRequestOnlyText(rows, appendedUserText), effectiveSessionId);
+        return appendRequestOnlyText(rows, appendedUserText);
       };
+      const assembleRoundMessages = () => assembleProviderMessages(prepareRoundHistory, continuationPrefillText);
       const projectRound = (
         messages: GenericMessage[],
         requestSystemPrompt = systemPrompt,
@@ -752,7 +758,7 @@ export async function queryLoop(
       // Flush completed rows before assembling the next provider request.
       const roundJournal = self.activeTurnJournal;
       if (roundJournal) await roundJournal.settled();
-      let messagesForRound = assembleRoundMessages(self.history.getMessages());
+      let messagesForRound = assembleRoundMessages();
       self.lastRoundInputProjection = projectRound(messagesForRound);
 
       // Measure each outgoing request so tool-loop growth can trigger the same preflight compaction.
@@ -781,7 +787,7 @@ export async function queryLoop(
                 toolSchemas,
                 // Both preflight measurements must include request-only instructions, replay, and updated summary context.
                 estimateCurrent: () => projectRound(
-                  assembleRoundMessages(self.history.getMessages()),
+                  assembleRoundMessages(),
                   self.buildSystemPromptForScope(
                     scope,
                     bounds.rolePrompt,
@@ -813,7 +819,7 @@ export async function queryLoop(
                 );
               }
             }
-            messagesForRound = assembleRoundMessages(self.history.getMessages());
+            messagesForRound = assembleRoundMessages();
             self.lastRoundInputProjection = projectRound(messagesForRound);
             // Re-arm after compaction or require real growth after a no-op.
             roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
