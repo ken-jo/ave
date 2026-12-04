@@ -1,0 +1,59 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`ordinary Windows trace at b06e62407 > plugin-command-hook 1`] = `
+{
+  "creates": 1,
+  "decision": "allow",
+  "events": [
+    "create legacy parity-hook 1",
+    "close parity-hook 1",
+  ],
+  "reason": "fixture",
+  "route": "legacy",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-command-hook 1`] = `
+{
+  "creates": 1,
+  "decision": "allow",
+  "events": [
+    "create legacy parity-hook 1",
+    "close parity-hook 1",
+  ],
+  "reason": "fixture",
+  "route": "legacy",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-stdio-reconnect 1`] = `
+{
+  "creates": 2,
+  "error": undefined,
+  "events": [
+    "create legacy parity-mcp 1",
+    "published mcp_user_65966f0faeef_tool_1",
+    "create legacy parity-mcp 2",
+    "close parity-mcp 1",
+    "published mcp_user_65966f0faeef_tool_2",
+    "close parity-mcp 2",
+  ],
+  "route": "legacy",
+}
+`;
+
+exports[`ordinary Windows trace at b06e62407 > user-stdio-start-failure 1`] = `
+{
+  "creates": 1,
+  "error": {
+    "code": null,
+    "name": "Error",
+  },
+  "events": [
+    "create legacy parity-mcp 1",
+    "close parity-mcp 1",
+    "published ",
+  ],
+  "route": "legacy",
+}
+`;
