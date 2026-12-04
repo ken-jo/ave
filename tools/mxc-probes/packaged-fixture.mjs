@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { once } from "node:events";
@@ -10,6 +11,15 @@ const [mode, token, heartbeatText] = process.argv.slice(2);
 const heartbeat = Number(heartbeatText);
 if (!Number.isSafeInteger(heartbeat) || heartbeat <= 0) throw new Error("Invalid fixture heartbeat interval");
 const directory = path.dirname(process.argv[1]);
+if (mode === "release-gate" || mode === "release-gate-peer") {
+  const temp = path.join(directory, "temp").toLowerCase();
+  const home = path.join(directory, "home").toLowerCase();
+  if (![process.env.TEMP, process.env.TMP, process.env.TMPDIR, tmpdir()].every(value => value?.toLowerCase() === temp)
+    || ![process.env.HOME, process.env.LOCALAPPDATA].every(value => value?.toLowerCase() === home)) {
+    throw new Error("Invalid holder staging environment");
+  }
+  await writeFile(path.join(tmpdir(), "holder.tmp"), token, { flag: "wx" });
+}
 await writeProbeJson(directory, mode === "grandchild" ? "grandchild.json" : "process.json", { token, pid: process.pid, role: mode });
 async function file(name) {
   try { return JSON.parse(await readFile(path.join(directory, name), "utf8")); }
@@ -56,15 +66,28 @@ if (mode === "plugin" || mode === "plugin-overflow") {
 } else if (mode === "lifetime" || mode === "grandchild") {
   try {
     let failure;
+    let child, exited;
+    let finishing = false;
     if (mode === "lifetime") {
-      const child = spawn(process.execPath, [process.argv[1], "grandchild", token, heartbeatText, process.argv[5]], {
+      child = spawn(process.execPath, [process.argv[1], "grandchild", token, heartbeatText, process.argv[5]], {
         env: process.env, stdio: ["ignore", "ignore", "inherit"], windowsHide: true,
       });
       child.once("error", (error) => { failure = error; });
-      child.once("exit", (code, signal) => { failure = new Error(`Lifetime grandchild exited unexpectedly (${signal ?? code})`); });
+      exited = new Promise((resolve) => child.once("exit", (code, signal) => {
+        if (!finishing || code !== 0) failure = new Error(`Lifetime grandchild exited unexpectedly (${signal ?? code})`);
+        resolve();
+      }));
     }
     while (failure === undefined) {
       await answerChallenge();
+      if (mode === "lifetime" && (await file("finish.json"))?.token === token) {
+        finishing = true;
+        await writeProbeJson(directory, "finish-grandchild.json", { token });
+        await exited;
+        if (failure) throw failure;
+        process.exit(37);
+      }
+      if (mode === "grandchild" && (await file("finish-grandchild.json"))?.token === token) process.exit(0);
       const hold = await file(`lifetime-hold-${process.pid}.json`);
       if (failure === undefined && hold !== null) await parkOnLifetimeHold(hold);
       await pause(heartbeat);

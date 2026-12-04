@@ -11,12 +11,13 @@ import { cleanCapturedExit } from "./probe-common.mjs";
 export const PACKAGED_OBSERVATIONS = Object.freeze([
   "packaged-stdio-bytes-eof", "packaged-plugin-streams", "packaged-plugin-overflow-streams",
   "dispose", "main-death", "supervisor-death", "cancel-during-native-spawn",
+  "wrapped-lifetime-completion", "wrapped-lifetime-cancel",
   ...MXC_RELEASE_GATE_FIELDS.map((field) => MXC_RELEASE_GATE_ROWS[field]),
   "planted-dll-before-load",
 ]);
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
-export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
+export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "workload", "supervisor-b", "container-b", "workload-b"]);
 // Host substitutions that gate row 13. The denied folder's host swap is recorded only: a path deny follows the name, so
 // a signed-in user's rename exposes the moved folder (measured); row 13 instead gates the holder's own moves.
 const GATED_SUBSTITUTIONS = Object.freeze(["grant", "cwd", "executable"]);

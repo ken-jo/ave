@@ -21,6 +21,10 @@ import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/wr
 const CALIBRATION_MS = 3000;
 
 function imageKey(file) { return path.win32.normalize(file).toLowerCase(); }
+function isWrappedHolder(mode, holder) {
+  return mode.startsWith("plugin") || mode === "wrapped-lifetime"
+    || (mode === "release-gate" && (holder === "a" || holder === "b"));
+}
 
 function jsonChild(observation, executable, entry, directory, mode, token, budgets, observerExecutable) {
   const child = spawn(executable, [entry, directory, mode, token, observerExecutable], { cwd: directory, env: safeEnvironment(directory), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -30,7 +34,7 @@ function jsonChild(observation, executable, entry, directory, mode, token, budge
 }
 
 async function main(result) {
-  if (process.platform !== "win32" || process.arch !== "x64") return { ...result, verdict: "unavailable", reason: "Run from a standard-user interactive Windows x64 desktop session" };
+  if (process.platform !== "win32" || !/^(x64|arm64)$/u.test(process.arch)) return { ...result, verdict: "unavailable", reason: "Run from a standard-user interactive Windows desktop session on a supported architecture" };
   const { executable } = packagedProbeOptions(process.argv.slice(2));
   const original = path.resolve(executable);
   const originalEntry = await lstat(original, { bigint: true });
@@ -58,7 +62,9 @@ async function main(result) {
       if (run.records.some(matches) || run.unverifiedProcesses.some(matches)) continue;
       try {
         if (!owner) throw new Error("No independently pinned main for process transfer");
-        if ((kind === "supervisor" || run.mode !== "substitution") && imageKey(pin.imagePath) !== imageKey(run.executable)) {
+        const expected = kind === "container" && isWrappedHolder(run.mode, pin.holder)
+          ? path.join(path.dirname(run.executable), "resources", "windows-job", process.arch, "ave-job.exe") : run.executable;
+        if ((kind === "supervisor" || run.mode !== "substitution") && imageKey(pin.imagePath) !== imageKey(expected)) {
           throw new Error("Measured process image mismatch");
         }
         const record = duplicateObservedContainer(native, owner.handle, pin, BigInt(owner.createdAt));
@@ -137,12 +143,17 @@ async function main(result) {
       throw new Error("Fixture identity journal deadline exceeded");
     };
     const pinFixtures = async (run, includeGrandchild, wait = true, directory = run.directory, suffix = "") => {
+      accountPins(run);
+      const wrapped = isWrappedHolder(run.mode, suffix ? suffix.slice(1) : run.mode === "release-gate" ? "a" : undefined);
       const entries = [await journal(run, "process.json", wait, directory)];
       if (includeGrandchild) entries.push(await journal(run, "grandchild.json", wait, directory));
       for (let index = 0; index < entries.length; index++) {
-        const kind = index ? "grandchild" : "container", value = entries[index], role = kind + suffix;
+        const kind = index ? "grandchild" : wrapped ? "workload" : "container";
+        const value = entries[index], role = kind + suffix;
         if (!value) { run.unverifiedProcesses.push({ role, reason: "No independently observable fixture identity before native teardown" }); continue; }
-        const anchor = fixtureAnchor(run.records, kind, suffix);
+        const anchor = wrapped
+          ? run.records.find((record) => record.role === (index ? "workload" : "container") + suffix)
+          : fixtureAnchor(run.records, kind, suffix);
         if (!anchor) { run.unverifiedProcesses.push({ role, pid: value.pid, reason: "No retained process bounds this fixture's creation" }); continue; }
         try {
           const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(anchor.createdAt), run.executable, async () => {
@@ -240,13 +251,26 @@ async function main(result) {
         } finally { await sampler?.stop(); }
       });
     }
-    for (const action of ["dispose", "main-death", "supervisor-death"]) {
+    await observe("wrapped-lifetime-completion", async () => {
+      const run = await launch("wrapped-lifetime-completion", "wrapped-lifetime");
+      await run.waitFor((frame) => frame.event === "owned");
+      if (!(await pinFixtures(run, true))) throw new Error("Cannot independently pin wrapped lifetime fixtures");
+      const live = pinnedRolesLive(native, run.records, ["container", "workload", "grandchild"]);
+      await writeProbeJson(run.directory, "finish.json", { token: run.token });
+      const completion = await run.waitFor((frame) => frame.event === "lifetime-completion");
+      const accounting = await finishRun(run);
+      return { ...accounting, completion, passed: live && completion.exitCode === 37
+        && accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit) };
+    });
+    for (const action of ["dispose", "main-death", "supervisor-death", "wrapped-lifetime-cancel"]) {
       await observe(action, async () => {
-        const run = await launch(action, "lifetime");
+        const wrapped = action === "wrapped-lifetime-cancel";
+        const disposing = action === "dispose" || wrapped;
+        const run = await launch(action, wrapped ? "wrapped-lifetime" : "lifetime");
         const owned = await run.waitFor((frame) => frame.event === "owned");
         if (!(await pinFixtures(run, true))) throw new Error("Cannot independently pin lifetime fixtures");
         const supervisor = run.records.find((record) => record.role === "supervisor");
-        const descendants = run.records.filter((record) => ["container", "grandchild"].includes(record.role));
+        const descendants = run.records.filter((record) => [wrapped ? "workload" : "container", "grandchild"].includes(record.role));
         const supervisorModules = native.modules(supervisor.handle);
         let inheritance;
         try { inheritance = native.observeOwnerHandle(supervisor.handle, descendants.map((record) => record.handle), owned.diagnostics.ownerHandle); inheritance.passed = ownerHandleObservationPassed(inheritance); }
@@ -263,14 +287,14 @@ async function main(result) {
           }
           const liveBeforeAction = assertPackagedLifetimePinsLive(native, run.records);
           let teardown;
-          if (action === "dispose") {
+          if (disposing) {
             run.send({ action: "dispose" });
             teardown = await run.waitFor((frame) => frame.event === "lifetime-teardown");
           } else if (!native.terminate(run.records.find((record) => record.role === (action === "main-death" ? "main" : "supervisor")).handle, 73)) {
             throw new Error("Cannot terminate pinned measured process");
           }
           const accounting = await finishRun(run, action !== "main-death");
-          const disposal = action === "dispose" ? confirmPackagedLifetimeDisposal(teardown, descendants, hold, native) : undefined;
+          const disposal = disposing ? confirmPackagedLifetimeDisposal(teardown, descendants, hold, native) : undefined;
           const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
           return { ...accounting, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules,
             passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected && (disposal === undefined || disposal.event === "disposed"),
@@ -413,8 +437,8 @@ async function main(result) {
         const results = await run.waitFor((frame) => frame.event === "release-gate-results");
         accountPins(run);
         const peerLiveDuringAttempt = run.unverifiedProcesses.length === 0
-          && pinnedRolesLive(native, run.records, ["supervisor-b", "container-b"]);
-        const holdersLiveBeforeDispose = peerLiveDuringAttempt && pinnedRolesLive(native, run.records, ["supervisor", "container"]);
+          && pinnedRolesLive(native, run.records, ["supervisor-b", "container-b", "workload-b"]);
+        const holdersLiveBeforeDispose = peerLiveDuringAttempt && pinnedRolesLive(native, run.records, ["supervisor", "container", "workload"]);
         run.send({ action: "dispose" });
         const disposed = await run.waitFor((frame) => frame.event === "disposed");
         const accounting = await finishRun(run);
@@ -459,7 +483,7 @@ async function main(result) {
       for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message, processes: evidence, executable });
     }
     await observe("planted-dll-before-load", async () => {
-      const relative = "@microsoft/mxc-sdk/bin/x64/planted.dll";
+      const relative = `@microsoft/mxc-sdk/bin/${process.arch}/planted.dll`;
       const planted = exactOwnedPath(root, path.join(copyRoot, "resources/app.asar.unpacked/node_modules", relative));
       await copyFile(path.join(path.dirname(planted), "mxc_ffi.dll"), planted);
       const run = await launch("planted", "echo", undefined, copiedExecutable);

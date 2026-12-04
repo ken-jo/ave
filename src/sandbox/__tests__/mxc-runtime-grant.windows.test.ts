@@ -11,6 +11,7 @@ import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
+import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -33,6 +34,13 @@ interface RuntimeResult {
 // managed runtime binaries are children of that holder and inherit its policy.
 const RUN_RUNTIME = [
   'const { spawnSync } = require("node:child_process");',
+  'const { statSync } = require("node:fs");',
+  'const { tmpdir } = require("node:os");',
+  'const { dirname, join } = require("node:path");',
+  'const temp = join(dirname(process.env.HOME), "temp").toLowerCase();',
+  'if ([process.env.TEMP, process.env.TMP, process.env.TMPDIR, tmpdir()].some(value => value?.toLowerCase() !== temp) ||',
+  '    process.env.LOCALAPPDATA?.toLowerCase() !== process.env.HOME.toLowerCase() || !statSync(tmpdir()).isDirectory())',
+  '  throw new Error("Runtime holder did not inherit the sealed staging directories");',
   'const [command, ...args] = process.argv.slice(1);',
   'const result = spawnSync(command, args, { encoding: "utf8" });',
   // The host closes stdin after checking the boundary while this holder is still alive.
@@ -107,6 +115,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     let relayStarted = false;
     try {
       fixture = await openMxcMachineFixture("Ave-Runtime-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+      const helperSha256 = mxcFixtureBootstrapSha256(fixture.resources);
       establishMxcRuntimeRoot();
       setFixtureOwner(created);
       const container = realpathSync.native(created);
@@ -145,7 +154,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       const node = fixture.executable;
       process.execPath = node;
       configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
-      unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+      unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, helperSha256);
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
       setWindowsSandboxSubstrate(substrate);
       startEgressRelayService({ ask: async () => false });
@@ -166,7 +175,16 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       const pythonReads = hostRuntimeReads(python);
       expect(pythonReads).toEqual([join(env, "venv"), join(env, "python")]);
       const probe = join(work, "probe.py");
-      writeFileSync(probe, "import sys, six\nprint(sys.prefix)\nprint(sys.base_prefix)\nprint(six.__file__)\n");
+      writeFileSync(probe, [
+        "import os, sys, tempfile, six",
+        "temp = os.path.join(os.path.dirname(os.environ['HOME']), 'temp')",
+        "assert os.path.normcase(tempfile.gettempdir()) == os.path.normcase(temp)",
+        "with tempfile.TemporaryFile() as output:",
+        "    output.write(b'staged')",
+        "print(sys.prefix)",
+        "print(sys.base_prefix)",
+        "print(six.__file__)",
+      ].join("\n"));
       const result = await runRuntime(node, python, ["-I", probe], [work, ...pythonReads], runtime);
       expect(result.status, result.error ?? result.stderr).toBe(0);
       const [prefix, basePrefix, sixFile] = result.stdout?.trim().toLowerCase().split(/\r?\n/) ?? [];
