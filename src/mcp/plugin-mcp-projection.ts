@@ -32,6 +32,8 @@ export interface PreparedPluginMcpProjection {
   approvalDigest: string | null;
   /** Static evidence used for local source reconciliation and credential binding. */
   declarationApprovalDigest?: string | null;
+  /** Retained host filesystem evidence, checked immediately before process creation. */
+  assertLaunchCurrent?: () => void;
 }
 
 /** Approval binds an exact generation and carries only when the approval digest matches. */
@@ -204,13 +206,19 @@ export function prepareBundledMcpProjection(
   owner: PluginMcpOwner,
   rawConfig: unknown,
   approvalDigest: string | null,
-  roots?: { readonly pluginDataDir: string; readonly bundledPayloadRoot: string; readonly declarationApprovalDigest?: string | null },
+  roots?: {
+    readonly pluginDataDir: string;
+    readonly bundledPayloadRoot: string;
+    readonly declarationApprovalDigest?: string | null;
+    readonly assertLaunchCurrent?: () => void;
+  },
 ): PreparedPluginMcpProjection {
   const projection = buildProjection(owner, parseStaticConfig(rawConfig, `bundled MCP '${owner.localId}'`), approvalDigest);
   if (roots === undefined || projection.config.transport !== "stdio") return projection;
   return Object.freeze({
     ...projection,
     declarationApprovalDigest: roots.declarationApprovalDigest,
+    assertLaunchCurrent: roots.assertLaunchCurrent,
     config: Object.freeze({ ...projection.config, pluginDataDir: roots.pluginDataDir, bundledPayloadRoot: roots.bundledPayloadRoot }),
   });
 }

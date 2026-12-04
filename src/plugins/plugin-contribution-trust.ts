@@ -162,7 +162,7 @@ export class PluginContributionTrustStore {
             || (raw.carriedFrom !== undefined && (typeof raw.carriedFrom !== "string" || !SHA256.test(raw.carriedFrom)))) {
             throw new Error(`invalid ${kind} plugin contribution trust record`);
           }
-          record = { ...identityOf(raw), approvalDigest: raw.approvalDigest!, ...(raw.carriedFrom ? { carriedFrom: raw.carriedFrom } : {}),
+          record = { ...identityOf(raw), approvalDigest: raw.approvalDigest, ...(raw.carriedFrom ? { carriedFrom: raw.carriedFrom } : {}),
             ...(raw.localScope ? { localScope: Object.freeze(raw.localScope) } : {}),
             ...(raw.declarationDigest ? { declarationDigest: raw.declarationDigest } : {}) };
         }
@@ -291,7 +291,7 @@ export class PluginContributionTrustStore {
         pluginId: record.pluginId.slice(separator + 1),
         localId: record.localId,
         digest: record.approvalDigest,
-        declarationDigest: record.declarationDigest,
+        ...(record.declarationDigest === undefined ? {} : { declarationDigest: record.declarationDigest }),
         scope: record.localScope,
       })) next.delete(id);
     }

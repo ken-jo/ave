@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import * as pathFacts from "../../shared/windows-path-facts.js";
 import { validatePortableStdioEnvironment } from "../portable-stdio.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { discoverPortableMcp, parsePortableMcp, projectPortableMcp } from "../portable-mcp.js";
@@ -272,6 +273,28 @@ it("keeps Windows environment equality separate from POSIX and refuses backend-o
   try {
     setProcessPlatform("win32");
     expect(resolveRuntimeMcp(item.staticServers, item.activation).diagnostics).toMatchObject([{ reason: "launch-path" }]);
+  } finally {
+    setProcessPlatform(platform);
+  }
+});
+
+it("rechecks native Windows path-kind evidence for the selected working directory", () => {
+  const item = fixture("npx", ["example-server@1.2.3"]);
+  const packageRoot = realpathSync(item.generationRoot);
+  const platform = process.platform;
+  const pin = pathFacts.pinWindowsPaths;
+  try {
+    setProcessPlatform("win32");
+    const [projection] = resolveRuntimeMcp(item.staticServers, item.activation).projections;
+    expect(projection?.assertLaunchCurrent).toBeTypeOf("function");
+    expect(() => projection?.assertLaunchCurrent?.()).not.toThrow();
+    const refused = vi.spyOn(pathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
+      pin(paths, options).map(row => row.canonical === packageRoot ? { ...row, reparseTag: 0xa0000003 } : row));
+    try {
+      expect(() => projection?.assertLaunchCurrent?.()).toThrow(/no stable local identity/u);
+    } finally {
+      refused.mockRestore();
+    }
   } finally {
     setProcessPlatform(platform);
   }

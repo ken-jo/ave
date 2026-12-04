@@ -318,10 +318,12 @@ describe("installed agent plugin MCP publication", () => {
 
   it("carries equivalent root expansions and requires review for changed launch inputs", async () => {
     const { item, dataDir } = packageFixture();
+    const declaration = item.content.components.mcpServers.notes;
+    if (declaration?.transport !== "stdio") throw new Error("Missing stdio fixture");
     const notes = {
-      ...item.content.components.mcpServers.notes!,
-      args: ["--config=${PLUGIN_ROOT}/config", "${PLUGIN_DATA}/state"],
-      env: { WORK: "${PLUGIN_ROOT}:${PLUGIN_DATA}" },
+      ...declaration,
+      args: [`--config=\${PLUGIN_ROOT}/config`, `\${PLUGIN_DATA}/state`],
+      env: { WORK: `\${PLUGIN_ROOT}:\${PLUGIN_DATA}` },
     };
     const candidate: InstalledAgentPluginRuntime = { ...item, content: {
       ...item.content, components: { ...item.content.components, mcpServers: { notes } },
@@ -329,9 +331,14 @@ describe("installed agent plugin MCP publication", () => {
     const trust = new PluginMcpTrustStore();
     const options = { dataDir, trust };
     const { runtime, prepared } = leased(options);
+    const projectionAt = (index: number) => {
+      const projection = prepared[index]?.projections[0];
+      if (!projection?.approval.bundled) throw new Error("Missing prepared launch");
+      return projection;
+    };
 
     await runtime.activate(candidate, [{ name: "notes", digest: notes.digest }]);
-    const [original] = prepared[0]!.projections;
+    const original = projectionAt(0);
     if (!original?.approval.bundled) throw new Error("Missing original launch");
     const governance = governanceWithPolicy({ ...buildPolicy([]), bundledServers: [original.approval.bundled] });
 
@@ -339,27 +346,27 @@ describe("installed agent plugin MCP publication", () => {
     cpSync(item.dir, dir, { recursive: true });
     const reinstall = { ...candidate, dir, generationId: "c".repeat(64) };
     await runtime.activate(reinstall);
-    const [equivalent] = prepared[1]!.projections;
+    const equivalent = projectionAt(1);
     expect(equivalent?.config.args).not.toEqual(original.config.args);
     expect(equivalent?.config.env).not.toEqual(original.config.env);
     expect(prepared[1]?.admitted).toEqual([true]);
-    expect(governance.policyFingerprintApproval(equivalent!.approval)).not.toBeNull();
+    expect(governance.policyFingerprintApproval(equivalent.approval)).not.toBeNull();
 
     renameSync(dataDir, `${dataDir}-prior`);
     mkdirSync(dataDir);
     await runtime.reconnect(reinstall);
-    const [changedRoot] = prepared[2]!.projections;
+    const changedRoot = projectionAt(2);
     expect(changedRoot?.config.args).toEqual(equivalent?.config.args);
     expect(prepared[2]?.admitted).toEqual([false]);
-    expect(governance.policyFingerprintApproval(changedRoot!.approval)).toBeNull();
+    expect(governance.policyFingerprintApproval(changedRoot.approval)).toBeNull();
 
     options.dataDir = `${dataDir}-other`;
     mkdirSync(options.dataDir);
     await runtime.reconnect(reinstall);
-    const [otherRoot] = prepared[3]!.projections;
+    const otherRoot = projectionAt(3);
     expect(otherRoot?.config.args).not.toEqual(equivalent?.config.args);
     expect(prepared[3]?.admitted).toEqual([false]);
-    expect(governance.policyFingerprintApproval(otherRoot!.approval)).toBeNull();
+    expect(governance.policyFingerprintApproval(otherRoot.approval)).toBeNull();
 
     options.dataDir = dataDir;
     renameSync(dataDir, `${dataDir}-foreign`);
@@ -370,9 +377,9 @@ describe("installed agent plugin MCP publication", () => {
     await runtime.activate({ ...reinstall, generationId: "d".repeat(64), content: {
       ...reinstall.content, components: { ...reinstall.content.components, mcpServers: { notes: changedArgs } },
     } });
-    const [changedValue] = prepared[5]!.projections;
+    const changedValue = projectionAt(5);
     expect(prepared[5]?.admitted).toEqual([false]);
-    expect(governance.policyFingerprintApproval(changedValue!.approval)).toBeNull();
+    expect(governance.policyFingerprintApproval(changedValue.approval)).toBeNull();
   });
 
   it("requires current launch evidence for an existing HTTP component and carries current consent", async () => {

@@ -10,7 +10,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
 import { pluginDataRoot } from "../plugins/resolve-bundled-argv.js";
 import { expandPluginStdioValue, portableStdioCwd, portableStdioLaunchFingerprint, portableStdioOperand, usesLegacyStdioEvidence, validatePortableStdioEnvironment } from "./portable-stdio.js";
-import { portableDirectoryIdentity, resolvePortableStdioCwd, walkPortableStdioPath } from "./portable-stdio-paths.js";
+import { portableDirectoryIdentity, preparePortableStdioCwd, walkPortableStdioPath } from "./portable-stdio-paths.js";
 import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { agentPluginHttpLaunchFingerprint } from "./agent-plugin-http.js";
 import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
@@ -95,8 +95,10 @@ export function resolveRuntimeMcp(
     let config: typeof staticConfig;
     let fingerprint: string;
     let effectiveApprovalDigest: string | null;
+    let assertLaunchCurrent: () => void;
     try {
-      const cwd = resolvePortableStdioCwd(server.cwd, generationReal, dataRoot);
+      const { cwd, assertCurrent } = preparePortableStdioCwd(server.cwd, generationReal, dataRoot, dataIdentity);
+      assertLaunchCurrent = assertCurrent;
       reason = "launch-path";
       const operand = portableStdioOperand(server);
       const legacy = usesLegacyStdioEvidence(server);
@@ -167,6 +169,7 @@ export function resolveRuntimeMcp(
       pluginDataDir: dataRoot,
       bundledPayloadRoot: generationReal,
       declarationApprovalDigest: approvalDigest,
+      assertLaunchCurrent,
     }));
   }
   return { projections: Object.freeze(projections), diagnostics: Object.freeze(diagnostics) };

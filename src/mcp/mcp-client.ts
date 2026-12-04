@@ -86,7 +86,6 @@ import {
 import type { EgressInvocation } from "../permissions/egress-invocations.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { assertPortableStdioCwdCurrent } from "./portable-stdio-paths.js";
 import { HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
 import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
@@ -1960,11 +1959,6 @@ class StdioTransport implements McpTransport {
 
   private readonly assertLaunchCurrent = (): void => {
     this.admitStart?.();
-    const { cwd, bundledPayloadRoot, pluginDataDir } = this.config;
-    if (bundledPayloadRoot !== undefined && pluginDataDir !== undefined) {
-      if (cwd === undefined) throw new Error("Portable MCP working directory is missing");
-      assertPortableStdioCwdCurrent(cwd, pluginDataDir);
-    }
   };
 
   private async openOrdinary(
@@ -2007,14 +2001,16 @@ class StdioTransport implements McpTransport {
       this.startSignal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
-    this.assertLaunchCurrent();
-    this.process = this.attempt.createChild("legacy", () => spawn(executable, spawnCommand.args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
-      windowsHide: true,
-      env: baseEnv,
-      ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-    }));
+    this.process = this.attempt.createChild("legacy", () => {
+      this.assertLaunchCurrent();
+      return spawn(executable, spawnCommand.args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
+        windowsHide: true,
+        env: baseEnv,
+        ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+      });
+    });
 
     trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}` });
     this.processStdin = this.process.stdin;

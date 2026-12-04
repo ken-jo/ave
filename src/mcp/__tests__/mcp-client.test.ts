@@ -53,6 +53,7 @@ vi.mock("../../main/uv-runtime.js", () => ({
 // Import after mocks so transport bindings use the test doubles.
 import { McpClient } from "../mcp-client.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
+import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
 import { installProgramsOnPath, withPlantedProgram, type ProgramsOnPath } from "../../__tests__/support/planted-program.js";
 
@@ -827,21 +828,29 @@ describe("HttpTransport — SSE streaming", () => {
 });
 
 describe("StdioTransport — regression", () => {
-  it.runIf(process.platform !== "win32")("refuses a mutable working directory redirected after launch preparation", async () => {
+  it.runIf(process.platform !== "win32").each(["package", "data"])("refuses a %s working directory redirected after launch preparation", async (selectedRoot) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "portable-cwd-")));
     const dataRoot = join(root, "data");
-    const cwd = join(dataRoot, "work");
-    mkdirSync(cwd, { recursive: true });
+    const packageRoot = join(root, "package");
+    const ancestor = join(selectedRoot === "data" ? dataRoot : packageRoot, "ancestor");
+    mkdirSync(join(ancestor, "work"), { recursive: true });
+    mkdirSync(selectedRoot === "data" ? packageRoot : dataRoot);
+    mkdirSync(join(root, "work"));
+    const { cwd, assertCurrent } = preparePortableStdioCwd(
+      selectedRoot === "data" ? `\${PLUGIN_DATA}/ancestor/work` : "./ancestor/work",
+      packageRoot, dataRoot, portableDirectoryIdentity(dataRoot),
+    );
     const command = "ave-mcp-fs";
     const resolve = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
-      renameSync(cwd, join(dataRoot, "previous"));
-      symlinkSync(root, cwd, "dir");
+      renameSync(ancestor, `${ancestor}-previous`);
+      symlinkSync(root, ancestor, "dir");
       return programs.program(command);
     });
-    const client = new McpClient({ id: "cwd", transport: "stdio", command, cwd, bundledPayloadRoot: root, pluginDataDir: dataRoot },
-      governanceWithPolicy(buildPolicy([stdioApproval("cwd", command)])), new ToolRegistry(), stubbedGlobalNetworkFetch);
+    const client = new McpClient({ id: "cwd", transport: "stdio", command, cwd, bundledPayloadRoot: packageRoot, pluginDataDir: dataRoot },
+      governanceWithPolicy(buildPolicy([stdioApproval("cwd", command)])), new ToolRegistry(), stubbedGlobalNetworkFetch,
+      undefined, undefined, undefined, assertCurrent);
     try {
-      await expect(client.connect()).rejects.toThrow(/uses a link/u);
+      await expect(client.connect()).rejects.toThrow(/uses a link|resolves outside its root/u);
       expect(spawnMock).not.toHaveBeenCalled();
     } finally {
       resolve.mockRestore();
@@ -882,7 +891,8 @@ describe("StdioTransport — regression", () => {
     const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     spawnMock.mockImplementationOnce((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
     const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
-      governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch);
+      governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
+      undefined, undefined, undefined, projection.assertLaunchCurrent);
     try {
       await client.connect();
       expect(spawnMock).toHaveBeenCalledOnce();

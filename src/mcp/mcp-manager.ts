@@ -1585,6 +1585,7 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
+        const assertLaunchCurrent = projection.assertLaunchCurrent;
         const windowsLifecycle = windowsStdio ? {
           retire: async (): Promise<void> => {
             this.retiredBundledClients.add(client);
@@ -1599,7 +1600,7 @@ export class McpManager {
           undefined,
           this.inputResolverFactory?.(projection.serverId),
           undefined,
-          admitStart,
+          assertLaunchCurrent ? () => { admitStart?.(); assertLaunchCurrent(); } : admitStart,
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
           windowsLifecycle,

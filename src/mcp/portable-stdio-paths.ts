@@ -1,7 +1,6 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
-import { pluginDataRoot } from "../plugins/resolve-bundled-argv.js";
 import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, windowsPathKey } from "../shared/windows-path-facts.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
@@ -45,6 +44,7 @@ export function walkPortableStdioPath(root: string, base: string, suffix: string
     const candidate = paths.resolve(physical, part);
     if (!isWithin(root, lexical) || !isWithin(root, candidate)) throw new BundledPathRefusalError("MCP launch path escapes its root");
     if (noLinks && lstatSync(candidate).isSymbolicLink()) throw new BundledPathRefusalError("MCP launch path uses a link");
+    verifyLocalFilesystemChain(candidate);
     physical = realpathSync.native(candidate);
     if (!isWithin(root, physical)) throw new BundledPathRefusalError("MCP launch path resolves outside its root");
     if ((directory || index < parts.length - 1) && !statSync(physical).isDirectory()) {
@@ -54,21 +54,24 @@ export function walkPortableStdioPath(root: string, base: string, suffix: string
   return physical;
 }
 
-export function resolvePortableStdioCwd(cwd: string, packageRoot: string, dataRoot: string): string {
-  const selection = portableStdioCwd(cwd);
+export function preparePortableStdioCwd(declaration: string, packageRoot: string, dataRoot: string, dataIdentity: string):
+  { cwd: string; assertCurrent: () => void } {
+  const selection = portableStdioCwd(declaration);
   const root = selection.root === "data" ? dataRoot : packageRoot;
-  if (!statSync(root).isDirectory()) throw new BundledPathRefusalError("MCP working directory root is not a directory");
+  const packageIdentity = portableDirectoryIdentity(packageRoot);
   const suffix = expandPluginStdioValue(selection.suffix, packageRoot, dataRoot);
-  return walkPortableStdioPath(root, root, suffix, selection.root === "data", true);
-}
-
-/** Mutable cwd names are rechecked at launch against the root prepared by the host. */
-export function assertPortableStdioCwdCurrent(cwd: string, dataRoot: string): void {
-  if (!isWithin(dataRoot, cwd)) return;
-  if (pluginDataRoot(dataRoot, "MCP launch") !== dataRoot) throw new BundledPathRefusalError("MCP data root changed");
-  const paths = process.platform === "win32" ? win32 : posix;
-  const suffix = paths.relative(dataRoot, cwd);
-  if (walkPortableStdioPath(dataRoot, dataRoot, suffix, true, true) !== cwd) {
-    throw new BundledPathRefusalError("MCP working directory changed");
-  }
+  const resolveCwd = () => walkPortableStdioPath(root, root, suffix, selection.root === "data", true);
+  const cwd = resolveCwd();
+  const cwdIdentity = cwd === root
+    ? (selection.root === "data" ? dataIdentity : packageIdentity)
+    : portableDirectoryIdentity(cwd);
+  return { cwd, assertCurrent: () => {
+    // Both roots are also delivered in the launch environment.
+    if (portableDirectoryIdentity(packageRoot) !== packageIdentity || portableDirectoryIdentity(dataRoot) !== dataIdentity) {
+      throw new BundledPathRefusalError("MCP launch root changed");
+    }
+    if (resolveCwd() !== cwd || (cwd !== root && portableDirectoryIdentity(cwd) !== cwdIdentity)) {
+      throw new BundledPathRefusalError("MCP working directory changed");
+    }
+  } };
 }
