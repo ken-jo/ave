@@ -1,3 +1,7 @@
+import { mcpDiagnosticSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
+import packageSchema from "../../schemas/marketplace/package.schema.json" with { type: "json" };
+import { isRecord } from "../shared/is-record.js";
+import { holdsCredential } from "../shared/dlp.js";
 import * as Ajv2020Module from "ajv/dist/2020.js";
 import portableMcpSchema from "../../schemas/agent-plugins-mcp.schema.json" with { type: "json" };
 import { isSafeMcpEnvironmentName, HTTP_HEADER_NAME_RE, MAX_NAME_LEN, RESERVED_HEADERS } from "./safe-names.js";
@@ -36,7 +40,62 @@ export type StaticBundledMcp = Record<string, StaticBundledMcpServer>;
 
 const Ajv2020 = ((Ajv2020Module as unknown as { default?: unknown }).default ?? Ajv2020Module) as AjvCtor;
 const ajv = new Ajv2020({ strict: true, allErrors: true });
-const validatePortableMcp = ajv.compile(portableMcpSchema);
+const SCHEMA = portableMcpSchema.$id as PortableMcpDocument["$schema"];
+const NEXT_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json";
+const SERVER_LIMIT = packageSchema.definitions.agentPluginComponents.properties.mcpServers.maxProperties;
+ajv.addSchema(portableMcpSchema);
+const validateEntry = ajv.compile({ $ref: `${SCHEMA}#/$defs/server` });
+
+type EntryFailure = { name: string; ordinal: number; reason: "invalid-server" | "unsupported-transport" | "invalid-auth"; message: string };
+type EnvelopeFailure = { reason: "invalid-document" | "version-mismatch" | "unsupported-version" | "server-limit"; message: string };
+
+function envelope(value: unknown): { ok: true; servers: Record<string, unknown> } | { ok: false; failure: EnvelopeFailure } {
+  if (!isRecord(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, "$schema")
+    || typeof value.$schema !== "string" || !Object.hasOwn(value, "mcpServers") || !isRecord(value.mcpServers)) {
+    return { ok: false, failure: { reason: "invalid-document", message: "Invalid MCP document envelope" } };
+  }
+  if (value.$schema === NEXT_SCHEMA) return { ok: false, failure: { reason: "version-mismatch", message: "MCP schema version differs from the manifest" } };
+  if (value.$schema !== SCHEMA) return { ok: false, failure: { reason: "unsupported-version", message: "Unsupported MCP schema version" } };
+  if (Object.keys(value.mcpServers).length > SERVER_LIMIT) {
+    return { ok: false, failure: { reason: "server-limit", message: "MCP server count exceeds the package limit" } };
+  }
+  return { ok: true, servers: value.mcpServers };
+}
+
+function readEnvelope(bytes: Buffer | string): ReturnType<typeof envelope> {
+  let value: unknown;
+  try {
+    value = parseStrictJson(Buffer.isBuffer(bytes) ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) : bytes, { inertPrototypeKeys: true });
+  } catch {
+    return { ok: false, failure: { reason: "invalid-document", message: "Invalid MCP JSON document" } };
+  }
+  return envelope(value);
+}
+
+function readEntries(servers: Record<string, unknown>) {
+  const accepted = Object.create(null) as PortableMcpDocument["mcpServers"];
+  const failures: EntryFailure[] = [];
+  const names = Object.keys(servers).sort();
+  for (const [index, name] of names.entries()) {
+    const server = servers[name];
+    const ordinal = index + 1;
+    if (!validateEntry(server) || !SERVER_NAME.test(name) || name.trim() !== name || holdsCredential(name)) {
+      failures.push({ name, ordinal, reason: "invalid-server", message: "Invalid MCP server declaration" });
+      continue;
+    }
+    if ((server as { type: string }).type === "sse") {
+      failures.push({ name, ordinal, reason: "unsupported-transport", message: "sse is not supported" });
+      continue;
+    }
+    try {
+      validateServer(name, server as PortableMcpServer);
+      accepted[name] = server as PortableMcpServer;
+    } catch (error) {
+      failures.push({ name, ordinal, reason: "invalid-server", message: (error as Error).message });
+    }
+  }
+  return { accepted, failures, names };
+}
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const SERVER_NAME = /^[^\u0000-\u001f\u007f]{1,128}$/u;
 const BARE_COMMAND = /^[A-Za-z][A-Za-z0-9._-]*$/u;
@@ -90,65 +149,88 @@ function validateServer(name: string, server: PortableMcpServer): void {
   }
 }
 
-/** Validate the portable document before adding any host-specific runtime fields. */
+/** Validate the complete author document before projecting it. */
 export function parsePortableMcp(bytes: Buffer | string): PortableMcpDocument {
-  const document: unknown = parseStrictJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes);
-  if (document && typeof document === "object" && !Array.isArray(document)) {
-    const servers = (document as Record<string, unknown>).mcpServers;
-    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
-      for (const [name, server] of Object.entries(servers)) {
-        if (server && typeof server === "object" && !Array.isArray(server) && (server as Record<string, unknown>).type === "sse") {
-          throw new Error(`mcpServers.${name}.type sse is not supported`);
-        }
-      }
+  const root = readEnvelope(bytes);
+  if (!root.ok) throw new Error(root.failure.message);
+  const { accepted, failures } = readEntries(root.servers);
+  const [failure] = failures;
+  if (failure) throw new Error(failure.message);
+  return { $schema: SCHEMA, mcpServers: accepted };
+}
+
+function projectServer(name: string, server: PortableMcpServer, declaration: BundledMcpAuth[string] | undefined): StaticBundledMcpServer {
+  if (declaration) {
+    const extra = Object.keys(declaration).filter((key) => !["auth", "apiKeyEnv", "apiKeyHeader"].includes(key));
+    if (extra.length > 0) throw new Error(`mcpAuth.${name} has unknown fields: ${extra.join(", ")}`);
+    if (declaration.auth !== "api-key") throw new Error(`mcpAuth.${name}.auth is invalid`);
+    if (server.type === "stdio" && (!declaration.apiKeyEnv || declaration.apiKeyHeader || !isSafeMcpEnvironmentName(declaration.apiKeyEnv))) {
+      throw new Error(`mcpAuth.${name} needs one allowed apiKeyEnv`);
+    }
+    if (server.type === "streamable-http" && (!declaration.apiKeyHeader || declaration.apiKeyEnv
+      || declaration.apiKeyHeader.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(declaration.apiKeyHeader)
+      || RESERVED_HEADERS.has(declaration.apiKeyHeader.toLowerCase()))) {
+      throw new Error(`mcpAuth.${name} needs one allowed apiKeyHeader`);
     }
   }
-  if (!validatePortableMcp(document)) {
-    const first = validatePortableMcp.errors?.[0];
-    throw new Error(`mcp.json ${first?.instancePath || "/"}: ${first?.message ?? "invalid portable schema"}`);
+  if (server.type === "stdio") {
+    return {
+      transport: "stdio", command: server.command,
+      ...(server.args ? { args: [...server.args] } : {}),
+      ...(server.env ? { env: { ...server.env } } : {}),
+      cwd: server.cwd ?? "${PLUGIN_ROOT}",
+      ...(declaration ? { auth: "api-key", apiKeyEnv: declaration.apiKeyEnv } : {}),
+    };
+  } else {
+    return {
+      transport: "http", url: server.url,
+      ...(server.headers ? { headers: { ...server.headers } } : {}),
+      ...(declaration ? { auth: "api-key", apiKeyHeader: declaration.apiKeyHeader } : {}),
+    };
   }
-  const parsed = document as PortableMcpDocument;
-  for (const [name, server] of Object.entries(parsed.mcpServers)) validateServer(name, server);
-  return parsed;
+}
+
+function projectEntries(servers: Record<string, unknown>, auth: BundledMcpAuth) {
+  const { accepted, failures, names } = readEntries(servers);
+  const projected = Object.create(null) as StaticBundledMcp;
+  const ordinals = new Map(names.map((name, index) => [name, index + 1]));
+  for (const [index, name] of names.entries()) {
+    const server = accepted[name];
+    if (!server) continue;
+    try {
+      projected[name] = projectServer(name, server, Object.hasOwn(auth, name) ? auth[name] : undefined);
+    } catch (error) {
+      failures.push({ name, ordinal: index + 1, reason: "invalid-auth", message: (error as Error).message });
+    }
+  }
+  for (const name of Object.keys(auth).sort()) {
+    if (!Object.hasOwn(servers, name)) {
+      failures.push({ name, ordinal: ordinals.size + 1, reason: "invalid-auth", message: "mcpAuth names no MCP server" });
+      ordinals.set(name, ordinals.size + 1);
+    }
+  }
+  return { projected, failures: failures.sort((a, b) => a.ordinal - b.ordinal), ordinals };
+}
+
+export function discoverPortableMcp(bytes: Buffer | string | undefined, auth: BundledMcpAuth) {
+  const root = bytes === undefined ? { ok: true as const, servers: {} } : readEnvelope(bytes);
+  if (!root.ok) return { ok: false as const, reason: root.failure.reason };
+  const { projected, failures, ordinals } = projectEntries(root.servers, auth);
+  return {
+    ok: true as const,
+    projected,
+    failures: failures.map(({ name, ordinal, reason }) => ({ subject: mcpDiagnosticSubject(name, ordinal), reason })),
+    ordinals: new Map([...ordinals].filter(([name]) => Object.hasOwn(projected, name))),
+  };
 }
 
 /** Keep paths symbolic so package descriptors have the same bytes under every install root. */
 export function projectPortableMcp(parsed: PortableMcpDocument, auth: BundledMcpAuth = {}): StaticBundledMcp {
-  if (!validatePortableMcp(parsed)) throw new Error("portable MCP projection requires a validated document");
-  for (const [name, server] of Object.entries(parsed.mcpServers)) validateServer(name, server);
-  for (const name of Object.keys(auth)) if (!Object.hasOwn(parsed.mcpServers, name)) throw new Error(`mcpAuth.${name} names no MCP server`);
-  const projected = Object.create(null) as StaticBundledMcp;
-  for (const [name, server] of Object.entries(parsed.mcpServers)) {
-    const declaration = Object.hasOwn(auth, name) ? auth[name] : undefined;
-    if (declaration) {
-      const extra = Object.keys(declaration).filter((key) => !["auth", "apiKeyEnv", "apiKeyHeader"].includes(key));
-      if (extra.length > 0) throw new Error(`mcpAuth.${name} has unknown fields: ${extra.join(", ")}`);
-      if (declaration.auth !== "api-key") throw new Error(`mcpAuth.${name}.auth is invalid`);
-      if (server.type === "stdio" && (!declaration.apiKeyEnv || declaration.apiKeyHeader || !isSafeMcpEnvironmentName(declaration.apiKeyEnv))) {
-        throw new Error(`mcpAuth.${name} needs one allowed apiKeyEnv`);
-      }
-      if (server.type === "streamable-http" && (!declaration.apiKeyHeader || declaration.apiKeyEnv
-        || declaration.apiKeyHeader.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(declaration.apiKeyHeader)
-        || RESERVED_HEADERS.has(declaration.apiKeyHeader.toLowerCase()))) {
-        throw new Error(`mcpAuth.${name} needs one allowed apiKeyHeader`);
-      }
-    }
-    if (server.type === "stdio") {
-      projected[name] = {
-        transport: "stdio", command: server.command,
-        ...(server.args ? { args: [...server.args] } : {}),
-        ...(server.env ? { env: { ...server.env } } : {}),
-        cwd: server.cwd ?? "${PLUGIN_ROOT}",
-        ...(declaration ? { auth: "api-key", apiKeyEnv: declaration.apiKeyEnv } : {}),
-      };
-    } else {
-      projected[name] = {
-        transport: "http", url: server.url,
-        ...(server.headers ? { headers: { ...server.headers } } : {}),
-        ...(declaration ? { auth: "api-key", apiKeyHeader: declaration.apiKeyHeader } : {}),
-      };
-    }
-  }
+  const root = envelope(parsed);
+  if (!root.ok) throw new Error(root.failure.message);
+  const { projected, failures } = projectEntries(root.servers, auth);
+  const [failure] = failures;
+  if (failure) throw new Error(failure.message);
   return projected;
 }
 
@@ -161,5 +243,5 @@ export function exportPortableMcp(projected: StaticBundledMcp): PortableMcpDocum
         ...(server.env ? { env: { ...server.env } } : {}), cwd: server.cwd }
       : { type: "streamable-http", url: server.url, ...(server.headers ? { headers: { ...server.headers } } : {}) };
   }
-  return { $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", mcpServers };
+  return { $schema: SCHEMA, mcpServers };
 }

@@ -106,6 +106,7 @@ interface Validators {
   descriptor: ValidateFunction;
   portableFolderDescriptor: ValidateFunction;
   agentPluginComponents: ValidateFunction;
+  agentPluginMcpServer: ValidateFunction;
   revocations: ValidateFunction;
   conditionalRevocations: ValidateFunction;
   snapshot: ValidateFunction;
@@ -166,6 +167,7 @@ function validators(): Validators {
     indexPackage: get(`${INDEX_ID}#/definitions/indexPackage`),
     descriptor: get(PACKAGE_ID),
     agentPluginComponents: get(`${PACKAGE_ID}#/definitions/agentPluginComponents`),
+    agentPluginMcpServer: get(`${PACKAGE_ID}#/definitions/agentPluginComponents/properties/mcpServers/additionalProperties`),
     portableFolderDescriptor: ajv.compile({
       ...packageSchema,
       $id: `${PACKAGE_ID}/portable-folder`,
@@ -515,6 +517,10 @@ function validateDescriptorValue(document: unknown, context: DescriptorContext, 
 /** Validate a host-synthesized folder offer without changing the authored descriptor contract. */
 export function validatePortableFolderDescriptor(document: PackageDescriptor): Validation<PackageDescriptor> {
   return validateDescriptorValue(document, { direct: true }, "plugin.json", true);
+}
+
+export function isAgentPluginMcpServerProjection(value: unknown): boolean {
+  return validators().agentPluginMcpServer(value);
 }
 
 export function isAgentPluginComponentProjection(value: unknown): value is AgentPluginComponents {
