@@ -996,7 +996,7 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
   });
 });
 
-it("shows one host schedule record between turns and keeps the original assistant reply", () => {
+it.each([150, 250])("shows one host schedule record around the original assistant reply at %d", (replyAt) => {
   const onRunRoutine = vi.fn(async () => ({ ok: true as const }));
   const onOpenRoutine = vi.fn();
   const view = renderCore(<TranscriptRenderer
@@ -1004,7 +1004,7 @@ it("shows one host schedule record between turns and keeps the original assistan
     streaming={false}
     entries={[
       { kind: "user", text: "Scheduled prompt", createdAt: 100 },
-      assistant("Original scheduled reply"),
+      assistant("Original scheduled reply", { createdAt: replyAt }),
       { kind: "user", text: "Next question", createdAt: 300 },
     ]}
     scheduleRunRecords={[{
@@ -1020,7 +1020,9 @@ it("shows one host schedule record between turns and keeps the original assistan
   expect(view.getByTestId("routine-run-metrics").textContent).toContain("50");
   const text = view.container.textContent ?? "";
   expect(text.match(/Original scheduled reply/g)).toHaveLength(1);
-  expect(text.indexOf("Original scheduled reply")).toBeLessThan(text.indexOf("Daily digest"));
+  const replyIndex = text.indexOf("Original scheduled reply");
+  const runIndex = text.indexOf("Daily digest");
+  expect(replyIndex < runIndex).toBe(replyAt < 200);
   expect(text.indexOf("Daily digest")).toBeLessThan(text.indexOf("Next question"));
   fireEvent.click(view.getByRole("button", { name: "지금 실행" }));
   fireEvent.click(view.getByRole("button", { name: "스케줄에서 보기" }));

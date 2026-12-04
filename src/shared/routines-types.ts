@@ -1,3 +1,4 @@
+import { isRecord } from "./is-record.js";
 import type { EnvelopeToolRef } from "./workflow-template-types.js";
 
 /** Shared routine contracts must remain renderer-safe; the main store re-exports them without pulling filesystem modules into renderer bundles. */
@@ -184,7 +185,29 @@ export interface ScheduleRunRecord
   run: RoutineRun;
 }
 
+/** Merge by recording time while retaining transcript order and contiguous tool results. */
+export function mergeScheduleRunRecords<T, R>(
+  messages: readonly T[],
+  records: readonly ScheduleRunRecord[],
+  project: (record: ScheduleRunRecord) => R,
+): (T | R)[] {
+  const rows: (T | R)[] = [];
+  let next = 0;
+  let record = records.at(next);
+  for (const message of messages) {
+    const meta = isRecord(message) && message.role !== "tool_result" && isRecord(message.meta) ? message.meta : undefined;
+    const at = meta?.requestOnly === true ? Infinity : meta?.createdAt;
+    while (record && typeof at === "number" && record.recordedAt < at) {
+      rows.push(project(record));
+      record = records.at(++next);
+    }
+    rows.push(message);
+  }
+  return rows.concat(records.slice(next).map(project));
+}
+
 export type RoutineOccurrencesResult
+
  =
   | { ok: true; occurrences: RoutineOccurrence[]; runs: RoutineRun[]; running: Array<{ routineId: string; firedAt: string }> }
   | { ok: false; error: string };

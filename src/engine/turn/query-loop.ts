@@ -137,8 +137,6 @@ export async function queryLoop(
       onMemoryCaptureTaint?: (reason: "staged-guidance") => void;
       onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
       memoryQuery?: string;
-      scheduleContext?: string;
-      onScheduleContextSend?: () => Promise<void>;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
@@ -414,7 +412,6 @@ export async function queryLoop(
     refreshExtensionPolicy();
 
     let assistantRoundsRun = 0;
-  let scheduleContextSent = false;
     // Count progress outside history because compaction must not make a long turn appear short.
     const turnStartedAtMs = Date.now();
     let toolErrorsRun = 0;
@@ -712,7 +709,7 @@ export async function queryLoop(
         // Open reasoning stays open so the model can finish it without a second generated think block.
         if (continuationPrefillText !== undefined) {
           return [
-            ...base,
+            ...self.projectTranscriptHistory(base, effectiveSessionId),
             { role: "assistant" as const, content: continuationPrefillText },
           ];
         }
@@ -737,12 +734,11 @@ export async function queryLoop(
         const appendedUserText: string[] = [];
         // Attach turn context only inside user input or guidance, never tool-result rows; attaching it is what records memory use.
         if (rows[rows.length - 1]?.role === "user") appendedUserText.push(turnContextForRound());
-        if (bounds.scheduleContext && assistantRoundsRun === 0) appendedUserText.push(bounds.scheduleContext);
         if (nudgeTextForRound !== undefined) appendedUserText.push(nudgeTextForRound);
         if (progressNudgeText !== undefined) appendedUserText.push(progressNudgeText);
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
         if (skillMemory) appendedUserText.push(skillMemory);
-        return appendRequestOnlyText(rows, appendedUserText);
+        return self.projectTranscriptHistory(appendRequestOnlyText(rows, appendedUserText), effectiveSessionId);
       };
       const projectRound = (
         messages: GenericMessage[],
@@ -753,6 +749,9 @@ export async function queryLoop(
         enableThinking: roundLlmSettings.enableThinking,
         thinkingBudgetTokens: subscriptionRuntime ? undefined : activeBlock.thinkingBudgetTokens,
       });
+      // Flush completed rows before assembling the next provider request.
+      const roundJournal = self.activeTurnJournal;
+      if (roundJournal) await roundJournal.settled();
       let messagesForRound = assembleRoundMessages(self.history.getMessages());
       self.lastRoundInputProjection = projectRound(messagesForRound);
 
@@ -813,15 +812,11 @@ export async function queryLoop(
                   `queryLoop: repaired invalid tool history after round-loop compaction (removedMessages=${repairedAfterCompact.removedMessages}, removedToolCalls=${repairedAfterCompact.removedToolCalls})`,
                 );
               }
-              messagesForRound = assembleRoundMessages(self.history.getMessages());
-              self.lastRoundInputProjection = projectRound(messagesForRound);
-              // Re-arm from the achieved post-compaction projection, never zero while still over threshold.
-              roundCompactArmedAbove =
-                self.lastRoundInputProjection.totalTokens + roundCompactRearmGrowth;
-            } else {
-              // No-op compaction needs real request growth before another model call is justified.
-              roundCompactArmedAbove = projected + roundCompactRearmGrowth;
             }
+            messagesForRound = assembleRoundMessages(self.history.getMessages());
+            self.lastRoundInputProjection = projectRound(messagesForRound);
+            // Re-arm after compaction or require real growth after a no-op.
+            roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
           }
         }
       }
@@ -870,10 +865,6 @@ export async function queryLoop(
         warnUnstatedReasoningOnce({ identity: runtimeContextBudget.identity, vendor: llmSettings.provider, model }, reasoning);
         requestModelSettings = { ...modelSettingsBase, ...(reasoning ? { reasoning } : {}) };
       }
-      // Snapshot partial text under its eventual row ID, including captured continuation carry.
-      const roundJournal = self.activeTurnJournal;
-      // Flush completed rows before the next provider request so process death cannot lose completed rounds.
-      if (roundJournal) await roundJournal.settled();
       if (bounds.claimRound) {
         abortSignal?.throwIfAborted();
         if (!bounds.claimRound()) {
@@ -893,11 +884,6 @@ export async function queryLoop(
         content: storedText(stripSuggestedReplies(carryTextAtStreamStart + streamedText), true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
-      if (!scheduleContextSent && bounds.onScheduleContextSend && continuationPrefillText === undefined && assistantRoundsRun === 0) {
-        abortSignal?.throwIfAborted();
-        scheduleContextSent = true;
-        await bounds.onScheduleContextSend();
-      }
       const stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,

@@ -1,5 +1,5 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
-import { scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
+import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -57,13 +57,11 @@ import {
 } from "./session-turn-journal.js";
 
 const log = createLogger("memory");
-// Track written row ids plus file size and mtime; append completion-order results only while the prior prefix remains valid.
-type StoredScheduleRunRecord = ScheduleRunRecord & { includedInTurn?: true };
-
-function isScheduleRunRecord(row: unknown): row is StoredScheduleRunRecord {
+function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
   return isRecord(row) && row.kind === "schedule-run";
 }
 
+// Track written row ids plus file size and mtime; append completion-order results only while the prior prefix remains valid.
 export const transcriptWriteStates
  = new Map<string, { ids: string[]; size: number; mtimeMs: number }>();
 // A process-local open journal marks a live turn; never recover its sidecar as an orphan.
@@ -894,13 +892,13 @@ export class SessionRepository {
       }));
   }
 
-  async saveSession(sessionId: string, messages: unknown[], scheduleRunCursor?: string): Promise<void> {
+  async saveSession(sessionId: string, messages: unknown[]): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
     await withFileLock(targetPath, async () => {
-      this.writeSessionTranscriptLocked(sessionId, targetPath, messages, scheduleRunCursor);
+      this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
     });
     // Whole-history save supersedes orphan recovery state; retain sidecars for locally running turns.
     if (!this.isTurnJournalLive(sessionId)) {
@@ -910,7 +908,7 @@ export class SessionRepository {
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
-  protected writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], scheduleRunCursor?: string): void {
+  protected writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[]): void {
     const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
@@ -919,9 +917,7 @@ export class SessionRepository {
       if (!isMissingPathError(error)) throw error;
     }
     const records = this.readScheduleRunRecords(bytes?.toString("utf8") ?? null);
-    const through = scheduleRunCursor === undefined ? -1 : records.findIndex((row) => row.id === scheduleRunCursor);
-    const stored = records.map((row, index) => index <= through ? { ...row, includedInTurn: true } : row);
-    const lines = [...prepared.messages, ...stored].map((m) => JSON.stringify(m)).join("\n") + "\n";
+    const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
       try {
         syncExistingFileSync(targetPath);
@@ -1216,32 +1212,27 @@ export class SessionRepository {
     return messages.map((message) => this.normalizeStoredOutputCapture(sessionId, message));
   }
 
-  private readScheduleRunRecords(raw: string | null): StoredScheduleRunRecord[] {
-    if (!raw) return [];
-    return parseJsonlLines(raw).flatMap((line) => {
+  private readScheduleRunRecords(raw: string | null): ScheduleRunRecord[] {
+    return parseJsonlLines(raw ?? "").flatMap((line) => {
       if (!line.includes('"schedule-run"')) return [];
       try {
         const row: unknown = JSON.parse(line);
         if (!isScheduleRunRecord(row)) return [];
         if (typeof row.title !== "string" || !Number.isFinite(row.recordedAt) || !isValidStoredRun(row.run, row.run?.routineId)
-          || row.id !== scheduleRunKey(row.run.routineId, row.run.firedAt)
-          || (row.includedInTurn !== undefined && row.includedInTurn !== true)) {
+          || row.id !== scheduleRunKey(row.run.routineId, row.run.firedAt)) {
           log.warn("Rejected invalid schedule run transcript record");
           return [];
         }
-        return [row];
+        return [{ kind: row.kind, id: row.id, title: row.title, recordedAt: row.recordedAt, run: row.run }];
       } catch {
         return [];
       }
     });
   }
 
-  listScheduleRunRecords(sessionId: string, pendingOnly = false): ScheduleRunRecord[] {
+  listScheduleRunRecords(sessionId: string): ScheduleRunRecord[] {
     if (!isValidSessionId(sessionId)) return [];
-    const raw = readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`));
-    return this.readScheduleRunRecords(raw)
-      .filter((row) => !pendingOnly || !row.includedInTurn)
-      .map(({ includedInTurn: _included, ...row }) => row);
+    return this.readScheduleRunRecords(readUtf8FileIfPresent(join(this.sessionsDir, `${sessionId}.jsonl`)));
   }
 
   async appendScheduleRunRecord(sessionId: string, title: string, run: RoutineRun): Promise<boolean> {

@@ -281,7 +281,7 @@ export function TranscriptRenderer({
     if (!onOpenRoutine || !scheduleRunRecords) return;
     while (nextRecord < scheduleRunRecords.length) {
       const record = scheduleRunRecords[nextRecord];
-      if (!record || record.recordedAt > before) break;
+      if (!record || record.recordedAt >= before) break;
       nextRecord++;
       rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRunRoutine} />);
     }
@@ -290,7 +290,7 @@ export function TranscriptRenderer({
   while (i < activeEntries.length) {
     const entry = activeEntries[i];
     if (!entry) { i++; continue; }
-    if (entry.kind === "user" && entry.createdAt !== undefined) pushScheduleRecordsThrough(entry.createdAt);
+    if ((entry.kind === "user" || entry.kind === "assistant") && entry.createdAt !== undefined) pushScheduleRecordsThrough(entry.createdAt);
     // Capture idx by value — closures in this loop must not close over mutable `i`
     const idx = i;
 

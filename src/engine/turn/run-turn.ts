@@ -1,4 +1,3 @@
-import { scheduleRunContext } from "./schedule-run-context.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
 import { markCodeCheckpointUnavailable, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -86,14 +85,10 @@ function commitsHostInjectedMessages(stopReason: TurnStopReason | undefined,
 
 /** Flush accepted history even when queryLoop throws; repeated whole-session writes are idempotent.
  * Log durability failures without replacing the turn error already being reported. */
-async function flushTranscript(self: LoopContext, reason: string, scheduleRunCursor?: string): Promise<void> {
+async function flushTranscript(self: LoopContext, reason: string): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   try {
-    await self.deps.memoryManager.sessions.saveSession(
-      self.sessionId,
-      self.history.getMessages(),
-      ...(scheduleRunCursor === undefined ? [] : [scheduleRunCursor]),
-    );
+    await self.deps.memoryManager.sessions.saveSession(self.sessionId, self.history.getMessages());
   } catch (err) {
     log.warn(`transcript flush failed (${reason}): %s`, err);
   }
@@ -571,9 +566,6 @@ async function runTurnInSpan(
     if (options?.subAgentReport && !options.initialGuidance && inputOrigin === "agent-message") {
       userMeta.subAgentReport = options.subAgentReport;
     }
-    const scheduleRecords = !self.deps.disableSessionPersistence && effectiveSessionId === self.sessionId
-      ? self.deps.memoryManager.sessions.listScheduleRunRecords?.(effectiveSessionId, true) ?? []
-      : [];
     const turnUserMessage = self.history.append({
       role: "user",
       content: userContent,
@@ -712,10 +704,6 @@ async function runTurnInSpan(
           onMemoryCaptureTaint: (reason) => memoryCaptureTaint.add(reason),
           onPermissionProvenanceChanged: (provenance) => { lifecycleProvenance = provenance; },
           memoryQuery: input,
-          scheduleContext: scheduleRunContext(scheduleRecords),
-          ...(scheduleRecords.length > 0 ? {
-            onScheduleContextSend: () => flushTranscript(self, "schedule-context-sent", scheduleRecords.at(-1)?.id),
-          } : {}),
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           ...(onStopHook ? { onStopHook } : {}),
