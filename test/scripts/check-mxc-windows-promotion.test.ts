@@ -10,7 +10,7 @@ const expected = { name: "v1.2.3", sourceSha: SHA };
 const witness = {
   schema: 1, arch: "x64", sourceSha: SHA, runId: "42", payloadSha256: "b".repeat(64),
   installerSha256: "c".repeat(64), installedExeSha256: "d".repeat(64),
-  artifactId: "81", artifactDigest: "sha256:" + "e".repeat(64),
+  artifactId: "81", artifactDigest: `sha256:${"e".repeat(64)}`,
   assets: { "Ave-windows-x64-setup.exe": "c".repeat(64), "Ave.zip": "b".repeat(64), "latest.yml": "a".repeat(64) },
   install: { protectedInstall: true, normalBoot: true, registeredRecord: true, missingRecordRefused: true, invalidRecordRefused: true },
   holders: { pluginEntry: true, worker: true, stdioMcp: true, userHook: true, pluginHook: true, offlineInference: true },
@@ -53,7 +53,7 @@ describe("public Windows promotion", () => {
     const acceptance = readWindowsTagAcceptance(tag(witness), expected);
     const artifact = { id: 81, digest: witness.artifactDigest, name: "mxc-windows-candidate-x64", expired: false, workflow_run: { id: 42 } };
     expect(() => checkWindowsCandidateArtifact(artifact, acceptance)).not.toThrow();
-    for (const change of [{ id: 82 }, { expired: true }, { digest: "sha256:" + "f".repeat(64) }, { workflow_run: { id: 43 } }]) {
+    for (const change of [{ id: 82 }, { expired: true }, { digest: `sha256:${"f".repeat(64)}` }, { workflow_run: { id: 43 } }]) {
       expect(() => checkWindowsCandidateArtifact({ ...artifact, ...change }, acceptance)).toThrow("artifact identity");
     }
   });
@@ -66,7 +66,7 @@ describe("public Windows promotion", () => {
     const assets: Record<string, string> = {};
     try {
       await mkdir(assetsDir);
-      for (const name of [setup, zip, "latest.yml", setup + ".blockmap", "extra.exe"]) {
+      for (const name of [setup, zip, "latest.yml", `${setup}.blockmap`, "extra.exe"]) {
         const file = path.join(assetsDir, name);
         await writeFile(file, name);
         assets[name] = await hashReleaseFile(file);

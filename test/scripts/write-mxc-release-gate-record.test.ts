@@ -10,7 +10,7 @@ import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
 import type { MxcExtensionReleaseGateEvidence } from "../../src/permissions/mxc-extension-readiness.js";
-import { readMxcReleaseGateRecordShape } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
+import { readMxcReleaseGateObserved, readMxcReleaseGateRecordShape } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 import { parseMxcReleaseGateRecord, readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
 import {
@@ -29,7 +29,9 @@ const IDENTITY_A = { asarHeaderSha256: "d".repeat(64), sizes: { "app.asar": 10, 
 const IDENTITY_B = { ...IDENTITY_A, asarHeaderSha256: "e".repeat(64) };
 const ROWS = passingPackagedObservations(PAYLOAD_A);
 const RELEASE_ROWS = ROWS.filter(({ receipts }) => receipts !== undefined);
-const ROW_13_OBSERVATION = (RELEASE_ROWS.find(({ name }) => name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused)?.observed as { row13: import("../../scripts/lib/mxc-release-gate-record-format.mjs").MxcReleaseGateObserved["row13"] }).row13;
+const releaseObservations = readMxcReleaseGateObserved(Object.assign({}, ...RELEASE_ROWS.map((row) => row.observed)));
+if (!releaseObservations) throw new Error("Missing observations in the release-gate test receipt");
+const ROW_13_OBSERVATION = releaseObservations.row13;
 const probeOutput = (payload: Record<string, string>, arch = "x64", overrides: Record<string, unknown> = {}) => ({
   probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true,
   runtime: { arch }, payload, payloadAfter: payload, observations: passingPackagedObservations(payload), ...overrides,
