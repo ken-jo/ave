@@ -301,6 +301,7 @@ it("retains hook admission while retrying eligible disconnected MCP servers", as
   const script = 'process.stdout.write(JSON.stringify({action:"allow", reason:"fixture"}));';
   const item = candidate(script);
   item.content.components.mcpServers.other = { transport: "http", url: "https://other.test/mcp", digest: "c".repeat(64) };
+  item.content.mcpSubjects = { ...item.content.mcpSubjects, other: "mcp.json#other" };
   calls.connect.mockRejectedValueOnce(new Error("Fixture server unavailable"));
   await runtime.replace(item, reloadSignal);
   await runtime.approve(currentReview().previewId, [
@@ -312,6 +313,7 @@ it("retains hook admission while retrying eligible disconnected MCP servers", as
 
   const edited = candidate(script);
   edited.content.components.mcpServers.other = item.content.components.mcpServers.other;
+  edited.content.mcpSubjects = item.content.mcpSubjects;
   edited.content.files = [...edited.content.files, { path: "prompts/review.md", data: Buffer.from("Updated text") }];
   await runtime.replace(edited, reloadSignal);
 
