@@ -347,6 +347,18 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }, notify: () => {} });
   };
 
+  it("audits a preflight package seal refusal", async () => {
+    const audit = vi.spyOn(permissionLog, "logPermissionEvent");
+    try {
+      await expect(begin({ ...input(), assertPackageCurrent: () => { throw new Error("Local package seal changed"); } }))
+        .rejects.toThrow("Local package seal changed");
+      expect(audit).toHaveBeenCalledWith("windows_extension_launch", expect.objectContaining({ disposition: "refused" }));
+      expect(runtime.spawn).not.toHaveBeenCalled();
+    } finally {
+      audit.mockRestore();
+    }
+  });
+
   it.each(["deny", "cancelled", "required isolation"] as const)("creates no target for %s", async reason => {
     answer(reason === "deny" ? "no" : "yes", () => {
       if (reason === "cancelled") signal.abort();

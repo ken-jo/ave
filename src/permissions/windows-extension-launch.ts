@@ -326,9 +326,9 @@ async function startTrustedWindowsExtension<T>(
   input.assertDenyRules?.();
   assertPathsAllowed([launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : []),
     ...(limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
-  launch.assertPackageCurrent?.();
   const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
   try {
+    launch.assertPackageCurrent?.();
     attempt.enterHost();
     attempt.assertPrepare("host", input.kind === "mcp-stdio");
     resolveWindowsJobLauncher();
