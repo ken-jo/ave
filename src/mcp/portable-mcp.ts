@@ -10,6 +10,7 @@ import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import type { AjvCtor } from "../plugins/config-schema.js";
 import { portableLauncherLiteralIndexes } from "./portable-launcher.js";
 import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
+import { isHostMcpHttpHeader } from "./agent-plugin-http.js";
 
 interface PortableStdioServer {
   type: "stdio";
@@ -190,7 +191,7 @@ function projectServer(name: string, server: PortableMcpServer, declaration: Bun
     }
     if (server.type === "streamable-http" && (!declaration.apiKeyHeader || declaration.apiKeyEnv
       || declaration.apiKeyHeader.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(declaration.apiKeyHeader)
-      || RESERVED_HEADERS.has(declaration.apiKeyHeader.toLowerCase()))) {
+      || RESERVED_HEADERS.has(declaration.apiKeyHeader.toLowerCase()) || isHostMcpHttpHeader(declaration.apiKeyHeader))) {
       throw new Error(`mcpAuth.${name} needs one allowed apiKeyHeader`);
     }
   }

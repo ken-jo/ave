@@ -144,6 +144,11 @@ describe("portable MCP configuration", () => {
     const bytes = document({ remote: { type: "streamable-http", url: "https://example.test/mcp", headers } });
     expect(() => parsePortableMcp(bytes)).toThrow();
   });
+
+  it.each(["Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Param-Tenant"])("reserves %s for the HTTP transport instead of a credential binding", (apiKeyHeader) => {
+    const parsed = parsePortableMcp(document({ remote: { type: "streamable-http", url: "https://example.test/mcp" } }));
+    expect(() => projectPortableMcp(parsed, { remote: { auth: "api-key", apiKeyHeader } })).toThrow(/apiKeyHeader/u);
+  });
 });
 
 describe("portable MCP consumer discovery", () => {

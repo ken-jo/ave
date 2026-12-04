@@ -9,6 +9,7 @@ import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
 import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
 import { pluginDataRoot, refusePluginDataSymlinks, resolveBundledArgv } from "../plugins/resolve-bundled-argv.js";
 import { portableLauncherLiteralIndexes } from "./portable-launcher.js";
+import { agentPluginHttpLaunchFingerprint } from "./agent-plugin-http.js";
 import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 
 export interface AgentPluginMcpActivation {
@@ -110,7 +111,7 @@ export function resolveRuntimeMcp(
     };
     if (server.transport === "http") {
       const { digest: _digest, ...http } = server;
-      projections.push(prepareBundledMcpProjection(owner, http, approvalDigest));
+      projections.push(prepareBundledMcpProjection({ ...owner, fingerprint: agentPluginHttpLaunchFingerprint(server.digest) }, http, approvalDigest));
       continue;
     }
     if (!packageRoot || !dataRoot) throw new Error("Agent Plugin MCP filesystem roots were not prepared");
