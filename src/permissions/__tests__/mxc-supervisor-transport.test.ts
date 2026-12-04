@@ -50,6 +50,9 @@ function withPackagedSupervisor(run: (parent: string, nodeModules: string) => vo
   const entry = join(parent, "app.asar", "dist", "src", "main");
   const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
   vi.mocked(getHostResources).mockReturnValue({ resourcePath: parent, isPackaged: true });
+  const previousNoAsar = process.noAsar;
+  // The fixture uses an unpacked directory at the packaged supervisor path.
+  process.noAsar = true;
   try {
     mkdirSync(entry, { recursive: true });
     writeFileSync(join(entry, "mxc-extension-supervisor.js"), "");
@@ -67,7 +70,11 @@ function withPackagedSupervisor(run: (parent: string, nodeModules: string) => vo
   } finally {
     vi.mocked(getHostResources).mockReset();
     staging.mockRestore();
-    rmSync(parent, { recursive: true, force: true });
+    try {
+      rmSync(parent, { recursive: true, force: true });
+    } finally {
+      process.noAsar = previousNoAsar;
+    }
   }
 }
 

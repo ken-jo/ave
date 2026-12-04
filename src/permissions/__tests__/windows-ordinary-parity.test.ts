@@ -50,6 +50,8 @@ import {
 import { registerMxcReleaseGateEvidence } from "../windows-extension-release-gate.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
 
+const fixtureExecutable = () => process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
+
 const observed = vi.hoisted(() => ({
   events: [] as string[], next: 0, fail: false, childEntry: undefined as string | undefined,
   holder: undefined as ((label: string) => unknown) | undefined,
@@ -231,7 +233,7 @@ vi.mock("../asrt-sandbox.js", async importActual => {
       if (!observed.rankRoot) return actual.admitMxcExtensionFilesystem(...args);
       const root = observed.rankRoot;
       return {
-        model: mxcPolicyModel({ allowRead: observed.positiveMxc ? [dirname(process.execPath)] : [],
+        model: mxcPolicyModel({ allowRead: observed.positiveMxc ? [dirname(fixtureExecutable())] : [],
           allowWrite: observed.positiveMxc ? args[0].allowWrite ?? [] : [join(root, "project")],
           denyRead: [], denyWrite: [], requiredWriteDenies: observed.positiveMxc ? [] : [join(root, "project", ".ave", "commands")], protectedFloor: [] }),
         configuredWriteDenies: [], assertStillValid() {},
@@ -679,7 +681,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       for (const path of [cwd, launch.home, launch.temp]) mkdirSync(path, { recursive: true });
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
-      const input = { cwd, command: process.execPath, args: ["fixture"], baseEnv: buildSafeChildEnv(), label: "parity holder",
+      const input = { cwd, command: fixtureExecutable(), args: ["fixture"], baseEnv: buildSafeChildEnv(), label: "parity holder",
         egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "parity" } } as const;
       if (caller === "MCP") {
         const registry = new ToolRegistry();

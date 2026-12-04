@@ -99,6 +99,13 @@ vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
+    statSync: (...args: Parameters<typeof fs.statSync>) => {
+      const [path] = args;
+      if (runtime.resourcePath !== undefined && path === join(runtime.resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js")) {
+        return { isFile: () => true };
+      }
+      return fs.statSync(...args);
+    },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => runtime.bootstrap?.path === args[0]
       ? Buffer.from(runtime.bootstrap.contents) : fs.readFileSync(...args),
   };
@@ -1445,10 +1452,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   function setupProtectedNameLimitation() {
     runtime.ready = true;
     runtime.resourcePath = cwd;
-    const supervisor = join(cwd, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
     mkdirSync(join(cwd, "app.asar.unpacked", "node_modules"), { recursive: true });
-    mkdirSync(join(supervisor, ".."), { recursive: true });
-    writeFileSync(supervisor, "fixture supervisor");
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
@@ -1776,22 +1780,29 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   it("reviews a packaged bootstrap and refuses a change to its member bytes", async () => {
     const archive = join(cwd, "app.asar");
     const entry = join(archive, "dist", "plugin-child-main.js");
-    writeFileSync(archive, "archive");
-    const bootstrap = { path: entry, contents: "reviewed bootstrap" };
-    runtime.bootstrap = bootstrap;
-    const mutate = vi.fn(() => { bootstrap.contents = "changed bootstrap"; });
-    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) => {
-      if (!request) throw new Error("Expected a trusted Windows card");
-      if (!mutate.mock.calls.length) { mutate(); return new Map([[request.key, "yes"]]); }
-      return new Map([[request.key, "no"]]);
-    });
-    setExtensionStartAsker({ ask, notify: () => {} });
-    runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => { assertCreate(); throw new Error("Unexpected target"); });
-    const start = { ...input(), kind: "plugin-child" as const, args: [entry], scripts: [entry], bootstrapArchive: archive };
-    await expect(begin(start)).rejects.toThrow();
-    expect(mutate).toHaveBeenCalledOnce();
-    expect(ask).toHaveBeenCalledTimes(2);
-    expect(runtime.spawn).toHaveBeenCalledOnce();
+    const previousNoAsar = process.noAsar;
+    // The archive identity is backed by a plain file, and the member bytes come from the fixture.
+    process.noAsar = true;
+    try {
+      writeFileSync(archive, "archive");
+      const bootstrap = { path: entry, contents: "reviewed bootstrap" };
+      runtime.bootstrap = bootstrap;
+      const mutate = vi.fn(() => { bootstrap.contents = "changed bootstrap"; });
+      const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) => {
+        if (!request) throw new Error("Expected a trusted Windows card");
+        if (!mutate.mock.calls.length) { mutate(); return new Map([[request.key, "yes"]]); }
+        return new Map([[request.key, "no"]]);
+      });
+      setExtensionStartAsker({ ask, notify: () => {} });
+      runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => { assertCreate(); throw new Error("Unexpected target"); });
+      const start = { ...input(), kind: "plugin-child" as const, args: [entry], scripts: [entry], bootstrapArchive: archive };
+      await expect(begin(start)).rejects.toThrow();
+      expect(mutate).toHaveBeenCalledOnce();
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+    } finally {
+      process.noAsar = previousNoAsar;
+    }
   });
 
   it("shows reviewed arguments while masking credential options", async () => {
