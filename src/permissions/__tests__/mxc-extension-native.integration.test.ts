@@ -387,8 +387,11 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(sandboxCapability.isMcpServerWrapped(id)).toBe(true);
       expect(start).toHaveBeenCalledOnce();
       expect(lease).toHaveBeenCalledOnce();
-      const [request, { dataHold }] = start.mock.calls[0]!;
-      const owned = await start.mock.results[0]!.value;
+      const [launch] = start.mock.calls;
+      const [result] = start.mock.results;
+      if (!launch || result?.type !== "return") throw new Error("Native supervisor launch was not observed");
+      const [request, { dataHold }] = launch;
+      const owned = await result.value;
       expect(owned.startEvidence.requestDigest).toBe(mxcRequestDigest(request));
       expect(request.filesystem?.readonlyPaths).toContain(own);
       expect(request.filesystem?.readonlyPaths).not.toContain(sibling);
