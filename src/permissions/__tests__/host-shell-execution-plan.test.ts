@@ -86,7 +86,9 @@ describe("host shell execution plan", () => {
     expect(plan).toMatchObject({ mode: "plain", substrate: "none", executionRequest: executionMode, requiresExplicitUserApproval: true });
     expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
     const projection = getHostShellExecutionPlanAuditProjection(plan);
-    expect(projection.route).toEqual({ kind: "host", reason: "git-bash-host" });
+    expect(projection.route).toEqual({
+      kind: "host", reason: "git-bash-host", ...(executionMode === "host" ? { explicitHostRequest: true } : {}),
+    });
     expect(projection).not.toHaveProperty("bashInterpreter");
   });
 

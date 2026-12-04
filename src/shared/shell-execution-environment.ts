@@ -18,7 +18,10 @@ export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
     if (platform === undefined) throw new Error("Contained shell platform has no backend.");
     return { kind: "contained", backend: platform.backend };
   }
-  if (projection.fallbackReason === "git-bash-host") return { kind: "host", reason: "git-bash-host" };
+  if (projection.fallbackReason === "git-bash-host") return {
+    kind: "host", reason: "git-bash-host",
+    ...(projection.executionRequest === "host" ? { explicitHostRequest: true } : {}),
+  };
   if (projection.executionRequest === "host") return { kind: "host", reason: "explicit-host" };
   switch (projection.fallbackReason) {
     case "disabled-by-setting": return { kind: "host", reason: "sandbox-off" };
@@ -47,7 +50,8 @@ export function commandRouteLabel(route: CommandRoute, translate: typeof t): str
   if (route.kind === "disposable") return translate(route.authority === "workload-broker" ? "commandRoute.disposableGuest" : "commandRoute.disposableContainer");
   const label = translate(`commandRoute.${route.kind}`);
   const approval = route.kind === "host" && route.authorization !== undefined ? ` · ${translate(`commandRoute.authorization.${route.authorization}`)}` : "";
-  const outcome = `${label} · ${translate(`commandRoute.reason.${route.reason}`)}`;
+  const request = route.kind === "host" && route.explicitHostRequest ? ` · ${translate("commandRoute.reason.explicit-host")}` : "";
+  const outcome = `${label}${request} · ${translate(`commandRoute.reason.${route.reason}`)}`;
   return route.kind === "not-run" && route.selectedRoute !== undefined
     ? `${commandRouteLabel(route.selectedRoute, translate)} / ${outcome}`
     : outcome + approval;
