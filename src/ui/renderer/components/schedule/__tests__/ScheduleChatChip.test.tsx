@@ -4,6 +4,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { ScheduleChatChip } from "../ScheduleChatChip.js";
 import type { AveApi } from "../../../types.js";
 import type { RoutineRecord } from "../../../../../shared/routines-types.js";
+import { requiredFixture } from "../../../../../__tests__/support/required-fixture.js";
 import { localIso } from "./schedule-test-helpers.js";
 
 const CHAT = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaa1";
@@ -187,5 +188,52 @@ describe("ScheduleChatChip", () => {
     await fail();
     view.rerender(<ScheduleChatChip api={api} sessionId={OTHER} refreshKey="b" onOpenRoutine={() => {}} />);
     expect(view.queryByTestId("schedule-chip-notice")).toBeNull();
+  });
+});
+
+describe("connected schedule results", () => {
+  const firedAt = localIso("2026-11-04T09:00:00");
+  const run = { routineId: "build", firedAt };
+  const cases: Array<[string, Partial<RoutineRecord>, boolean, RegExp]> = [
+    ["success", { runs: [{ ...run, status: "done" }] }, false, /완료/],
+    ["failure", { runs: [{ ...run, status: "failed", reason: "429" }], lastFailure: { kind: "error", firedAt, at: firedAt, reason: "429" } }, false, /429/],
+    ["skip", { runs: [{ ...run, status: "skipped", reason: { code: "chat-busy" } }] }, false, /건너뛰었습니다/],
+    ["running", {}, true, /이 대화에서 실행 중/],
+    ["never run", {}, false, /아직 실행하지 않았습니다/],
+  ];
+  it.each(cases)("shows the %s state in the last result", async (_label, patch, running, expected) => {
+    const { api, handlers } = makeApi([routine(patch)]);
+    const view = render(<ScheduleChatChip api={api} sessionId={CHAT} onOpenRoutine={() => {}} />);
+    const chip = await view.findByTestId("schedule-chat-chip");
+    if (running) act(() => handlers.started?.({ routineId: "build", firedAt, title: "Build" }));
+    openMenu(chip);
+    expect((await view.findByTestId("schedule-last-result")).textContent).toMatch(expected);
+    if (patch.runs?.[0]?.status === "done" || patch.runs?.[0]?.status === "skipped") {
+      expect(chip.querySelector('[title="최근 결과"]')).not.toBeNull();
+    }
+  });
+
+  it("dismisses the current failure through the schedule acknowledgement and retains the latest four history rows", async () => {
+    const runs = Array.from({ length: 5 }, (_, i) => ({
+      ...run, firedAt: new Date(Date.parse(firedAt) - (4 - i) * 60_000).toISOString(), status: "failed" as const, reason: `failure ${i}`,
+    }));
+    const item = routine({ lastFiredAt: firedAt, runs, lastFailure: { kind: "error", firedAt, at: firedAt, reason: "failure 4" } });
+    const { api } = makeApi([item]);
+    api.acknowledgeRoutineFailure = vi.fn(async () => {
+      delete item.lastFailure;
+      return { ok: true as const };
+    });
+    const open = vi.fn();
+    const view = render(<ScheduleChatChip api={api} sessionId={CHAT} onOpenRoutine={open} />);
+    const chip = await view.findByTestId("schedule-chat-chip");
+    openMenu(chip);
+    expect(view.getByTestId("schedule-recent-runs").querySelectorAll("li")).toHaveLength(4);
+    expect(view.getByTestId("schedule-recent-runs").textContent).not.toContain("failure 0");
+    fireEvent.click(view.getByRole("menuitem", { name: "확인함" }));
+    await waitFor(() => expect(chip.textContent).toBe("스케줄 매일 09:00"));
+    expect(api.acknowledgeRoutineFailure).toHaveBeenCalledExactlyOnceWith("build", firedAt);
+    openMenu(chip);
+    fireEvent.click(requiredFixture(view.getAllByRole("menuitem", { name: "보기" })[0]));
+    expect(open).toHaveBeenCalledExactlyOnceWith("build");
   });
 });

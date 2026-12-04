@@ -1,8 +1,8 @@
 // The body of a schedule item's popover: provenance, the editable fields, next run, the missed-run rule, recent runs and the
 // item's own actions. Every action is the user's own and applies at once; 삭제 is undone from the panel's toast, not confirmed.
-import { RunMetrics } from "./RunMetrics.js";
+import { ScheduleRecentRuns } from "./ScheduleRecentRuns.js";
 import { useState } from "react";
-import { AlertCircle, Check, Pause, Play, Trash2, X } from "lucide-react";
+import { AlertCircle, Pause, Play, Trash2, X } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Input } from "../../../../components/ui/input.js";
@@ -284,29 +284,11 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         )}
       </dl>
 
-      {props.recentRuns.length > 0 && (
-        <div className="space-y-1">
-          <div className="text-xs font-medium text-muted-foreground">{t("schedulePanel.recentRuns")}</div>
-          <ul className="space-y-1 text-xs" data-testid="schedule-recent-runs">
-            {props.recentRuns.slice(0, 3).map((run) => (
-              <li key={run.firedAt} className="flex items-center gap-2">
-                {run.status === "failed"
-                  ? <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />
-                  : <Check className="h-3.5 w-3.5 shrink-0 text-success" />}
-                <span className="min-w-0 flex-1 truncate">{formatMediumDateTime(run.firedAt)}<RunMetrics metrics={run.metrics} /></span>
-                <span className={run.status === "failed" ? "text-destructive" : "text-muted-foreground"}>
-                  {t(run.status === "failed" ? "schedulePanel.runFailed" : "schedulePanel.runDone")}
-                </span>
-                {run.sessionId && props.onOpenSession && (
-                  <button type="button" className="underline" onClick={() => props.onOpenSession?.(run.sessionId!)}>
-                    {t("schedulePanel.openChat")}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <ScheduleRecentRuns runs={props.recentRuns} limit={3} renderAction={(run) => run.sessionId && props.onOpenSession && (
+        <button type="button" className="underline" onClick={() => props.onOpenSession?.(run.sessionId!)}>
+          {t("schedulePanel.openChat")}
+        </button>
+      )} />
 
       {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
 
