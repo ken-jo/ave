@@ -300,7 +300,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           const card = defined(cards[1], "one-time approval card");
           expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
           expect(card.shellRule).toMatchObject({ persistentAllowed: false });
-          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t)).toContain("NTFS");
+          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain("NTFS");
         } finally {
           lookup.mockRestore();
         }

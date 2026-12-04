@@ -45,15 +45,18 @@ export function preStartCommandRouteOf(
     : { kind: "not-run", reason, selectedRoute: route };
 }
 
-export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
+export function commandRouteLabel(route: CommandRoute, translate: typeof t, options?: { approvalDetail: boolean }): string {
   if (route.kind === "contained") return translate("terminalObservation.isolatedLabel");
   if (route.kind === "disposable") return translate(route.authority === "workload-broker" ? "commandRoute.disposableGuest" : "commandRoute.disposableContainer");
   const label = translate(`commandRoute.${route.kind}`);
   const approval = route.kind === "host" && route.authorization !== undefined ? ` · ${translate(`commandRoute.authorization.${route.authorization}`)}` : "";
   const request = route.kind === "host" && route.explicitHostRequest ? ` · ${translate("commandRoute.reason.explicit-host")}` : "";
-  const outcome = `${label}${request} · ${translate(`commandRoute.reason.${route.reason}`)}`;
+  const reason = options?.approvalDetail && route.kind === "host" && route.reason === "git-bash-host"
+    ? translate("commandRoute.approvalReason.git-bash-host")
+    : translate(`commandRoute.reason.${route.reason}`);
+  const outcome = `${label}${request} · ${reason}`;
   return route.kind === "not-run" && route.selectedRoute !== undefined
-    ? `${commandRouteLabel(route.selectedRoute, translate)} / ${outcome}`
+    ? `${commandRouteLabel(route.selectedRoute, translate, options)} / ${outcome}`
     : outcome + approval;
 }
 

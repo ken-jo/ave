@@ -29,7 +29,7 @@ function request(host: boolean): ApprovalRequest {
 }
 
 describe("explicit host execution approval", () => {
-  it("shows both the explicit request and the shell routing reason on the card and command block", () => {
+  it("shows the explicit request on both surfaces and the detailed reason on the approval card", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
       activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
@@ -50,8 +50,10 @@ describe("explicit host execution approval", () => {
     const cardLabel = card.getByTestId("tool-approval-execution-plan");
     const blockLabel = block.getByTestId("terminal-approved-host-identity");
     expect(cardLabel).toHaveTextContent(t("commandRoute.reason.explicit-host"));
-    expect(cardLabel).toHaveTextContent(t("commandRoute.reason.git-bash-host"));
-    expect(blockLabel.textContent).toBe(cardLabel.textContent);
+    expect(cardLabel).toHaveTextContent(t("commandRoute.approvalReason.git-bash-host"));
+    expect(blockLabel).toHaveTextContent(t("commandRoute.reason.explicit-host"));
+    expect(blockLabel).toHaveTextContent(t("commandRoute.reason.git-bash-host"));
+    expect(blockLabel).not.toHaveTextContent(t("commandRoute.approvalReason.git-bash-host"));
   });
   it("shares the session choice predicate with the environment text", () => {
     const source = (file: string) => readFileSync(join(process.cwd(), "src/ui/renderer/components", file), "utf8");

@@ -1631,7 +1631,7 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
 
   let value: string;
   if (request.commandRoute) {
-    value = commandRouteLabel(request.commandRoute, t);
+    value = commandRouteLabel(request.commandRoute, t, { approvalDetail: true });
   } else if (cap?.kind === "partial") {
     value = t("toolApprovalDialog.sandboxPartial");
   } else if (cap?.kind === "fs-only") {
