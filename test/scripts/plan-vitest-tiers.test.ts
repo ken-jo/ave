@@ -28,6 +28,7 @@ describe("Vitest tier selection", () => {
     const collected = new Set(collectedVitestFiles(root));
     expect(CENSUS_TIER_TESTS).toHaveLength(12);
     expect(NATIVE_TIER_TESTS).toHaveLength(17);
+    expect(NATIVE_TIER_TESTS).toContain("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
     for (const test of [...CENSUS_TIER_TESTS, ...NATIVE_TIER_TESTS]) expect(collected.has(test), test).toBe(true);
     expect(CENSUS_TIER_TESTS.filter(test => NATIVE_TIER_TESTS.includes(test))).toEqual([]);
   });
