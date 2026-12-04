@@ -36,6 +36,24 @@ function setHelpLocale(locale: string) {
 }
 
 describe("command tasks", () => {
+  it("requests a task's output only when its details expand", async () => {
+    setHelpLocale("en");
+    const list = vi.fn<AveApi["chatListShellTasks"]>(async (_sessionId, outputFor) => [
+      { ...runningCommand, hasOutput: true, output: outputFor === runningCommand.shellId ? "expanded preview" : "" },
+    ]);
+    const trigger = renderHelp(list);
+    fireEvent.click(trigger);
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    fireEvent.click(await help.findByRole("button", { name: "Commands" }));
+    const summary = await help.findByText(t("shellTasks.output"));
+    expect(list).not.toHaveBeenCalledWith("session", runningCommand.shellId);
+    fireEvent.click(summary);
+    expect(await help.findByText("expanded preview")).toBeVisible();
+    expect(list).toHaveBeenCalledWith("session", runningCommand.shellId);
+    fireEvent.click(summary);
+    await waitFor(() => expect(help.queryByText("expanded preview")).not.toBeInTheDocument());
+  });
+
   it("groups the desktop-wide list and scopes Stop all to the selected conversation view", async () => {
     setHelpLocale("en");
     const list = vi.fn(async () => [{ ...runningCommand, sessionId: "other-session", conversationTitle: "Other conversation" }]);
@@ -169,7 +187,7 @@ describe("command tasks", () => {
     fireEvent.click(await screen.findByRole("button", { name: t("shellTasks.title") }));
     expect(await screen.findByText("sleep 8")).toBeVisible();
     fireEvent.click(screen.getByText(t("shellTasks.output")));
-    expect(screen.getByText("ready")).toBeVisible();
+    expect(await screen.findByText("ready")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: t("shellTasks.stop") }));
     await waitFor(() => expect(api.chatControlShellTask).toHaveBeenCalledWith("session", "stop", "shell"));
     own.remove(); other.remove();

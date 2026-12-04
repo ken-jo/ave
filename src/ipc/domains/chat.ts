@@ -1,3 +1,5 @@
+import { redactTerminalText } from "../../observation/terminal-adapter.js";
+import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { isAttendedSkillMemoryOwner, registerSkillMemoryHandlers } from "./skill-memory.js";
@@ -1153,10 +1155,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
     } finally { admission?.release(); }
   });
 
-  ipcMain.handle(CHANNELS.chat.listShellTasks, (e, chatGroupId: unknown, expectedSessionId: unknown) => {
+  ipcMain.handle(CHANNELS.chat.listShellTasks, (e, chatGroupId: unknown, expectedSessionId: unknown, outputFor: unknown) => {
     if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.listShellTasks); return []; }
     const sessionId = groupOf(e, chatGroupId, CHANNELS.chat.listShellTasks).loop.getSessionId();
-    return sessionId === expectedSessionId ? listShellTasks(sessionId) : [];
+    return sessionId === expectedSessionId ? listShellTasks(sessionId, shellTaskOutputTarget(outputFor)) : [];
   });
 
   ipcMain.handle(CHANNELS.chat.controlShellTask, (e, chatGroupId: unknown, expectedSessionId: unknown, action: unknown, shellId?: unknown) => {
@@ -1172,12 +1174,13 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return result;
   });
 
-  ipcMain.handle(CHANNELS.chat.listAllShellTasks, (event) => {
+  ipcMain.handle(CHANNELS.chat.listAllShellTasks, (event, outputFor: unknown) => {
     if (!validateHostRendererSender(event)) { auditUnauthorized(CHANNELS.chat.listAllShellTasks); return []; }
     const titles = new Map<string, string | undefined>();
-    return listAllShellTasks().map((task) => {
+    return listAllShellTasks(shellTaskOutputTarget(outputFor)).map((task) => {
       if (!titles.has(task.sessionId)) {
-        titles.set(task.sessionId, memoryManager.sessions.loadSessionMetadata(task.sessionId)?.title);
+        const title = memoryManager.sessions.loadSessionMetadata(task.sessionId)?.title;
+        titles.set(task.sessionId, title === undefined ? undefined : redactTerminalText(title, 256));
       }
       return { ...task, conversationTitle: titles.get(task.sessionId) };
     });

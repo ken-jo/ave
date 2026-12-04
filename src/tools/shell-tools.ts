@@ -1,4 +1,6 @@
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
+import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
+import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
@@ -180,8 +182,16 @@ const TERMINAL_TAB_HINT = "The user can open this command in a terminal tab.";
 const TRUNCATION_MARKER = "\n...[truncated]...";
 const shellTaskLog = createLogger("shell-tasks");
 
-function shellTaskOutputPreview(output: string, truncated = false): Pick<ShellTask, "output" | "outputTruncated"> {
-  return { output: output.slice(-SHELL_TASK_OUTPUT_PREVIEW_CHARS), outputTruncated: truncated || output.length > SHELL_TASK_OUTPUT_PREVIEW_CHARS };
+function shellTaskOutputPreview(output: string, truncated: boolean, includeOutput: boolean): Pick<ShellTask, "output" | "outputTruncated" | "hasOutput"> {
+  const hasOutput = output.length > 0;
+  const masked = hasOutput && includeOutput ? redactTerminalOutput(output) : "";
+  return { output: masked.slice(-SHELL_TASK_OUTPUT_PREVIEW_CHARS),
+    outputTruncated: truncated || output.length > SHELL_TASK_OUTPUT_PREVIEW_CHARS,
+    ...(hasOutput && !includeOutput ? { hasOutput: true } : {}) };
+}
+
+function maskShellTaskCommand(command: string): string {
+  return redactTerminalText(command, TERMINAL_OBSERVATION_LIMITS.maxCommandChars);
 }
 
 function formatOutput(raw: string, captureTruncated = false): string {
@@ -832,7 +842,7 @@ export interface BackgroundShellManager {
   ): Promise<BackgroundShellReadResult | ToolExecutionResult | undefined>;
   read(sessionId: string, shellId: string): BackgroundShellReadResult | undefined;
   readSpill(sessionId: string, shellId: string, offset: number): ToolExecutionResult;
-  list(sessionId?: string): ConversationShellTask[];
+  list(sessionId?: string, outputFor?: string | null): ConversationShellTask[];
   appendOutput(sessionId: string, shellId: string, chunk: string): void;
   waitForOutput(sessionId: string, shellId: string, waitMs: number, signal?: AbortSignal, waitFor?: BackgroundShellWaitFor): Promise<void>;
   kill(sessionId: string, shellId: string): BackgroundShellReadResult | undefined;
@@ -1723,21 +1733,21 @@ function createManager(): BackgroundShellManager {
       return { output: JSON.stringify({ shellId, ...window, partial: spill.artifact.status === "partial" }), isError: false };
     },
 
-    list(sessionId): ConversationShellTask[] {
+    list(sessionId, outputFor): ConversationShellTask[] {
       const accepts = (entry: { sessionId: string }) => sessionId === undefined || entry.sessionId === sessionId;
       const local = [...shells.values()].filter(accepts).map((entry): ConversationShellTask => {
         const completion = entry.terminal?.completion ?? (entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested)?.text);
         return {
-          shellId: entry.shellId, command: entry.command, startedAt: entry.startedAt, sessionId: entry.sessionId,
-          cwd: entry.contained?.cwd, route: entry.contained?.route,
+          shellId: entry.shellId, command: maskShellTaskCommand(entry.command), startedAt: entry.startedAt, sessionId: entry.sessionId,
+          cwd: entry.contained && redactTerminalText(entry.contained.cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars), route: entry.contained?.route,
           endedBy: entry.status === "running" ? undefined : entry.endedBy,
           status: entry.status, backgrounded: true, canBackground: false, canStop: holdsCapacity(entry),
-          ...shellTaskOutputPreview(completion === undefined ? entry.output : `${entry.output}\n${completion}`, entry.outputTruncated),
+          ...shellTaskOutputPreview(completion === undefined ? entry.output : `${entry.output}\n${completion}`, entry.outputTruncated, outputFor === undefined || outputFor === entry.shellId),
         };
       });
       // Broker lifecycle actions require a fresh tool authority; the UI does not mint one.
       return [...local, ...[...brokerShells.values()].filter(accepts).map((entry): ConversationShellTask => ({
-        shellId: entry.shellId, command: entry.command, startedAt: "", status: entry.status, sessionId: entry.sessionId,
+        shellId: entry.shellId, command: maskShellTaskCommand(entry.command), startedAt: "", status: entry.status, sessionId: entry.sessionId,
         backgrounded: true, canBackground: false, canStop: false, output: "", outputTruncated: false,
       }))];
     },
@@ -1928,23 +1938,23 @@ function bindForegroundShellHold(
 
 const foregroundShellTasks = new Map<string, {
   sessionId: string;
-  snapshot: () => ShellTask;
+  snapshot: (includeOutput: boolean) => ShellTask;
   background: () => ShellTaskActionResult;
 }>();
 
-export function listShellTasks(sessionId: string): ShellTask[] {
+export function listShellTasks(sessionId: string, outputFor?: string | null): ShellTask[] {
   return [
-    ...[...foregroundShellTasks.values()].filter((task) => task.sessionId === sessionId).map((task) => task.snapshot()),
-    ...backgroundShellManager.list(sessionId),
+    ...[...foregroundShellTasks].filter(([, task]) => task.sessionId === sessionId).map(([id, task]) => task.snapshot(outputFor === undefined || outputFor === id)),
+    ...backgroundShellManager.list(sessionId, outputFor),
   ];
 }
 
-export function listAllShellTasks(): ConversationShellTask[] {
-  return backgroundShellManager.list();
+export function listAllShellTasks(outputFor?: string | null): ConversationShellTask[] {
+  return backgroundShellManager.list(undefined, outputFor);
 }
 
 export function stopAllShellTasks(sessionId?: string): void {
-  for (const task of backgroundShellManager.list(sessionId)) {
+  for (const task of backgroundShellManager.list(sessionId, null)) {
     if (task.canStop) backgroundShellManager.stop(task.sessionId, task.shellId);
   }
 }
@@ -3338,10 +3348,11 @@ async function runPosixContainerShell(input: {
         }
         else foregroundShellTasks.set(taskId, {
           sessionId,
-          snapshot: () => ({
-            shellId: taskId, command: input.command, startedAt, status: "running", backgrounded: false, cwd: input.cwd, route,
+          snapshot: (includeOutput) => ({
+            shellId: taskId, command: maskShellTaskCommand(input.command), startedAt, status: "running", backgrounded: false,
+            cwd: redactTerminalText(input.cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars), route,
             canBackground: ready && !nativeSettled && !lifecycle.signal.aborted, canStop: false,
-            ...shellTaskOutputPreview(outputCollector.handoffSnapshot().output, outputCollector.handoffSnapshot().truncated),
+            ...shellTaskOutputPreview(outputCollector.handoffSnapshot().output, outputCollector.handoffSnapshot().truncated, includeOutput),
           }),
           background: () => moveToBackground(false),
         });
@@ -3791,9 +3802,11 @@ async function spawnWithTimeout(
     const startedAt = new Date().toISOString();
     if (sessionId !== undefined && !waitForClose) foregroundShellTasks.set(taskId, {
       sessionId,
-      snapshot: () => ({
-        shellId: taskId, command, startedAt, status: "running", backgrounded: false,
-        canBackground: backgroundable && control?.rejected !== true, canStop: false, ...shellTaskOutputPreview(backgroundable ? outputCollector.handoffSnapshot().output : outputCollector.format(), outputCollector.handoffSnapshot().truncated),
+      snapshot: (includeOutput) => ({
+        shellId: taskId, command: maskShellTaskCommand(command), startedAt, status: "running", backgrounded: false,
+        canBackground: backgroundable && control?.rejected !== true, canStop: false,
+        ...shellTaskOutputPreview(backgroundable ? outputCollector.handoffSnapshot().output : outputCollector.format(),
+          outputCollector.handoffSnapshot().truncated, includeOutput),
       }),
       background: () => {
         if (!backgroundable || control?.rejected === true || settled || lifetime.aborted || lifetime.timedOut || child.exitCode !== null || child.signalCode !== null ||

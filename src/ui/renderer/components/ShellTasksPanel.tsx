@@ -18,6 +18,7 @@ type ShellTaskList = { sessionId: string } & (
   | { status: "ready" | "stale"; tasks: ShellTask[] }
   | { status: "failed" }
 );
+type LoadShellTaskOutput = (shellId: string) => Promise<string | undefined>;
 
 export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelProps) {
   const [open, setOpen] = useState(false);
@@ -110,18 +111,22 @@ export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelPr
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [composerRef, handleAction]);
 
-  return { open, handleOpenChange, list: list?.sessionId === sessionId ? list : null, actionError, working, handleAction, refresh };
+  const loadOutput = useCallback<LoadShellTaskOutput>(async (shellId) =>
+    (await api.chatListShellTasks(sessionId, shellId)).find((task) => task.shellId === shellId)?.output, [api, sessionId]);
+  return { open, handleOpenChange, list: list?.sessionId === sessionId ? list : null, actionError, working, handleAction, refresh, loadOutput };
 }
 
-export function ShellTasksScope({ api, sessionId, open, tasks, working, handleAction, refresh }: {
+export function ShellTasksScope({ api, sessionId, open, tasks, working, handleAction, refresh, loadOutput }: {
   api: DesktopShellTasksApi; sessionId: string; open: boolean; tasks: ShellTask[];
-} & Pick<ReturnType<typeof useShellTasks>, "working" | "handleAction" | "refresh">) {
+} & Pick<ReturnType<typeof useShellTasks>, "working" | "handleAction" | "refresh" | "loadOutput">) {
   const { t } = useTranslation();
   const [all, setAll] = useState(false);
   const [allTasks, setAllTasks] = useState<ConversationShellTask[]>([]);
   const [listFailed, setListFailed] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
+  const loadAllOutput = useCallback<LoadShellTaskOutput>(async (shellId) =>
+    (await api.list(shellId)).find((task) => task.shellId === shellId)?.output, [api]);
   useEffect(() => {
     if (!open || !all) return;
     let closed = false;
@@ -171,15 +176,47 @@ export function ShellTasksScope({ api, sessionId, open, tasks, working, handleAc
     {actionFailed && <p role="alert" className="text-destructive">{t("shellTasks.unavailable")}</p>}
     {all && listFailed && <p role="alert" className="text-destructive">{t("shellTasks.listFailed")}</p>}
     {!all || grouped.size === 0
-      ? <ShellTaskCommands tasks={visible} working={working || stopping} handleAction={handleAction} />
+      ? <ShellTaskCommands tasks={visible} working={working || stopping} handleAction={handleAction} loadOutput={all ? loadAllOutput : loadOutput} />
       : [...grouped].map(([owner, rows]) => <section key={owner} className="space-y-1">
         <h3 className="truncate text-xs font-medium">{rows[0]?.conversationTitle ?? t("shellTasks.untitledConversation")}</h3>
-        <ShellTaskCommands tasks={rows} working={stopping} handleAction={async (_action, shellId) => stop({ sessionId: owner, shellId })} showLimits={false} />
+        <ShellTaskCommands tasks={rows} working={stopping} handleAction={async (_action, shellId) => stop({ sessionId: owner, shellId })}
+          loadOutput={loadAllOutput} showLimits={false} />
       </section>)}
   </div>;
 }
 
-export function ShellTaskCommands({ tasks, working, handleAction, showLimits = true }: { tasks: ShellTask[]; showLimits?: boolean } & Pick<ReturnType<typeof useShellTasks>, "working" | "handleAction">) {
+function ShellTaskOutput({ task, loadOutput }: { task: ShellTask; loadOutput: LoadShellTaskOutput }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const [output, setOutput] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!expanded || task.output) return;
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const next = await loadOutput(task.shellId);
+        if (!closed) { setOutput(next); setFailed(false); }
+      } catch {
+        if (!closed) setFailed(true);
+      }
+      if (!closed && task.status === "running") timer = setTimeout(() => { void poll(); }, 1000);
+    };
+    void poll();
+    return () => { closed = true; clearTimeout(timer); };
+  }, [expanded, loadOutput, task.output, task.shellId, task.status]);
+  return <details onToggle={(event) => {
+    setExpanded(event.currentTarget.open);
+    if (!event.currentTarget.open) { setOutput(undefined); setFailed(false); }
+  }}>
+    <summary className="cursor-pointer text-xs">{t("shellTasks.output")}</summary>
+    {expanded && (failed ? <p role="alert">{t("shellTasks.listFailed")}</p>
+      : <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs">{task.output || output}</pre>)}
+  </details>;
+}
+
+export function ShellTaskCommands({ tasks, working, handleAction, loadOutput, showLimits = true }: { tasks: ShellTask[]; showLimits?: boolean } & Pick<ReturnType<typeof useShellTasks>, "working" | "handleAction" | "loadOutput">) {
   const { t } = useTranslation();
   const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
   return <>
@@ -194,7 +231,7 @@ export function ShellTaskCommands({ tasks, working, handleAction, showLimits = t
           {task.endedBy && <p className="text-xs text-muted-foreground">{t(`shellTasks.endedBy.${task.endedBy}`)}</p>}
           {task.canBackground && <Button size="sm" variant="outline" disabled={working} onClick={() => void handleAction("background", task.shellId)}>{t("shellTasks.moveBackground")}</Button>}
           {task.canStop && <Button size="sm" variant="outline" disabled={working} onClick={() => void handleAction("stop", task.shellId)}>{t("shellTasks.stop")}</Button>}
-          {task.output && <details><summary className="cursor-pointer text-xs">{t("shellTasks.output")}</summary><pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs">{task.output}</pre></details>}
+          {(task.hasOutput || task.output) && <ShellTaskOutput task={task} loadOutput={loadOutput} />}
           {task.outputTruncated && <p className="text-xs text-muted-foreground">{t("shellTasks.outputPreview")}</p>}
         </li>)}
       </ul>

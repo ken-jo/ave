@@ -13,6 +13,8 @@ export interface ShellTask {
   canBackground: boolean;
   canStop: boolean;
   output: string;
+  /** The snapshot omitted output because this row's details are collapsed. */
+  hasOutput?: true;
   outputTruncated: boolean;
   cwd?: string;
   route?: import("./agent-observation.js").CommandRoute;
@@ -25,7 +27,7 @@ export interface ConversationShellTask extends ShellTask {
 }
 
 export interface DesktopShellTasksApi {
-  list(): Promise<ConversationShellTask[]>;
+  list(outputFor?: string): Promise<ConversationShellTask[]>;
   stop(target: "all" | { sessionId: string; shellId?: string }): Promise<{ ok: boolean }>;
 }
 
@@ -33,3 +35,7 @@ export type ShellTaskAction = "background" | "stop";
 export type ShellTaskActionResult =
   | { ok: true; shellId: string }
   | { ok: false; error: "shell-not-found" | "background-unavailable" | "invalid-shell-action" | "unauthorized-frame" | "session-changed" };
+
+export function shellTaskOutputTarget(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 ? value : null;
+}

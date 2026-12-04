@@ -546,7 +546,7 @@ export type AvePreloadApi = {
    * object to AveApi keep compiling — production preload always defines it.
    */
   sideChat?: {
-    listShellTasks: (expectedSessionId: string) => Promise<ShellTask[]>;
+    listShellTasks: (expectedSessionId: string, outputFor?: string) => Promise<ShellTask[]>;
     controlShellTask: (expectedSessionId: string, action: ShellTaskAction, shellId?: string) => Promise<ShellTaskActionResult>;
     send: (
       input: string,
@@ -793,7 +793,7 @@ export type AvePreloadApi = {
     branchContinuation?: string;
   } | { error: string }>;
   chatAbort: () => Promise<{ ok: boolean }>;
-  chatListShellTasks: (expectedSessionId: string) => Promise<ShellTask[]>;
+  chatListShellTasks: (expectedSessionId: string, outputFor?: string) => Promise<ShellTask[]>;
   chatControlShellTask: (expectedSessionId: string, action: ShellTaskAction, shellId?: string) => Promise<ShellTaskActionResult>;
   /** Lazy-load in-session verbatim content for a compacted tool_result.
    * Returns null when: session changed, toolUseId not found, verbatim

@@ -223,7 +223,11 @@ describe("session command controls", () => {
     const control = vi.spyOn(shellTasks, "controlShellTask").mockReturnValue({ ok: true, shellId: "owned-shell" });
     try {
       expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session")).toEqual([]);
-      expect(list).toHaveBeenCalledWith("commands-session");
+      expect(list).toHaveBeenLastCalledWith("commands-session", null);
+      expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session", "owned-shell")).toEqual([]);
+      expect(list).toHaveBeenLastCalledWith("commands-session", "owned-shell");
+      expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session", { shellId: "owned-shell" })).toEqual([]);
+      expect(list).toHaveBeenLastCalledWith("commands-session", null);
       expect(invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "background")).toEqual({ ok: true, shellId: "owned-shell" });
       expect(control).toHaveBeenCalledWith("commands-session", "background", undefined);
       expect(invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "start", "foreign")).toEqual({ ok: false, error: "invalid-shell-action" });
@@ -235,7 +239,7 @@ describe("session command controls", () => {
       expect(invokeRegisteredHandler(handlers, "ave:chat:control-shell-task", "main", "commands-session", "background")).toEqual({ ok: false, error: "session-changed" });
       expect(invokeRegisteredHandler(handlers, "ave:chat:list-shell-tasks", "main", "commands-session")).toEqual([]);
       expect(control).toHaveBeenCalledTimes(1);
-      expect(list).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledTimes(3);
     } finally { list.mockRestore(); control.mockRestore(); }
   });
 });

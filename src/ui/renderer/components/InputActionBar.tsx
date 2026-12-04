@@ -1080,7 +1080,7 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
 
 export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
   const { t } = useTranslation();
-  const { open, handleOpenChange, list, actionError, working, handleAction, refresh } = useShellTasks(props);
+  const { open, handleOpenChange, list, actionError, working, handleAction, refresh, loadOutput } = useShellTasks(props);
   const tasks = list && list.status !== "failed" ? list.tasks : null;
   const backgroundCount = tasks?.filter((task) => task.status === "running" && task.backgrounded).length ?? 0;
   let status = t("shellTasks.listLoading");
@@ -1100,8 +1100,8 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
         <ComposerCommandDisclosure status={status}>
           {props.api.shellTasks
             ? <ShellTasksScope api={props.api.shellTasks} sessionId={props.sessionId} open={open}
-                tasks={tasks ?? []} working={working} handleAction={handleAction} refresh={refresh} />
-            : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} />}
+                tasks={tasks ?? []} working={working} handleAction={handleAction} refresh={refresh} loadOutput={loadOutput} />
+            : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} loadOutput={loadOutput} />}
         </ComposerCommandDisclosure>
         {actionError && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
       </div>

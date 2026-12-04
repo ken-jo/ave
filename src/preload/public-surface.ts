@@ -195,7 +195,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       } | { error: string }
     >,
   chatAbort: async () => ipcRenderer.invoke(CHANNELS.chat.abort, chatGroupId) as Promise<{ ok: boolean }>,
-  chatListShellTasks: async (expectedSessionId: string) => ipcRenderer.invoke(CHANNELS.chat.listShellTasks, chatGroupId, expectedSessionId) as Promise<ShellTask[]>,
+  chatListShellTasks: async (expectedSessionId: string, outputFor?: string) => ipcRenderer.invoke(CHANNELS.chat.listShellTasks, chatGroupId, expectedSessionId, outputFor) as Promise<ShellTask[]>,
   chatControlShellTask: async (expectedSessionId: string, action: ShellTaskAction, shellId?: string) =>
     ipcRenderer.invoke(CHANNELS.chat.controlShellTask, chatGroupId, expectedSessionId, action, shellId) as Promise<ShellTaskActionResult>,
   chatGetVerbatimToolResult: async (sessionId: string, toolUseId: string) =>
