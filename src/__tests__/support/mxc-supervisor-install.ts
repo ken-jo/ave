@@ -1,0 +1,47 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { recordMxcSupervisorRuntime } from "../../../scripts/lib/mxc-sdk-packaging.mjs";
+import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
+import PINS from "../../permissions/mxc-launcher-pins.json" with { type: "json" };
+import { buildMainBoundaryBundle } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { windowsSystemRoot } from "../../shared/windows-system-path.js";
+
+/** Stage the packaged supervisor layout beneath a fixture-owned machine installation. */
+export async function stageMxcSupervisor(install: string, executable: string): Promise<string> {
+  const arch = process.arch;
+  if (arch !== "x64" && arch !== "arm64") throw new Error("Unsupported supervisor fixture architecture");
+  const checkout = process.cwd();
+  const resources = join(install, "resources");
+  const app = join(resources, "app.asar");
+  const entryDir = join(app, "dist", "src", "main");
+  const modules = join(resources, "app.asar.unpacked", "node_modules");
+  const command = join(install, "node.exe");
+  const icacls = (path: string, ...args: string[]): void => {
+    execFileSync(join(windowsSystemRoot(), "System32", "icacls.exe"), [path, ...args],
+      { windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
+  };
+  // Model the machine installation's ownership and exclude creator-specific inherited writes.
+  icacls(install, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX");
+  icacls(install, "/setowner", "*S-1-5-32-544");
+  const copy = (source: string, target: string): void => {
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(source, target);
+  };
+  copy(executable, command);
+  icacls(command, "/setowner", "*S-1-5-32-544");
+  copy(windowsPathKindHelperIn(join(checkout, "resources")), windowsPathKindHelperIn(resources));
+  for (const relative of Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[arch] })) {
+    copy(join(checkout, "node_modules", relative), join(modules, relative));
+  }
+  await buildMainBoundaryBundle({
+    entryPoints: { "mxc-extension-supervisor": "src/permissions/mxc-extension-supervisor.ts" },
+    outdir: entryDir,
+    splitting: false,
+  });
+  renameSync(join(entryDir, "mxc-extension-supervisor.mjs"), join(entryDir, "mxc-extension-supervisor.js"));
+  writeFileSync(join(app, "package.json"), '{"type":"module"}');
+  recordMxcSupervisorRuntime(resources, arch, command);
+  return resources;
+}

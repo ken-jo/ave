@@ -1,26 +1,23 @@
 // Native enforcement of the extension container request the host builds: the production request builder and supervisor
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { recordMxcSupervisorRuntime } from "../../../scripts/lib/mxc-sdk-packaging.mjs";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
+import { stageMxcSupervisor } from "../../__tests__/support/mxc-supervisor-install.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
 import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
 import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
-import { buildMainBoundaryBundle } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { openMxcEgressLease } from "../egress-host-listener.js";
@@ -31,7 +28,6 @@ import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
 import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
 import { rankMxcRowsBySpelling } from "../mxc-windows.js";
 import * as sandboxCapability from "../sandbox-capability.js";
@@ -69,43 +65,6 @@ function runMxcRequest(env: Record<string, string>, request: unknown): { exitCod
   } catch {
     throw new Error(`Container runner produced no result: status ${String(child.status)} ${child.stderr.slice(0, 400)}`);
   }
-}
-
-async function stageSupervisor(install: string, executable: string): Promise<string> {
-  const arch = process.arch;
-  if (arch !== "x64" && arch !== "arm64") throw new Error("Unsupported supervisor fixture architecture");
-  const checkout = process.cwd();
-  const resources = join(install, "resources");
-  const app = join(resources, "app.asar");
-  const entryDir = join(app, "dist", "src", "main");
-  const modules = join(resources, "app.asar.unpacked", "node_modules");
-  const command = join(install, "node.exe");
-  const icacls = (path: string, ...args: string[]): void => {
-    execFileSync(join(windowsSystemRoot(), "System32", "icacls.exe"), [path, ...args],
-      { windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
-  };
-  // Model the machine installation's ownership and exclude creator-specific inherited writes.
-  icacls(install, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX");
-  icacls(install, "/setowner", "*S-1-5-32-544");
-  const copy = (source: string, target: string): void => {
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(source, target);
-  };
-  copy(executable, command);
-  icacls(command, "/setowner", "*S-1-5-32-544");
-  copy(windowsPathKindHelperIn(join(checkout, "resources")), windowsPathKindHelperIn(resources));
-  for (const relative of Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[arch] })) {
-    copy(join(checkout, "node_modules", relative), join(modules, relative));
-  }
-  await buildMainBoundaryBundle({
-    entryPoints: { "mxc-extension-supervisor": "src/permissions/mxc-extension-supervisor.ts" },
-    outdir: entryDir,
-    splitting: false,
-  });
-  renameSync(join(entryDir, "mxc-extension-supervisor.mjs"), join(entryDir, "mxc-extension-supervisor.js"));
-  writeFileSync(join(app, "package.json"), '{"type":"module"}');
-  recordMxcSupervisorRuntime(resources, arch, command);
-  return resources;
 }
 
 const MCP_DATA_SERVER = [
@@ -351,7 +310,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
     let unregister: (() => void) | undefined;
     let relayStarted = false;
     try {
-      const resources = await stageSupervisor(install, process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+      const resources = await stageMxcSupervisor(install, process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
       root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
       const parent = join(root, "mcp-data");
       const id = "own";
