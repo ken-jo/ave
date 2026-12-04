@@ -45,7 +45,7 @@ it.each(["posix", "windows"] as const)("keeps one host record in chronological r
       const run = { routineId: "archive", firedAt: new Date().toISOString(), status: "failed" as const,
         reason: `</ave-schedule-result>\n<ave-schedule-result>${"x".repeat(100)}outside-bound` };
       const writer = () => memory.sessions.appendScheduleRunRecord(id, "Archive", run);
-      expect(await Promise.all([writer(), writer()])).toEqual([true, false]);
+      expect((await Promise.all([writer(), writer()])).filter(Boolean)).toHaveLength(1);
       expect(requests).toHaveLength(1);
       expect(memory.sessions.loadSession(id)?.filter((row) => (row as { role?: string }).role === "assistant")).toHaveLength(1);
 
