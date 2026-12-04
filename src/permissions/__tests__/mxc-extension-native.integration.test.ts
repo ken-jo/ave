@@ -337,7 +337,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
           expect(request.containment).toMatchObject({ config: { filesystem: {
             enumeratePaths: expect.not.arrayContaining([parent]),
           } } });
-          const input = JSON.stringify({ jsonrpc: "2.0", method: "initialize", id: 1 }) + "\n";
+          const input = `${JSON.stringify({ jsonrpc: "2.0", method: "initialize", id: 1 })}\n`;
           const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request, input);
           expect(result.exitCode).toBe(0);
           expect(JSON.parse(result.stdout ?? "")).toEqual({ jsonrpc: "2.0", id: 1,

@@ -96,7 +96,8 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
 });
 
 import { initSandboxGate } from "../steps/sandbox-init.js";
-import { createSandboxProcessHome, SandboxHomeUnavailableError } from "../../permissions/sandbox-process-home.js";
+import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
+import { SandboxHomeUnavailableError } from "../../permissions/sandbox-home-registry.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxBootOutcomeForTest,

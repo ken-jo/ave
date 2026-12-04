@@ -52,5 +52,5 @@ export function assertMxcReleaseGate(proof: MxcReleaseProof): { cwdHold?: Window
     if (Date.now() >= receipt.deadline || filesystemIdentity(receipt.paths) !== receipt.identity
       || readFileSync(proof.path, "utf8") !== contents || Date.now() >= receipt.deadline) refuse();
     return receipt;
-  } catch { refuse(); }
+  } catch { return refuse(); }
 }
