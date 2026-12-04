@@ -41,6 +41,7 @@ import { listStoredProjectRules, projectRulesLocation, type ProjectRuleRootBindi
 import type { ScopedPermissionRule, ScopedPermissionRuleError, ShellRuleDialect } from "../shared/permissions-events.js";
 import { ProjectRuleScopes, evaluatePowerShellSubject, evaluateShellSubject, shellDenyOnBoundedPrefix, type HostTerminalRuleTarget } from "./rules/rule-scopes.js";
 import { isRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "./rules/rule-specifier.js";
+import { resolveGitBashExecutable, sameShellExecutable, type GitBashExecutableProof, type ShellExecutableIdentity } from "./rules/git-bash-executable.js";
 import { evaluateScopedRules, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
 import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
@@ -54,7 +55,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, EXACT_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { decidePermission, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
@@ -86,6 +87,7 @@ import {
   HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL,
   type HostShellExecutionPlan,
 } from "./host-shell-execution-plan.js";
+import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import type { VerdictCache } from "./reviewer/verdict-cache.js";
 import type { RecentlyDeniedStore } from "./reviewer/recently-denied.js";
@@ -157,6 +159,7 @@ export interface PermissionRule extends ShellRuleVersion {
   action: "allow" | "deny" | "ask";
 
   source?: ToolSource;
+  gitBashExecutable?: ShellExecutableIdentity;
   // Untiered allow grants retain legacy write authority; deny rules ignore tiers.
   tier?: GrantTier;
 }
@@ -280,7 +283,7 @@ export interface PermissionCheckContext {
   projectRulesCwd?: string;
   // Host-only per-invocation route; a missing shell route is plain (no sandbox). pathPolicyRelaxations comes from the selected execution plan (executionPlanPathPolicyRelaxations); missing means none.
   disposableShellRoute?: boolean;
-  shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>> };
+  shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
   // Conversation the invocation belongs to: selects its "This session" shell rules (`addSessionRule`).
   sessionId?: string;
   // Host-detected approval-store corruption is an admission failure, naming the file.
@@ -466,8 +469,9 @@ export interface ShellAllowRuleAuthorization extends ShellAllowRuleSubject {
   readonly policyEpoch: string;
   readonly cwdIdentity: ShellWorkingDirectoryIdentity;
   readonly persistedPolicyVersions: readonly PersistedPolicyVersion[];
-  // Set when the rule passed the sandbox-unavailable ask (reason `exact-host-rule`): the identity of the plan it passed on.
+  // Identity of the plan whose sandbox-unavailable floor the saved rule answered.
   readonly floorPlanIdentity?: string;
+  readonly gitBashExecutable?: GitBashExecutableProof;
   readonly headlessPlan?: HostShellExecutionPlan;
 }
 
@@ -1131,13 +1135,22 @@ export class PermissionManager {
   // Remove a persistent rule by pattern and action.
   // add a rules-language rule (`Bash(git status *)`, deny/ask/allow) to the user-global scope (permissions.json) or a project's rule file in Ave home. Validation (canonical spelling, enforced kind, refused allow prefixes) runs before anything is written; the live state changes only after the durable write succeeds.
   async addRulePersist(
-    rule: { pattern: string; action: PermissionRule["action"] },
+    rule: Pick<PermissionRule, "pattern" | "action" | "gitBashExecutable">,
     scope: { kind: "user" } | { kind: "project"; projectCwd: string; expectedProjectRoot?: ProjectRuleRootBinding },
     authority?: ApprovalPersistenceGuard,
   ): Promise<void> {
-    const validated = validatePermissionRule(withCurrentShellRuleVersion({ pattern: rule.pattern, action: rule.action }));
+    const validated = validatePermissionRule(withCurrentShellRuleVersion({ pattern: rule.pattern, action: rule.action,
+      ...(rule.gitBashExecutable === undefined ? {} : { gitBashExecutable: rule.gitBashExecutable }),
+    }));
     if (!isRuleSpecifier(validated.pattern)) {
       throw new Error(`addRulePersist takes rules-language specifiers; got legacy pattern ${validated.pattern}`);
+    }
+    const spec = parseRuleSpecifier(validated.pattern);
+    if (scope.kind === "user" && spec.kind === "bash" && spec.gitBash !== undefined) {
+      throw new Error("These shell rules require project scope.");
+    }
+    if (spec.kind === "bash" && spec.gitBash !== undefined && validated.gitBashExecutable?.sha256 === undefined) {
+      throw new Error("These shell rules require a verified executable.");
     }
     if (scope.kind === "project") {
       await this.projectRuleScopes.addRule(scope.projectCwd, validated, authority, scope.expectedProjectRoot);
@@ -1837,7 +1850,7 @@ export class PermissionManager {
     if (!stale) {
       if (result.reviewer) refreshed.reviewer = result.reviewer;
       if (result.denyReasons) refreshed.denyReasons = result.denyReasons;
-      if (shellRule && refreshed.decision === "allow" && refreshed.reasonCode === (shellRule.floorPlanIdentity === undefined ? "rule-allow" : EXACT_HOST_RULE_REASON_CODE)) {
+      if (shellRule && refreshed.decision === "allow" && refreshed.reasonCode === result.reasonCode) {
         issuedShellAllowRuleDecisions.set(refreshed, shellRule);
       }
       if (floorSession && refreshed.decision === "allow" && refreshed.reasonCode === "floor-session-allow") {
@@ -1906,11 +1919,24 @@ export class PermissionManager {
     context: PermissionCheckContext,
   ): PermissionCheckResult {
     const unattended = registeredUnattendedStageOf(context.sessionId);
+    const gitBashHost = category === "shell" && source === "builtin" && toolName === "bash" &&
+      context.disposableSubstrate === undefined && isGitBashHostPlan(context.hostShellExecutionPlan);
+    if (gitBashHost && (context.headless || context.ownerUnattended || unattended ||
+        turnExtensionPolicyContext.getStore()?.unattendedStage === true || context.approvalSurface === "unavailable" ||
+        context.remoteControllerAuthority !== undefined || context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge")) {
+      return this.pipelineResult({
+        tool: { name: toolName, source, kind: category },
+        mode: this.mode,
+        headless: true,
+        sessionId: context.sessionId,
+        admissionDenial: { code: "no-approver", reason: NO_APPROVER_MESSAGE },
+      }, context);
+    }
     // Wins over every other stage, headless and session grants included: no approval may run this shell.
     let admissionDenial = isHomePrivacyHelperUnavailablePlan(context.hostShellExecutionPlan) ? HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL : context.admissionDenial;
     let floor = context.floor;
     // Raised after the other floors are known (it still wins over them, as before): only a sandbox-unavailable floor with nothing behind it may offer "This session".
-    const sandboxUnavailableAsk = requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
+    const sandboxUnavailableAsk = (gitBashHost || !isGitBashHostPlan(context.hostShellExecutionPlan)) && requiresUnsandboxedShellAsk(context.hostShellExecutionPlan);
     let exfiltration = context.exfiltration;
     const invalidMeta = category === "meta" && (source !== "builtin" || context.decisionOverride === undefined);
     if (invalidMeta) admissionDenial ??= { code: "invalid-meta", reason: "The tool has no valid host decision contract." };
@@ -1931,7 +1957,7 @@ export class PermissionManager {
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
       ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
-    const hostCwd = hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
+    const hostCwd = gitBashHost || hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {
         dialect: "bash", environment: context.shellExecution?.environmentSnapshot ?? {},
@@ -2077,11 +2103,11 @@ export class PermissionManager {
     const otherFloor = floor;
     const competingFloor = floor !== undefined;
     if (sandboxUnavailableAsk && !shellAnalysisLimited) {
-      floor = context.floor ?? { code: "sandbox-unavailable", reason: windowsDenyUnenforceableAtBoot() === "network" ? t("shellExecution.denyUnenforceableAsk")
+      floor = context.floor ?? { code: "sandbox-unavailable", reason: gitBashHost ? t("shellExecution.gitBashHostApproval") : windowsDenyUnenforceableAtBoot() === "network" ? t("shellExecution.denyUnenforceableAsk")
         : windowsDenyUnenforceableAtBoot() === "path" ? t("shellExecution.denyPathUnenforceableAsk")
         : "The OS sandbox is unavailable, so this shell command would run without isolation; it needs your approval once or for this session." };
     }
-    const floorSessionEligible = !unattended && sandboxUnavailableAsk && !competingFloor;
+    const floorSessionEligible = !gitBashHost && !unattended && sandboxUnavailableAsk && !competingFloor;
     const shadowedFloor = otherFloor !== undefined && otherFloor !== floor ? otherFloor : undefined;
     const terminalFloorSubject = source === "builtin" && toolName === "terminal_run" && context.hostTerminalTurn !== undefined;
     const floorSessionGranted = floorSessionEligible && context.hostShellExecutionPlan !== undefined && requestedRuleSubject !== undefined &&
@@ -2104,7 +2130,7 @@ export class PermissionManager {
     const rules: NonNullable<PermissionDecisionRequest["rules"]> = {};
     let ruleAnalysisAsk: string | undefined;
     let savedHostProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
-    let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
+    let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions" | "gitBashExecutable"> | undefined;
     const networkRule = context.unattendedNetworkRule;
     if (deny || shellDeny?.pattern !== undefined || scopedRules?.decision === "deny" || networkRule?.decision === "deny") rules.deny = deny?.pattern ?? shellDeny?.pattern ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Deny rule matched";
     if (rules.deny === undefined && shellDeny?.analysisRefused) {
@@ -2122,7 +2148,7 @@ export class PermissionManager {
       const shellRules = evaluateCommandRules(shellRuleScopes);
       // The exact saved rule can answer the sole no-confinement floor with verified boot home privacy.
       // A bound terminal still needs its surface decision. A shell launch also needs the physical cwd and persisted rule proof.
-      const exactRuleCwdIdentity = floorSessionEligible && exactRulePassesUnsandboxedShellAsk(context.hostShellExecutionPlan) && !shellAnalysisLimited &&
+      const exactRuleCwdIdentity = (floorSessionEligible || gitBashHost && sandboxUnavailableAsk && !competingFloor && !secretRead) && exactRulePassesUnsandboxedShellAsk(context.hostShellExecutionPlan) && !shellAnalysisLimited &&
         ruleSubject !== undefined && requestedRuleSubject?.cwd !== undefined &&
         ((ruleSubject.dialect === toolName && ruleSubject.hostTerminal === undefined) || terminalFloorSubject)
         ? cwdIdentity ?? captureShellWorkingDirectoryIdentity(requestedRuleSubject.cwd) : undefined;
@@ -2133,13 +2159,27 @@ export class PermissionManager {
       if (exactRuleCwdIdentity && exactRuleVersions && ruleSubject?.cwd !== undefined && command !== undefined && deny === undefined &&
         shellDeny?.pattern === undefined && !shellDeny?.unreadable) {
         const savedRuleScopes = shellRuleScopes.slice(0, 2);
-        const saved = parsed ? evaluateShellSubject({ command: parsed, cwd: ruleSubject.cwd, exactAllowOnly: true }, ...savedRuleScopes)
+        const exact = exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan);
+        const gitBashExecutable = gitBashHost && exact !== null && !shellSignals?.sensitive &&
+          projectRuleState?.ok === true && projectRules.some(rule => rule.gitBashExecutable !== undefined) &&
+          shellExecution.environmentSnapshot !== undefined && shellExecution.allowedDirectories !== undefined
+          ? resolveGitBashExecutable({ command, cwd: exactRuleCwdIdentity.realpath, projectRoot: projectRuleState.projectRoot,
+            environment: shellExecution.environmentSnapshot, allowedDirectories: shellExecution.allowedDirectories,
+            sessionId: context.sessionId, verifiedCommand: context.verifiedShellCommand })
+          : undefined;
+        const eligibleScopes = !gitBashHost ? savedRuleScopes : [gitBashExecutable === undefined ? [] :
+          projectRules.filter(rule => rule.action === "allow" && sameShellExecutable(rule.gitBashExecutable, gitBashExecutable.executable))];
+        const saved = parsed ? evaluateShellSubject({ command: parsed, cwd: ruleSubject.cwd, gitBashHost,
+          exactAllowOnly: !gitBashHost || shellSignals?.exactLiteralEvaluation === true }, ...eligibleScopes)
           : parsedPowerShell ? evaluatePowerShellSubject({ command: parsedPowerShell, cwd: ruleSubject.cwd, hostShellExecutionPlan: context.hostShellExecutionPlan, exactAllowOnly: true }, ...savedRuleScopes) : undefined;
         const pattern = saved?.decision === "allow" && saved.patterns.length === 1 ? saved.patterns[0] : undefined;
         // A rule set in code (`setRules`) is not a saved rule, even when the rules file repeats it.
-        if (pattern !== undefined && !this.baseRules.some((rule) => rule.action === "allow" && rule.pattern === pattern) && pattern === exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan)) {
-          rules.exactHostRule = pattern;
-          exactHostRuleProof = { cwdIdentity: exactRuleCwdIdentity, persistedPolicyVersions: exactRuleVersions };
+        if (pattern !== undefined && (gitBashHost ? gitBashExecutable !== undefined
+          : pattern === exact && !this.baseRules.some((rule) => rule.action === "allow" && rule.pattern === pattern))) {
+          if (gitBashHost) rules.gitBashHostRule = pattern;
+          else rules.exactHostRule = pattern;
+          exactHostRuleProof = { cwdIdentity: exactRuleCwdIdentity, persistedPolicyVersions: exactRuleVersions,
+            ...(gitBashExecutable === undefined ? {} : { gitBashExecutable }) };
         }
       }
       const ask = matchingRule("ask");
@@ -2238,7 +2278,7 @@ export class PermissionManager {
         ...savedHostProof, issuer: this, policyEpoch: this.getPolicyEpoch(), headlessPlan: hostPlan,
       }));
     }
-    if (result.decision === "allow" && result.reasonCode === EXACT_HOST_RULE_REASON_CODE && requestedRuleSubject?.cwd !== undefined && exactHostRuleProof && context.hostShellExecutionPlan !== undefined) {
+    if (result.decision === "allow" && (result.reasonCode === EXACT_HOST_RULE_REASON_CODE || result.reasonCode === GIT_BASH_HOST_RULE_REASON_CODE) && requestedRuleSubject?.cwd !== undefined && exactHostRuleProof && context.hostShellExecutionPlan !== undefined) {
       issuedShellAllowRuleDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd, ...exactHostRuleProof, issuer: this, policyEpoch: this.getPolicyEpoch(), floorPlanIdentity: context.hostShellExecutionPlan.identity }));
     }
     if (result.decision === "allow" && result.reasonCode === "rule-allow" && context.hostShellExecutionPlan?.executionRequest === "host" && requestedRuleSubject?.cwd !== undefined && cwdIdentity && this.userRulesVersion && this.userRulesVersion.withheld !== true && projectPolicyVersion && projectPolicyVersion.withheld !== true && isPersistedPolicyVersionCurrent(this.userRulesVersion) && isPersistedPolicyVersionCurrent(projectPolicyVersion)) {

@@ -1,9 +1,10 @@
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { getPolicyHome } from "../shared/policy-home.js";
-import { getBashCapabilities, resolveShell, shellEnvForChild, shellPathForHostPath, shellQuote, type ResolvedShellCommand } from "../lib/shell-resolver.js";
+import { getBashCapabilities, getBootBashCapabilities, resolveShell, shellEnvForChild, shellInterpreterStamp, shellPathForHostPath, shellQuote, type ResolvedShellCommand } from "../lib/shell-resolver.js";
 import { createSandboxProcessHome, type SandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
+import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
@@ -26,6 +27,7 @@ export interface PreparedShellInvocation { readonly [preparedShellBrand]: true }
 interface PreparedState {
   readonly identity: Readonly<ShellInvocationIdentity>;
   readonly shell: Readonly<ResolvedShellCommand>;
+  readonly interpreterStamp?: string;
   readonly argv: readonly string[];
   readonly executionCommand: string;
   readonly verifiedExecutable?: string;
@@ -48,9 +50,13 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const verified = verifiedShellExecution(identity.verifiedShellCommand, verifiedIdentity);
   if (identity.verifiedShellCommand !== undefined && verified === undefined) throw new Error("Verified shell command does not match this invocation");
   const executionCommand = verified?.command ?? identity.command;
-  const selected = verified?.bashExecutable === undefined ? resolveShell("bash")
-    : { cmd: verified.bashExecutable, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command] };
+  const selected = verified?.bashExecutable === undefined ? identity.plan.bashInterpreter ?? resolveShell("bash")
+    : { cmd: verified.bashExecutable, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command], fileStamp: undefined };
   const shell = Object.freeze({ ...selected });
+  const interpreterStamp = identity.plan.bashInterpreter === undefined ? undefined : shellInterpreterStamp(shell.cmd);
+  if (shell.fileStamp !== undefined && interpreterStamp !== shell.fileStamp) {
+    throw new Error("The selected Bash interpreter changed after startup");
+  }
   const wrapperBaseline = captureSandboxEnvironmentBaseline();
   const safe = shellEnvForChild(shell, identity.plan.mode === "plain" ? buildHostShellChildEnv() : buildSafeChildEnv());
   const hostHome = getPolicyHome(safe);
@@ -66,14 +72,16 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
     safe.PWD = shellPathForHostPath(shell, identity.resolvedCwd);
     const environment = Object.freeze(identity.verifiedShellCommand === undefined ? safe
       : verifiedShellEnvironment(identity.verifiedShellCommand, verifiedIdentity, safe));
-    const capabilities = getBashCapabilities(selected, environment, identity.resolvedCwd);
+    const capabilities = isGitBashHostPlan(identity.plan)
+      ? getBootBashCapabilities(shell.cmd, interpreterStamp, environment)
+      : getBashCapabilities(selected, environment, identity.resolvedCwd);
     const argv = Object.freeze([...shell.shellArgs(executionCommand)]);
     const cwdProbe = createShellCwdProbe(executionCommand);
     const probedArgv = cwdProbe === undefined ? argv : Object.freeze([...shell.shellArgs(cwdProbe.script)]);
     signal?.throwIfAborted();
     const handle = Object.freeze({}) as PreparedShellInvocation;
     issued.set(handle, {
-      identity: Object.freeze({ ...identity }), shell, argv, executionCommand, verifiedExecutable: verified?.executable, probedArgv, cwdProbe, environment, wrapperBaseline,
+      identity: Object.freeze({ ...identity }), shell, interpreterStamp, argv, executionCommand, verifiedExecutable: verified?.executable, probedArgv, cwdProbe, environment, wrapperBaseline,
       facts: Object.freeze({ dialect: "bash", environment, ...capabilities }),
       home, hostHome, phase: "prepared",
     });
@@ -194,7 +202,11 @@ export function claimPreparedShellInvocation(handle: PreparedShellInvocation): (
 }
 
 export function assertPreparedShellAvailable(handle: PreparedShellInvocation): void {
-  const { command, resolvedCwd, verifiedShellCommand } = stateOf(handle).identity;
+  const { identity, shell, interpreterStamp } = stateOf(handle);
+  if (interpreterStamp !== undefined && shellInterpreterStamp(shell.cmd) !== interpreterStamp) {
+    throw new Error("The selected Bash interpreter changed before launch");
+  }
+  const { command, resolvedCwd, verifiedShellCommand } = identity;
   if (verifiedShellCommand !== undefined && verifiedShellExecution(verifiedShellCommand, {
     command, dialect: "bash", cwd: resolvedCwd,
   }) === undefined) throw new Error("Verified shell command is no longer available for this invocation");

@@ -27,6 +27,17 @@ function environmentPrompt(defaultPlan: ReturnType<typeof plan>, interactive: bo
 }
 
 describe("shell execution environment", () => {
+  it("displays why the Git Bash command used the host or was refused before launch", () => {
+    const route = { kind: "host", reason: "git-bash-host" } as const;
+    expect(commandRouteLabel(route, t)).toContain(t("commandRoute.reason.git-bash-host"));
+    expect(commandRouteLabel({ ...route, authorization: "approved-once" }, t))
+      .toContain(t("commandRoute.authorization.approved-once"));
+    expect(commandRouteLabel({ ...route, authorization: "saved-project-rule" }, t))
+      .toContain(t("commandRoute.authorization.saved-project-rule"));
+    expect(commandRouteLabel(preStartCommandRouteOf(route, "denied"), t))
+      .toContain(t("commandRoute.reason.denied"));
+  });
+
   it.each([
     ["approval denial", "denied"],
     ["approval cancellation", "cancelled-before-start"],

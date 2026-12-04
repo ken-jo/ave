@@ -11,7 +11,7 @@ import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js
 import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -34,9 +34,11 @@ import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { ToolExecutor, type ToolCallMeta } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { cardGate, defined, sessionGate } from "../../__tests__/support/forced-shell-card.js";
-import { shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
+import { commandRouteLabel, shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { t } from "../../i18n/runtime.js";
 import { preparedShellFacts } from "../prepared-shell-invocation.js";
+import { markShellExecutableRefusal } from "../shell-executable-guard.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { permissionManagerReturning as pmReturning } from "./executor-reviewer-fixtures.js";
@@ -64,6 +66,7 @@ import { mxcShellCapability, windowsSubstrateFor } from "../../boot/steps/window
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { __resetShellResolverCache } from "../../lib/shell-resolver.js";
+import * as shellResolver from "../../lib/shell-resolver.js";
 import {
   partialWindowsAsrt,
   requestedSandboxUnavailable,
@@ -181,6 +184,131 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     vi.unstubAllEnvs();
     setProcessPlatform(ORIGINAL_PLATFORM);
     rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  it.each([
+    { scenario: "denied", context: {} },
+    { scenario: "headless", context: { headless: true } },
+    { scenario: "remote", context: { trustOrigin: "tailnet-surface" as const } },
+  ])("starts no Bash process for a $scenario request", async ({ context }) => {
+    partialWindowsAsrt();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true }, "srt-win"), mxcShellCapability());
+    const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: process.execPath, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
+    });
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    manager.setRules([{ pattern: "bash", action: "deny" }]);
+    const execute = vi.fn();
+    const { gate } = gateResolving("deny-once");
+    try {
+      const executor = new ToolExecutor(shellProbeRegistry(execute), undefined, manager, undefined, gate);
+      const [result] = await executor.executeAll([{ id: "refused", name: "bash", input: { command: "printf ready" } }], {
+        sessionId: "refused", executionCwd: testRoot, permissionContext: permissionContext(context),
+      });
+      expect(result?.is_error).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(childProcessMock.execFileSync.mock.calls.some(([file]) => file === process.execPath)).toBe(false);
+    } finally {
+      shell.mockRestore();
+      gate.disposeAll();
+    }
+  });
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32").each([
+    { scenario: "reuses the saved prefix only with verified NTFS identity", refused: false },
+    { scenario: "asks again after the launch guard refuses", refused: true },
+  ])("saves the executable from the approval card and $scenario", async ({ refused }) => {
+    partialWindowsAsrt();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true }, "srt-win"), mxcShellCapability());
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
+    const project = join(testRoot, "project");
+    const bin = join(testRoot, "bin");
+    mkdirSync(project);
+    mkdirSync(bin);
+    const interpreter = join(bin, "bash.exe");
+    const executable = join(bin, "sort.exe");
+    writeFileSync(interpreter, "fixture");
+    writeFileSync(executable, "fixture");
+    vi.stubEnv("PATH", bin);
+    const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: interpreter, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
+    });
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    const execute = vi.fn();
+    const tool = new BashTool();
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    vi.spyOn(tool, "execute").mockImplementation(async (_input, ctx) => {
+      execute(ctx);
+      return refused && execute.mock.calls.length === 2
+        ? markShellExecutableRefusal({ output: "Executable changed", isError: true }) : { output: "executed", isError: false };
+    });
+    const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
+    const cards: ApprovalRequest[] = [];
+    const webContents = {
+      isDestroyed: () => false,
+      send: vi.fn((channel: string, request: ApprovalRequest) => {
+        if (channel !== "ave:approval:request") return;
+        cards.push(request);
+        if (cards.length > 1) {
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+          return;
+        }
+        void (async () => {
+          const snapshot = gate.getRequestSnapshot(request.id);
+          if (snapshot === null) throw new Error("Approval request snapshot is missing");
+          const token = gate.beginApprovalRuleSave(request.id, manager.getPolicyEpoch());
+          const saved = await saveApprovalCardRule(snapshot,
+            { action: "allow", scope: "project", pattern: "GitBashPrefix(sort -r)" },
+            { decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval }, manager);
+          saves.push(saved);
+          gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        })();
+      }),
+    };
+    const gate = new ApprovalGate(webContents as never);
+    try {
+      const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
+      const run = (id: string, command: string) => executor.executeAll([{ id, name: "bash", input: { command } }], {
+        sessionId: id, executionCwd: project, permissionContext: permissionContext(),
+      });
+      const [approved] = await run("approve-shell", "sort -r");
+      expect(saves).toEqual([expect.objectContaining({ ok: true, scope: "project" })]);
+      expect(approved?.is_error).toBeUndefined();
+      const [reused] = await run("reuse-shell", "sort -r -f");
+      expect(reused?.is_error).toBe(refused ? true : undefined);
+      expect(cards).toHaveLength(refused ? 2 : 1);
+      if (refused) expect(cards[1]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
+      expect(saves).toHaveLength(1);
+      expect(execute).toHaveBeenCalledTimes(2);
+
+      if (!refused) {
+        const pin = windowsPathFacts.pinWindowsPaths;
+        const lookup = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
+          pin(paths, options).map((facts, index) => paths[index] === executable ? { ...facts, fileSystemName: "ReFS" } : facts));
+        try {
+          const [denied] = await run("require-local-approval", "sort -r -f");
+          expect(lookup).toHaveBeenCalledWith([executable]);
+          expect(denied?.is_error).toBe(true);
+          expect(execute).toHaveBeenCalledTimes(2);
+          expect(cards).toHaveLength(2);
+          const card = defined(cards[1], "one-time approval card");
+          expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
+          expect(card.shellRule).toMatchObject({ persistentAllowed: false });
+          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain("NTFS");
+        } finally {
+          lookup.mockRestore();
+        }
+      }
+    } finally {
+      shell.mockRestore();
+      gate.disposeAll();
+    }
   });
 
   it.each([

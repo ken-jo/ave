@@ -18,6 +18,10 @@ export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
     if (platform === undefined) throw new Error("Contained shell platform has no backend.");
     return { kind: "contained", backend: platform.backend };
   }
+  if (projection.fallbackReason === "git-bash-host") return {
+    kind: "host", reason: "git-bash-host",
+    ...(projection.executionRequest === "host" ? { explicitHostRequest: true } : {}),
+  };
   if (projection.executionRequest === "host") return { kind: "host", reason: "explicit-host" };
   switch (projection.fallbackReason) {
     case "disabled-by-setting": return { kind: "host", reason: "sandbox-off" };
@@ -41,14 +45,19 @@ export function preStartCommandRouteOf(
     : { kind: "not-run", reason, selectedRoute: route };
 }
 
-export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
+export function commandRouteLabel(route: CommandRoute, translate: typeof t, options?: { approvalDetail: boolean }): string {
   if (route.kind === "contained") return translate("terminalObservation.isolatedLabel");
   if (route.kind === "disposable") return translate(route.authority === "workload-broker" ? "commandRoute.disposableGuest" : "commandRoute.disposableContainer");
   const label = translate(`commandRoute.${route.kind}`);
-  const outcome = `${label} · ${translate(`commandRoute.reason.${route.reason}`)}`;
+  const approval = route.kind === "host" && route.authorization !== undefined ? ` · ${translate(`commandRoute.authorization.${route.authorization}`)}` : "";
+  const request = route.kind === "host" && route.explicitHostRequest ? ` · ${translate("commandRoute.reason.explicit-host")}` : "";
+  const reason = options?.approvalDetail && route.kind === "host" && route.reason === "git-bash-host"
+    ? translate("commandRoute.approvalReason.git-bash-host")
+    : translate(`commandRoute.reason.${route.reason}`);
+  const outcome = `${label}${request} · ${reason}`;
   return route.kind === "not-run" && route.selectedRoute !== undefined
-    ? `${commandRouteLabel(route.selectedRoute, translate)} / ${outcome}`
-    : outcome;
+    ? `${commandRouteLabel(route.selectedRoute, translate, options)} / ${outcome}`
+    : outcome + approval;
 }
 
 export function commandRouteBackendDetail(route: CommandRoute, translate: typeof t): string | undefined {
@@ -60,6 +69,7 @@ const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", r
 
 /** Public descriptions of the selected child, never the host's environment values. */
 export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {
+  if (plan.fallbackReason === "git-bash-host") return [t("shellExecution.gitBashHostApproval"), t("shellExecution.currentUser")];
   if (plan.mode === "blocked") return [t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
   return [
     // When requested confinement is unavailable, report the unsandboxed route wherever the plan is shown.
@@ -94,7 +104,7 @@ export function shellExecutionEnvironmentPrompt(plan: ShellEnvironmentPlan, inte
     ...shellExecutionEnvironmentLines(plan),
     confinement,
     t("shellExecution.defaultRoute"),
-    // Bash cannot start in Windows containers; model guidance and tool refusal must agree.
+    // Windows Bash is planned separately from the container route used by PowerShell.
     ...(plan.mode === "asrt" && isWindowsContainerShell(plan) ? [t("shellExecution.mxcBashUnavailable")] : []),
     // A helper-unavailable plan blocks the host route too, so no host request is offered.
     ...(!interactive ? [t("shellExecution.noInteractiveApproval")]
