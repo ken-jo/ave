@@ -1,6 +1,7 @@
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { approvalPresentationDenial, presentApproval, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "./approval-presentation.js";
+import { ConversationShellRouteChangedError, isIssuedConversationShellRouteCurrent, issuedConversationShellRouteSignal } from "./host-shell-execution-plan-issuance.js";
 import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.js";
 import { browserOrigin } from "../shared/browser-tools.js";
 import { extensionStartApprovalRows, isBrowserSiteChoice, isExtensionStartChoices, type BrowserSiteChoice, type ExtensionStartChoice } from "../shared/permissions-events.js";
@@ -1510,12 +1511,16 @@ export class ApprovalGate {
   // Send an approval request to the renderer and wait for the response. ConversationLoop.executeOne awaits this and blocks the turn. The requireExplicit field controls renderer dismiss behavior.
   async requestAndWait(req: ApprovalRequestInput): Promise<ApprovalDecision> {
     const defersAllowSaves = pendingAnswerDefersAllowSaves(req, this);
-    const isAborted = () => this.lifetime.signal.aborted || req.abortSignal?.aborted === true;
+    const routeSignal = issuedConversationShellRouteSignal(req.hostShellExecutionPlan);
+    const abortSignal = routeSignal && req.abortSignal
+      ? AbortSignal.any([req.abortSignal, routeSignal]) : routeSignal ?? req.abortSignal;
+    const isAborted = () => this.lifetime.signal.aborted || abortSignal?.aborted === true;
     // Cancellation is a host outcome even before a card has an owner or a pending entry.
     const denyForAbortedTurn = (_fields: ApprovalAuditFields = req, _plan?: HostShellExecutionPlanAuditProjection): ApprovalDecision => {
-      const reason: unknown = this.lifetime.signal.aborted ? this.lifetime.signal.reason : req.abortSignal?.reason;
+      const reason: unknown = this.lifetime.signal.aborted ? this.lifetime.signal.reason : abortSignal?.reason;
       logPermissionEvent("approval_cancelled", {
-        reasonCode: isHostExitAbort(reason) ? "host-shutdown" : "turn-abort",
+        reasonCode: isHostExitAbort(reason) ? "host-shutdown"
+          : reason instanceof ConversationShellRouteChangedError ? "conversation-route-changed" : "turn-abort",
         requestId: permissionLogId(req.id, "uuid"),
         sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         tool: permissionLogId(req.toolName),
@@ -1555,7 +1560,7 @@ export class ApprovalGate {
       sandboxCapability: requestedSandboxCapability,
       remoteControllerOrigin,
       remoteControllerAuthority,
-      abortSignal,
+      abortSignal: _callerAbortSignal,
       onSettled,
       childProvenance,
       requestingAgentTitle: _requestedAgentTitle,
@@ -2286,6 +2291,7 @@ export class ApprovalGate {
       controller: {
         refresh: () => refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
         isCurrent: () => this.pending.get(requestId) === entry &&
+          isIssuedConversationShellRouteCurrent(entry.hostShellExecutionPlan) &&
           isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
       },
       isWorkingDirectoryCurrent: () => judgeOrRefuse(() => {
@@ -2635,7 +2641,8 @@ export class ApprovalGate {
     if (nativeRenderer && entry.stagedAllowSave !== undefined && resolvedDecision.choice.startsWith("allow")) {
       this.stagedAllowSaves.set(resolvedDecision, { save: entry.stagedAllowSave, controller: {
         refresh: () => refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
-        isCurrent: () => isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
+        isCurrent: () => isIssuedConversationShellRouteCurrent(entry.hostShellExecutionPlan) &&
+          isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId),
       } });
     }
     const exactTransition = entry.exactSaveTransition;

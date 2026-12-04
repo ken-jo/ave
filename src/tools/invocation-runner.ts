@@ -1947,6 +1947,7 @@ async function runToolInvocationAttempt(
           id: directoryRequestId,
           invocationToolUseId: toolUse.id,
           ...(behavior === undefined ? {} : { onSettled: (answer: ApprovalDecision) => {
+            assertIssuedConversationShellRoute(hostShellExecutionPlan);
             admitApprovalAnswer(answer, { requestId: directoryRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
             services.invocationTerminal.selectRationaleDenial(answer, dirLayerResult.reason);
           } }),
@@ -2051,6 +2052,7 @@ async function runToolInvocationAttempt(
             hostFailure?.permission ?? { ...dirLayerResult, decision: "deny" }, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
           return { allowed: false as const, approvalDecision: decision, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs }) };
         };
+        assertIssuedConversationShellRoute(hostShellExecutionPlan);
         let decision;
         try {
           await auditCurrentPermissionAsk(
@@ -2065,6 +2067,7 @@ async function runToolInvocationAttempt(
           );
           decision = await services.approvalGate.requestAndWait(bindPendingAnswerRequest({
             ...approvalRequest,
+            ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             // A directory confirm parks the turn exactly like a tool ask does.
             ...(directorySignal === undefined ? {} : { abortSignal: directorySignal }),
           }, directoryCard));
@@ -2079,6 +2082,7 @@ async function runToolInvocationAttempt(
           await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, dirLayerResult, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
           return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, durationMs }) };
         }
+        if (!directorySignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
         admitApprovalAnswer(decision, { requestId: approvalRequest.id, toolName: toolUse.name, toolUseId: toolUse.id });
 
         // Keep a settled refusal even if Stop overtakes the runner's continuation.

@@ -9,6 +9,8 @@ import { join } from "node:path";
 import {
   ApprovalGate,
   IPC_APPROVAL_REQUEST,
+  IPC_APPROVAL_SETTLED,
+  type ApprovalChoice,
   type ApprovalRequest,
 } from "../../permissions/approval-gate.js";
 import * as verifiedShell from "../../permissions/verified-shell-command.js";
@@ -68,7 +70,7 @@ afterEach(() => {
 async function run(input: {
   substrate: Substrate;
   conversationHost?: boolean;
-  onCard?: (pm: PermissionManager) => void;
+  onCard?: (pm: PermissionManager, gate: ApprovalGate, request: ApprovalRequest, answer: (choice: ApprovalChoice) => unknown) => void;
   background?: boolean;
   hookRunner?: HookRunner;
   remoteControllerAuthority?: RemoteControllerAuthority;
@@ -105,17 +107,21 @@ async function run(input: {
   const registry = new ToolRegistry();
   registry.register(tool);
   const cards: ApprovalRequest[] = [];
+  const settled: string[] = [];
   let gate: ApprovalGate;
-  const send = vi.fn((channel: string, request: ApprovalRequest) => {
-    if (channel !== IPC_APPROVAL_REQUEST) return;
+  const send = vi.fn((channel: string, payload: ApprovalRequest | { requestId: string }) => {
+    if (channel === IPC_APPROVAL_SETTLED && "requestId" in payload) settled.push(payload.requestId);
+    if (channel !== IPC_APPROVAL_REQUEST || !("id" in payload)) return;
+    const request = payload;
     cards.push(request);
-    input.onCard?.(pm);
-    gate.resolveFromDesktopRenderer(request.id, {
+    const answer = (choice: ApprovalChoice) => gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id,
-      choice: input.answer,
+      choice,
       nonce: request.nonce,
       hmac: request.hmac,
     }, nativeWebContents as never);
+    if (input.onCard) input.onCard(pm, gate, request, answer);
+    else answer(input.answer);
   });
   const nativeWebContents = { isDestroyed: () => false, send };
   gate = new ApprovalGate(nativeWebContents as never);
@@ -136,7 +142,7 @@ async function run(input: {
       ...(input.remoteControllerAuthority ? { trustOrigin: "tailnet-surface", remoteControllerAuthority: input.remoteControllerAuthority } : {}),
     }) },
   ));
-  return { result: result!, cards, execute, decision: check.mock.results[0]?.value, pm, review };
+  return { result: result!, cards, settled, execute, decision: check.mock.results[0]?.value, pm, review };
 }
 
 const PRINTF_DENY: PermissionRule[] = [{ pattern: "Bash(printf *)", action: "deny" }];
@@ -561,17 +567,31 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     }
   });
 
-  it("B6 refuses a pending answer after a flip and uses the new route on the next request", async () => {
-    const options = { ...common, mode: "strict", command: "touch flip-marker", mockOutput: "fixture", rules: [] } as const;
-    const { result, execute, pm } = await run({ ...options, onCard: manager => {
-      const epoch = manager.getPolicyEpoch();
-      manager.setConversationShellRoute("unsandboxed-rules", "contained");
-      expect(manager.getPolicyEpoch()).not.toBe(epoch);
-    } });
-    expect(result.content).toContain("Permission policy changed");
+  it("retires the host card and asks again for the same pending command", async () => {
+    const save = vi.fn();
+    const replay = vi.fn();
+    const stageSave = vi.fn();
+    const { cards, settled, result, execute } = await run({
+      ...common, mode: "strict", command: "touch flip-marker", mockOutput: "fixture", rules: [],
+      onCard: (manager, gate, request, answer) => {
+        if (request.commandRoute?.kind !== "host") {
+          answer("deny-once");
+          return;
+        }
+        stageSave(gate.stageAllowSave(request.id, save));
+        manager.setConversationShellRoute("unsandboxed-rules", "contained");
+        replay(answer("allow-always"));
+      },
+    });
+    expect(stageSave).toHaveBeenCalledExactlyOnceWith(true);
+    expect(replay).toHaveBeenCalledExactlyOnceWith(null);
+    expect(save).not.toHaveBeenCalled();
+    expect(cards.map(card => card.commandRoute?.kind)).toEqual(["host", "contained"]);
+    expect(cards[0]?.id).not.toBe(cards[1]?.id);
+    expect(settled).toContain(cards[0]?.id);
+    expect(result.executionPlan?.route.kind).toBe("contained");
+    expect(result.is_error).toBe(true);
     expect(execute).not.toHaveBeenCalled();
-    const next = await run({ ...options, pm, conversationHost: false });
-    expect(next.cards[0]?.commandRoute).toMatchObject({ kind: "contained" });
   });
 
   it("leaves an existing background shell running when the route returns to contained", async () => {

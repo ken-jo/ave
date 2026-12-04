@@ -1,3 +1,4 @@
+import { ConversationShellRouteChangedError } from "./host-shell-execution-plan-issuance.js";
 import type { ConversationShellRoute } from "../shared/conversation-shell-route.js";
 
 export interface ConversationShellRouteSelection {
@@ -32,7 +33,7 @@ export class ConversationShellRouteStore {
   private invalidate(sessionId: string): void {
     const active = this.selections.get(sessionId);
     this.selections.delete(sessionId);
-    for (const controller of active ?? []) controller.abort();
+    for (const controller of active ?? []) controller.abort(new ConversationShellRouteChangedError());
   }
 
   get(sessionId: string): ConversationShellRoute {

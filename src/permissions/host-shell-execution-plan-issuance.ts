@@ -35,8 +35,16 @@ export class ConversationShellRouteChangedError extends Error {
   }
 }
 
+export function issuedConversationShellRouteSignal(plan: HostShellExecutionPlan | undefined): AbortSignal | undefined {
+  return plan && issuedPlans.get(plan)?.conversationRoute?.invalidated;
+}
+
+export function isIssuedConversationShellRouteCurrent(plan: HostShellExecutionPlan | undefined): boolean {
+  return plan === undefined || issuedPlans.get(plan)?.conversationRoute?.isCurrent() !== false;
+}
+
 export function assertIssuedConversationShellRoute(plan: HostShellExecutionPlan | undefined): void {
-  if (plan && issuedPlans.get(plan)?.conversationRoute?.isCurrent() === false) {
+  if (!isIssuedConversationShellRouteCurrent(plan)) {
     throw new ConversationShellRouteChangedError();
   }
 }
