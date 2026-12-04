@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -73,7 +74,7 @@ const runtime = vi.hoisted(() => {
   const probeContainer = vi.fn();
   return {
     account, container, probeContainer, probeAccount: vi.fn(), realEvidence: false, realDacls: false, helperIdentity: "fixture helper",
-    hookLaunchAccount: undefined as { cwd: string; elevated: boolean } | undefined,
+    launchAccount: undefined as { cwd: string; elevated: boolean } | undefined,
     unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
     offPlan: { selectedBackend: "none", readiness: "off" },
     checkingPlan: { selectedBackend: "none", readiness: "checking" },
@@ -139,7 +140,8 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
       const rows = actual.readWindowsDacls(...args);
       const [paths, options] = args;
       const [path] = paths;
-      const account = runtime.hookLaunchAccount;
+      // Vary the desktop token independently of the runner while keeping native package DACL checks.
+      const account = runtime.launchAccount;
       if (account && options === undefined && paths.length === 1 && path !== undefined
         && actual.windowsPathKey(path) === actual.windowsPathKey(account.cwd)) {
         return rows.map((row) => ({ ...row, elevated: account.elevated }));
@@ -369,11 +371,12 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     vi.stubEnv("SystemRoot", "C:\\Windows");
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
-  afterEach(() => {
+  afterEach(async () => {
     runtime.realDacls = false;
+    runtime.launchAccount = undefined;
     setExtensionStartAsker(undefined);
     vi.unstubAllEnvs();
-    rmSync(cwd, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   });
   const answer = (response: "yes" | "no", beforeAnswer = () => {}) => {
     setExtensionStartAsker({ ask: async (starts) => {
@@ -748,6 +751,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     };
     trust.approveLocal(owner, capture.receipt.artifactSha256);
     const localCapture = trust.bindLocalExtensionStart(owner, capture, signal.signal, () => {});
+    runtime.launchAccount = { cwd: capture.pluginRoot, elevated: false };
     const entry = join(capture.pluginRoot, "entry.cjs");
     const bootstrap = join(cwd, "child.js");
     writeFileSync(bootstrap, "fixture bootstrap");
@@ -843,6 +847,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const extensions = new LocalExtensionExecution(store, {
       activateLocalArtifact: async ({ localCapture, assertPublicationAllowed }) => {
         const { capture } = localCapture;
+        runtime.launchAccount = { cwd: capture.pluginRoot, elevated: false };
         try {
           const factory = createOutOfProcessPluginFactory({
             manifest, localCapture, principal: localExtensionPrincipal(capture.receipt.sourceBinding),
@@ -859,6 +864,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         } catch (error) {
           await capture.release();
           throw error;
+        } finally {
+          runtime.launchAccount = undefined;
         }
       },
       retireLocalArtifact: async () => {
@@ -901,7 +908,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       else expect(create).not.toHaveBeenCalled();
       expect(ask).toHaveBeenCalledTimes(action === "retry" ? 1 : 0);
     } finally {
-      content.close();
+      await content.close();
       await extensions.withdraw();
       service.hostGone();
       supervisor.mockRestore();
@@ -1064,14 +1071,13 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const runHook = async (elevated = false) => {
       const configDir = hooks.hooksOfType("pre")[0]?.configDir;
       if (!configDir) throw new Error("Local hook working directory is missing");
-      // Keep real package DACL checks while representing the desktop owner's token.
-      runtime.hookLaunchAccount = { cwd: configDir, elevated };
+      runtime.launchAccount = { cwd: configDir, elevated };
       try {
         return await runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
           hooks.runPreToolUse({ toolName: "fs_write", source: "builtin", category: "write", input: {},
             sessionId: "local", trustOrigin: "user-keyboard" }, { cwd }));
       } finally {
-        runtime.hookLaunchAccount = undefined;
+        runtime.launchAccount = undefined;
       }
     };
     const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) =>
