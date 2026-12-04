@@ -21,6 +21,9 @@ import { RoutineEngine } from "../../../routines/routine-engine.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
 import { sessionHeldByOtherLoop } from "../../../boot/steps/conversation-wiring.js";
+import { join } from "node:path";
+import { RoutinesStore } from "../../../main/routines-store.js";
+import { TEST_OWNER, futureIso } from "../../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -39,10 +42,11 @@ withSourceHostResources();
 const DELETED = "66666666-6666-4666-8666-666666666666";
 
 describe("ave:chat:sessionDelete", () => {
-  async function setup(loadedSession = OPEN, options?: { memory?: MemoryManager; heldElsewhere?: (id: string) => boolean }) {
+  async function setup(loadedSession = OPEN, options?: { memory?: MemoryManager; store?: RoutinesStore; heldElsewhere?: (id: string) => boolean }) {
     const { registerChatHandlers } = await import("../chat.js");
     await installNativeChatWindow();
     const deleteSession = vi.fn(async (id: string, afterDelete: (id: string) => Promise<void>) => { await afterDelete(id); });
+    const removeChatSchedules = vi.fn(async () => undefined);
     const handleChatDeleted = vi.fn(async () => undefined);
     const list = vi.fn<() => Array<{ id: string; targetSessionId: string }>>(() => []);
     vi.mocked(dialog.showMessageBox).mockClear();
@@ -68,12 +72,12 @@ describe("ave:chat:sessionDelete", () => {
           deleteSession,
         },
       },
-      routinesStore: { handleChatDeleted, list },
+      routinesStore: options?.store ?? { handleChatDeleted, removeChatSchedules, list },
       getMainWindow: vi.fn(() => null),
     } as unknown as Parameters<typeof registerChatHandlers>[0]);
     const remove = (payload: unknown = { sessionId: DELETED }) =>
       invokeNativeChatHandler<Promise<unknown>>(handlers, CHANNELS.chat.sessionDelete, payload);
-    return { deleteSession, handleChatDeleted, list, activity: surface.activity, remove };
+    return { deleteSession, handleChatDeleted, removeChatSchedules, list, activity: surface.activity, remove };
   }
 
   it("refuses deletion while a headless scheduled turn is writing the chat", withRoutinesStore(async ({ dir }) => {
@@ -119,22 +123,52 @@ describe("ave:chat:sessionDelete", () => {
     handleChatDeleted.mockRejectedValueOnce(new Error("disk full"));
     await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: false });
     expect(deleteSession).toHaveBeenCalledWith(DELETED, expect.any(Function));
-    expect(handleChatDeleted).toHaveBeenCalledWith(DELETED, new Set());
+    expect(handleChatDeleted).toHaveBeenCalledWith(DELETED);
   });
 
+  it("keeps the chat on a failed schedule write and durably removes the schedule on retry", withRoutinesStore(async ({ store, dir }) => {
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      await memory.sessions.saveSession(DELETED, []);
+      const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Check the build",
+        targetSessionId: DELETED, schedule: { at: futureIso(), repeat: { kind: "daily" } },
+      });
+      const { remove } = await setup(OPEN, { memory, store });
+      const write = vi.spyOn(store as unknown as { persist: () => Promise<void> }, "persist");
+      write.mockRejectedValueOnce(new Error("disk full"));
+      vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 2, checkboxChecked: false });
+      await expect(remove()).resolves.toEqual({ ok: false, error: "session-delete-failed" });
+      expect(memory.sessions.hasSessionTranscript(DELETED)).toBe(true);
+      const reopened = new RoutinesStore(join(dir, "routines.json"));
+      await reopened.load();
+      expect(reopened.list()[0]).toMatchObject({ id: item.id, targetSessionId: DELETED });
+
+      vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 2, checkboxChecked: false });
+      await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: false });
+      expect(memory.sessions.hasSessionTranscript(DELETED)).toBe(false);
+      await reopened.handleChatDeleted(DELETED);
+      await reopened.load();
+      expect(reopened.list()).toEqual([]);
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
+  }));
+
   it.each([1, 2])("applies the single-chat confirmation choice %s", async (response) => {
-    const { remove, list, handleChatDeleted } = await setup();
+    const { remove, list, handleChatDeleted, removeChatSchedules } = await setup();
     list.mockReturnValue([{ id: "schedule-a", targetSessionId: DELETED }]);
     vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response, checkboxChecked: false });
     await expect(remove({ sessionId: DELETED, deleteSchedules: true })).resolves.toMatchObject({ ok: true });
     expect(vi.mocked(dialog.showMessageBox).mock.calls[0]?.at(-1)).toMatchObject({
       buttons: [expect.any(String), expect.any(String), expect.any(String)],
     });
-    expect(handleChatDeleted).toHaveBeenCalledExactlyOnceWith(DELETED, new Set(response === 2 ? ["schedule-a"] : []));
+    expect(handleChatDeleted).toHaveBeenCalledExactlyOnceWith(DELETED);
+    if (response === 2) expect(removeChatSchedules).toHaveBeenCalledExactlyOnceWith(DELETED, new Set(["schedule-a"]));
+    else expect(removeChatSchedules).not.toHaveBeenCalled();
   });
 
   it("uses one confirmation for bulk delete and limits it to the confirmed schedules", async () => {
-    const { remove, list, deleteSession, handleChatDeleted } = await setup();
+    const { remove, list, deleteSession, handleChatDeleted, removeChatSchedules } = await setup();
     const other = "33333333-3333-4333-8333-333333333333";
     list.mockReturnValue([
       { id: "schedule-a", targetSessionId: DELETED },
@@ -149,11 +183,12 @@ describe("ave:chat:sessionDelete", () => {
     expect(dialog.showMessageBox).toHaveBeenCalledOnce();
     expect(deleteSession).toHaveBeenCalledTimes(2);
     for (const target of [DELETED, other]) {
-      expect(handleChatDeleted).toHaveBeenCalledWith(target, new Set(["schedule-a", "schedule-b"]));
+      expect(removeChatSchedules).toHaveBeenCalledWith(target, new Set(["schedule-a", "schedule-b"]));
+      expect(handleChatDeleted).toHaveBeenCalledWith(target);
     }
   });
 
-  it("returns each bulk result and leaves the failed chat's schedules untouched", async () => {
+  it("returns each bulk result when chat removal fails after schedules are committed", async () => {
     const { remove, list, deleteSession, handleChatDeleted } = await setup();
     list.mockReturnValue([{ id: "schedule-a", targetSessionId: DELETED }]);
     deleteSession.mockRejectedValueOnce(new Error("Delete failed"));
@@ -165,7 +200,7 @@ describe("ave:chat:sessionDelete", () => {
         { sessionId: OPEN, ok: true, wasLoaded: true },
       ],
     });
-    expect(handleChatDeleted).toHaveBeenCalledExactlyOnceWith(OPEN, new Set(["schedule-a"]));
+    expect(handleChatDeleted).toHaveBeenCalledExactlyOnceWith(OPEN);
   });
 
   it("leaves every chat and schedule intact when the bulk confirmation is canceled", async () => {
@@ -296,7 +331,7 @@ describe("ave:chat:sessionDelete", () => {
       launcher.emit("exit", 125, null);
       await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: true });
       expect(deleteSession).toHaveBeenCalledExactlyOnceWith(DELETED, expect.any(Function));
-      expect(handleChatDeleted).toHaveBeenCalledExactlyOnceWith(DELETED, new Set());
+      expect(handleChatDeleted).toHaveBeenCalledExactlyOnceWith(DELETED);
     } finally {
       verdict.resolve({ kind: "unconfirmed" });
       launcher.emit("close", 125, null);

@@ -405,7 +405,8 @@ describe("RoutinesStore — 대화에 연결", () => {
   it("deletes confirmed schedules and durably unlinks items added after confirmation", withRoutinesStore(async ({ store, dir }) => {
     const confirmed = await store.add(connected());
     const addedLater = await store.add(connected());
-    await store.handleChatDeleted(SESSION, new Set([confirmed.id]));
+    await store.removeChatSchedules(SESSION, new Set([confirmed.id]));
+    await store.handleChatDeleted(SESSION);
     const reopened = new RoutinesStore(join(dir, "routines.json"));
     await reopened.load();
     expect(reopened.list().map(({ id }) => id)).toEqual([addedLater.id]);

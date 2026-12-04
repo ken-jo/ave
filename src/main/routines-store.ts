@@ -1060,15 +1060,26 @@ export class RoutinesStore {
     }
   }
 
-  /** Unlink schedules and discard queued deliveries after chat deletion. Only explicitly confirmed items are removed. */
-  async handleChatDeleted(sessionId: string, deleteRoutineIds: ReadonlySet<string> = new Set()): Promise<void> {
+  /** Commit the user's destructive choice before removing any chat artifacts. */
+  async removeChatSchedules(sessionId: string, confirmedIds: ReadonlySet<string>): Promise<void> {
+    if (!this.loaded) await this.load();
+    await withInProcessFileQueue(this.filePath, async () => {
+      const file = await readFileOrEmpty(this.filePath);
+      const kept = file.routines.filter((routine) => routine.targetSessionId !== sessionId || !confirmedIds.has(routine.id));
+      if (kept.length === file.routines.length) return;
+      file.routines = kept;
+      await this.persist(file);
+    });
+  }
+
+  /** Unlink schedules and discard queued deliveries after chat deletion. Kept schedules will provision a new chat on their next fire. */
+  async handleChatDeleted(sessionId: string): Promise<void> {
     if (!this.loaded) await this.load();
     await withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
       const linked = file.routines.filter((routine) => routine.targetSessionId === sessionId);
       const deliveries = file.pendingChatDeliveries.filter(({ run }) => run.owningChatId !== sessionId);
       if (linked.length === 0 && deliveries.length === file.pendingChatDeliveries.length) return;
-      file.routines = file.routines.filter((routine) => routine.targetSessionId !== sessionId || !deleteRoutineIds.has(routine.id));
       for (const routine of linked) {
         delete routine.targetSessionId;
         delete routine.pendingChatId;

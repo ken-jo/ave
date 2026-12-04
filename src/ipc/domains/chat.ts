@@ -1719,9 +1719,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
         if (error instanceof ShellSessionCleanupError) return { ok: false as const, error: error.code };
         throw error;
       }
+      if (deleteSchedules) await deps.routinesStore?.removeChatSchedules(sessionId, deleteRoutineIds);
       await memoryManager.sessions.deleteSession(sessionId, async () => {
         try {
-          await deps.routinesStore?.handleChatDeleted(sessionId, deleteRoutineIds);
+          await deps.routinesStore?.handleChatDeleted(sessionId);
         } catch (err) {
           log.warn("Deleted chat schedule cleanup failed: %s", (err as Error).message);
         }
@@ -1740,15 +1741,18 @@ export function registerChatHandlers(deps: IpcDeps): void {
       const mutation = holder ? holder.turns.trackSessionMutation(remove) : remove();
       return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
     };
-    if (!bulk) return await deleteOne(firstId);
+    const deleteWithResult = async (sessionId: string): Promise<ChatSessionDeleteResult> => {
+      try {
+        return await deleteOne(sessionId);
+      } catch (err) {
+        log.warn("Conversation delete failed: %s", errorMessage(err));
+        return { ok: false, error: "session-delete-failed" };
+      }
+    };
+    if (!bulk) return await deleteWithResult(firstId);
     const results: Array<{ sessionId: string } & ChatSessionDeleteResult> = [];
     for (const sessionId of sessionIds) {
-      try {
-        results.push({ sessionId, ...await deleteOne(sessionId) });
-      } catch (err) {
-        log.warn("Bulk conversation delete failed: %s", errorMessage(err));
-        results.push({ sessionId, ok: false, error: "session-delete-failed" });
-      }
+      results.push({ sessionId, ...await deleteWithResult(sessionId) });
     }
     return { ok: true, results };
   });
