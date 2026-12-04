@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -176,45 +177,51 @@ describe("local content publication", () => {
     return { content, extensions, activateLocalArtifact, retireLocalArtifact, current: () => admitted };
   }
 
-  it("keeps a linked worker generation across skill and prompt edits", async () => {
+  it("lets a linked worker read contribution text through its sealed package root", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
     vi.stubEnv("AVE_HOME", home);
     await mkdir(join(root, "review"), { recursive: true });
-    await writeFile(join(root, "plugin.json"), JSON.stringify({
+    const writeManifest = (entry: string) => writeFile(join(root, "plugin.json"), JSON.stringify({
       $schema: AGENT_PLUGINS_SCHEMA_URL, name: "local-build", description: "Local build", version: "1.0.0",
       extensions: { [AVE_EXTENSION_NAMESPACE]: {
-        displayName: "Local Build", entry: "entry.mjs", tools: [],
+        displayName: "Local Build", entry, tools: [],
         skills: [{ id: "review", path: "review" }], prompts: [{ id: "check", path: "check.md" }],
       } },
     }));
-    await writeFile(join(root, "entry.mjs"), 'import "./review/support.mjs";');
-    await writeFile(join(root, "review", "support.mjs"), "export const mode = 1;");
-    const writeText = (body: string) => Promise.all([
-      writeFile(join(root, "review", "SKILL.md"), `---\nname: review\ndescription: Review builds\n---\n${body}`),
-      writeFile(join(root, "check.md"), `---\nname: check\nkind: template\ndescription: Check the build\n---\n${body}`),
-    ]);
-    await writeText("First");
+    await writeManifest("entry.mjs");
+    await writeFile(join(root, "entry.mjs"), [
+      'import { readFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'process.stdout.write(readFileSync(join(process.argv[2], "review", "SKILL.md"), "utf8"));',
+    ].join("\n"));
+    await writeFile(join(root, "next.mjs"), "export {};");
+    const skill = "---\nname: review\ndescription: Review builds\n---\nReview changes";
+    await writeFile(join(root, "review", "SKILL.md"), skill);
+    await writeFile(join(root, "check.md"), "---\nname: check\nkind: template\ndescription: Check the build\n---\nCheck changes");
     const { content, extensions, retireLocalArtifact, current } = linkedExtensions(home);
+    const confirm = vi.fn(async () => true);
     try {
       await content.add(root, "plugins");
       const first = (await content.reload())[0]?.extensionBuilds?.[0];
       if (!first) throw new Error("Local extension review is missing");
-      await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, async () => true);
+      await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, confirm);
       const admitted = current();
       if (!admitted) throw new Error("Local extension was not admitted");
-
-      await writeText("Second");
-      expect((await content.reload())[0]?.extensionBuilds).toEqual([{ ...first, active: true }]);
-      expect(current()).toBe(admitted);
-      expect(retireLocalArtifact).not.toHaveBeenCalled();
       await admitted.capture.verify();
+      const packageRoot = admitted.capture.pluginRoot;
+      expect(execFileSync(process.execPath, [join(packageRoot, "entry.mjs"), packageRoot], { encoding: "utf8" })).toBe(skill);
+      expect((await content.reload())[0]?.extensionBuilds).toEqual([{ ...first, active: true }]);
+      expect(confirm).toHaveBeenCalledOnce();
 
-      await writeFile(join(root, "review", "support.mjs"), "export const mode = 2;");
+      await writeManifest("next.mjs");
       const changed = (await content.reload())[0]?.extensionBuilds?.[0];
-      expect(changed?.active).toBe(false);
-      expect(changed?.digest).not.toBe(first.digest);
+      if (!changed) throw new Error("Updated extension review is missing");
+      expect(changed.active).toBe(false);
+      expect(changed.digest).not.toBe(first.digest);
       expect(retireLocalArtifact).toHaveBeenCalledOnce();
+      await content.decideExtension(changed.id, { kind: "extension", digest: changed.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(2);
     } finally {
       await extensions.withdraw();
       content.close();

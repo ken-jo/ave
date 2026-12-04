@@ -82,7 +82,7 @@ export class LocalExtensionExecution {
       signal.throwIfAborted();
       await this.retiring.get(candidate.binding);
       const { build } = candidate;
-      const capture = await this.marketplace.retainLocalCapture(build.name, { sourceBinding: candidate.binding, files: build.runtimeFiles });
+      const capture = await this.marketplace.retainLocalCapture(build.name, { sourceBinding: candidate.binding, files: build.files });
       try {
         await this.waitForIdle(signal);
         signal.throwIfAborted();
@@ -144,7 +144,7 @@ export class LocalExtensionExecution {
   private async restage(active: LocalExtensionActivation, workspace: string | undefined, signal: AbortSignal): Promise<LocalExtensionActivation> {
     const { candidate } = active;
     const capture = await this.marketplace.retainLocalCapture(candidate.build.name,
-      { sourceBinding: candidate.binding, files: candidate.build.runtimeFiles });
+      { sourceBinding: candidate.binding, files: candidate.build.files });
     try {
       signal.throwIfAborted();
       if (this.builds.get(candidate.binding) !== active || !candidate.source.isCurrent(workspace)
@@ -258,7 +258,7 @@ export class LocalExtensionExecution {
           assertCurrent(workspace);
           // The refused attempt releases the staged generation; retry uses the same captured bytes.
           const next = await this.marketplace.retainLocalCapture(candidate.build.name,
-            { sourceBinding: candidate.binding, files: candidate.build.runtimeFiles });
+            { sourceBinding: candidate.binding, files: candidate.build.files });
           try {
             assertCurrent(workspace);
             const replacement = { ...active, capture: next, starting: undefined, waiting: false };
