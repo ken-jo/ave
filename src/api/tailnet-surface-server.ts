@@ -925,9 +925,6 @@ async function routeTailnetWebDocument(
     return;
   }
 
-  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
-  const messages = await loadTailnetWebMessages(locale);
-  requestOwnerGuard(options)();
   // Tabs share an HttpOnly cookie but keep page-local CSRF tokens; replace only stale or reauthorized cookies.
   const previousCookie = readTailnetWebCookie(req.headers);
   let issued;
@@ -957,10 +954,12 @@ async function routeTailnetWebDocument(
     sendTailnetWebJson(res, web, 503, { ok: false, error: "web-session-capacity-reached" });
     return;
   }
-  enqueueAuthenticatedAccess(options, pairedShare);
   const canControl = controllerBroker !== undefined
     && pairedShare.permission === "control"
     && authorizedTailnetLogin(req.headers, options.authorization, "controller") !== undefined;
+  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
+  const messages = await loadTailnetWebMessages(locale);
+  enqueueAuthenticatedAccess(options, pairedShare);
   sendTailnetWebDocumentResponse(res, issued, (nonce) => renderTailnetWebDocument(nonce, {
     csrfToken: issued.csrfToken,
     canControl,
@@ -994,8 +993,6 @@ async function sendTailnetWebPairingDocument(
     sendTailnetWebJson(res, web, 403, { ok: false, error: "pairing-share-required" });
     return;
   }
-  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
-  const messages = await loadLocaleMessages(locale);
   const device = await resolveTailnetDeviceStatus(req, options);
   requestOwnerGuard(options)();
   const previousCookie = readTailnetWebCookie(req.headers);
@@ -1012,6 +1009,8 @@ async function sendTailnetWebPairingDocument(
     return;
   }
   const csrfToken = entry.csrfToken;
+  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
+  const messages = await loadLocaleMessages(locale);
   sendTailnetWebDocumentResponse(
     res,
     entry,
@@ -1119,6 +1118,7 @@ async function routeTailnetWebSnapshot(
     ok: true,
     snapshot,
   });
+  enqueueAuthenticatedAccess(options, pairedShare);
 }
 
 function routeTailnetWebEvents(
@@ -1211,6 +1211,7 @@ function routeTailnetWebEvents(
     },
     "reconnect", options.refreshOwnerIdentity,
   );
+  enqueueAuthenticatedAccess(options, authorization.pairedShare);
 }
 
 async function routeTailnetWebWorkDecision(
@@ -1272,6 +1273,7 @@ async function routeTailnetWebWorkDecision(
       }
     }
   }
+  enqueueAuthenticatedAccess(options, pairedShare);
 }
 
 function webWorkEvidence(
@@ -1363,6 +1365,7 @@ async function routeTailnetWebCommand(
     reauthorized.scope.conversationId,
     reauthorized.pairedShare,
   );
+  enqueueAuthenticatedAccess(options, reauthorized.pairedShare);
   switch (submitted) {
     case "accepted":
       sendTailnetWebJson(res, web, 202, {
@@ -1507,7 +1510,6 @@ function authorizeTailnetWebRequest(
     sendTailnetWebJson(res, web, 401, { ok: false, error: "web-session-revoked" }, true);
     return null;
   }
-  enqueueAuthenticatedAccess(options, pairedShare);
   return {
     cookieToken,
     csrfToken,
@@ -2188,8 +2190,8 @@ async function routeControllerCommand(
     return;
   }
   requestOwnerGuard(options)();
-  enqueueAuthenticatedAccess(options, pairedShare);
   const submitted = await broker.submit(decoded.command, scope.conversationId, pairedShare);
+  enqueueAuthenticatedAccess(options, pairedShare);
   switch (submitted) {
     case "accepted":
       sendJson(res, 202, {
@@ -2334,7 +2336,6 @@ async function routeTailnetAttachmentUpload(
     );
     return;
   }
-  enqueueAuthenticatedAccess(options, latestPairedShare);
   const staged = attachmentStore.stage({
     ownerKey: pairedAttachmentOwnerKey(latestPairedShare),
     isCurrent: () => isTailnetShareScopeCurrent(latestPairedShare, currentScope, latestScope),
@@ -2345,6 +2346,7 @@ async function routeTailnetAttachmentUpload(
     sendJson(res, 409, { ok: false, error: "attachment-unavailable" });
     return;
   }
+  enqueueAuthenticatedAccess(options, latestPairedShare);
   sendJson(res, 202, {
     ok: true,
     attachment: {
@@ -2448,6 +2450,7 @@ async function routeTailnetWebAttachmentUpload(
     sendTailnetWebJson(res, web, 409, { ok: false, error: "attachment-unavailable" });
     return;
   }
+  enqueueAuthenticatedAccess(options, reauthorized.pairedShare);
   sendTailnetWebJson(res, web, 202, {
     ok: true,
     attachment: {

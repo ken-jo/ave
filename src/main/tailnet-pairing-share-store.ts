@@ -128,16 +128,6 @@ interface StoreState {
   readonly shares: readonly StoredShare[];
 }
 
-interface PairingActivity {
-  readonly pairingId: string;
-  readonly lastSeenAt: number;
-}
-
-function validPairingActivity(value: unknown): value is PairingActivity {
-  return isRecord(value) && uuid(value.pairingId) && typeof value.lastSeenAt === "number"
-    && isTailnetPairingDisplayMetadata({ ...UNKNOWN_PAIRING_METADATA, lastSeenAt: value.lastSeenAt });
-}
-
 type ChangeListener = () => void;
 
 function initialState(): StoreState {
@@ -478,9 +468,9 @@ export class TailnetPairingShareStore {
   private readonly namespace: FeatureNamespaceHandle;
   private readonly fileName: string;
   private readonly activityFileName: string;
-  private activity: PairingActivity | null = null;
+  private activity: ReadonlyMap<string, number> = new Map();
   private activityReadStarted = false;
-  private activityWriteQueued = false;
+  private readonly activityWrites = new Set<"update" | "cleanup">();
   private readonly now: () => number;
   private readonly randomUuid: () => string;
   private readonly randomBytes: (size: number) => Buffer;
@@ -548,8 +538,8 @@ export class TailnetPairingShareStore {
         pruned.state = revokePairingIds(pruned.state, invalidIds, now);
         pruned.changed = true;
       }
-      if (pruned.changed) await this.persist(pruned.state);
       this.state = pruned.state;
+      if (pruned.changed) await this.persist(pruned.state);
     });
     if (!this.activityReadStarted) {
       this.activityReadStarted = true;
@@ -688,11 +678,10 @@ export class TailnetPairingShareStore {
       if (!pairing) return;
       const lastSeenAt = this.displayLastSeenAt(pairing);
       if (lastSeenAt !== null && now - lastSeenAt < LAST_SEEN_WRITE_INTERVAL_MS) return;
-      const activity = { pairingId, lastSeenAt: now };
-      if (validPairingActivity(activity)) {
-        this.queueActivityWrite(activity);
-        queueMicrotask(() => this.notifyListeners(this.displayListeners));
-      }
+      if (!isTailnetPairingDisplayMetadata({ ...UNKNOWN_PAIRING_METADATA, lastSeenAt: now })) return;
+      this.activity = new Map(this.activity).set(pairingId, now);
+      this.flushActivity("update");
+      queueMicrotask(() => this.notifyListeners(this.displayListeners));
     } catch (error) {
       if (!(error instanceof TailnetOwnerIdentityError)) log.warn("tailnet-last-seen-enqueue-failed");
     }
@@ -704,48 +693,54 @@ export class TailnetPairingShareStore {
   }
 
   private displayLastSeenAt(pairing: StoredPairing): number | null {
-    const activity = this.activity;
-    if (activity?.pairingId !== pairing.id) return pairing.lastSeenAt;
-    return Math.max(pairing.lastSeenAt ?? 0, activity.lastSeenAt);
+    const lastSeenAt = this.activity.get(pairing.id);
+    return lastSeenAt === undefined ? pairing.lastSeenAt : Math.max(pairing.lastSeenAt ?? 0, lastSeenAt);
+  }
+
+  private liveActivity(entries: Iterable<readonly [string, unknown]>): ReadonlyMap<string, number> {
+    const now = this.checkedNow();
+    const live = new Map(this.state?.pairings
+      .filter(pairing => this.canDisplayActivity(pairing, now))
+      .map(pairing => [pairing.id, pairing.createdAt]));
+    const activity = new Map<string, number>();
+    for (const [id, lastSeenAt] of entries) {
+      const createdAt = live.get(id);
+      if (createdAt !== undefined && isNonNegativeSafeInteger(lastSeenAt)
+        && lastSeenAt >= createdAt && lastSeenAt <= now) activity.set(id, lastSeenAt);
+    }
+    return activity;
   }
 
   private async loadActivity(): Promise<void> {
     try {
       const saved = await this.namespace.readJson<unknown>(this.activityFileName, null);
-      if (!validPairingActivity(saved) || this.activity !== null || this.activityWriteQueued) return;
-      const now = this.checkedNow();
-      const pairing = this.state?.pairings.find(entry => entry.id === saved.pairingId && this.canDisplayActivity(entry, now));
-      if (pairing === undefined) {
-        this.queueActivityWrite(null);
-      } else if (saved.lastSeenAt >= pairing.createdAt && saved.lastSeenAt <= now) {
-        this.activity = saved;
+      if (saved === null) return;
+      const entries = isRecord(saved) ? Object.entries(saved) : [];
+      const live = this.liveActivity(entries);
+      if (live.size > 0) {
+        this.activity = new Map([...live, ...this.activity]);
         this.notifyListeners(this.displayListeners);
       }
+      if (!isRecord(saved) || live.size !== entries.length) this.flushActivity("cleanup");
     } catch {
       log.warn("tailnet-last-seen-read-failed");
     }
   }
 
-  // Only one pairing can belong to the current owner. Keep the latest activity
-  // while one independent write is in flight, even if the owner changes.
-  private queueActivityWrite(activity: PairingActivity | null): void {
-    this.activity = activity;
-    if (this.activityWriteQueued) return;
-    this.activityWriteQueued = true;
-    this.flushActivity();
-  }
-
-  private flushActivity(): void {
+  // Cleanup can overtake a stalled update. Each lane has one write in flight
+  // and uses the latest snapshot when it needs to repair an older write.
+  private flushActivity(kind: "update" | "cleanup"): void {
+    if (this.activityWrites.has(kind)) return;
+    this.activityWrites.add(kind);
     const activity = this.activity;
     void Promise.resolve()
-      .then(() => this.namespace.writeJson(this.activityFileName, activity))
+      .then(() => this.namespace.writeJson(this.activityFileName, Object.fromEntries(this.liveActivity(activity))))
       .catch(() => { log.warn("tailnet-last-seen-write-failed"); })
-      .then(() => {
-        if (this.activity !== activity) this.flushActivity();
-        else this.activityWriteQueued = false;
+      .finally(() => {
+        this.activityWrites.delete(kind);
+        if (this.activity !== activity) this.flushActivity(kind);
       });
   }
-
   async activatePairing(pairingId: string): Promise<boolean> {
     if (!uuid(pairingId)) return false;
     return await this.mutate((state, now) => {
@@ -1048,11 +1043,16 @@ export class TailnetPairingShareStore {
   }
 
   private emitChange(): void {
-    const activity = this.activity;
-    if (activity !== null && !this.state?.pairings.some(pairing => pairing.id === activity.pairingId
-      && !this.invalidatedPairings.has(pairing.id) && (pairing.state === "active" || pairing.state === "pending"))) {
-      this.queueActivityWrite(null);
-    }
+    queueMicrotask(() => {
+      try {
+        const live = this.liveActivity(this.activity);
+        if (live.size === this.activity.size) return;
+        this.activity = live;
+        this.flushActivity("cleanup");
+      } catch {
+        log.warn("tailnet-last-seen-cleanup-failed");
+      }
+    });
     this.notifyListeners(this.listeners);
   }
 

@@ -442,14 +442,14 @@ describe("Tailnet observer lifecycle", () => {
     expect(deviceStatus).toBeTypeOf("function");
 
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(createInvitation).toHaveBeenCalledOnce();
     expect(claimInvitation).toHaveBeenCalledOnce();
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(createInvitation).toHaveBeenCalledOnce();
     await expect(deviceStatus?.("guest@example.test", ACTOR, () => {}))
-      .resolves.toEqual({ pairing: "none", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: false });
   });
 
   it("pairs nobody without a code when it cannot read its own Tailscale login", async () => {
@@ -1665,6 +1665,39 @@ async function deviceStatusFor(input: {
 }
 
 describe("own-device admission", () => {
+  it("releases admission while a prior phone admission read is held", async () => {
+    const namespace = memoryNamespace({
+      [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR },
+    });
+    const read = namespace.readJson.bind(namespace);
+    const readStarted = deferred<void>();
+    const held = deferred<void>();
+    let firstRead = true;
+    namespace.readJson = async (name, fallback) => {
+      if (name === ADMISSION_FILE && firstRead) {
+        firstRead = false;
+        readStarted.resolve();
+        await held.promise;
+      }
+      return await read(name, fallback);
+    };
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "active" }]);
+    const runtime = fakeRuntime(store);
+    const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+    const visit = deviceStatus(OWNER_LOGIN, OWN_ACTOR);
+    await readStarted.promise;
+    const released = vi.fn();
+    const release = setTailnetOwnDeviceAdmission(false, { runtime, namespace }).then(released, released);
+    try {
+      await vi.waitFor(() => expect(released).toHaveBeenCalledExactlyOnceWith(undefined));
+      expect(await read(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
+      expect(store.revokePairing).toHaveBeenCalledWith(PENDING_ID);
+    } finally {
+      held.resolve();
+      await Promise.all([visit, release]);
+    }
+  });
+
   it.each(["release", "activate and share"] as const)("can %s while a visit's activity write is stalled", async action => {
     const admitted = action === "release";
     const namespace = memoryNamespace(admitted ? { [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } } : {});
@@ -1680,7 +1713,7 @@ describe("own-device admission", () => {
         if (name.endsWith(".activity.json")) {
           activityAttempts(value);
           activityStarted.resolve();
-          await finishActivity.promise;
+          if (activityAttempts.mock.calls.length === 1) await finishActivity.promise;
           writeActivity(value);
           return;
         }
@@ -1702,11 +1735,15 @@ describe("own-device admission", () => {
     const visit = deviceStatus(OWNER_LOGIN, OWN_ACTOR);
     const operations = async () => {
       await activityStarted.promise;
-      expect(await visit).toEqual({ pairing: admitted ? "active" : "pending", ownDevice: admitted });
+      expect(await visit).toEqual({ pairing: admitted ? "active" : "pending", ownDevice: true });
       if (admitted) {
         await setTailnetOwnDeviceAdmission(false, { runtime, namespace });
         expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
         expect(store.currentPairing(OWN_ACTOR)).toBeNull();
+        await vi.waitFor(() => expect(activityAttempts.mock.calls).toEqual([
+          [{ [claim.pairingId]: 70_000 }],
+          [{}],
+        ]));
       } else {
         await expect(owner.activatePairing(claim.pairingId)).resolves.toBe(true);
         await expect(owner.createCurrentConversationShare(claim.pairingId, "observe")).resolves.toBe(true);
@@ -1718,22 +1755,21 @@ describe("own-device admission", () => {
         now += 60_000;
         await deviceStatus(OWNER_LOGIN, OWN_ACTOR);
       }
-      expect(writeActivity).not.toHaveBeenCalled();
+      expect(writeActivity.mock.calls).toEqual(admitted ? [[{}]] : []);
     };
     const completed = vi.fn();
     const operation = operations().then(completed, completed);
     try {
       await vi.waitFor(() => expect(completed).toHaveBeenCalledWith(undefined));
-      expect(activityAttempts).toHaveBeenCalledTimes(1);
+      expect(activityAttempts).toHaveBeenCalledTimes(admitted ? 2 : 1);
     } finally {
       finishActivity.resolve();
       await visit;
       if (completed.mock.calls.length > 0) await operation;
     }
-    await vi.waitFor(() => expect(writeActivity.mock.calls).toEqual([
-      [{ pairingId: claim.pairingId, lastSeenAt: 70_000 }],
-      [admitted ? null : { pairingId: claim.pairingId, lastSeenAt: 190_000 }],
-    ]));
+    await vi.waitFor(() => expect(writeActivity.mock.calls).toEqual(admitted
+      ? [[{}], [{ [claim.pairingId]: 70_000 }], [{}]]
+      : [[{ [claim.pairingId]: 70_000 }], [{ [claim.pairingId]: 190_000 }]]));
     if (admitted) expect(store.currentPairing(OWN_ACTOR)).toBeNull();
   });
 
@@ -1778,7 +1814,7 @@ describe("own-device admission", () => {
     });
 
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(store.pairings).toEqual([
       expect.objectContaining({ actorId: OWN_ACTOR, state: "pending" }),
     ]);
@@ -1814,12 +1850,12 @@ describe("own-device admission", () => {
     });
 
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
 
     // And once the owner approves it by hand, the same read says the approval is done and a conversation share is what is missing.
     await store.activatePairing(PENDING_ID);
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "active", ownDevice: false });
+      .resolves.toEqual({ pairing: "active", ownDevice: true });
     expect(store.createInvitation).not.toHaveBeenCalled();
   });
 
@@ -1879,7 +1915,7 @@ describe("own-device admission", () => {
       probeLogin: OWNER_LOGIN,
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(store.pairings).toEqual([
       { id: PENDING_ID, actorId: OWN_ACTOR, state: "revoked" },
       expect.objectContaining({ actorId: OWN_ACTOR, state: "pending" }),
@@ -1923,7 +1959,7 @@ describe("own-device admission", () => {
       probeLogin: OWNER_LOGIN,
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(store.activatePairing).not.toHaveBeenCalled();
   });
 

@@ -314,7 +314,7 @@ describe("pairing display metadata", () => {
     const activityFile = join(directory, "pairing-share.json.activity.json");
     store.enqueueAuthenticatedAccess(ACTOR, pairingId, () => {});
     expect(store.currentPairing(ACTOR)?.lastSeenAt).toBe(now.value);
-    await vi.waitFor(() => expect(JSON.parse(readFileSync(activityFile, "utf8"))).toEqual({ pairingId, lastSeenAt: now.value }));
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(activityFile, "utf8"))).toEqual({ [pairingId]: now.value }));
     expect(readFileSync(authorityFile, "utf8")).toBe(original);
 
     const reopened = createTailnetPairingShareStore({ namespace: namespace(directory), getOwnerActorId: () => ACTOR, now: () => now.value });
@@ -330,12 +330,48 @@ describe("pairing display metadata", () => {
     await store.revokePairing(pairingId);
     now.value += 60_000;
     store.enqueueAuthenticatedAccess(ACTOR, pairingId, () => {});
-    await vi.waitFor(() => expect(JSON.parse(readFileSync(activityFile, "utf8"))).toBeNull());
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(activityFile, "utf8"))).toEqual({}));
     const persisted = JSON.parse(readFileSync(join(directory, "pairing-share.json"), "utf8"));
     expect(persisted.pairings).toEqual([expect.objectContaining({
       id: pairingId, state: "revoked", label: null, lastSeenAt: null, claimedAt: null,
     })]);
     expect(store.currentPairing(ACTOR)).toBeNull();
+  });
+
+  it.each(["next activity write", "startup"] as const)("retries failed revocation cleanup on %s", async retry => {
+    const now = { value: 10_000 };
+    const { store, directory, storeNamespace } = await makeStore(now);
+    const pairingId = await activePairing(store);
+    const fileName = "pairing-share.json.activity.json";
+    const activityFile = join(directory, fileName);
+    const readActivity = () => JSON.parse(readFileSync(activityFile, "utf8")) as unknown;
+    now.value += 60_000;
+    store.enqueueAuthenticatedAccess(ACTOR, pairingId, () => {});
+    await vi.waitFor(() => expect(readActivity()).toEqual({ [pairingId]: now.value }));
+
+    const write = storeNamespace.writeJson.bind(storeNamespace);
+    const cleanup = vi.fn().mockRejectedValueOnce(new Error("Storage unavailable"));
+    vi.spyOn(storeNamespace, "writeJson").mockImplementation(async (name, value) => {
+      if (name === fileName) await cleanup();
+      await write(name, value);
+    });
+    await expect(store.revokePairing(pairingId)).resolves.toBe(true);
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
+    expect(store.currentPairing(ACTOR)).toBeNull();
+    expect(readActivity()).toEqual({ [pairingId]: now.value });
+
+    const nextPairingId = await activePairing(store);
+    now.value += 60_000;
+    if (retry === "next activity write") {
+      store.enqueueAuthenticatedAccess(ACTOR, nextPairingId, () => {});
+    } else {
+      // Startup must keep timestamps for live pairings while discarding stale ones.
+      await write(fileName, { [pairingId]: now.value - 60_000, [nextPairingId]: now.value });
+      const reopened = createTailnetPairingShareStore({ namespace: storeNamespace, getOwnerActorId: () => ACTOR, now: () => now.value });
+      await reopened.open();
+      await vi.waitFor(() => expect(reopened.currentPairing(ACTOR)?.lastSeenAt).toBe(now.value));
+    }
+    await vi.waitFor(() => expect(readActivity()).toEqual({ [nextPairingId]: now.value }));
   });
 
   it("keeps the visit timestamp available when its write rejects", async () => {
@@ -354,7 +390,7 @@ describe("pairing display metadata", () => {
     store.enqueueAuthenticatedAccess(ACTOR, claim.pairingId, () => {});
     await vi.waitFor(() => expect(snapshotChanged).toHaveBeenCalledOnce());
     expect(write).toHaveBeenCalledExactlyOnceWith("pairing-share.json.activity.json", {
-      pairingId: claim.pairingId, lastSeenAt: now.value,
+      [claim.pairingId]: now.value,
     });
     expect(authorityChanged).not.toHaveBeenCalled();
     expect(store.currentPairing(ACTOR)?.lastSeenAt).toBe(now.value);

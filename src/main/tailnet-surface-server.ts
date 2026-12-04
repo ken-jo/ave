@@ -1,4 +1,3 @@
-import { createSerialQueue } from "../lib/with-file-lock.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
 import type { TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -445,8 +444,6 @@ function dependencies(
   };
 }
 
-const runOwnDeviceAdmission = createSerialQueue();
-
 // Store only the admitted actor’s opaque HMAC ID in a separate ledger; renderer-driven config rewrites must not erase grants.
 interface TailnetOwnDeviceAdmissionRecord {
   readonly version: 1;
@@ -510,7 +507,8 @@ async function applyOwnDeviceAdmission(input: {
   }
 }
 
-// A verified owner's first visit creates a pending pairing. Saved admission can also activate it.
+// The current tailnet login can pair its own device without a code; skipping approval remains a separate default-off choice read live.
+// Return the store’s actual state on every path so redeemed pairings do not request another code.
 async function resolveTailnetDeviceStatus(input: {
   readonly store: TailnetPairingShareStore;
   readonly namespace: FeatureNamespaceHandle;
@@ -520,34 +518,36 @@ async function resolveTailnetDeviceStatus(input: {
   readonly login: string;
   readonly actorId: TailnetShareActorId;
 }): Promise<TailnetPairingDeviceStatus> {
-  return await runOwnDeviceAdmission(async () => {
-    input.assertIdentity();
-    if (input.getOwnerLogin() !== input.login) {
-      return pairingDeviceStatus(null, false);
+  input.assertIdentity();
+  const ownerLogin = input.getOwnerLogin();
+  // Compare logins without logging or echoing them; an unreadable probe matches no identity and grants nothing.
+  if (ownerLogin !== input.login) {
+    return pairingDeviceStatus(input.store.currentPairing(input.actorId), false);
+  }
+  // A pairing this actor already has is the answer; minting a second invitation on every five-second reload would spend the invitation budget and then be
+  // refused by `claimInvitation` for being already paired.
+  const existing = input.store.currentPairing(input.actorId);
+  if (existing === null) {
+    const invitation = await input.store.createInvitation();
+    if (await input.store.claimInvitation(invitation.code, input.actorId) === null) {
+      return pairingDeviceStatus(null, true);
     }
-    if (input.store.currentPairing(input.actorId) === null) {
-      const invitation = await input.store.createInvitation();
-      await input.store.claimInvitation(invitation.code, input.actorId);
-    }
-    const admitted = await readOwnDeviceAdmission(input.namespace);
-    input.assertIdentity();
-    if (admitted !== null) {
-      await applyOwnDeviceAdmission({
-        store: input.store,
-        namespace: input.namespace,
-        audit: input.audit,
-        previousActorId: admitted,
-        nextActorId: input.actorId,
-        assertIdentity: input.assertIdentity,
-      });
-    }
-    const pairing = input.store.currentPairing(input.actorId);
-    if (pairing !== null) {
-      input.assertIdentity();
-      input.store.enqueueAuthenticatedAccess(input.actorId, pairing.id, input.assertIdentity);
-    }
-    return pairingDeviceStatus(pairing, admitted !== null);
-  });
+  }
+  const admitted = await readOwnDeviceAdmission(input.namespace);
+  // If the desktop account changed, revoke the old automatic grant before moving admission; disabled admission leaves pairing pending.
+  if (admitted !== null) {
+    await applyOwnDeviceAdmission({
+      store: input.store,
+      namespace: input.namespace,
+      audit: input.audit,
+      previousActorId: admitted,
+      nextActorId: input.actorId,
+      assertIdentity: input.assertIdentity,
+    });
+  }
+  const pairing = input.store.currentPairing(input.actorId);
+  if (pairing !== null) input.store.enqueueAuthenticatedAccess(input.actorId, pairing.id, input.assertIdentity);
+  return pairingDeviceStatus(pairing, true);
 }
 
 // Project the store's pairing summary onto the listener's device vocabulary.
@@ -572,24 +572,22 @@ export async function setTailnetOwnDeviceAdmission(
   const runtime = overrides.runtime === undefined ? activePairedSharingRuntime : overrides.runtime;
   if (runtime === null) throw new Error("tailnet-own-device-admission-unavailable");
   const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" });
-  await runOwnDeviceAdmission(async () => {
-    const previousActorId = await readOwnDeviceAdmission(namespace);
-    let nextActorId: TailnetShareActorId | null = null;
-    const proof = enabled ? await probeTailnetOwnerIdentityGuard(runtime.authorizer) : undefined;
-    if (enabled) {
-      nextActorId = proof!.evidence.ownerLogin === null ? null : runtime.authorizer.actorIdFor(proof!.evidence.ownerLogin);
-      if (nextActorId === null) throw new Error("tailnet-own-device-admission-login-unreadable");
-    }
-    const apply = () => applyOwnDeviceAdmission({
-      ...(proof ? { assertIdentity: proof.assertCurrent } : {}),
-      store: runtime.store,
-      namespace,
-      audit: ownDeviceAdmissionAudit(),
-      previousActorId,
-      nextActorId,
-    });
-    if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
+  const previousActorId = await readOwnDeviceAdmission(namespace);
+  let nextActorId: TailnetShareActorId | null = null;
+  const proof = enabled ? await probeTailnetOwnerIdentityGuard(runtime.authorizer) : undefined;
+  if (enabled) {
+    nextActorId = proof!.evidence.ownerLogin === null ? null : runtime.authorizer.actorIdFor(proof!.evidence.ownerLogin);
+    if (nextActorId === null) throw new Error("tailnet-own-device-admission-login-unreadable");
+  }
+  const apply = () => applyOwnDeviceAdmission({
+    ...(proof ? { assertIdentity: proof.assertCurrent } : {}),
+    store: runtime.store,
+    namespace,
+    audit: ownDeviceAdmissionAudit(),
+    previousActorId,
+    nextActorId,
   });
+  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
 }
 
 // Whether this desktop currently admits its own devices without approval.
