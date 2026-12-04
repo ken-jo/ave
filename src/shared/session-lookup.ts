@@ -137,3 +137,11 @@ export interface SessionListQuery {
   after?: string;
   sidebar?: SessionSidebarQuery;
 }
+
+export type ChatSessionDeleteResult =
+  | { ok: true; wasLoaded: boolean }
+  | { ok: false; error?: string; canceled?: boolean };
+
+export type ChatSessionBulkDeleteResult =
+  | { ok: true; results: Array<{ sessionId: string } & ChatSessionDeleteResult> }
+  | Extract<ChatSessionDeleteResult, { ok: false }>;

@@ -1,10 +1,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-import { configureHostResources } from "../../main/host-resources.js";
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 
 vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
@@ -33,9 +32,6 @@ import { prepareSandboxFixture } from "./support/prepared-shell.js";
 withSourceHostResources();
 
 const SHELL_TIMEOUT_SECONDS = 10;
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("shell cwd probe filter", () => {
   const probe = createShellCwdProbe("cd .")!;
@@ -138,6 +134,7 @@ describe.skipIf(process.platform === "win32")("bash session working directory", 
 
   const ctx = (): ToolExecutionContext => ({
     cwd: root,
+    hostShellExecutionPlan: getHostShellExecutionPlan(),
     extraAllowedDirectories: [],
     metadata: { sessionId },
   });

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
 import { appendRequestOnlyText } from "./turn/request-only-text.js";
@@ -45,6 +47,7 @@ import type { GenerateTextOptions } from "./turn/provider.js";
 import { fireLifecycleEvent, fireUserPromptSubmit } from "./turn/lifecycle-hooks.js";
 import {
   resolveToolScope,
+  routinePluginToolScope,
   rebuildToolSchemas,
   shouldDeferToolSchemas,
   filterAllowedPluginIds,
@@ -120,7 +123,12 @@ function providerBuildErrorKind(error: unknown): string {
 }
 
 export class ConversationLoop {
-  readonly deps: ConversationLoopDeps;
+  private readonly baseDeps: ConversationLoopDeps;
+  private readonly turnDeps = new AsyncLocalStorage<ConversationLoopDeps>();
+
+  get deps(): ConversationLoopDeps {
+    return this.turnDeps.getStore() ?? this.baseDeps;
+  }
   // Cache first-touch ignore verdicts per session to avoid repeated subprocesses.
   readonly gitIgnoreVerdicts = new Map<string, boolean>();
   /** The model override this loop was constructed with; a session switch restores it. */
@@ -231,7 +239,7 @@ export class ConversationLoop {
 
   constructor(deps: ConversationLoopDeps) {
     this.tracer = createStepTracer(this.sessionId, deps.tracer);
-    this.deps = deps;
+    this.baseDeps = deps;
     this.constructedModelOverride = deps.modelOverride;
     this.history = new ConversationHistory();
     this.toolExecutor = new ToolExecutor(
@@ -461,7 +469,15 @@ export class ConversationLoop {
 
   // Append varying turn context only inside a request user message; never persist it.
   buildTurnContext(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): string {
-    return this.deps.systemPromptBuilder.buildTurnContext?.(memoryQuery, originSource, memoryUse) ?? "";
+    const context = this.deps.systemPromptBuilder.buildTurnContext?.(memoryQuery, originSource, memoryUse) ?? "";
+    if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return context;
+    return [context, t("shellExecution.conversationHostContext")].filter(Boolean).join("\n\n");
+  }
+
+  buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
+    if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return history;
+    const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
+    return records.length === 0 ? history : projectScheduleRunHistory(history, records);
   }
 
   estimateCurrentRequestProjection(params: {
@@ -472,9 +488,9 @@ export class ConversationLoop {
     const history = this.history.getMessages();
     return this.projectProviderRequestInput({
       systemPrompt: params.systemPrompt,
-      messages: params.turnContext && history[history.length - 1]?.role === "user"
+      messages: this.buildProviderMessages(params.turnContext && history.at(-1)?.role === "user"
         ? appendRequestOnlyText(history, [params.turnContext])
-        : history,
+        : history),
       toolSchemas: params.toolSchemas,
     });
   }
@@ -888,7 +904,7 @@ export class ConversationLoop {
       return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true };
     }
     const sessionEpoch = this.sessionEpoch;
-    const result = await turnExtensionPolicyContext.run(
+    const runWithPolicy = () => turnExtensionPolicyContext.run(
       resolveTurnExtensionPolicy(options?.remoteControllerAuthority, this.deps.headless === true, {
         ownerUnattended: options?.unattendedAuthority !== undefined,
         approvalSurface: this.deps.approvalSurface,
@@ -900,6 +916,12 @@ export class ConversationLoop {
       }),
       () => runTurn(this, input, callbacks, abortSignal, options),
     );
+    const result = options?.routineScope
+      ? await this.turnDeps.run({
+        ...this.baseDeps,
+        ...routinePluginToolScope(options.routineScope, this.baseDeps.toolRegistry),
+      }, runWithPolicy)
+      : await runWithPolicy();
     return this.projectWorkRevoked && this.sessionEpoch === sessionEpoch
       ? { ...result, projectWorkRevoked: true }
       : result;

@@ -469,8 +469,9 @@ export class McpClient {
     };
   }
 
-  async connect(signal?: AbortSignal): Promise<void> {
+  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean }): Promise<void> {
     signal?.throwIfAborted();
+    const verifyCleanup = signal !== undefined || options?.requireVerifiedCleanup === true;
 
     const validation = this.governance.validateServer(this.config);
     if (!validation.valid) {
@@ -598,7 +599,7 @@ export class McpClient {
         existingToolNames,
       );
       if (!toolValidation.valid) {
-        await this.disconnect();
+        await this.disconnect(verifyCleanup);
         throw new Error(
           `[mcp-client] ${t("be_mcpClient.toolRegistrationValidationFailed", { layer: String(toolValidation.layer), reason: toolValidation.reason })}`,
         );
@@ -633,7 +634,7 @@ export class McpClient {
       // A cancelled asynchronous open can acquire its transport after
       // disconnect took ownership. Close again after acquisition has settled.
       if (abortedDuringOpen && opening) this.transport ??= opening;
-      await this.closeTransport(signal !== undefined);
+      await this.closeTransport(verifyCleanup);
       throw err;
     } finally {
       signal?.removeEventListener("abort", abort);

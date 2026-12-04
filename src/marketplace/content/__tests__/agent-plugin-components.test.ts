@@ -73,7 +73,9 @@ describe("agent-plugin component authority", () => {
     expect(components.routineTemplates).toMatchObject([{ id: "daily" }]);
     expect(components.mcpServers.editor).toMatchObject({ command: "./server/editor", cwd: "${PLUGIN_ROOT}" });
     const context = { name: "writer-plugin", version: "1.0.0", payload: { manifest: "plugin.json", components }, sourceOrigin: "custom" as const };
-    expect(parseContent("agent-plugin", files, context)).toEqual({ kind: "agent-plugin", components, files });
+    expect(parseContent("agent-plugin", files, context)).toEqual({
+      kind: "agent-plugin", components, files, mcpSubjects: { editor: "mcp.json#editor" },
+    });
     expect(() => parseContent("agent-plugin", files, { ...context, payload: { ...context.payload, components: { ...components, agents: [] } } }))
       .toThrow("agent-plugin components differ from the package tree");
   });
@@ -183,4 +185,48 @@ it("leaves an optional empty skills directory quiet", () => {
   expect(absent.diagnostics).toEqual([]);
   expect(absent.components.skills).toEqual([]);
   expect(discoverAgentPluginComponents(files, {}, { directories: ["skills"], omissions: [] })).toEqual(absent);
+});
+
+describe("isolated MCP discovery in a package", () => {
+  const schema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+  const files = (mcp: string) => [...packageFiles().filter(({ path }) => path !== "mcp.json"), data("mcp.json", mcp)];
+
+  it.each([
+    "{", "[]", JSON.stringify({ $schema: schema, extra: true, mcpServers: {} }),
+    JSON.stringify({ $schema: schema, mcpServers: 1 }),
+    JSON.stringify({ $schema: schema.replace("1.0.0", "1.1.0"), mcpServers: {} }),
+    JSON.stringify({ $schema: schema.replace("1.0.0", "8.0.0"), mcpServers: {} }),
+    `{"$schema":"${schema}","mcpServers":{},"mcpServers":{}}`,
+  ])("retains skills with an invalid MCP envelope (%#)", bytes => {
+    const result = discoverAgentPluginComponents(files(bytes));
+    expect(result.components.skills).toMatchObject([{ name: "draft" }]);
+    expect(Object.keys(result.components.mcpServers)).toHaveLength(0);
+    expect(result.diagnostics).toMatchObject([{ subject: "mcp.json", stage: "discovery" }]);
+    expect(result.skipped.has("mcp.json")).toBe(false);
+    expect(() => deriveAgentPluginComponents(files(bytes))).toThrow(/mcp.json/u);
+  });
+
+  it("retains unchanged server digests while reporting host admission, binding and transport refusals", () => {
+    const good = { type: "stdio", command: "./server/editor", args: [`\${PLUGIN_ROOT}/server/config.json`] };
+    const mixed = files(JSON.stringify({ $schema: schema, mcpServers: {
+      "a-bad": [], "b-sse": { type: "sse", url: "https://example.test/mcp" },
+      "c-auth": good, "d-absent-command": { type: "stdio", command: "./server/absent" },
+      "e-over-limit": { type: "stdio", command: "./server/editor", args: Array.from({ length: 65 }, () => "arg") },
+      constructor: good, "z-good": good,
+    } }));
+    const [manifestFile] = mixed;
+    if (!manifestFile) throw new Error("Missing fixture manifest");
+    const manifest = JSON.parse(manifestFile.data.toString("utf8"));
+    manifest.extensions = { "ai.agent-connector.ave": { mcpAuth: { "c-auth": { auth: "api-key", apiKeyHeader: "X-Probe" } } } };
+    mixed[0] = data("plugin.json", JSON.stringify(manifest));
+    const result = discoverAgentPluginComponents(mixed);
+    expect(Object.keys(result.components.mcpServers)).toEqual(["constructor", "z-good"]);
+    expect(result.components.mcpServers["z-good"]?.digest).toBe(deriveAgentPluginComponents(packageFiles()).mcpServers.editor?.digest);
+    expect(result.components.mcpAuth).toBeUndefined();
+    expect(result.diagnostics.map(({ reason }) => reason)).toEqual([
+      "invalid-server", "unsupported-transport", "invalid-auth", "package-command", "host-limit",
+    ]);
+    expect(JSON.stringify(result.diagnostics)).not.toContain("X-Probe");
+    expect(() => deriveAgentPluginComponents(mixed)).toThrow(/mcp.json/u);
+  });
 });

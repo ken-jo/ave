@@ -1,4 +1,4 @@
-import type { GenericMessage } from "../engine/llm/types.js";
+import { latestUserPromptIndex, type GenericMessage } from "../engine/llm/types.js";
 import type { SubscriptionImageAttachmentLimits } from "../shared/subscription-runtime.js";
 import {
   assertSubscriptionPromptAttachments,
@@ -21,12 +21,8 @@ export function projectSubscriptionImageHistory(
   messages: GenericMessage[],
   limits: SubscriptionImageAttachmentLimits,
 ): GenericMessage[] {
-  let latestUser = -1;
-  let latestAssistant = -1;
-  messages.forEach((message, index) => {
-    if (message.role === "user") latestUser = index;
-    if (message.role === "assistant") latestAssistant = index;
-  });
+  const latestUser = latestUserPromptIndex(messages);
+  const latestAssistant = messages.findLastIndex((message) => message.role === "assistant");
   const candidates: ImageCandidate[] = [];
   messages.forEach((message, messageIndex) => {
     if (message.role === "user" && messageIndex === latestUser && Array.isArray(message.content)) {

@@ -52,7 +52,7 @@ export function createRoutineProjectRootResolver<L extends SessionLiveLoop>(
 
 export interface RoutineChatDeps<L extends SessionLiveLoop> extends SessionLiveLoopSources<L> {
   resolveRootSessionId(sessionId: string): string;
-  /** The main conversation store's sidecar for `sessionId`, or undefined when the main store has never saved it. */
+  /** Metadata for a saved main transcript, an empty object when it has no sidecar, or undefined without a transcript. */
   loadMainChatMetadata(sessionId: string): { routineId?: string } | null | undefined;
 }
 

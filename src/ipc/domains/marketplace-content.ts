@@ -12,7 +12,7 @@ import type { LedgerEntry } from "../../marketplace/content/ledger.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
 import { type LegacyActivations } from "../../marketplace/migration/legacy-content.js";
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
-import { installedFontStack, type InstalledContentResult } from "../../shared/installed-content.js";
+import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -255,6 +255,7 @@ export interface InstalledContentRuntime {
   removeAgentPluginData(name: string, serverNames: readonly string[]): Promise<void>;
   componentApprovals(name: string): Promise<AgentPluginComponentApprovals>;
   callsInFlight(name: string): boolean;
+  mcpDiagnostics(): NonNullable<InstalledContentView["mcpDiagnostics"]>;
 }
 
 interface AgentPluginComponentApprovals {
@@ -332,7 +333,8 @@ function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledCont
     reconnect: async (packageName, serverName) => {
       const item = service.installedAgentPluginRuntime().find((installed) => installed.name === packageName);
       if (!item || !Object.hasOwn(item.content.components.mcpServers, serverName)) throw new Error("bundled MCP component is no longer installed");
-      await mcpRuntime.reconnect(item);
+      await mcpRuntime.reconnect(item, serverName);
+      broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
     },
   });
 }
@@ -368,7 +370,9 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     import("../../marketplace/content/agent-plugin-mcp-runtime.js"),
     deps.scriptHookManager ? import("../../marketplace/content/agent-plugin-hook-runtime.js") : undefined,
   ]);
-  const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager);
+  const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager, {
+    onConnectionChanged: () => broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed),
+  });
   const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
   let service: InstalledContentService;
   const store = await ContentStore.open({
@@ -394,6 +398,12 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     },
     async componentApprovals(name) {
       return { mcpServers: await mcpRuntime.approvals(name), hooks: (await hookRuntime?.approvals(name)) ?? [] };
+    },
+    mcpDiagnostics() {
+      return service.installedAgentPluginRuntime().flatMap(item => [
+        ...(item.content.mcpDiagnostics ?? []),
+        ...mcpRuntime.diagnostics(item.name, item.generationId),
+      ]);
     },
     callsInFlight(name) {
       return mcpRuntime.hasCallsInFlight(name) || (hookRuntime?.hasCallsInFlight(name) ?? false);
@@ -440,6 +450,7 @@ export function registerMarketplaceContentHandlers(
     const repair = targets.filter(({ canRepair }) => canRepair).map(({ kind, name }) => `${kind}:${name}`);
     return { ok: true, content: {
       ...content,
+      mcpDiagnostics: runtime.mcpDiagnostics(),
       ...(recovery.length || runtime.store.hasRecoveryHold() ? { marketplaceRecoveryPackages: recovery } : {}),
       ...(repair.length ? { marketplaceRepairPackages: repair } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],

@@ -7,7 +7,7 @@ import {
   projectRootEquals,
   type ProjectIdentity,
 } from "../../../../shared/project-identity.js";
-import type { SessionFamily, SessionListQuery } from "../../../../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, SessionFamily, SessionListQuery } from "../../../../shared/session-lookup.js";
 import { isSuggestionsSession } from "../../../../shared/suggestions-session.js";
 import { resolveConversationTitle } from "../../../../shared/conversation-title.js";
 import type { useAddProjectFolder } from "../../hooks/use-add-project-folder.js";
@@ -17,6 +17,7 @@ import {
   type NativeContextMenuHandlers,
   type NativeMenuRow,
 } from "../../hooks/use-native-context-menu.js";
+import { conversationDeleteError } from "../../utils/conversation-delete-error.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 import { useActiveSurface, surfaceUsedAt } from "../../preview/active-surface.js";
@@ -70,6 +71,7 @@ export interface ConversationRowActions {
   onShare: (sessionId: string) => void | Promise<void>;
   onCopy: (sessionId: string) => void | Promise<void>;
   onDelete: (sessionId: string) => void | Promise<void>;
+  onDeleteMany?: (sessionIds: string[]) => Promise<ChatSessionBulkDeleteResult>;
   /** Import a conversation. Acts on the LIST, not on any row — see the Chats tab's own context menu. */
   onImport?: () => void | Promise<void>;
 }
@@ -153,6 +155,7 @@ function SessionRow({
   renaming,
   onCommitRename,
   onCancelRename,
+  deletionSelection,
   t,
 }: {
   /** The row's place in the tree's keyboard model (case 20). */
@@ -161,6 +164,7 @@ function SessionRow({
   onToggleExpanded?: () => void;
   session: SessionSummary;
   active: boolean;
+  deletionSelection?: { checked: boolean; disabled: boolean; toggle: () => void };
   onLoadSession?: (sessionId: string) => boolean | void | Promise<boolean | void>;
   /**
    * Which conversation family this row is. `main` is the ordinary chat row and
@@ -234,6 +238,16 @@ function SessionRow({
       style={treeIndentStyle(tree.level)}
     >
       <TreeIndentGuides guides={tree.guides} />
+      {deletionSelection && (
+        <input
+          type="checkbox"
+          className="ml-2 shrink-0"
+          aria-label={t("sidebar.selectConversationToDelete", { title: session.title })}
+          checked={deletionSelection.checked}
+          disabled={deletionSelection.disabled}
+          onChange={deletionSelection.toggle}
+        />
+      )}
       {/* Muted ink keeps archived rows distinct without reducing the scheme's text contrast. Guides retain their own ink. */}
       <div
         className="ave-sidebar-label flex min-w-0 flex-1 items-center"
@@ -549,6 +563,9 @@ export function ProjectTree({
   const attention = useTerminalAttention();
   const exitedTerminals = useExitedTerminals();
   const { pendingWarning, addProject, confirmAddProject, cancelPendingFolder } = addFlow;
+  const [selectedForDeletion, setSelectedForDeletion] = useState<string[] | null>(null);
+  const [deletionFailures, setDeletionFailures] = useState<Array<{ sessionId: string; title: string; error?: string }>>([]);
+  const [deletingSelection, setDeletingSelection] = useState(false);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   // Archived rows are out of the way by default and one click from being back.
   const [showArchived, setShowArchived] = useState(false);
@@ -727,6 +744,13 @@ export function ProjectTree({
                     void rowActions.onSetArchived(session.id, !archived),
                 }),
             "conversation.delete": () => void rowActions.onDelete(session.id),
+            ...(rowActions.onDeleteMany ? {
+              "conversation.select-for-delete": () => {
+                if (deletingSelection) return;
+                setDeletionFailures([]);
+                setSelectedForDeletion([session.id]);
+              },
+            } : {}),
           }
         : {}),
       ...(onToggleSessionStar
@@ -821,6 +845,13 @@ export function ProjectTree({
         {...branch}
         tree={treeRow(key, level)}
         session={session}
+        deletionSelection={selectedForDeletion === null ? undefined : {
+          checked: selectedForDeletion.includes(session.id),
+          disabled: deletingSelection,
+          toggle: () => setSelectedForDeletion((current) => current?.includes(session.id)
+            ? current.filter((id) => id !== session.id)
+            : [...(current ?? []), session.id]),
+        }}
         pendingCount={suggestions ? suggestionsPendingCount : 0}
         active={conversationSurfaceVisible && session.id === currentSessionId}
         onLoadSession={onLoadSession}
@@ -1218,6 +1249,35 @@ export function ProjectTree({
   };
   const label = selectedProject ? projectName(selectedProject) : t("sidebar.allProjects");
 
+  const deleteSelected = async (): Promise<void> => {
+    if (!selectedForDeletion?.length || !conversationActions?.onDeleteMany) return;
+    const ids = selectedForDeletion;
+    const titleFor = (sessionId: string) => resolveConversationTitle({
+      sessionId,
+      title: sessions.find((session) => session.id === sessionId)?.title,
+    }, t);
+    setDeletingSelection(true);
+    setDeletionFailures([]);
+    try {
+      const result = await conversationActions.onDeleteMany(ids);
+      if (!result.ok) {
+        if (!result.canceled) setDeletionFailures(ids.map((sessionId) => ({
+          sessionId, title: titleFor(sessionId), error: result.error,
+        })));
+        return;
+      }
+      const failed = result.results.flatMap((entry) => entry.ok ? [] : [{
+        sessionId: entry.sessionId, title: titleFor(entry.sessionId), error: entry.error,
+      }]);
+      setDeletionFailures(failed);
+      setSelectedForDeletion(failed.length > 0 ? failed.map(({ sessionId }) => sessionId) : null);
+    } catch {
+      setDeletionFailures(ids.map((sessionId) => ({ sessionId, title: titleFor(sessionId) })));
+    } finally {
+      setDeletingSelection(false);
+    }
+  };
+
   return (
     <div className="min-h-24 min-w-0 pb-1" data-testid="sidebar-sections" onContextMenu={listMenu}>
       {pendingWarning ? (
@@ -1242,6 +1302,30 @@ export function ProjectTree({
           </div>
         </div>
       ) : null}
+      {selectedForDeletion && conversationActions?.onDeleteMany && (
+        <div className="flex flex-wrap gap-2 px-2 py-1">
+          <Button type="button" size="sm" variant="destructive"
+            disabled={deletingSelection || selectedForDeletion.length === 0}
+            onClick={() => void deleteSelected()}>
+            {t("sidebar.deleteSelectedConversations", { count: selectedForDeletion.length })}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" disabled={deletingSelection} onClick={() => { setSelectedForDeletion(null); setDeletionFailures([]); }}>
+            {t("common.cancel")}
+          </Button>
+        </div>
+      )}
+      {deletionFailures.length > 0 && (
+        <div role="alert" className="px-2 py-1 text-dense text-destructive">
+          <ul className="space-y-1">
+            {deletionFailures.map(({ sessionId, title, error }) => (
+              <li key={sessionId}>
+                <div className="font-medium">{title}</div>
+                <div>{conversationDeleteError(error, t)}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div
         ref={treeRef}
         role="tree"

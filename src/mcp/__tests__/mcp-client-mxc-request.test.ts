@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { prepareBundledMcpProjection } from "../plugin-mcp-projection.js";
 
 const state = vi.hoisted(() => ({
   plan: undefined as unknown,
@@ -203,7 +205,27 @@ afterEach(() => {
   __resetWrappedMcpServersForTest();
 });
 
+withSourceHostResources();
+
 describe("contained MCP request", () => {
+  it("launches a prepared Agent Plugin server through the existing Windows dispatcher", async () => {
+    const projection = prepareBundledMcpProjection({
+      pluginId: "agent-plugin/fixture-kit", localId: "notes", pluginVersion: "1.0.0",
+      activationId: "run", generationId: "a".repeat(64), fingerprint: "b".repeat(64),
+    }, { transport: "stdio", command: NODE, args: ["server.js"], cwd: SANDBOX }, "c".repeat(64));
+    const config = { ...projection.config, sandboxRoot: SANDBOX };
+    const governance = governanceWithPolicy(buildPolicy([projection.approval]));
+    const mcp = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch);
+    try {
+      await mcp.connect(undefined, { requireVerifiedCleanup: true });
+      expect(mcp.getState().status).toBe("connected");
+      expect(state.nativeStarts).toBe(1);
+      expect(state.requests).toMatchObject([{ workingDirectory: SANDBOX }]);
+    } finally {
+      await mcp.disconnect(true);
+    }
+  });
+
   it("passes the container validator with the runtime variables, host-owned variables and sandbox-root cwd", async () => {
     const mcp = client({ env: { FS_MODE: "ro", APPDATA: "C:\\configured\\Roaming" } });
     await mcp.connect();

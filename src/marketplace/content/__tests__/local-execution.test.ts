@@ -133,6 +133,7 @@ function candidate(hook: string, auth?: "api-key"): LocalExecutionCandidate {
     },
     content: {
       kind: "agent-plugin",
+      mcpSubjects: { review: "mcp.json#review" },
       files: [{ path: "scripts/check.cjs", data: Buffer.from(hook) }],
       components: {
         skills: [], prompts: [], agents: [], routineTemplates: [],
@@ -597,6 +598,7 @@ it("rotates one credential from its activated seal without starting another conn
   item.content.components.mcpServers.other = {
     transport: "http", url: "https://other.test/mcp", digest: "c".repeat(64),
   };
+  item.content.mcpSubjects = { ...item.content.mcpSubjects, other: "mcp.json#other" };
   await runtime.replace(item, reloadSignal);
   await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }, { name: "other", digest: "c".repeat(64) }], workspace, reloadSignal);
   const [other] = tools.getModelVisibleTools(workspace);

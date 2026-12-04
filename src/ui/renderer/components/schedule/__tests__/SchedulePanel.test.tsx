@@ -59,7 +59,7 @@ describe("SchedulePanel", () => {
     const empty = await view.findByTestId("schedule-empty");
     expect(empty.textContent).toContain("아직 스케줄이 없습니다");
     expect(within(empty).getByRole("button", { name: /스케줄 추가/ })).toBeTruthy();
-    expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/checkout" });
+    expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/checkout", includeCompletedConnected: true });
     expect(api.listRoutineOccurrences).toHaveBeenCalledWith({
       projectRoot: "/work/checkout",
       from: new Date(2026, 10, 2).toISOString(),
@@ -374,6 +374,28 @@ describe("SchedulePanel focus target (확인 필요 → 스케줄에서 열기)"
     expect(view.queryByTestId("schedule-item-popover")).toBeNull();
   });
 
+  it("opens a linked routine's archived result when its run is outside the calendar range", async () => {
+    const firedAt = new Date(2026, 9, 19, 9).toISOString();
+    const target = routine({
+      id: "archived-schedule", title: "외부 범위 결과",
+      targetSessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      schedule: { at: firedAt, repeat: { kind: "none" } },
+      lastFiredAt: firedAt, dismissedAt: firedAt,
+      runs: [{ routineId: "archived-schedule", firedAt, status: "done" }],
+    });
+    const api = makeApi({ routines: [target] });
+    const onFocusConsumed = vi.fn();
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} focusRoutineId={target.id} onFocusConsumed={onFocusConsumed} />);
+    const detail = await view.findByTestId("schedule-item-popover");
+    expect(within(detail).getByText("외부 범위 결과")).toBeTruthy();
+    expect(within(detail).getByTestId("schedule-recent-runs").textContent).toContain("완료");
+    expect(within(detail).getByTestId("schedule-edit-prompt").matches(":disabled")).toBe(true);
+    expect(within(detail).getByTestId("schedule-chat-link").matches(":disabled")).toBe(true);
+    expect(within(detail).getByRole("button", { name: "저장" }).matches(":disabled")).toBe(true);
+    expect(within(detail).queryByRole("button", { name: "일시정지" })).toBeNull();
+    expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+  });
+
   it("consumes a request for an item that is gone without focusing anything", async () => {
     const api = makeApi({ routines: [] });
     const onFocusConsumed = vi.fn();
@@ -445,6 +467,21 @@ describe("SchedulePanel — a schedule connected to a chat", () => {
     expect(within(field).queryByRole("option", { name: "릴리스 준비" })).toBeNull();
     expect((within(popover).getByRole("button", { name: "지금 실행" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(popover).getByRole("button", { name: "삭제" })).toBeTruthy();
+  });
+
+  it.each([
+    ["finalizing", "schedulePanel.chatDeletionFinalizing"],
+    ["failed", "schedulePanel.chatDeletionFailed"],
+  ] as const)("shows the %s chat deletion state on a disconnected schedule", async (chatDeletionStatus, message) => {
+    const api = makeApi({ routines: [routine({ chatDeletionStatus })], occurrences: [{ routineId: "build", at: at(4, 14), status: "orphaned" }], chats });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    fireEvent.click(await view.findByTestId("schedule-chip"));
+    const popover = await view.findByTestId("schedule-item-popover");
+    expect(within(popover).getByText(t(message))).toBeTruthy();
+    expect((within(popover).getByTestId("schedule-chat-link") as HTMLSelectElement).selectedOptions[0]?.textContent)
+      .toBe(t("schedulePanel.chatLinkMissing"));
+    expect(within(popover).queryByRole("button", { name: t("schedulePanel.openChat") })).toBeNull();
+    expect((within(popover).getByRole("button", { name: "지금 실행" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("says when a fire was skipped because its chat was busy", async () => {

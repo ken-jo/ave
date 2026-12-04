@@ -1,3 +1,4 @@
+import { requestsScheduleChatLink } from "../../../shared/routines-types.js";
 import {
   useCallback,
   useEffect,
@@ -843,8 +844,11 @@ export function ToolApprovalContent({
       return;
     }
     switch (decisionModel.variant) {
+      case "git-bash":
       case "shell": {
-        const rule = ruleSaveFor(choice, editedRule);
+        const rule = decisionModel.variant === "git-bash"
+          ? ruleSaveFor("allow-project", choice === "allow-everywhere" ? editedRule ?? decisionModel.options[choice].rule ?? undefined : undefined)
+          : ruleSaveFor(choice, editedRule);
         void recordThenRespond(
           { decision: rule.action, scope: rule.scope === "session" || rule.scope === "run" ? rule.scope : "persistent", rule },
           () => (rule.action === "deny" ? onDecide("deny-once") : onDecide("allow-once", undefined)),
@@ -1447,7 +1451,7 @@ export function ToolApprovalContent({
 
         </section>
           <footer className="min-w-0 shrink-0 space-y-1.5 border-t bg-card px-3 py-2 sm:px-4">
-            {shellRule ? (
+            {shellRule && (shellRule.gitBashPrefixRule === undefined || shellRule.persistentAllowed) ? (
               <div className="space-y-1" data-testid="approval-shell-rule-context">
                 {/* Only unconfined runs display the outside-sandbox warning. */}
                 {showsHostExecution ? (
@@ -1635,7 +1639,7 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
 
   let value: string;
   if (request.commandRoute) {
-    value = commandRouteLabel(request.commandRoute, t);
+    value = commandRouteLabel(request.commandRoute, t, { approvalDetail: true });
   } else if (cap?.kind === "partial") {
     value = t("toolApprovalDialog.sandboxPartial");
   } else if (cap?.kind === "fs-only") {
@@ -1726,7 +1730,7 @@ function approvalReviewRows(
       { label: t("toolApprovalDialog.rowTarget"), value: targetRowText(request.target?.filePath, pickSummary(parsed, ["path", "paths", "target", "targets", "file", "configKey", "taskId", "routineId", "id"], inputSummary)), monospace: true, testId: "tool-approval-input" },
       ...kept(
         optRow(t("toolApprovalDialog.rowChange"), ["operation", "action", "mode", "patch", "content", "body", "text"], { monospace: true }),
-        parsed?.connectToThisChat === true
+        request.toolName === "routine_schedule" && requestsScheduleChatLink(parsed?.execution, parsed?.connectToThisChat)
           ? { label: t("toolApprovalDialog.rowConnection"), value: t("toolApprovalDialog.connectToThisChat"), testId: "tool-approval-connect-row" }
           : null,
         optRow(t("toolApprovalDialog.rowRecovery"), ["diff", "backup", "rollback", "undo"]),

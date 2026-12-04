@@ -16,6 +16,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
+import { routineTurnFailure } from "./routine-turn-outcome.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -50,6 +51,7 @@ export interface RoutineResult {
   sessionId?: string;
   /** No turn ran: another conversation holds the connected chat. */
   skipped?: "chat-busy";
+  failureReason?: string;
 }
 
 export interface RoutineEngineDeps {
@@ -287,7 +289,7 @@ export class RoutineEngine {
    * deny-all, but the principled spot is here where we still have
    * access to the host's active plugin set.
    */
-  private normalizeScope(scope: RoutineScope | undefined): RoutineScope {
+  resolveScope(scope: RoutineScope | undefined): RoutineScope {
     if (!scope) {
       return {
         pluginIds: { mode: "deny-all" },
@@ -331,7 +333,7 @@ export class RoutineEngine {
     // (the safe default for headless routine sessions).
     const normalizedInput: Routine = {
       ...input,
-      scope: this.normalizeScope(input.scope),
+      scope: this.resolveScope(input.scope),
     };
     // Each fire gets its own loop — no history sharing with main chat.
     const loop = this.deps.createConversationLoop(normalizedInput);
@@ -348,6 +350,7 @@ export class RoutineEngine {
 
       observeRoutineSession(sessionId);
       let summary = "";
+      let failureReason: string | undefined;
       const skippedHostCalls = new Set<string>();
       try {
         const result = await loop.runTurn(input.prePrompt, {
@@ -359,9 +362,11 @@ export class RoutineEngine {
           ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
         });
         summary = extractSummaryTag(result.text ?? "");
+        if (input.targetSessionId) failureReason = routineTurnFailure(result);
       } catch (err) {
         log.warn("runRoutine error (id=%s): %s", input.id, errorMessage(err));
         summary = t("be_routineEngine.runRoutineError", { message: errorMessage(err) });
+        if (input.targetSessionId) failureReason = errorMessage(err);
       }
 
       return {
@@ -370,6 +375,7 @@ export class RoutineEngine {
         summary: [summary, ...Array.from(skippedHostCalls, () => t("be_executor.headlessHostRuleRequired"))].filter(Boolean).join("\n"),
         generatedAt,
         sessionId,
+        ...(failureReason !== undefined ? { failureReason } : {}),
       };
     } finally {
       this.activeLoops.delete(loop);

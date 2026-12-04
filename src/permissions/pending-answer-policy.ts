@@ -1,3 +1,4 @@
+import { ConversationShellRouteChangedError } from "./host-shell-execution-plan-issuance.js";
 // Whether a person's answer to an approval card still stands when the permission policy moved while the card was open.
 //
 // Every change refuses the answer, with one exception: steps that only added or dropped a memory-only allow rule of one conversation
@@ -253,7 +254,8 @@ export async function saveStandingAnswerRule(card: PendingAnswerCard, decision: 
     return { saved: true };
   }
   const result = await bound.gate.commitStagedAllowSaves?.(decision, verdict.proof, bound.action) ?? { saved: false };
-  if (result.refusal !== undefined) standingAnswers.delete(verdict.proof);
+  if (result.refusal !== undefined || result.routeChanged) standingAnswers.delete(verdict.proof);
+  if (result.routeChanged) throw new ConversationShellRouteChangedError();
   return result;
 }
 

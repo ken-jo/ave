@@ -23,6 +23,11 @@ export type FenceTag =
   | "terminal-output"
   | "browser-content";
 
+/** Preserve JSON values while removing literal tag delimiters from the envelope body. */
+export function escapeJsonForFence(json: string): string {
+  return json.replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
 /** Match case and spacing variants without requiring > or bounding trailing junk; both alternatives create escape or quadratic-scan risks. Preserve spelling and intentionally over-escape hyphenated siblings. */
 export function neutralizeFenceClose(text: string, tag: FenceTag): string {
   return text.replace(

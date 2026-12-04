@@ -12,6 +12,7 @@ const SRC = fileURLToPath(new URL("../..", import.meta.url));
 /** Outside the renderer, the files that also build text only people read, and the interface
  * namespaces each may use there. Any other key in these files must still be model-facing. */
 const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["boot.ts", ["schedulePanel.chatDeletionFailedTitle", "schedulePanel.chatDeletionFailed"]], // desktop notification for failed deletion recovery
   ["boot/steps/home-privacy-notice.ts", ["homePrivacy."]], // private storage repair notification
   ["boot/steps/plugin-tool-executor.ts", ["extensionStart."]], // notice for an extension start nobody approved
   ["boot/steps/terminal-scrollback-setup.ts", ["ptyTerminal.outputNotSaved", "ptyTerminal.closedOutputNotRemoved"]], // notifications about kept terminal output
@@ -96,16 +97,16 @@ describe("model-facing catalog keys", () => {
   });
 
   it("covers every key a surface sends to the model as the user's message", () => {
-    const sent: string[] = [];
     const outside: string[] = [];
     for (const file of sourceFiles("ui")) {
       for (const [, key] of readFileSync(file, "utf8").matchAll(CHAT_SEND_KEY)) {
-        sent.push(key!);
         if (!isModelFacingKey(key!)) outside.push(`${posix(file)}: ${key}`);
       }
     }
-    // The scan finds the one there is today, so a pattern change cannot make it pass vacuously.
-    expect(sent).toContain("routinePanel.naturalRoutinePrompt");
+    const panel = readFileSync(join(SRC, "ipc/domains/chat.ts"), "utf8")
+      .match(/input: t\("(routinePanel\.naturalRoutinePrompt)"/u)?.[1];
+    expect(panel).toBeDefined();
+    expect(isModelFacingKey(panel!)).toBe(true);
     expect(outside).toEqual([]);
   });
 

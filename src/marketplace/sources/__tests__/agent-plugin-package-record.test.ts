@@ -46,3 +46,31 @@ it("retains the usable projection and exact resource references independently of
   ]);
   expect(record.descriptor().payload.components).toMatchObject({ skills: [{ name: "kept" }] });
 });
+
+it("keeps capture subjects when a Windows Studio projection removes a declaration", () => {
+  const capture: AgentPluginFolderCapture = {
+    files: [
+      { path: "plugin.json", data: Buffer.from(JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "bundle",
+      })), executable: false },
+      { path: "mcp.json", data: Buffer.from(JSON.stringify({
+        $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        mcpServers: {
+          "a refused": { type: "stdio", command: "./server/denied.cmd" },
+          "b healthy": { type: "streamable-http", url: "https://example.test/mcp" },
+          "c malformed": { type: "streamable-http", url: "invalid" },
+        },
+      })), executable: false },
+    ],
+    descriptor: null,
+    manifest: { listedPath: "plugin.json" },
+    evidence: { omissions: [{ path: "server/denied.cmd", kind: "link", reason: "link-outside-folder" }], directories: ["server"] },
+    directories: ["server"],
+  };
+  const record = buildAgentPluginPackageRecord(capture, null, "studio-windows");
+  expect(record.mcpSubjects).toEqual({ "b healthy": "mcp.json#@2" });
+  expect(record.mcpDiagnostics).toMatchObject([
+    { subject: "mcp.json#@3", reason: "invalid-server" },
+    { subject: "mcp.json#@1", reason: "capture-denied" },
+  ]);
+});

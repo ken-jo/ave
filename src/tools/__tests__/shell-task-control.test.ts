@@ -1,9 +1,13 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { backgroundShellManager, BashTool, controlShellTask, listShellTasks } from "../shell-tools.js";
+
+withSourceHostResources();
 
 describe.skipIf(process.platform === "win32")("running shell task handoff", () => {
   let dir: string;
@@ -16,7 +20,7 @@ describe.skipIf(process.platform === "win32")("running shell task handoff", () =
 
   function start(command: string, timeoutSeconds = 5, signal?: AbortSignal) {
     return new BashTool().execute({ command, timeoutSeconds }, {
-      cwd: dir, extraAllowedDirectories: [], metadata: { sessionId: dir }, abortSignal: signal,
+      cwd: dir, hostShellExecutionPlan: getHostShellExecutionPlan(), extraAllowedDirectories: [], metadata: { sessionId: dir }, abortSignal: signal,
     });
   }
 
@@ -100,7 +104,7 @@ describe.skipIf(process.platform === "win32")("running shell task handoff", () =
   it("settles the transferred result even when foreground capture publication fails", async () => {
     const finish = vi.fn(async () => { throw new Error("capture unavailable"); });
     const pending = new BashTool().execute({ command: "yes x | head -c 20000; sleep 1", timeoutSeconds: 5 }, {
-      cwd: dir, extraAllowedDirectories: [], metadata: {
+      cwd: dir, hostShellExecutionPlan: getHostShellExecutionPlan(), extraAllowedDirectories: [], metadata: {
         sessionId: dir,
         toolOutputCaptureFactory: () => ({ captureId: "capture", append: () => true, waitForDrain: async () => {}, finish }),
       },

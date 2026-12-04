@@ -1,3 +1,10 @@
+import { deferred } from "../../__tests__/support/deferred.js";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
+import { planApprovalCardRule } from "../../permissions/approval-rule-save.js";
+import {
+  __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
+  setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot,
+} from "../../permissions/sandbox-capability.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { InMemoryHostInvocationStartCasStore } from "../pipeline/rationale-ticket-lifecycle.js";
 import { registerRunSession, __resetRunGrantsForTest } from "../../permissions/run-grants.js";
@@ -189,12 +196,12 @@ function manualGate() {
     },
   };
   const gate = new ApprovalGate(nativeWebContents as never);
-  const answer = (card: ApprovalRequest, choice: "allow-once" | "deny-once") => gate.resolveFromDesktopRenderer(card.id, {
+  const answer = (card: ApprovalRequest, choice: "allow-once" | "allow-always" | "deny-once") => gate.resolveFromDesktopRenderer(card.id, {
     requestId: card.id, choice, nonce: card.nonce, hmac: card.hmac,
   }, nativeWebContents as never);
   const approve = (card: ApprovalRequest) => answer(card, "allow-once");
   const deny = (card: ApprovalRequest) => answer(card, "deny-once");
-  return { gate, cards, approve, deny, parkedAt, nativeWebContents };
+  return { gate, cards, answer, approve, deny, parkedAt, nativeWebContents };
 }
 
 function heldHandlerFinalizers(toolUseId: string, count: number) {
@@ -895,6 +902,76 @@ describe("executor automated approval pause", () => {
     }
     expect(cards).toHaveLength(1);
     expect(f.manager.isAutomatedApprovalPaused(SESSION_ID)).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "darwin" && process.platform !== "linux")("reauthorizes a late-card Allow whose save loses its route", async () => {
+    const f = await subject();
+    const platform = process.platform as "darwin" | "linux";
+    setShellSandboxRequestedAtBoot(true);
+    setActiveSandboxCapability({
+      kind: "asrt", confidence: "verified", platform, reason: "fixture full sandbox",
+      confines: { filesystem: true, process: true, network: true },
+    });
+    setContainerShellSubstrate(platform, { state: "available" });
+    f.manager.setConversationShellRoute(SESSION_ID, "host");
+    const command = "printf late-save";
+    const toolUseId = "late-host-save";
+    const registry = new ToolRegistry();
+    const shell = new BashTool();
+    const execute = vi.spyOn(shell, "execute").mockResolvedValue({ output: "contained fixture", isError: false });
+    registry.register(shell);
+    const held = heldHandlerFinalizers(toolUseId, 1);
+    const { gate, cards, answer } = manualGate();
+    const executor = new ToolExecutor(registry, undefined, f.manager, undefined, gate);
+    const turn = new AbortController();
+    const saving = deferred<void>();
+    const resumeSave = deferred<void>();
+    const write = vi.spyOn(f.manager, "addRulePersist");
+    const pending = executor.executeAll([{ id: toolUseId, name: "bash", input: { command } }], {
+      sessionId: SESSION_ID, executionCwd: f.root, abortSignal: turn.signal,
+      permissionContext: userPermissionContext({ additionalDirectories: [f.root] }),
+    });
+    try {
+      await Promise.race([held.waits[0].reached, pending.then(() => { throw new Error("Command settled before late admission"); })]);
+      expect(held.observed()?.permissionResult).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow" });
+      await f.pause();
+      held.waits[0].release();
+      await vi.waitFor(() => expect(cards).toHaveLength(1));
+      const card = requiredFixture(cards[0]);
+      expect(card.commandRoute?.kind).toBe("host");
+      const snapshot = requiredFixture(gate.getRequestSnapshot(card.id));
+      const plan = planApprovalCardRule(snapshot, { action: "allow", scope: "always" }, {
+        decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval,
+      }, f.manager);
+      if (!plan.ok) throw new Error(plan.error);
+      expect(gate.stageAllowSave(card.id, async guard => {
+        saving.resolve();
+        await resumeSave.promise;
+        const from = f.manager.getPolicyEpoch();
+        const result = await plan.persist(guard);
+        return result.ok
+          ? { ok: true, store: "rules", from, to: f.manager.getPolicyEpoch(), scope: result.scope }
+          : { ok: false, error: result.error };
+      })).toBe(true);
+      expect(answer(card, "allow-always")).not.toBeNull();
+      await Promise.race([saving.promise, pending.then(() => { throw new Error("Command settled before its late save"); })]);
+      f.manager.setConversationShellRoute(SESSION_ID, "contained");
+      resumeSave.resolve();
+      const [result] = await pending;
+      expect(result.is_error, result.content).toBeUndefined();
+      expect(result.tool_use_id).toBe(toolUseId);
+      expect(write).not.toHaveBeenCalled();
+      expect(execute.mock.calls.map(([, context]) => context.hostShellExecutionPlan?.sandboxed)).toEqual([true]);
+    } finally {
+      turn.abort();
+      held.waits[0].release();
+      resumeSave.resolve();
+      try { await pending; } finally {
+        __resetActiveSandboxCapabilityForTest();
+        __resetContainerShellSubstrateForTest();
+        __resetSandboxRequestedAtBootForTest();
+      }
+    }
   });
 
   it("mints no late host permit when quit aborts the invocation during surface resolution", async () => {

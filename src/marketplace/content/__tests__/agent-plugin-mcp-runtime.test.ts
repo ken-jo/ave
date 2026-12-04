@@ -17,10 +17,10 @@ function packageFixture(): { item: InstalledAgentPluginRuntime; dataDir: string 
   const dataDir = join(root, "data");
   mkdirSync(join(dir, "server"), { recursive: true });
   mkdirSync(dataDir);
-  writeFileSync(join(dir, "server", "run"), "server payload");
+  writeFileSync(join(dir, "server", "run"), "server payload", { mode: 0o755 });
   const item = {
     name: "meeting-kit", version: "1.0.0", generationId: "a".repeat(64), dir,
-    content: { kind: "agent-plugin", files: [{ path: "server/run", data: Buffer.from("server payload") }], components: {
+    content: { kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" }, files: [{ path: "server/run", data: Buffer.from("server payload") }], components: {
       skills: [], prompts: [], agents: [], routineTemplates: [], hooks: [],
       mcpServers: { notes: { transport: "stdio", command: "./server/run", cwd: "${PLUGIN_ROOT}", digest: "b".repeat(64) } },
     } },

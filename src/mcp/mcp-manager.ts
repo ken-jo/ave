@@ -1,3 +1,6 @@
+import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
+import { HostProgramNotFoundError } from "../shared/host-program-path.js";
+import { MCP_DIAGNOSTIC_MESSAGES } from "../shared/agent-plugin-mcp-diagnostic.js";
 import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { proveRemoval, removeContent } from "../marketplace/content/removal.js";
 import { MCP_OAUTH_INDEX_KEY } from "../data/secret-document-store.js";
@@ -183,7 +186,7 @@ export interface BundledMcpDegradedState {
   readonly pluginId: string;
   readonly generationId: string;
   readonly localId: string;
-  readonly code: "connection_failed" | "blocked-by-policy" | "credential_required";
+  readonly code: keyof typeof MCP_DIAGNOSTIC_MESSAGES.connection;
   readonly message: string;
   readonly retryable: boolean;
   readonly lastAttemptAt: string;
@@ -1445,6 +1448,7 @@ export class McpManager {
       targetServerId?: string;
       isGenerationCurrent?: () => boolean;
       assertTakeoverCurrent?: () => void;
+      onPendingStartChanged?: () => void;
     },
   ): Promise<PreparedBundledMcpGeneration> {
     await this.retryPendingBundledCandidateCleanup("before bundled preparation");
@@ -1460,6 +1464,17 @@ export class McpManager {
     const stagedSessions = new Set<McpOAuthSession>();
     const degraded: BundledMcpDegradedState[] = [];
     const pendingStarts: PreparedBundledMcpGeneration["pendingStarts"][number][] = [];
+    const portable = owner.pluginId.startsWith("agent-plugin/") || owner.pluginId.startsWith("local-agent-plugin/");
+    const report = (projection: PreparedPluginMcpProjection, code: BundledMcpDegradedState["code"], retryable: boolean, message?: string) => {
+      const localId = projection.owner.localId;
+      degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId, localId, code,
+        message: message ?? MCP_DIAGNOSTIC_MESSAGES.connection[code], retryable, lastAttemptAt: new Date().toISOString() }));
+      if (portable) {
+        const subject = projection.owner.diagnosticSubject;
+        if (subject === undefined) throw new Error("Portable MCP projection has no diagnostic subject");
+        log.warn({ reason: code, subject }, "Agent plugin MCP connection status");
+      }
+    };
     const reconnect = this.bundledReconnect.getStore();
     const replacesActiveConnection = reconnect !== undefined &&
       [...this.activeBundledServerIds].some((id) => this.bundledStableIds.get(id) === reconnect.stableId);
@@ -1484,13 +1499,12 @@ export class McpManager {
         }
         if ((!policyApproval || projection.owner.localExecution) && !trust.isApproved(projection)) {
           if (replacingConnection) throw new Error("bundled MCP trust required");
+          if (portable) report(projection, "approval-required", false);
           continue;
         }
         if (!this.governance.isRuntimeApprovalAdmitted(projection.approval)) {
           if (replacingConnection) throw new Error("runtime approval not admitted by policy");
-          degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId,
-            localId: projection.owner.localId, code: "blocked-by-policy", message: "runtime approval not admitted by policy",
-            retryable: false, lastAttemptAt: new Date().toISOString() }));
+          report(projection, "blocked-by-policy", false);
           continue;
         }
         const existing = this.clients.get(projection.serverId);
@@ -1519,10 +1533,7 @@ export class McpManager {
           if (authStatus !== "authenticated" && authStatus !== "insufficient_scope") {
             if (replacingConnection) throw new Error("MCP authentication required");
             if (stagedSessions.delete(oauthSession)) oauthSession.dispose();
-            degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId,
-              localId: projection.owner.localId, code: "credential_required",
-              message: "Authenticate this server in MCP settings",
-              retryable: true, lastAttemptAt: new Date().toISOString() }));
+            report(projection, "credential_required", true, portable ? undefined : "Authenticate this server in MCP settings");
             continue;
           }
         }
@@ -1540,9 +1551,7 @@ export class McpManager {
             : stored;
           if (!credential) {
             if (replacingConnection) throw new Error("bundled MCP credential required");
-            degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId,
-              localId: projection.owner.localId, code: "credential_required", message: "credential required",
-              retryable: true, lastAttemptAt: new Date().toISOString() }));
+            report(projection, "credential_required", true);
             continue;
           }
         }
@@ -1596,7 +1605,7 @@ export class McpManager {
           windowsStdio ? local?.componentLaunchEvidence("mcp", projection.owner.localId) : undefined,
         );
         try {
-          await client.connect(signal);
+          await client.connect(signal, portable ? { requireVerifiedCleanup: true } : undefined);
           signal?.throwIfAborted();
           if (local) logPermissionEvent("local_component_started", {
             component: "mcp", source: local.source, scope: local.scope,
@@ -1605,7 +1614,7 @@ export class McpManager {
         } catch (error) {
           if (oauthSession && stagedSessions.delete(oauthSession)) oauthSession.dispose();
           try {
-            await this.disconnectBundledCandidate(client, projection.serverId, "failed preparation", local !== undefined);
+            await this.disconnectBundledCandidate(client, projection.serverId, "failed preparation", portable || local !== undefined);
           } catch (cleanupError) {
             throw new AggregateError(
               [
@@ -1650,6 +1659,7 @@ export class McpManager {
                     const prepared = await this.prepareBundledGeneration(owner, [projection], trust, {
                       signal: turnSignal, targetServerId: connectConfig.id,
                       isGenerationCurrent: options?.isGenerationCurrent, assertTakeoverCurrent: assertCurrent,
+                      onPendingStartChanged: options?.onPendingStartChanged,
                     });
                     try {
                       assertCurrent();
@@ -1659,6 +1669,7 @@ export class McpManager {
                       await this.discardBundledGeneration(prepared);
                       throw retryError;
                     }
+                    options?.onPendingStartChanged?.();
                   });
                 } finally {
                   const pending = this.bundledStarts.get(connectConfig.id);
@@ -1667,6 +1678,7 @@ export class McpManager {
               },
             };
             pendingStarts.push({ projection, start });
+            if (portable && !replacingConnection) report(projection, "start-pending", true);
             if (replacingConnection && existing) predecessorSet.delete(projection.serverId);
             continue;
           }
@@ -1685,26 +1697,43 @@ export class McpManager {
               },
             };
             pendingStarts.push({ projection, start });
+            if (portable) report(projection, "start-pending", true);
             continue;
           }
-          if (stagedOAuth || replacingConnection || error instanceof WindowsAveHomeDaclRefusedError) throw error;
-          const message = scrubSecrets(errorMessage(error));
-          degraded.push(Object.freeze({
-            pluginId: owner.pluginId,
-            generationId: owner.generationId,
-            localId: projection.owner.localId,
-            code: "connection_failed",
-            message,
-            retryable: true,
-            lastAttemptAt: new Date().toISOString(),
-          }));
-          log.warn(`bundled MCP candidate degraded (${projection.serverId}): %s`, message);
+          if (stagedOAuth || replacingConnection || error instanceof WindowsAveHomeDaclRefusedError
+            || (portable && error instanceof MxcProcessCleanupError)) throw error;
+          // Shared authority is checked again before isolating an ordinary server failure.
+          runMcpAdmittedTurn(() => undefined, admitStart);
+          const message = portable ? undefined : scrubSecrets(errorMessage(error));
+          const code = portable && error instanceof HostProgramNotFoundError ? "executable-unavailable" : "connection_failed";
+          report(projection, code, true, message);
+          if (message !== undefined) log.warn(`bundled MCP candidate degraded (${projection.serverId}): %s`, message);
           continue;
         }
         const baseTools = Object.freeze(stagingRegistry.listAll());
         const tools = baseTools.map((tool) => this.bindBundledTool(tool, projection.owner, client));
         records.push({ projection, client, baseTools, tools: Object.freeze(tools), reused: false,
           oauthSession: process.platform === "win32" || local ? oauthSession : undefined, stagedOAuth });
+      }
+      if (portable && options?.targetServerId === undefined && !replacesActiveConnection) {
+        const inventories = new Map<string, PreparedBundledMcpRecord>();
+        const conflicts = new Set<PreparedBundledMcpRecord>();
+        for (const record of records) {
+          for (const tool of record.tools) {
+            const previous = inventories.get(tool.name);
+            if (previous && previous !== record) {
+              conflicts.add(previous);
+              conflicts.add(record);
+            } else inventories.set(tool.name, record);
+          }
+        }
+        for (const record of conflicts) {
+          if (!record.reused) {
+            await this.disconnectBundledCandidate(record.client, record.projection.serverId, "conflicting inventory", true);
+          }
+          records.splice(records.indexOf(record), 1);
+          report(record.projection, "tool-name-conflict", false);
+        }
       }
       const predecessorServerIds = [...predecessorSet];
       const predecessorToolNames = predecessorTools
@@ -1741,7 +1770,7 @@ export class McpManager {
           record.client,
           record.projection.serverId,
           "aborted preparation",
-          record.projection.owner.localExecution !== undefined,
+          portable || record.projection.owner.localExecution !== undefined,
         )));
       const cleanupErrors = cleanupResults
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
@@ -1859,7 +1888,7 @@ export class McpManager {
           record.client,
           record.projection.serverId,
           "discarded preparation",
-          record.projection.owner.localExecution !== undefined,
+          record.projection.owner.localExecution !== undefined || record.projection.owner.pluginId.startsWith("agent-plugin/"),
         )),
     );
   }

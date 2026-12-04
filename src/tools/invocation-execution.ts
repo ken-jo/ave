@@ -1,6 +1,7 @@
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
+import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
 import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
@@ -9,7 +10,7 @@ import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, RULE_
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
-import { EXACT_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow } from "../permissions/decision-pipeline.js";
+import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow } from "../permissions/decision-pipeline.js";
 import { checkReplayRootBinding, type ReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
 import { attachSandboxBlock, sandboxBlockForResult, type SandboxBlock } from "../shared/sandbox-block.js";
 import { admitApprovalAnswer, ApprovalReceiptError, answeredApprovalProvenance, answeredRecordForAction, approvalReasonFields, approvalRequestTarget, HOST_PROVENANCE, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision } from "../permissions/approval-gate.js";
@@ -41,6 +42,7 @@ import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permiss
 import { CHOKEPOINT_EFFECT } from "../permissions/effect-kind.js";
 import type { HostShellExecutionPermitBinding } from "../permissions/host-shell-execution-permit.js";
 import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../permissions/host-shell-execution-permit.js";
+import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
@@ -332,6 +334,7 @@ export async function executeAuthorizedToolInvocation(
     pluginAuthLifecycle,
   } = context;
   let sandboxBlock: SandboxBlock | undefined;
+  let shellExecutableRefused = false;
   // Execution without an authorization result is a broken contract, never an allow; the admission writes the host's row.
   if (context.permissionResult === undefined) throw new Error("Handler admission is missing its authorization result");
   let permissionResult: PermissionCheckResult = context.permissionResult;
@@ -370,6 +373,7 @@ export async function executeAuthorizedToolInvocation(
     });
   };
   let permissionRecheckResult = context.permissionRecheckResult;
+  assertIssuedConversationShellRoute(hostShellExecutionPlan);
 
 
   // ── Step 5: Rate Limit (trust별) ────────────────
@@ -994,7 +998,7 @@ export async function executeAuthorizedToolInvocation(
       if (permissionRecheckResult) permissionRecheckResult = refreshed;
       const paused = refreshed.decision === "ask" && refreshed.pipelineRequest?.automationPause !== undefined;
       // A floor session allow is the person's own earlier answer on this floor's card, and an exact saved rule is their saved one, so both still stand.
-      const forced = refreshed.forceModal === true || refreshed.pipelineRequest?.floor !== undefined && refreshed.reasonCode !== "floor-session-allow" && refreshed.reasonCode !== EXACT_HOST_RULE_REASON_CODE || refreshed.pipelineRequest?.manualRerun === true;
+      const forced = refreshed.forceModal === true || refreshed.pipelineRequest?.floor !== undefined && refreshed.reasonCode !== "floor-session-allow" && refreshed.reasonCode !== EXACT_HOST_RULE_REASON_CODE && refreshed.reasonCode !== GIT_BASH_HOST_RULE_REASON_CODE || refreshed.pipelineRequest?.manualRerun === true;
       if (!permissionRecheckResult || refreshed.decision === "deny" || paused || forced) permissionResult = refreshed;
       if (refreshed.decision === "deny") throw new Error(refreshed.reason);
       if (paused || refreshed.decision === "ask" && (refreshed.pipelineRequest?.floor !== undefined || refreshed.pipelineRequest?.userOwnedSurface !== undefined)) throw new HandlerPermissionAskError();
@@ -1170,6 +1174,7 @@ export async function executeAuthorizedToolInvocation(
   const requestLateApproval = async (request: ApprovalRequestInput): Promise<void> => {
     lateApprovalDecision = undefined;
     abortSignal?.throwIfAborted();
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
     if (permissionResult?.decision !== "ask" || !(permissionResult.pipelineRequest?.automationPause ||
         permissionResult.forceModal && permissionResult.pipelineRequest?.floor)) {
       throw new Error("Late approval requires an issued human approval decision");
@@ -1181,6 +1186,7 @@ export async function executeAuthorizedToolInvocation(
     }
     // The surface facts, the code of the decision that asked included, are the recheck's own: a card that is no longer a surface card carries none.
     const liveRequest: ApprovalRequestInput = { ...request, invocationToolUseId: toolUse.id,
+      ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
@@ -1204,6 +1210,7 @@ export async function executeAuthorizedToolInvocation(
       () => context.checkCurrentPermission?.() ?? refusal(policyChanged, RULE_PROVENANCE), "stale-reasked",
       { gate: services.approvalGate!, requestId: liveRequest.id, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
     let decision = await services.approvalGate!.requestAndWait(bindPendingAnswerRequest(liveRequest, card));
+    if (!abortSignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
     admitApprovalAnswer(decision, { requestId: liveRequest.id, toolName: toolUse.name, toolUseId: toolUse.id });
     lateApprovalDecision = decision;
     if (abortSupersedesApprovalDecision(abortSignal, decision)) abortSignal?.throwIfAborted();
@@ -1235,6 +1242,7 @@ export async function executeAuthorizedToolInvocation(
       const invalidationReason = verdict.kind === "policy-changed" ? policyChanged : verdict.kind === "denied" ? verdict.fresh.reason : undefined;
       // The allow the person asked this card to remember is written only now that its answer stands; the policy it moved is the approved one.
       const save = invalidationReason === undefined ? await saveStandingAnswerRule(card, decision) : undefined;
+      if (abortSupersedesApprovalDecision(abortSignal, decision)) abortSignal?.throwIfAborted();
       if (save?.saved) currentEpoch = manager.getPolicyEpoch();
       const refusalReason = invalidationReason ?? save?.refusal;
       if (refusalReason !== undefined) {
@@ -1283,7 +1291,6 @@ export async function executeAuthorizedToolInvocation(
   const attemptHandler = async (signal: AbortSignal): Promise<Awaited<ReturnType<Tool["execute"]>>> => {
     terminalWriteRefused = false;
     terminalReapproval = undefined;
-    // Renew route admission after every asynchronous wait, including a card.
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
@@ -1318,13 +1325,18 @@ export async function executeAuthorizedToolInvocation(
               ...(sessionId === undefined ? {} : { sessionId }),
             },
             () => {
+              signal.throwIfAborted();
               assertShellAttendance();
               assertHandlerAdmission(signal);
               if (context.replayRootBinding) {
                 const replayRoot = checkReplayRootBinding(context.replayRootBinding);
                 if (!replayRoot.valid) throw new Error(replayRoot.reason);
               }
-              return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id, commandRoute },
+              const observedRoute: CommandRoute | undefined = commandRoute?.kind === "host" && commandRoute.reason === "git-bash-host"
+                ? { ...commandRoute, authorization: permissionResult?.reasonCode === GIT_BASH_HOST_RULE_REASON_CODE && humanApproved === undefined
+                  ? "saved-project-rule" : "approved-once" }
+                : commandRoute;
+              return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id, commandRoute: observedRoute },
                 () => {
                   const denial = services.skillAdmissionCheck?.(sessionId, toolUse.name, finalInput);
                   if (denial) throw new Error(denial);
@@ -1385,6 +1397,7 @@ export async function executeAuthorizedToolInvocation(
       try {
         await requestLateApproval(attempt.error.request);
       } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         const userAbort = abortSupersedesApprovalDecision(abortSignal, lateApprovalDecision);
         const cancelled = userAbort || lateApprovalDecision !== undefined && isHostApprovalCancelledDecision(lateApprovalDecision);
         // A late approval that failed without a refusal of its own ends as the host's.
@@ -1398,10 +1411,8 @@ export async function executeAuthorizedToolInvocation(
       }
     }
   };
-  const outcome = await executeAdmittedHandler();
-  // A tool that never closed its stream (an error path) still releases what
-  // the relay held, masked, before the call's completion is reported.
-  liveOutputRelay?.end();
+  const outcome = await executeAdmittedHandler().finally(() => liveOutputRelay?.end());
+  if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&
@@ -1481,7 +1492,8 @@ export async function executeAuthorizedToolInvocation(
       context.onHostTerminalWriteRefused?.(terminalReapproval.generation, terminalReapproval.policyEpoch);
     }
     sandboxBlock = sandboxBlockForResult(result);
-    handlerRefused = isHostRefusal(result);
+    shellExecutableRefused = isShellExecutableRefusal(result);
+    handlerRefused = shellExecutableRefused || isHostRefusal(result);
     content = result.output;
     isError = result.isError;
     if (authorizationRequiredStateOf(result.authorizationRequired)) {
@@ -1505,6 +1517,7 @@ export async function executeAuthorizedToolInvocation(
     if (isError) terminationReason = "error";
   } else {
     if (requireSavedHeadlessRule && outcome.reason === "error" && outcome.error instanceof HeadlessHostRuleRequiredError) {
+      assertIssuedConversationShellRoute(hostShellExecutionPlan);
       permissionResult = headlessHostRuleRefusal(outcome.error);
       meta.hostDenial = outcome.error.reasonCode;
     }
@@ -1920,6 +1933,7 @@ export async function executeAuthorizedToolInvocation(
     durationMs,
   });
   if (sandboxBlock !== undefined) attachSandboxBlock(completedResult, sandboxBlock);
+  if (shellExecutableRefused) markShellExecutableRefusal(completedResult);
   return completedResult;
   } catch (error) {
     completePluginAuthFailure(error);

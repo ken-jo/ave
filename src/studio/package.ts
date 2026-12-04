@@ -9,7 +9,7 @@ import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-
 import { buildAgentPluginPackageRecord } from "../marketplace/sources/agent-plugin-package-record.js";
 import { isWindowsVolumeDevice, normalizeFolderPath, requireLocalFolder, resolveFolderRoot, resolveWindowsStudioSelection, splitFolderPath, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
-import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
+import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents, toMcpDiscoveryDiagnostic } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
 import { localAgentPluginVersion, parseAgentPluginManifest } from "../plugins/agent-plugin-manifest.js";
 import { validateDescriptorText, validatePortableFolderDescriptor } from "../marketplace/catalog/validate.js";
@@ -424,8 +424,11 @@ async function folderAgentPlugin(folder: FolderTree) {
   }
   const record = buildAgentPluginPackageRecord({ ...capture, files: capture.files.filter(({ path }) => !isLegacyProjection(path)) },
     descriptor, folder.studioFolderEvidence ? "studio-windows" : "studio");
-  const diagnostics = [...record.diagnostics, ...record.ignoredManifestFields].map(({ subject, message }): StudioDiagnostic =>
-    ({ group: "lost", path: subject, message }));
+  const bySubject = new Map(record.mcpDiagnostics.map(item => [item.subject, item]));
+  const diagnostics = [...record.diagnostics, ...record.ignoredManifestFields].map(({ subject, message }): StudioDiagnostic => {
+    const mcpDiagnostic = bySubject.get(subject);
+    return { group: "lost", path: subject, message, ...(mcpDiagnostic ? { mcpDiagnostic } : {}) };
+  });
   return { record, files: record.installFiles(), descriptor: record.descriptor(), treeDigest: record.installDigest,
     declaredMinimum: record.declaredMinimum, diagnostics, evidence: capture.evidence };
 }
@@ -451,7 +454,9 @@ function archiveAgentPlugin(capture: { files: AgentPluginFile[]; evidence: Agent
     const discovery = discoverAgentPluginComponents(files, { localTreeSha256: digest }, capture.evidence);
     descriptor = studioDescriptor(files, { treeSha256: digest, components: discovery.components });
     for (const item of discovery.diagnostics) {
-      diagnostics.push({ group: "lost", path: item.subject, message: agentPluginDiagnosticMessage(item) });
+      const mcpDiagnostic = toMcpDiscoveryDiagnostic(item);
+      diagnostics.push({ group: "lost", path: item.subject, message: agentPluginDiagnosticMessage(item),
+        ...(mcpDiagnostic ? { mcpDiagnostic } : {}) });
     }
   }
   const manifestFile = files.find((file) => file.path === "plugin.json");

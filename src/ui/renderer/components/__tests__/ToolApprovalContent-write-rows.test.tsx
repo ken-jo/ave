@@ -14,7 +14,7 @@ describe("write approval review rows", () => {
 
   it("shows 이 대화에 연결 as its own row when a write connects to this chat", () => {
     renderApproval({ id: "sched-add", category: "tool", toolName: "routine_schedule", toolCategory: "write",
-      args: { execution: "llm-session", prePrompt: "check", connectToThisChat: true }, reason: "write",
+      args: { execution: "llm-session", prePrompt: "check" }, reason: "write",
       source: "builtin", createdAt: 0, requireExplicit: true }, vi.fn());
     expect(screen.getByTestId("tool-approval-connect-row")).toHaveTextContent("이 대화에 연결");
   });

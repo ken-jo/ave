@@ -65,6 +65,14 @@ describe("ToolGroupCard sandbox chip", () => {
     expect(screen.queryByTestId("tool-sandbox")).toBeNull();
   });
 
+  it("keeps the shell host route badge short", () => {
+    renderGroup([tool("t1")], new Map([["t1", { kind: "host", reason: "git-bash-host" }]]));
+    expect(screen.getByTestId("tool-sandbox").textContent).toBe(
+      `${ko["commandRoute.host"]} · ${ko["commandRoute.reason.git-bash-host"]}`,
+    );
+    expect(screen.getByTestId("tool-sandbox")).not.toHaveTextContent(/NTFS/u);
+  });
+
   it("gives a tool that ran several commands the least confined of them, whatever their order", () => {
     const ran = (toolUseId: string, mode: ToolSandboxMode) => ({ toolUseId, sandbox: { mode, detail: "" } });
     const modes = toolSandboxModes([
