@@ -1,4 +1,4 @@
-import { basename, dirname, isAbsolute, posix, relative } from "node:path";
+import { basename, dirname, isAbsolute, relative } from "node:path";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { parsePortableSkill, selectAgentPluginSkillResources } from "../../main/skill-store.js";
@@ -14,10 +14,8 @@ import { treeDigest } from "../resolve/tree-digest.js";
 import { validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
 import { flattenAgentPluginsManifest } from "../../plugins/public-contract.js";
 import { materializeCapturedPluginText } from "../../plugins/plugin-contributions.js";
-import { canonicalZipEntryPathIdentity } from "../../plugins/zip-entry-path.js";
 
 const CAPTURE_LIMITS = { maxFiles: 257, maxBytes: 8 * 1024 * 1024 + 256 * 1024 };
-const PLUGIN_ROOT_PREFIX = "$" + "{PLUGIN_ROOT}/";
 
 interface RootLink extends FolderIdentity { path: string; text: string }
 const folderObservations = new WeakMap<FolderTree, { links: RootLink[]; chain: FolderIdentity[]; studio: boolean }>();
@@ -122,26 +120,9 @@ export async function captureLocalExtensionBuild(folder: FolderTree) {
   const manifest = flattenAgentPluginsManifest(projected);
   const contributions = await materializeCapturedPluginText(manifest, files);
   if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
-  const hostText = new Set(contributions.flatMap((contribution) => contribution.files
-    .filter(({ path }) => /\.(?:md|markdown|txt)$/iu.test(path))
-    .map(({ path }) => path)));
-  const rootedInputs = manifest.process
-    ? [...(manifest.process.args ?? []), ...Object.values(manifest.process.env ?? {})]
-      .filter((value) => value.startsWith(PLUGIN_ROOT_PREFIX))
-      .map((value) => canonicalZipEntryPathIdentity(value.slice(PLUGIN_ROOT_PREFIX.length)))
-    : [];
-  const executableInputs = new Set([manifest.process?.command ?? manifest.entry, manifest.python?.requirementsLock]
-    .filter((value): value is string => value !== undefined)
-    .map((value) => canonicalZipEntryPathIdentity(posix.normalize(value.replace(/^\$\{PLUGIN_ROOT\}\//u, "")))));
-  // Stage dependencies and any contribution text exposed through a launch path.
-  // Host-only text is published separately from the same guarded capture.
-  const runtimeFiles = files.filter(({ path, executable }) => {
-    if (!hostText.has(path) || executable) return true;
-    const identity = canonicalZipEntryPathIdentity(path);
-    return executableInputs.has(identity) || rootedInputs.some((input) => identity === input || identity.startsWith(`${input}/`));
-  });
+  // Workers can read the staged package root, and unconfined workers can also read the linked source.
   return { kind: "extension" as const, name: projected.name, version: projected.version,
-    manifest, files, runtimeFiles, contributions, digest: treeDigest(runtimeFiles) };
+    manifest, files, contributions, digest: treeDigest(files) };
 }
 
 export type LocalExtensionBuild = NonNullable<Awaited<ReturnType<typeof captureLocalExtensionBuild>>>;

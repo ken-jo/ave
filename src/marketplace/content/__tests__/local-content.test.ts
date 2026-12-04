@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -177,7 +178,7 @@ describe("local content publication", () => {
     return { content, extensions, activateLocalArtifact, retireLocalArtifact, current: () => admitted };
   }
 
-  it("asks for approval again when a linked worker entry changes", async () => {
+  it("asks for approval again when an unconfined linked worker's live input or entry changes", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
     vi.stubEnv("AVE_HOME", home);
@@ -190,11 +191,16 @@ describe("local content publication", () => {
       } },
     }));
     await writeManifest("entry.mjs");
-    await writeFile(join(root, "entry.mjs"), "export {};");
+    await writeFile(join(root, "entry.mjs"), [
+      'import { readFileSync } from "node:fs";',
+      'process.stdout.write(readFileSync(process.argv[2], "utf8"));',
+    ].join("\n"));
     await writeFile(join(root, "next.mjs"), "export {};");
     const skill = "---\nname: review\ndescription: Review builds\n---\nReview changes";
     await writeFile(join(root, "review", "SKILL.md"), skill);
-    await writeFile(join(root, "check.md"), "---\nname: check\nkind: template\ndescription: Check the build\n---\nCheck changes");
+    const livePrompt = join(root, "check.md");
+    const prompt = "---\nname: check\nkind: template\ndescription: Check the build\n---\n";
+    await writeFile(livePrompt, `${prompt}Check changes`);
     const { content, extensions, retireLocalArtifact, current } = linkedExtensions(home);
     const confirm = vi.fn(async () => true);
     try {
@@ -205,17 +211,31 @@ describe("local content publication", () => {
       const admitted = current();
       if (!admitted) throw new Error("Local extension was not admitted");
       await admitted.capture.verify();
+      const packageRoot = admitted.capture.pluginRoot;
+      const readLivePrompt = () => execFileSync(process.execPath, [join(packageRoot, "entry.mjs"), livePrompt], { encoding: "utf8" });
+      expect(readLivePrompt()).toBe(`${prompt}Check changes`);
       expect((await content.reload())[0]?.extensionBuilds).toEqual([{ ...first, active: true }]);
       expect(confirm).toHaveBeenCalledOnce();
+
+      await writeFile(livePrompt, `${prompt}Check the new changes`);
+      expect(readLivePrompt()).toBe(`${prompt}Check the new changes`);
+      const changedPrompt = (await content.reload())[0]?.extensionBuilds?.[0];
+      if (!changedPrompt) throw new Error("Updated prompt review is missing");
+      expect(changedPrompt.active).toBe(false);
+      expect(changedPrompt.digest).not.toBe(first.digest);
+      expect(current()).toBeUndefined();
+      expect(retireLocalArtifact).toHaveBeenCalledOnce();
+      await content.decideExtension(changedPrompt.id, { kind: "extension", digest: changedPrompt.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(2);
 
       await writeManifest("next.mjs");
       const changed = (await content.reload())[0]?.extensionBuilds?.[0];
       if (!changed) throw new Error("Updated extension review is missing");
       expect(changed.active).toBe(false);
-      expect(changed.digest).not.toBe(first.digest);
-      expect(retireLocalArtifact).toHaveBeenCalledOnce();
+      expect(changed.digest).not.toBe(changedPrompt.digest);
+      expect(retireLocalArtifact).toHaveBeenCalledTimes(2);
       await content.decideExtension(changed.id, { kind: "extension", digest: changed.digest, action: "use" }, undefined, confirm);
-      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(confirm).toHaveBeenCalledTimes(3);
     } finally {
       await extensions.withdraw();
       content.close();
@@ -223,7 +243,7 @@ describe("local content publication", () => {
     }
   });
 
-  it("keeps worker approval for host-only text and re-asks for sealed process inputs", async () => {
+  it("seals process directory arguments and re-asks for changed inputs", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
     vi.stubEnv("AVE_HOME", home);
@@ -241,7 +261,7 @@ describe("local content publication", () => {
     const prompt = "---\nname: check\nkind: template\ndescription: Check the build\n---\n";
     await writeFile(join(root, "review", "SKILL.md"), `${skill}Review changes`);
     await writeFile(join(root, "check.md"), `${prompt}Check changes`);
-    const { content, extensions, activateLocalArtifact, retireLocalArtifact, current } = linkedExtensions(home);
+    const { content, extensions, retireLocalArtifact, current } = linkedExtensions(home);
     const confirm = vi.fn(async () => true);
     const getReview = async () => {
       const review = (await content.reload())[0]?.extensionBuilds?.[0];
@@ -261,14 +281,7 @@ describe("local content publication", () => {
       });
       expect(argv).toEqual([join(generationRoot, "worker"), join(generationRoot, "review")]);
       expect(await readdir(join(generationRoot, "review"))).toEqual(["SKILL.md"]);
-      await expect(readFile(join(generationRoot, "check.md"))).rejects.toMatchObject({ code: "ENOENT" });
-
-      await writeFile(join(root, "check.md"), `${prompt}Check the new changes`);
-      expect(await getReview()).toEqual({ ...review, active: true });
-      expect(current()).toBe(admitted);
-      expect(retireLocalArtifact).not.toHaveBeenCalled();
-      expect(activateLocalArtifact).toHaveBeenCalledOnce();
-      expect(confirm).toHaveBeenCalledOnce();
+      expect(await readFile(join(generationRoot, "check.md"), "utf8")).toBe(`${prompt}Check changes`);
 
       await writeFile(join(root, "review", "SKILL.md"), `${skill}Review the new changes`);
       const changedSkill = await getReview();
