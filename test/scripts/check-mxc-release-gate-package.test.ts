@@ -8,7 +8,8 @@ import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
 import { readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
-import { buildMxcReleaseGateRecord, MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
+import { buildMxcReleaseGateRecord } from "../../scripts/write-mxc-release-gate-record.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { checkMxcReleaseGatePackage, checkSuppliedMxcReleaseGateRecord, parseArguments } from "../../scripts/check-mxc-release-gate-package.mjs";
 
 // The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.

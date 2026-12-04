@@ -11,9 +11,6 @@ export interface MxcReleaseGateRecord {
   readonly observed: { readonly inbound: { readonly listening: boolean; readonly hostConnected: boolean; readonly accepted: number } };
 }
 
-export declare const MXC_RELEASE_GATE_FIELDS: readonly string[];
-export declare const MXC_RELEASE_GATE_ROWS: Readonly<Record<string, string>>;
-export declare const MXC_RELEASE_GATE_PROBE: string;
 export declare function buildMxcReleaseGateRecord(input: {
   appVersion: unknown;
   arch: string;

@@ -9,13 +9,13 @@ import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, writeP
 import { fixtureAnchor, holderProcessRole, observeProcessDeath, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
-import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllObservation, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, expectedSupervisorLossPassed, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllObservation, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { cleanDiagnosticExit, RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
 import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-release-gate-host.mjs";
 import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 
 // Longer than any expected gap between listener samples; the row measures the actual gaps against it.
 const CALIBRATION_MS = 3000;
@@ -258,6 +258,10 @@ async function main(result) {
             assertPackagedLifetimePinsLive(native, run.records);
             return { passed: false, inconclusive: `Cannot establish lifetime hold: ${error.message}` };
           }
+          if (action === "supervisor-death") {
+            run.send({ action: "arm-supervisor-loss", token: run.token });
+            await run.waitFor((frame) => frame.event === "supervisor-loss-armed" && frame.token === run.token);
+          }
           const liveBeforeAction = assertPackagedLifetimePinsLive(native, run.records);
           let teardown;
           if (action === "dispose") {
@@ -268,8 +272,11 @@ async function main(result) {
           }
           const accounting = await finishRun(run, action !== "main-death");
           const disposal = action === "dispose" ? confirmPackagedLifetimeDisposal(teardown, descendants, hold, native) : undefined;
-          const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
+          const exitedAsExpected = action === "supervisor-death"
+            ? native.exitCode(supervisor.handle) === 73 && expectedSupervisorLossPassed(run.token, run.frames, accounting, inheritance)
+            : cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
           return { ...accounting, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules,
+            ...(action === "supervisor-death" && { lossReceipts: run.frames.filter(({ event }) => event === "expected-supervisor-loss") }),
             passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected && (disposal === undefined || disposal.event === "disposed"),
             ...(disposal?.event && { disposal }), ...(disposal?.inconclusive && { inconclusive: disposal.inconclusive }) };
         } finally {
@@ -508,7 +515,7 @@ async function main(result) {
   }
   return result;
 }
-const result = { probe: "packaged-extension-process", verdict: "inconclusive", nativeVerified: false, observations: [], cleanupVerified: false, spawned: false };
+const result = { probe: MXC_RELEASE_GATE_PROBE, verdict: "inconclusive", nativeVerified: false, observations: [], cleanupVerified: false, spawned: false };
 try {
   const observation = await main(result); process.stdout.write(JSON.stringify(observation) + "\n"); process.exitCode = observation.verdict === "measured" ? 0 : 2;
 } catch (error) {

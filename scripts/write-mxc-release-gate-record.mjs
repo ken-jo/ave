@@ -11,22 +11,10 @@ import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json"
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
 import { readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
 
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "./lib/mxc-release-gate-probe-contract.mjs";
+
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
-export const MXC_RELEASE_GATE_FIELDS = Object.freeze([
-  "ownProxySucceeded", "otherListenerRefused", "directEgressRefused",
-  "forgedLabelsAttributed", "noWorkerPort", "reparseSubstitutionRefused",
-]);
-/** The packaged probe observation that measures each field. */
-export const MXC_RELEASE_GATE_ROWS = Object.freeze({
-  ownProxySucceeded: "release-gate-own-proxy",
-  otherListenerRefused: "release-gate-other-listener-refused",
-  directEgressRefused: "release-gate-direct-egress-refused",
-  forgedLabelsAttributed: "release-gate-forged-labels-attributed",
-  noWorkerPort: "release-gate-no-worker-port",
-  reparseSubstitutionRefused: "release-gate-reparse-substitution-refused",
-});
-export const MXC_RELEASE_GATE_PROBE = "packaged-extension-process";
 const ARCHES = ["x64", "arm64"];
 
 function assertProbeOutput(probeOutput, arch, payload) {

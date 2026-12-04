@@ -15,6 +15,24 @@ export function handleSnapshot(bytes) {
   return Array.from({ length: count }, (_, index) => ({ value: bytes.readBigUInt64LE(16 + index * 40), objectTypeIndex: bytes.readUInt32LE(16 + index * 40 + 28), attributes: bytes.readUInt32LE(16 + index * 40 + 32) }));
 }
 
+export function expectedSupervisorLossPassed(token, frames, accounting, fd3NonInheritance) {
+  const receipts = frames.filter(({ event }) => event === "expected-supervisor-loss");
+  const completed = frames.filter(({ event }) => event === "case-complete");
+  const cleaned = frames.filter(({ event }) => event === "cleanup-complete");
+  const pins = accounting.processObservations;
+  return cleanDiagnosticExit(accounting.exit) && fd3NonInheritance?.passed === true
+    && receipts.length === 1 && receipts[0].token === token && receipts[0].code === "termination-unverified"
+    && completed.length === 1 && completed[0].controlsClosed === false && cleaned.length === 1
+    && frames.indexOf(receipts[0]) < frames.indexOf(completed[0]) && frames.indexOf(completed[0]) < frames.indexOf(cleaned[0])
+    && !frames.some(({ event }) => ["failure", "cleanup-failure"].includes(event))
+    && accounting.processDeathVerified === true && accounting.survivorsBeforeCleanup?.length === 0 && accounting.unverifiedProcesses?.length === 0
+    && Array.isArray(pins) && pins.length === 4
+    && ["main", "supervisor", "container", "grandchild"].every((role) => pins.filter((pin) => pin.role === role).length === 1)
+    && new Set(pins.map(({ pid }) => pid)).size === pins.length
+    && pins.every(({ pid, createdAt, signaled }) => signaled === true && Number.isSafeInteger(pid) && pid > 0
+      && typeof createdAt === "string" && /^[1-9][0-9]*$/.test(createdAt));
+}
+
 export function stdioObservation(frame) {
   return { ...frame, passed: frame.received === frame.expected && frame.expected === 4 * 1024 * 1024
     && frame.sha256 === frame.expectedSha256 && /^[a-f0-9]{64}$/.test(frame.sha256)

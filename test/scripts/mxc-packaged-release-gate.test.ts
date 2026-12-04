@@ -11,7 +11,7 @@ import { listenerSample, PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows
 import { imagePathChain } from "../../tools/mxc-probes/packaged-observer.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "../../tools/mxc-probes/process-lifecycle.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 
 const PORTS = { httpA: 4101, connectA: 4102, httpB: 4103, directTcp: 4104, directUdp: 4105, unrelated: 4106 };
 const LAN = "192.0.2.10";

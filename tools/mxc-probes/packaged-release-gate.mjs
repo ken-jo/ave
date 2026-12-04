@@ -3,7 +3,7 @@
 // count, verified cleanup of both holders, and matching payload measurements before and after the rows.
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { DIRECTORY_MUTATION_RIGHTS, FILE_MUTATION_RIGHTS, IMAGE_MUTATION_RIGHTS, imagePathChain } from "./packaged-observer.mjs";
 import { cleanCapturedExit } from "./probe-common.mjs";

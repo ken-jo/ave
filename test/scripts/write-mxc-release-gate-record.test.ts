@@ -1,3 +1,4 @@
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -6,13 +7,12 @@ import { dirname, join } from "node:path";
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
+import type { MxcExtensionReleaseGateEvidence } from "../../src/permissions/mxc-extension-readiness.js";
+import { readMxcReleaseGateRecordShape } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 import { parseMxcReleaseGateRecord, readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
 import {
   buildMxcReleaseGateRecord,
-  MXC_RELEASE_GATE_FIELDS,
-  MXC_RELEASE_GATE_PROBE,
-  MXC_RELEASE_GATE_ROWS,
   mxcReleaseGateRecordFile,
   parseArguments,
   writeMxcReleaseGateRecord,
@@ -54,6 +54,16 @@ describe("release-gate record producer", () => {
   afterEach(async () => {
     for (const dir of dirs) plainFs.rmSync(dir, { recursive: true, force: true });
     await Promise.all(dirs.splice(0).map(cleanupTmpDir));
+  });
+
+  it("keeps the probe fields, readiness type and runtime record schema in parity", () => {
+    const parity: Record<keyof MxcExtensionReleaseGateEvidence, true> = Object.fromEntries(
+      MXC_RELEASE_GATE_FIELDS.map((field) => [field, true]),
+    ) as Record<(typeof MXC_RELEASE_GATE_FIELDS)[number], true>;
+    const probeFields: Record<(typeof MXC_RELEASE_GATE_FIELDS)[number], true> = parity;
+    const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "x64", probeOutput: probeOutput(PAYLOAD_A), payload: PAYLOAD_A, identity: IDENTITY_A });
+    expect(readMxcReleaseGateRecordShape(JSON.stringify({ ...record, evidence: probeFields })).ok).toBe(true);
+    expect(new Set(Object.values(MXC_RELEASE_GATE_ROWS)).size).toBe(MXC_RELEASE_GATE_FIELDS.length);
   });
 
   it.each(["x64", "arm64"] as const)("writes a %s record the boot loader accepts for the measured package only", arch => {

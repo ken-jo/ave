@@ -8,6 +8,7 @@ import { once } from "node:events";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { configureHostResources } from "../../src/main/host-resources.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent } from "../../src/permissions/mxc-extension-process.js";
+import { MxcProcessCleanupError, MxcSupervisorLostError } from "../../src/permissions/mxc-extension-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { probePluginStreams } from "./plugin-stream-session.js";
 import { assertLaunchMatchesIntent } from "../../src/plugins/isolation/mxc-plugin-child.js";
@@ -44,6 +45,8 @@ async function run(): Promise<void> {
   const controls = createInterface({ input: process.stdin });
   const queued: string[] = [];
   let controlsClosed = false;
+  let expectSupervisorLoss = false;
+  let expectedCleanupError: MxcProcessCleanupError | undefined;
   const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
   const failControl = (error: Error): void => {
     emit({ event: "failure", name: error.name, message: error.message });
@@ -62,6 +65,11 @@ async function run(): Promise<void> {
       if (line.length > 65536) throw new Error("Probe control frame exceeds bound");
       const frame = JSON.parse(line);
       if (frame?.action === "owner-challenge") { emit({ event: "owner-confirmed", nonce: frame.nonce, pid: process.pid }); return; }
+      if (frame?.action === "arm-supervisor-loss" && mode === "lifetime" && frame.token === token && !expectSupervisorLoss) {
+        expectSupervisorLoss = true;
+        emit({ event: "supervisor-loss-armed", token });
+        return;
+      }
       if (!["begin", "run", "release", "dispose"].includes(frame?.action)) throw new Error("Unknown packaged probe command");
       const waiter = waiting.get(frame.action);
       if (waiter) { waiting.delete(frame.action); waiter.resolve(); } else queued.push(frame.action);
@@ -178,7 +186,12 @@ async function run(): Promise<void> {
         emit({ event: "stdio", received, expected: bytes.length, sha256: hash.digest("hex"), expectedSha256: createHash("sha256").update(bytes).digest("hex"), stderr, result });
       } finally { await owned.dispose(); }
     } else {
-      await finishPackagedLifetime(owned, command, finishManaged, TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, emit);
+      try {
+        await finishPackagedLifetime(owned, command, finishManaged, TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, emit);
+      } catch (error) {
+        if (!expectSupervisorLoss || !(error instanceof MxcProcessCleanupError) || !(error.cause instanceof MxcSupervisorLostError)) throw error;
+        expectedCleanupError = error;
+      }
     }
   } catch (error) {
     const failure = error instanceof Error ? { name: error.name, message: error.message } : { name: "Error", message: String(error) };
@@ -192,7 +205,14 @@ async function run(): Promise<void> {
   } finally {
     if (activeProcess) {
       try { await activeProcess.dispose(); }
-      catch (error) { emit({ event: "cleanup-failure", message: String(error) }); process.exitCode = 2; }
+      catch (error) {
+        if (error === expectedCleanupError && expectedCleanupError !== undefined) {
+          const receipt = { event: "expected-supervisor-loss", token, code: "termination-unverified" } as const;
+          emit(receipt);
+        } else {
+          emit({ event: "cleanup-failure", message: String(error) }); process.exitCode = 2;
+        }
+      }
     }
     // Retain exact supervisor process objects until the external observer has
     // duplicated them, even when verification or cancellation made them exit.
