@@ -124,7 +124,8 @@ describe("portable MCP consumer discovery", () => {
       "a-bad": ["secret-probe"],
       "b-sse": { type: "sse", url: "https://example.test/events" },
       "c-auth": { type: "stdio", command: "./server/run" },
-      "d-bad-sse": { type: "sse", url: 5 },
+      "d-bad-sse": { type: "sse", url: "not a URL" },
+      "e-bad-sse": { type: "sse", url: "https://example.test/events", headers: { "X-Client": "line\nbreak" } },
       constructor: { type: "stdio", command: "./server/run" },
       "z-good": { type: "streamable-http", url: "https://example.test/mcp" },
     });
@@ -138,7 +139,7 @@ describe("portable MCP consumer discovery", () => {
     expect(result.projected.constructor).toEqual({ transport: "stdio", command: "./server/run", cwd: `\${PLUGIN_ROOT}` });
     expect(result.failures.map(({ subject, reason }) => [subject, reason])).toEqual([
       ["mcp.json#a-bad", "invalid-server"], ["mcp.json#b-sse", "unsupported-transport"], ["mcp.json#c-auth", "invalid-auth"],
-      ["mcp.json#d-bad-sse", "invalid-server"], ["mcp.json#orphan", "invalid-auth"],
+      ["mcp.json#d-bad-sse", "invalid-server"], ["mcp.json#e-bad-sse", "invalid-server"], ["mcp.json#orphan", "invalid-auth"],
     ]);
     expect(JSON.stringify(result.failures)).not.toMatch(/secret-probe|X-Secret/u);
     expect(() => parsePortableMcp(bytes)).toThrow();

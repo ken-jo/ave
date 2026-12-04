@@ -24,6 +24,7 @@ interface PortableHttpServer {
 }
 
 type PortableMcpServer = PortableStdioServer | PortableHttpServer;
+type PortableMcpDeclaration = PortableMcpServer | (Omit<PortableHttpServer, "type"> & { type: "sse" });
 
 export interface PortableMcpDocument {
   $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
@@ -83,13 +84,14 @@ function readEntries(servers: Record<string, unknown>) {
       failures.push({ name, ordinal, reason: "invalid-server", message: "Invalid MCP server declaration" });
       continue;
     }
-    if ((server as { type: string }).type === "sse") {
-      failures.push({ name, ordinal, reason: "unsupported-transport", message: "sse is not supported" });
-      continue;
-    }
+    const declaration = server as PortableMcpDeclaration;
     try {
-      validateServer(name, server as PortableMcpServer);
-      accepted[name] = server as PortableMcpServer;
+      validateServer(name, declaration);
+      if (declaration.type === "sse") {
+        failures.push({ name, ordinal, reason: "unsupported-transport", message: "sse is not supported" });
+        continue;
+      }
+      accepted[name] = declaration;
     } catch (error) {
       failures.push({ name, ordinal, reason: "invalid-server", message: (error as Error).message });
     }
@@ -114,7 +116,7 @@ function validateCwd(cwd: string, label: string): void {
   relativePath(cwd.slice(prefix.length), `${label}.cwd`);
 }
 
-function validateServer(name: string, server: PortableMcpServer): void {
+function validateServer(name: string, server: PortableMcpDeclaration): void {
   const label = `mcpServers.${name}`;
   if (!SERVER_NAME.test(name) || name.trim() !== name) throw new Error(`${label} has an invalid server name`);
   if (server.type === "stdio") {
@@ -135,7 +137,7 @@ function validateServer(name: string, server: PortableMcpServer): void {
     }
     for (const arg of server.args ?? []) if (arg.includes("\0")) throw new Error(`${label}.args contains NUL`);
     if (server.cwd !== undefined) validateCwd(server.cwd, label);
-  } else if (server.type === "streamable-http") {
+  } else {
     const url = parseBundledMcpUrl(server.url, `${label}.url`);
     if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error(`${label}.url must be an HTTPS URL without credentials`);
     for (const [key, value] of Object.entries(server.headers ?? {})) {
@@ -143,8 +145,6 @@ function validateServer(name: string, server: PortableMcpServer): void {
         throw new Error(`${label}.headers.${key} is not allowed`);
       }
     }
-  } else {
-    throw new Error(`${label}.type ${String((server as { type: unknown }).type)} is not supported`);
   }
 }
 
