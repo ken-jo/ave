@@ -31,17 +31,17 @@ async function availableLoopbackPort(): Promise<number> {
 }
 
 interface PairingState {
-  invitations: { state: string; pairingId: string | null }[];
   pairings: { id: string; state: string; epoch: number }[];
   shares: { id: string; pairingId: string; permission: string; state: string; epoch: number }[];
 }
 
-async function phoneSession(url: string) {
+async function visitPhone(url: string) {
   // Use HTTP directly so the fixture can send the document-navigation metadata.
   const page = await new Promise<IncomingMessage>((resolve, reject) => {
     get(url, {
       headers: {
         "Tailscale-User-Login": PHONE_LOGIN,
+        "accept-language": "en",
         "sec-fetch-site": "none",
         "sec-fetch-mode": "navigate",
         "sec-fetch-dest": "document",
@@ -50,19 +50,13 @@ async function phoneSession(url: string) {
     }, resolve).once("error", reject);
   });
   expect(page.statusCode).toBe(200);
+  expect(page.headers["content-type"]).toContain("text/html");
   const cookie = page.headers["set-cookie"]?.[0]?.split(";")[0];
   page.setEncoding("utf8");
   let html = "";
   for await (const chunk of page) html += chunk;
   const csrf = /"csrfToken":"([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
-  if (!cookie?.startsWith(`${COOKIE_NAME}=`) || !csrf) throw new Error("Phone session credentials are unavailable");
-  return {
-    cookie,
-    origin: PHONE_ORIGIN,
-    referer: PHONE_ORIGIN + WEB_PATH,
-    "sec-fetch-site": "same-origin",
-    "x-ave-tailnet-csrf": csrf,
-  };
+  return { cookie, csrf, html };
 }
 
 test("revoking a paired phone closes its stream and denies subsequent requests", async () => {
@@ -115,32 +109,23 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     const access = settings.getByTestId("tailnet-access-content");
     await expect.poll(() => page.evaluate(async () => {
       const result = await window.aveApi.tailnetObserver.snapshot();
-      return result.ok ? result.snapshot.verifiedWebOrigin : result.error;
-    })).toBe(PHONE_ORIGIN);
+      return result.ok ? result.snapshot : result.error;
+    })).toMatchObject({ verifiedWebOrigin: PHONE_ORIGIN, ownDeviceAdmission: false });
 
-    await access.getByTestId("tailnet-access-create-invitation").click();
-    const codeLocator = access.getByTestId("tailnet-access-invitation-code");
-    await expect(codeLocator).toBeVisible();
-    const code = (await codeLocator.textContent())?.trim();
-    if (!code) throw new Error("Desktop invitation code is unavailable");
-    expect((await readState()).invitations).toMatchObject([{ state: "open" }]);
-
-    const entry = await phoneSession(webUrl);
-    const claim = await request("/pairing/claim", {
-      method: "POST",
-      headers: { ...entry, "content-type": "application/json" },
-      body: JSON.stringify({ code, label: "Fixture phone" }),
-    });
-    expect(claim.status).toBe(202);
-    expect(await claim.json()).toMatchObject({ ok: true, pending: true });
+    const approvalPage = await visitPhone(webUrl);
+    expect(approvalPage.html).toContain("Waiting for approval");
+    expect(approvalPage.csrf).toBeUndefined();
     const pending = await readState();
-    expect(pending.pairings).toMatchObject([{ state: "pending" }]);
+    expect(pending).toMatchObject({ pairings: [{ state: "pending" }], shares: [] });
     const [pairing] = pending.pairings;
-    if (!pairing) throw new Error("Claimed pairing was not persisted");
-    expect(pending.invitations).toMatchObject([{ state: "claimed", pairingId: pairing.id }]);
+    if (!pairing) throw new Error("Pending pairing was not persisted");
 
     await access.getByTestId("tailnet-access-pairings").getByRole("button", { name: "Activate", exact: true }).click();
     await expect.poll(readState).toMatchObject({ pairings: [{ id: pairing.id, state: "active" }], shares: [] });
+    const sharePage = await visitPhone(webUrl);
+    expect(sharePage.html).toContain("Share the current conversation");
+    expect(sharePage.csrf).toBeUndefined();
+
     await access.getByTestId("tailnet-access-create-share").click();
     await expect.poll(readState).toMatchObject({
       pairings: [{ id: pairing.id, state: "active" }],
@@ -149,7 +134,15 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     const [share] = (await readState()).shares;
     if (!share) throw new Error("Observation share was not persisted");
 
-    const session = await phoneSession(webUrl);
+    const { cookie, csrf } = await visitPhone(webUrl);
+    if (!cookie?.startsWith(`${COOKIE_NAME}=`) || !csrf) throw new Error("Shared conversation session credentials are unavailable");
+    const session = {
+      cookie,
+      origin: PHONE_ORIGIN,
+      referer: PHONE_ORIGIN + WEB_PATH,
+      "sec-fetch-site": "same-origin",
+      "x-ave-tailnet-csrf": csrf,
+    };
     const beforeRevoke = await request("/snapshot", { headers: session });
     expect(beforeRevoke.status).toBe(200);
     const snapshot = await beforeRevoke.json() as { ok: boolean; snapshot: { scope: string; cursor: number } };
