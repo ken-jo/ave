@@ -14,6 +14,7 @@ import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixtu
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import { registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
@@ -103,6 +104,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     const executable = process.execPath;
     let fixture: Awaited<ReturnType<typeof openMxcMachineFixture>> | undefined;
     let unregister: (() => void) | undefined;
+    let relayStarted = false;
     try {
       fixture = await openMxcMachineFixture("Ave-Runtime-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
       establishMxcRuntimeRoot();
@@ -146,6 +148,8 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
       setWindowsSandboxSubstrate(substrate);
+      startEgressRelayService({ ask: async () => false });
+      relayStarted = true;
 
       expectBoundaryUntouched(runtime);
       expect(await runRuntime(node, uv, ["--version"], [])).toMatchObject({
@@ -178,9 +182,13 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       vi.unstubAllEnvs();
       _resetAveHomePrivacyForTest();
       try {
-        await cleanupTmpDir(created);
+        if (relayStarted) await stopEgressRelayService();
       } finally {
-        fixture?.dispose();
+        try {
+          await cleanupTmpDir(created);
+        } finally {
+          fixture?.dispose();
+        }
       }
     }
   });

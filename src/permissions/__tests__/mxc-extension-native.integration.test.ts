@@ -84,7 +84,11 @@ const MCP_DATA_SERVER = [
   '    result = { tools: [{ name: "probe", description: "Read fixture data", inputSchema: { type: "object" } }] };',
   '  } else if (notified && method === "tools/call" && params?.name === "probe") {',
   '    const data = { own: fs.readFileSync(p.join(own, "known.txt"), "utf8") };',
-  '    data.list = denied(() => fs.readdirSync(p.dirname(own)));',
+  '    try {',
+  '      data.list = "listed:" + JSON.stringify(fs.readdirSync(p.dirname(own)).sort());',
+  '    } catch (error) {',
+  '      data.list = ["EPERM", "EACCES"].includes(error.code) ? "denied" : "error:" + (error.code ?? error.name);',
+  '    }',
   '    data.sibling = denied(() => fs.readFileSync(p.join(sibling, "known.txt")));',
   '    data.create = denied(() => fs.writeFileSync(p.join(own, "new.txt"), "x"));',
   '    data.modify = denied(() => fs.writeFileSync(p.join(own, "known.txt"), "x"));',
@@ -363,7 +367,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(() => renameSync(own, moved)).toThrow();
       const output = await client.callTool("probe", {});
       expect(JSON.parse(output.text)).toEqual({
-        own: "own data", list: true, sibling: true, create: true, modify: true,
+        own: "own data", list: "denied", sibling: true, create: true, modify: true,
       });
       expect(readdirSync(parent).sort()).toEqual([id, "sibling"]);
       expect(readFileSync(join(sibling, "known.txt"), "utf8")).toBe("sibling data");
