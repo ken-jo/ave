@@ -11,6 +11,7 @@ import {
   IPC_APPROVAL_REQUEST,
   type ApprovalRequest,
 } from "../../permissions/approval-gate.js";
+import * as verifiedShell from "../../permissions/verified-shell-command.js";
 import { HookRunner } from "../../hooks/hook-runner.js";
 import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -528,6 +529,35 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
       expect(host.execute).not.toHaveBeenCalled();
     } finally {
       dropSessionApprovals(sessionId);
+    }
+  });
+
+  it.each(["allow", "strict"] as const)("reselects the route after preparation pauses in %s mode", async mode => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const prepare = verifiedShell.prepareVerifiedShellCommand;
+    const spy = vi.spyOn(verifiedShell, "prepareVerifiedShellCommand").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await resume.promise;
+      return prepare(...args);
+    });
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    pm.setMode(mode);
+    const pending = run({ ...common, pm, command: "touch flip-marker", mockOutput: "contained fixture", answer: "allow-once", rules: [] });
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before preparation"); })]);
+      expect(spy.mock.calls[0]?.[1]?.fallbackReason).toBe("disabled-for-conversation");
+      pm.setConversationShellRoute("unsandboxed-rules", "contained");
+      resume.resolve();
+      const { result, cards, execute } = await pending;
+      expect(result.is_error, result.content).toBeUndefined();
+      expect(execute.mock.calls.map(([, ctx]) => ctx.hostShellExecutionPlan?.sandboxed)).toEqual([true]);
+      expect(cards.map(card => card.commandRoute?.kind)).toEqual(mode === "strict" ? ["contained"] : []);
+      expect(existsSync(join(dir, "flip-marker"))).toBe(false);
+    } finally {
+      resume.resolve();
+      await pending;
+      spy.mockRestore();
     }
   });
 

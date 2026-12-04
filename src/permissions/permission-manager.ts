@@ -1241,6 +1241,10 @@ export class PermissionManager {
       : "contained";
   }
 
+  selectConversationShellRoute(sessionId: string) {
+    return this.conversationShellRoutes.select(sessionId, () => this.conversationShellRoute(sessionId));
+  }
+
   setConversationShellRoute(sessionId: string, route: ConversationShellRoute): void {
     if (!this.canSetConversationShellRoute(sessionId)) throw new Error("Conversation shell route authority is withheld");
     if (!this.conversationShellRoutes.set(sessionId, route)) return;

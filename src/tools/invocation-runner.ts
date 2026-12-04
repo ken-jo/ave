@@ -25,6 +25,8 @@ import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js"
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
+import type { ConversationShellRouteSelection } from "../permissions/conversation-shell-route-store.js";
+import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { prepareVerifiedShellCommand, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { withHostCdFaults } from "../shared/shell-execution.js";
@@ -394,7 +396,8 @@ export async function runToolInvocation(
   const startedAt = Date.now();
   return runWithToolExecutionCwd(opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd(), () => hookInfluenceContext.run({ context }, async () => {
     let current = toolUse;
-    for (let mutations = 0; ; mutations += 1) {
+    let mutations = 0;
+    while (true) {
       try {
         const result = await runToolInvocationAttempt(services, current, groupId, displayOrder,
           { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
@@ -412,6 +415,7 @@ export async function runToolInvocation(
         }
         return result;
       } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) continue;
         if (!(error instanceof HookInputMutationRequest)) throw error;
         const denied = mutations >= 3 || rationaleResumeContext !== undefined || opts.pluginAuthLifecycle !== undefined ||
           hostTerminalReapproval !== undefined;
@@ -434,6 +438,7 @@ export async function runToolInvocation(
           opts.callbacks?.onToolEnd?.(toolUse.name, result.content, true, { groupId, toolUseId: toolUse.id, displayOrder }, undefined, result.durationMs);
           return result;
         }
+        mutations += 1;
         current = { ...toolUse, input: structuredClone(error.input) };
       }
     }
@@ -480,6 +485,7 @@ async function runToolInvocationAttempt(
     let permissionResult: PermissionCheckResult | undefined;
     let source: ToolSource = "builtin";
     let trust: TrustLevel = "high";
+    let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
@@ -1177,10 +1183,14 @@ async function runToolInvocationAttempt(
     const hostShellInput = hostShellToolName === undefined
       ? undefined
       : parseHostShellExecutionInput(finalInput);
+    if (hostShellInput !== undefined && sessionId !== undefined &&
+      (process.platform === "darwin" || process.platform === "linux")) {
+      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
+    }
     const hostShellExecutionPlan =
       hostShellInput !== undefined
         ? getHostShellExecutionPlan(hostShellInput.executionMode, "shell", {
-            conversationRoute: services.permissionManager?.conversationShellRoute(sessionId),
+            conversationRoute: conversationRouteSelection,
           })
         : undefined;
     const shellPlanProjection = hostShellExecutionPlan === undefined
@@ -2349,6 +2359,8 @@ async function runToolInvocationAttempt(
       if (abortSignal?.aborted) return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
     }
 
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
+
     // A broker capability names a Linux guest namespace. Host shell discovery,
     // environment snapshots, and temporary-home preparation describe the
     // controller process instead, so they cannot qualify or reject this route.
@@ -2954,6 +2966,7 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
@@ -3212,6 +3225,7 @@ async function runToolInvocationAttempt(
         ? await generationAccess.runWithLease(generationLease, executeAdmitted)
         : await executeAdmitted();
     } finally {
+      conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);
       generationLease?.release();

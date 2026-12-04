@@ -40,6 +40,7 @@ import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permiss
 import { CHOKEPOINT_EFFECT } from "../permissions/effect-kind.js";
 import type { HostShellExecutionPermitBinding } from "../permissions/host-shell-execution-permit.js";
 import { HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../permissions/host-shell-execution-permit.js";
+import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
@@ -369,6 +370,7 @@ export async function executeAuthorizedToolInvocation(
     });
   };
   let permissionRecheckResult = context.permissionRecheckResult;
+  assertIssuedConversationShellRoute(hostShellExecutionPlan);
 
 
   // ── Step 5: Rate Limit (trust별) ────────────────
@@ -1272,6 +1274,7 @@ export async function executeAuthorizedToolInvocation(
     terminalWriteRefused = false;
     terminalReapproval = undefined;
     // Renew route admission after every asynchronous wait, including a card.
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
@@ -1305,6 +1308,8 @@ export async function executeAuthorizedToolInvocation(
               ...(sessionId === undefined ? {} : { sessionId }),
             },
             () => {
+              signal.throwIfAborted();
+              assertIssuedConversationShellRoute(hostShellExecutionPlan);
               assertHandlerAdmission(signal);
               if (context.replayRootBinding) {
                 const replayRoot = checkReplayRootBinding(context.replayRootBinding);
@@ -1387,6 +1392,7 @@ export async function executeAuthorizedToolInvocation(
   // A tool that never closed its stream (an error path) still releases what
   // the relay held, masked, before the call's completion is reported.
   liveOutputRelay?.end();
+  if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&

@@ -28,6 +28,7 @@ import {
   type HostShellExecutionRequest,
   type HostShellExecutionPlanAuditProjection,
 } from "./host-shell-execution-plan.js";
+import type { ConversationShellRouteSelection } from "./conversation-shell-route-store.js";
 import { claimHostShellExecutionPlanIssuer, issuedHostShellExecutionPlanGeneration } from "./host-shell-execution-plan-issuance.js";
 
 // RENDERER-SAFETY: this module is imported by the renderer (ToolApprovalContent uses isWeakSandbox / the types), so it MUST NOT statically import `asrt-sandbox.js` — that package (`@anthropic-ai/sandbox-runtime`) pulls Node built-ins (`fs`/`child_process`/`net`) into the renderer webpack bundle. The "is a server genuinely wrapped" signal therefore comes from the MAIN-process wrapped registry below (only StdioTransport, main-only, populates it) plus the active capability snapshot — never a direct gate call into asrt-sandbox.
@@ -514,7 +515,7 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
 export function getHostShellExecutionPlan(
   executionMode: HostShellExecutionRequest = "default",
   consumer: "shell" | "hook" = "shell",
-  options?: { conversationRoute?: import("../shared/conversation-shell-route.js").ConversationShellRoute },
+  options?: { conversationRoute?: import("../shared/conversation-shell-route.js").ConversationShellRoute | ConversationShellRouteSelection },
 ): HostShellExecutionPlan {
   const generation = getSandboxGeneration();
   const darwin = process.platform === "darwin";
@@ -535,6 +536,8 @@ export function getHostShellExecutionPlan(
     ? holderHook && !darwin ? _linuxHolderSupport : containerShellSubstrates[process.platform as "darwin" | "linux"]
     : undefined;
   const containerRawIpProbe = recorded?.state === "available" ? recorded.rawIpProbe : undefined;
+  const conversationRoute = consumer === "shell" ? options?.conversationRoute : undefined;
+  const selection = typeof conversationRoute === "object" ? conversationRoute : undefined;
   const plan = buildHostShellExecutionPlan({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
@@ -544,13 +547,13 @@ export function getHostShellExecutionPlan(
       ? getWindowsMxcShellEgressMeasurement()?.coverage
       : posixContainerMeasuredEgress(containerRawIpProbe),
     executionMode,
-    conversationRoute: consumer === "shell" ? options?.conversationRoute : undefined,
+    conversationRoute: typeof conversationRoute === "object" ? conversationRoute.route : conversationRoute,
     unavailableCauses: _bootOutcome?.causes,
     unavailableSandboxRequiresAsk: privacyFailure !== undefined || windowsDenyUnenforceableAtBoot() !== undefined,
     unconfinedShellDenied: privacyFailure !== undefined && !isAveHomePrivacyApprovable(privacyFailure.category),
     homePrivacyVerified: isAveHomePrivacyVerifiedAtBoot(),
   });
-  recordIssuedHostShellExecutionPlan(plan, generation);
+  recordIssuedHostShellExecutionPlan(plan, generation, selection);
   return plan;
 }
 
