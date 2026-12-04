@@ -14,9 +14,12 @@ import { VerdictCache } from "../reviewer/verdict-cache.js";
 import { setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { admitWindowsLookupPaths } from "../admitted-obligation.js";
 import { ProjectRuleScopes } from "../rules/rule-scopes.js";
-import { resolveGitBashExecutable } from "../rules/git-bash-executable.js";
+import { gitBashExecutableCurrent, resolveGitBashExecutable } from "../rules/git-bash-executable.js";
 import { buildHostShellExecutionPermitBinding, consumeHostShellExecutionPermitForSpawn, mintHostShellExecutionPermit } from "../host-shell-execution-permit.js";
 
 // The expected behavior comes from docs/architecture/permission-decision-tree.md.
@@ -87,6 +90,36 @@ describe("permission manager pipeline integration", () => {
 
       await manager.addRulePersist({ ...rule, gitBashExecutable: proof.executable }, { kind: "project", projectCwd: cwd });
       expect(check()).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
+      expect(gitBashExecutableCurrent(proof)).toBe(true);
+
+      const checkWithReplacement = (checkCurrent: () => unknown) => withLocalityDecision(() => {
+        const executable = join(bin, "sort.exe");
+        const previous = join(bin, "previous.exe");
+        const replacement = join(bin, "replacement.exe");
+        // Equal contents isolate the file identity from the digest.
+        writeFileSync(replacement, "fixture");
+        expect(admitWindowsLookupPaths([executable], "preview").get(executable)?.kind).toBe("file");
+        const pin = windowsPathFacts.pinWindowsPaths;
+        let replaced = false;
+        const lookup = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) => {
+          if (!replaced && paths.includes(executable)) {
+            renameSync(executable, previous);
+            replaced = true;
+            renameSync(replacement, executable);
+          }
+          return pin(paths, options);
+        });
+        try {
+          const result = checkCurrent();
+          expect(replaced).toBe(true);
+          return result;
+        } finally {
+          lookup.mockRestore();
+          if (replaced) renameSync(previous, executable);
+        }
+      });
+      expect(checkWithReplacement(() => gitBashExecutableCurrent(proof))).toBe(false);
+      expect(checkWithReplacement(check)).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
     },
   );
 

@@ -4,8 +4,10 @@ import { win32 } from "node:path";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { analyzeShell } from "../../shared/shell-analysis.js";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
+import { matchesWindowsConfigurationFacts } from "../../shared/windows-configuration-handles.js";
+import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { isPlainWindowsPathComponent } from "../../shared/windows-path-spelling.js";
-import { admitWindowsLookupPaths } from "../admitted-obligation.js";
+import { stripExtendedPathPrefix } from "../sandbox-path-spelling.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
 import { verifiedShellExecution, type VerifiedShellCommand } from "../verified-shell-command.js";
 import { literalShellWord } from "./shell-exfiltration.js";
@@ -116,18 +118,7 @@ function resolveProgram(program: string, lookup: GitBashLookup): ShellExecutable
     const candidate = existing[0];
     if (candidate === undefined) continue;
     if (existing.length !== 1 || !/\.exe$/i.test(candidate.path)) return undefined;
-    const row = admitWindowsLookupPaths([candidate.path], "preview").get(candidate.path);
-    if (row?.kind !== "file" || row.identity === null || BigInt(row.identity.fileId) === 0n
-        || row.changeTime === null || win32.relative(candidate.path, row.target) !== ""
-        || writeRoots.some(root => contains(root, row.target))) return undefined;
-    const sha256 = hashExecutable(candidate.route.verdict);
-    if (sha256 === undefined) return undefined;
-    const after = admitWindowsLookupPaths([candidate.path], "preview").get(candidate.path);
-    if (after?.kind !== "file" || after.identity?.fileId !== row.identity.fileId
-        || after.identity.volumeSerial !== row.identity.volumeSerial || after.changeTime !== row.changeTime
-        || win32.relative(row.target, after.target) !== "") return undefined;
-    const identity = `file:${BigInt(row.identity.volumeSerial)}:${BigInt(row.identity.fileId)}`;
-    return Object.freeze({ path: row.target, identity, sha256 });
+    return proveExecutable(candidate.path, candidate.route.verdict, writeRoots);
   }
   return undefined;
 }
@@ -144,23 +135,40 @@ function contains(root: string, path: string): boolean {
   return relative !== ".." && !relative.startsWith("..\\") && !win32.isAbsolute(relative);
 }
 
-function hashExecutable(verdict: ReturnType<typeof admitLocalRoute>["verdict"]): string | undefined {
+function proveExecutable(path: string, verdict: ReturnType<typeof admitLocalRoute>["verdict"], writeRoots: readonly string[]): ShellExecutableIdentity | undefined {
   const fd = localFs.open(verdict, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.size > BigInt(MAX_HASH_BYTES)) return undefined;
-    const hash = createHash("sha256");
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    let total = 0;
-    for (;;) {
-      const bytes = readSync(fd, buffer, 0, buffer.length, null);
-      if (bytes === 0) break;
-      total += bytes;
-      if (total > MAX_HASH_BYTES) return undefined;
-      hash.update(buffer.subarray(0, bytes));
-    }
+    const sha256 = hashExecutable(fd, before.size);
+    if (sha256 === undefined) return undefined;
     const after = fstatSync(fd, { bigint: true });
-    return before.size === BigInt(total) && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs
-      ? hash.digest("hex") : undefined;
+    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) return undefined;
+
+    // Pin the name afresh while the hashed handle is still open.
+    const [facts] = pinWindowsPaths([path]);
+    if (facts?.exists !== true || facts.directory || facts.canonical === null || facts.volumeSerial === null
+        || facts.fileId === null || BigInt(facts.fileId) === 0n || admitWindowsReparse(facts, "grant") !== true
+        || !matchesWindowsConfigurationFacts(before, { path, facts, changeTimeRequired: true })) return undefined;
+    const target = stripExtendedPathPrefix(facts.canonical);
+    if (win32.relative(path, target) !== "" || writeRoots.some(root => contains(root, target))) return undefined;
+
+    // The matched pathname pin also carries the full-width identity stored in existing rules.
+    const identity = `file:${BigInt(facts.volumeSerial)}:${BigInt(facts.fileId)}`;
+    return Object.freeze({ path: target, identity, sha256 });
   } finally { closeSync(fd); }
+}
+
+function hashExecutable(fd: number, size: bigint): string | undefined {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let total = 0;
+  for (;;) {
+    const bytes = readSync(fd, buffer, 0, buffer.length, null);
+    if (bytes === 0) break;
+    total += bytes;
+    if (total > MAX_HASH_BYTES) return undefined;
+    hash.update(buffer.subarray(0, bytes));
+  }
+  return size === BigInt(total) ? hash.digest("hex") : undefined;
 }
