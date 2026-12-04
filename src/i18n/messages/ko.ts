@@ -1012,6 +1012,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_executor.denialRestructureCommand": "대상 경로를 바꿔도 명령 형태에 대한 이 차단은 해제되지 않습니다. 요청한 작업을 지원하는 경우에만 허용된 명령이나 내장 도구를 사용하세요. 그렇지 않으면 해당 작업을 지원하지 않는다고 알리세요.",
   "be_executor.denialSensitivePathPermanent": "이 경로는 모든 세션에서 보호되며 어떤 승인으로도 읽을 수 없습니다. 사용자에게 승인을 요청하지 말고, 허용된 디렉토리에 사용자가 복사해 둔 사본을 사용하세요.",
   "be_executor.metaToolAskOverrideReason": "meta tool decisionOverride='ask' — 사용자 컨펌 필요",
+  "be_executor.headlessHostRuleRequired": "승인할 사람이 없고 일치하는 저장된 허용 규칙도 없어 호스트 명령을 건너뛰었습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나 적용할 허용 규칙을 저장하세요.",
   "be_executor.permBlockDeny": "[권한 차단] 도구 '{name}' ({source}, trust:{trust}) — {reason}",
   "be_executor.permBlockHeadlessDeny": "[권한 차단 — headless] 도구 '{name}' ({source}) — {reason}",
   "be_executor.hookPermissionBlock": "[Hook Permission 차단] {reason}",

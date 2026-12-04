@@ -1,4 +1,4 @@
-import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE } from "../permissions/decision-pipeline.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 /**
  * RoutineEngine — routine execution engine.
@@ -367,7 +367,7 @@ export class RoutineEngine {
       return {
         routineId: input.id,
         trigger: input.trigger,
-        summary: [summary, ...Array.from(skippedHostCalls, () => HEADLESS_HOST_RULE_REQUIRED_MESSAGE)].filter(Boolean).join("\n"),
+        summary: [summary, ...Array.from(skippedHostCalls, () => t("be_executor.headlessHostRuleRequired"))].filter(Boolean).join("\n"),
         generatedAt,
         sessionId,
       };

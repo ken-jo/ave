@@ -1,7 +1,8 @@
+import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
 /**
  * RoutineEngine.runRoutine — unit tests.
  */
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
@@ -95,7 +96,14 @@ describe("RoutineEngine.runRoutine", () => {
     );
   });
 
-  it("includes one saved-rule notice per denied host call in the summary", async () => {
+  it.each([
+    ["en", HEADLESS_HOST_RULE_REQUIRED_MESSAGE],
+    ["ko", "승인할 사람이 없고 일치하는 저장된 허용 규칙도 없어 호스트 명령을 건너뛰었습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나 적용할 허용 규칙을 저장하세요."],
+  ] as const)("includes one saved-rule notice per denied host call in the summary (%s)", async (locale, notice) => {
+    await loadLocaleMessages(locale);
+    const previousLocale = getLocale();
+    setLocale(locale);
+    onTestFinished(() => { setLocale(previousLocale); });
     const loop = {
       ...makeLoop(),
       runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
@@ -109,7 +117,7 @@ describe("RoutineEngine.runRoutine", () => {
 
     const result = await engine.runRoutine({ id: "scheduled-notice", trigger: "schedule", prePrompt: "Run" });
 
-    expect(result.summary).toBe(`Finished\n${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}`);
+    expect(result.summary).toBe(`Finished\n${notice}`);
   });
 
   it("uses <summary> tag content as summary", async () => {

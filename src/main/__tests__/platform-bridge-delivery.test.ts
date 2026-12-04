@@ -1,6 +1,7 @@
+import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createPlatformBridgeDeliveryAdapter,
   platformBridgeDeliverySendFailureError,
@@ -205,7 +206,14 @@ describe("PlatformBridgeDeliveryAdapter", () => {
     expect(JSON.stringify(sent)).not.toContain("private");
   });
 
-  it("sends one saved-rule notice to the paired recipient", async () => {
+  it.each([
+    ["en", HEADLESS_HOST_RULE_REQUIRED_MESSAGE],
+    ["ko", "승인할 사람이 없고 일치하는 저장된 허용 규칙도 없어 호스트 명령을 건너뛰었습니다. 다시 시도하지 마세요. 승인할 수 있는 세션에서 실행하거나 적용할 허용 규칙을 저장하세요."],
+  ] as const)("sends one saved-rule notice to the paired recipient (%s)", async (locale, notice) => {
+    await loadLocaleMessages(locale);
+    const previousLocale = getLocale();
+    setLocale(locale);
+    onTestFinished(() => { setLocale(previousLocale); });
     const { sent, adapter } = recordingAdapter();
     const channel = adapter.openChannel("paired-notice", CONVERSATION_ID);
     const denial = event(1, { kind: "tool.state", state: "failed", hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE });
@@ -216,7 +224,7 @@ describe("PlatformBridgeDeliveryAdapter", () => {
 
     expect(sent).toEqual([
       { kind: "snapshot", cursor: 0, status: "idle", text: "" },
-      { kind: "text", cursor: 1, text: HEADLESS_HOST_RULE_REQUIRED_MESSAGE },
+      { kind: "text", cursor: 1, text: notice },
     ]);
   });
 
