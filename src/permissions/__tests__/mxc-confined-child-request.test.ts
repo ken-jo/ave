@@ -2,11 +2,10 @@ import { describe, expect, it } from "vitest";
 import { buildMxcConfinedChildRequest, type MxcConfinedChildRequestInput } from "../mxc-confined-child-request.js";
 
 function input(): MxcConfinedChildRequestInput {
-  const stagingRoot = "D:\\mxc-runtime\\staging\\0123456789abcdef0123456789abcdef";
   return {
     command: "C:\\runtime\\runtime.exe", args: ["D:\\staging\\entry.js", "", "a b", 'a"b', "tail\\"],
-    stagingRoot, cwd: stagingRoot, home: stagingRoot + "\\home", temp: stagingRoot + "\\temp",
-    grants: { readwrite: [stagingRoot], readonly: ["C:\\runtime", "C:\\Windows"], denied: [stagingRoot + "\\private"] },
+    cwd: "D:\\staging", home: "D:\\staging\\home", temp: "D:\\staging\\temp",
+    grants: { readwrite: ["D:\\staging"], readonly: ["C:\\runtime", "C:\\Windows"], denied: ["D:\\staging\\private"] },
     baseEnv: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\profile\\AppData\\Local", ELECTRON_RUN_AS_NODE: "1" },
     proxyUrl: "http://127.0.0.1:43210",
   };
@@ -14,7 +13,7 @@ function input(): MxcConfinedChildRequestInput {
 
 describe("per-holder native request", () => {
 
-  it("keeps cross-volume content grants and enumerates only the holder's HOME", () => {
+  it("keeps cross-volume content grants without granting enumeration", () => {
     const spec = input();
     const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
     const request = buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory,
@@ -25,7 +24,7 @@ describe("per-holder native request", () => {
       deniedPaths: spec.grants.denied,
       clearPolicyOnExit: true,
     });
-    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [spec.home] } } });
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
   });
 
   it.each([
@@ -41,10 +40,8 @@ describe("per-holder native request", () => {
     expect(() => buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory, grants: overlapping })).toThrow(/marketplace data isolation/);
   });
 
-  it("keeps UI, endpoint scoping and empty enumeration without a staging grant", () => {
-    const spec = input();
-    const request = buildMxcConfinedChildRequest({ ...spec, stagingRoot: undefined,
-      grants: { ...spec.grants, readwrite: [spec.home, spec.temp] }, cwd: spec.home });
+  it("keeps UI enabled and endpoint scoping with an empty enumeration policy", () => {
+    const request = buildMxcConfinedChildRequest(input());
     expect(request.ui).toEqual({ disable: false, clipboard: "none", allowInputInjection: false });
     expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" },
       runtimeConfig: { networkProxy: input().proxyUrl } });
@@ -107,15 +104,12 @@ describe("per-holder native request", () => {
   });
 
   it("copies immutable policy arrays and never grants another holder's roots", () => {
+    const first = buildMxcConfinedChildRequest(input());
     const spec = input();
-    const first = buildMxcConfinedChildRequest(spec);
-    const stagingRoot = "E:\\mxc-runtime\\staging\\fedcba9876543210fedcba9876543210";
-    const home = stagingRoot + "\\home";
-    const second = buildMxcConfinedChildRequest({ ...spec, stagingRoot, cwd: stagingRoot, home, temp: stagingRoot + "\\temp",
-      grants: { ...spec.grants, readwrite: [stagingRoot] } });
-    expect(second.filesystem?.readwritePaths).toEqual([stagingRoot]);
-    expect(second.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [home] } } });
+    const second = buildMxcConfinedChildRequest({ ...spec, cwd: "E:\\other", home: "E:\\other\\home", temp: "E:\\other\\temp",
+      grants: { ...spec.grants, readwrite: ["E:\\other"] } });
+    expect(second.filesystem?.readwritePaths).not.toContain("D:\\staging");
     first.filesystem!.readwritePaths!.push("D:\\unrelated");
-    expect(spec.grants.readwrite).toEqual([spec.stagingRoot]);
+    expect(input().grants.readwrite).toEqual(["D:\\staging"]);
   });
 });

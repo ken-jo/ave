@@ -5,7 +5,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
-import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
@@ -30,7 +29,7 @@ import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtens
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
-import { isWindowsPathAtOrUnder, rankMxcRowsBySpelling } from "../mxc-windows.js";
+import { rankMxcRowsBySpelling } from "../mxc-windows.js";
 import * as sandboxCapability from "../sandbox-capability.js";
 
 vi.mock("../egress-host-listener.js", async (original) => ({
@@ -58,14 +57,6 @@ process.stdin.on("data", (chunk) => chunks.push(chunk)).on("end", async () => {
   }
   process.stdout.write(JSON.stringify(out));
 });`;
-
-function expectStagingEnumeration(request: ContainerRequest, staging: string): void {
-  if (request.containment?.type !== "processcontainer") throw new Error("Expected an extension process container");
-  const enumeratePaths = request.containment.config?.filesystem?.enumeratePaths ?? [];
-  expect(request.filesystem?.readwritePaths).toContain(staging);
-  expect(enumeratePaths).toHaveLength(1);
-  for (const path of enumeratePaths) expect(isWindowsPathAtOrUnder(path, staging), path).toBe(true);
-}
 
 function runMxcRequest(env: Record<string, string>, request: unknown): { exitCode?: number; stdout?: string; threw?: string } {
   const child = spawnSync(process.execPath, ["-e", RUNNER], { input: JSON.stringify(request), env, encoding: "utf8", windowsHide: true, timeout: 120_000 });
@@ -261,7 +252,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         if (home === undefined) throw new Error("The admitted holder request has no HOME");
         const staging = dirname(home);
         observedStaging = staging;
-        expectStagingEnumeration(request, staging);
+        expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
         // No .ave carrier on Windows: its absent name is denied, so every emitted deny is a vacant name directly under the root.
         const carrier = join(staging, ".ave");
         const protectedPaths = [join(staging, ".vscode"), join(staging, ".git"), join(staging, ".agents"), carrier];
@@ -381,9 +372,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(owned.startEvidence?.requestDigest).toBe(mxcRequestDigest(request));
       expect(request.filesystem?.readonlyPaths).toContain(own);
       expect(request.filesystem?.readonlyPaths).not.toContain(sibling);
-      const home = request.environment?.HOME;
-      if (home === undefined) throw new Error("The admitted holder request has no HOME");
-      expectStagingEnumeration(request, dirname(home));
+      expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
       const volumeRoots = [...new Set([
         parent, sibling, command,
         ...(request.filesystem?.readonlyPaths ?? []),

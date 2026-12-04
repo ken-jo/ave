@@ -1,15 +1,13 @@
 import { win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
-import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
-import { isWindowsPathAtOrUnder, strictlyUnder } from "./mxc-windows.js";
 
 type RequestFilesystem = NonNullable<ContainerRequest["filesystem"]>;
 type ValidatedMxcExtensionRequest = ContainerRequest & {
   filesystem: RequestFilesystem & Required<Pick<RequestFilesystem, "readwritePaths" | "readonlyPaths" | "deniedPaths">>;
 };
 
-/** Validate the sealed request without expanding its grants. */
+/** Admission and ancestor-query synthesis belong to the plan owner. This boundary never expands it. */
 export function assertMxcExtensionRequest(value: unknown): asserts value is ValidatedMxcExtensionRequest {
   const fail = (): never => { throw new MxcProcessContractError("Invalid extension container request"); };
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
@@ -23,7 +21,7 @@ export function assertMxcExtensionRequest(value: unknown): asserts value is Vali
   const config = request.containment?.type === "processcontainer" ? request.containment.config : undefined;
   if (!config || Object.keys(config).some((key) => key !== "filesystem")
     || !config.filesystem || Object.keys(config.filesystem).some((key) => key !== "enumeratePaths")
-    || !Array.isArray(config.filesystem.enumeratePaths)) fail();
+    || !Array.isArray(config.filesystem.enumeratePaths) || config.filesystem.enumeratePaths.length !== 0) fail();
   const filesystem = request.filesystem!;
   if (Object.keys(filesystem).some((key) => !["readwritePaths", "readonlyPaths", "deniedPaths", "clearPolicyOnExit"].includes(key))) fail();
   for (const paths of [filesystem.readwritePaths, filesystem.readonlyPaths, filesystem.deniedPaths]) {
@@ -47,24 +45,6 @@ export function assertMxcExtensionRequest(value: unknown): asserts value is Vali
   }
   for (const key of ["SYSTEMROOT", "LOCALAPPDATA", "HOME", "TEMP", "TMP"]) {
     if (!Object.entries(environment!).some(([name, entry]) => name.toUpperCase() === key && entry && winPath.isAbsolute(entry))) fail();
-  }
-  const enumeratePaths = config!.filesystem!.enumeratePaths!;
-  if (enumeratePaths.length !== 0) {
-    const { HOME: home, TEMP: temp, LOCALAPPDATA: localAppData } = environment!;
-    const stagingParent = winPath.dirname(winPath.dirname(home ?? ""));
-    if (!home || !temp || localAppData !== home) fail();
-    // The sealed environment comes from the holder adapter. The shared HOME/temp layout identifies its exact write grant.
-    let staging: string;
-    try { staging = assertMxcHolderStaging({ stagingParent, home: home!, temp: temp! }); }
-    catch { return fail(); }
-    if (!filesystem.readwritePaths!.includes(staging)) fail();
-    for (const path of enumeratePaths) {
-      if (typeof path !== "string" || !/^[a-z]:\\/i.test(path) || winPath.normalize(path) !== path
-        || /[<>:"|?*\0\r\n]|[. ](?:\\|$)|\\$/u.test(path.slice(2))
-        || !isWindowsPathAtOrUnder(path, staging)
-        || roots.some((root) => strictlyUnder(root, path))
-        || filesystem.deniedPaths!.some((deny) => isWindowsPathAtOrUnder(path, deny))) fail();
-    }
   }
   const network = request.network;
   if (!network || Object.keys(network).some((key) => !["egress", "ingress", "runtimeConfig"].includes(key))

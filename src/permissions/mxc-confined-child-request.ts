@@ -13,7 +13,6 @@ export interface MxcConfinedChildRequestInput {
   readonly cwd: string;
   readonly home: string;
   readonly temp: string;
-  readonly stagingRoot?: string;
   readonly grants: MxcFilesystemGrants;
   readonly dataOnlyDirectory?: string;
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
@@ -68,14 +67,9 @@ export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput
     TEMP: input.temp, TMP: input.temp, TMPDIR: input.temp, PWD: input.cwd,
   });
   assertMxcFilesystemPolicy(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory);
-  if (input.stagingRoot !== undefined && winPath.dirname(input.home) !== input.stagingRoot) {
-    throw new Error("Container HOME must be inside this holder's staging root");
-  }
-  // Windows needs directory queries to create its AppContainer temp beneath LOCALAPPDATA.
-  const enumeratePaths = input.stagingRoot === undefined ? [] : [input.home];
   const request: ContainerRequest = {
     command,
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
     workingDirectory: input.cwd,
     environment,
     inheritDefaultEnvironment: false,

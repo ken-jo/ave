@@ -67,8 +67,7 @@ vi.mock("../../permissions/confined-child.js", async (original) => {
     spawnMxcConfinedChild: async (spec: Record<string, never>) => {
       state.nativeStarts += 1;
       state.requests.push(buildMxcConfinedChildRequest({ command: spec.command, args: spec.args, cwd: spec.cwd,
-        home: spec.home, temp: spec.temp, stagingRoot: spec.stagingRoot,
-        grants: { readwrite: spec.allowWrite, readonly: spec.allowRead, denied: [] },
+        home: spec.home, temp: spec.temp, grants: { readwrite: spec.allowWrite, readonly: spec.allowRead, denied: [] },
         baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, proxyUrl: "http://127.0.0.1:43210" }));
       const server = containedServer();
       return { process: server.process, confinement: "windows-mxc", release: server.release };
@@ -216,9 +215,6 @@ describe("contained MCP request", () => {
     expect(request!.environment!.LOCALAPPDATA).toBe(request!.environment!.HOME);
     expect(request!.environment!.APPDATA).toBe(request!.environment!.HOME);
     expect(request!.environment!.LOCALAPPDATA).toMatch(STAGING_HOME_PATTERN);
-    expect(request!.containment).toEqual({
-      type: "processcontainer", config: { filesystem: { enumeratePaths: [request!.environment!.HOME] } },
-    });
     expect(request!.workingDirectory).toBe(SANDBOX);
     expect(request!.inheritDefaultEnvironment).toBe(false);
     expect(request!.command.startsWith(`"${NODE}"`)).toBe(true);
