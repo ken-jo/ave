@@ -225,7 +225,13 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               await owned.dispose();
               return null;
             }
-            const workloadStderr = wrapped === undefined ? owned.stderr : await readHolderStartup(owned.stderr);
+            let workloadStderr: AsyncIterable<Buffer> = owned.stderr;
+            if (wrapped !== undefined) {
+              const startup = readHolderStartup(owned.stderr);
+              // A failed native wait can leave the pipe open. A successful wait
+              // can beat the pipe read for a short workload, so still read its record.
+              workloadStderr = await Promise.race([startup, owned.completion.then(() => startup)]);
+            }
             if (stopping) {
               await owned.dispose();
               return null;

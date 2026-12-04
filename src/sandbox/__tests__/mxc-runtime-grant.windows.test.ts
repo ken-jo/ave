@@ -11,6 +11,7 @@ import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
+import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
@@ -104,6 +105,8 @@ function expectBoundaryUntouched(runtime: string): void {
 
 describe.runIf(process.platform === "win32")("runtime boundary read grants under the Windows container", () => {
   it("runs uv and a venv interpreter from the runtime boundary with only their children granted", { timeout: 300_000 }, async (context) => {
+    const trace = traceMxcNativeSupervisor("runtime-grant");
+    if (trace) context.onTestFinished(trace.finish);
     const sourceResources = { resourcePath: resolve("resources"), isPackaged: false };
     configureHostResources(sourceResources);
     const mxc = await requireMxcCapability(context.skip);
@@ -161,6 +164,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       relayStarted = true;
 
       expectBoundaryUntouched(runtime);
+      trace?.mark("runtime-uv-denied");
       expect(await runRuntime(node, uv, ["--version"], [])).toMatchObject({
         error: expect.stringMatching(/^(?:EACCES|EPERM|ENOENT)$/),
         status: null,
@@ -168,6 +172,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
 
       const uvReads = hostRuntimeReads(uv);
       expect(uvReads).toEqual([join(runtime, "uv")]);
+      trace?.mark("runtime-uv-granted");
       expect(await runRuntime(node, uv, ["--version"], uvReads, runtime)).toMatchObject({
         status: 0,
         stdout: expect.stringMatching(/^uv \d/),
@@ -185,6 +190,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
         "print(sys.base_prefix)",
         "print(six.__file__)",
       ].join("\n"));
+      trace?.mark("runtime-python-granted");
       const result = await runRuntime(node, python, ["-I", probe], [work, ...pythonReads], runtime);
       expect(result.status, result.error ?? result.stderr).toBe(0);
       const [prefix, basePrefix, sixFile] = result.stdout?.trim().toLowerCase().split(/\r?\n/) ?? [];

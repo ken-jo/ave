@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
+import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
 import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
@@ -282,6 +283,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), bootstrap);
       const script = [
         '$ErrorActionPreference = "Stop"',
+        '$ProgressPreference = "SilentlyContinue"',
         '$expected = Join-Path (Split-Path $env:HOME) "temp"',
         'if ($env:TEMP -ne $expected -or $env:TMP -ne $expected -or $env:TMPDIR -ne $expected -or $env:LOCALAPPDATA -ne $env:HOME) { exit 93 }',
         '$file = [IO.File]::Open((Join-Path $expected "native.tmp"), [IO.FileMode]::CreateNew)',
@@ -306,6 +308,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       expect(existsSync(join(temp, "native.tmp"))).toBe(true);
       rmSync(join(temp, "native.tmp"));
       const grandchild = Buffer.from([
+        '$ProgressPreference = "SilentlyContinue"',
         '[IO.File]::WriteAllText((Join-Path $env:TEMP "grandchild.pid"), [string]$PID)',
         'Start-Sleep -Seconds 100',
       ].join("; "), "utf16le").toString("base64");
@@ -514,6 +517,8 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
   );
 
   it("initializes a marketplace MCP server over owned stdio with its own read-only data", { timeout: 120_000 }, async (context) => {
+    const trace = traceMxcNativeSupervisor("marketplace-mcp");
+    if (trace) context.onTestFinished(trace.finish);
     const sourceResources = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
     configureHostResources(sourceResources);
     const mxc = await requireMxcCapability(context.skip);
@@ -559,7 +564,9 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       client = new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
         undefined, undefined, undefined, undefined, undefined,
         { root: payload, dataDirectory: own, digest: "fixture", assertCurrent: () => {} });
+      trace?.mark("mcp-connect");
       await client.connect();
+      trace?.mark("mcp-connected");
       expect(client.getState().status).toBe("connected");
       expect(sandboxCapability.isMcpServerWrapped(id)).toBe(true);
       expect(start).toHaveBeenCalledOnce();
@@ -588,7 +595,9 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(dataHold?.isHeld()).toBe(false);
       const moved = join(parent, "moved");
       expect(() => renameSync(own, moved)).toThrow();
+      trace?.mark("mcp-call");
       const output = await client.callTool("probe", { volumeRoots });
+      trace?.mark("mcp-reply");
       expect(JSON.parse(output.text)).toEqual({
         own: "own data", parentListDenied: true, siblingListDenied: true,
         volumeListDenied: volumeRoots.map(() => true), sibling: true, create: true, modify: true,
@@ -596,7 +605,9 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(readFileSync(join(sibling, "known.txt"), "utf8")).toBe("sibling data");
       expect(readFileSync(join(own, "known.txt"), "utf8")).toBe("own data");
       expect(existsSync(join(own, "new.txt"))).toBe(false);
+      trace?.mark("mcp-disconnect");
       await client.disconnect(true);
+      trace?.mark("mcp-disconnected");
       renameSync(own, moved);
     } finally {
       try {
