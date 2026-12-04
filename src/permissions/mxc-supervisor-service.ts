@@ -31,6 +31,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   let owned: MxcNativeProcess | undefined;
   let processPin: ReturnType<MxcSupervisorRuntime["pinProcess"]> | undefined;
   let releaseImage: (() => void) | undefined;
+  let releaseDataDirectory: (() => void) | undefined;
   let admissionAuthorization: { resolve(authorized: boolean | MxcReleaseProof): void } | undefined;
   let nativeObservation: { id: number; resolve(): void } | undefined;
   let ownerLost = false;
@@ -133,12 +134,16 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (requireRelease) throw new MxcProcessContractError("Missing extension authorization at native creation");
                   return;
                 }
-                const source = assertMxcReleaseGate(release);
-                if (source !== undefined) {
-                  releaseDirectory = runtime.holdDirectory?.(source);
+                const { cwdHold, dataHold } = assertMxcReleaseGate(release);
+                if (cwdHold !== undefined) {
+                  releaseDirectory = runtime.holdDirectory?.(cwdHold);
                   if (releaseDirectory === undefined) throw new MxcProcessContractError("Missing supervisor working directory hold");
-                  assertMxcReleaseGate(release);
                 }
+                if (dataHold !== undefined) {
+                  releaseDataDirectory = runtime.holdDirectory?.(dataHold);
+                  if (releaseDataDirectory === undefined) throw new MxcProcessContractError("Missing supervisor marketplace data hold");
+                }
+                assertMxcReleaseGate(release);
               }, () => {
                 creationStarted = true;
                 spawnPending = true;
@@ -289,6 +294,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   } finally {
     processPin?.close();
     if (!spawnPending) releaseImage?.();
+    if (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined) releaseDataDirectory?.();
     clearTimeout(watchdog);
     liveness.off("end", handleOwnerLoss); liveness.off("close", handleOwnerLoss); liveness.off("error", handleLivenessError); liveness.off("data", handleLivenessData);
     channel.input.destroy();

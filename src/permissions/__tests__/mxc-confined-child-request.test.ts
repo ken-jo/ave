@@ -12,6 +12,30 @@ function input(): MxcConfinedChildRequestInput {
 }
 
 describe("per-holder native request", () => {
+
+  it("keeps data-only reads out of the query paths of the sealed request", () => {
+    const spec = input();
+    const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
+    const request = buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory,
+      grants: { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] } });
+    expect(request.filesystem?.readonlyPaths).toEqual([...spec.grants.readonly, dataOnlyDirectory]);
+    expect(request.filesystem?.readwritePaths).toEqual(spec.grants.readwrite);
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: ["D:\\", "C:\\"] } } });
+  });
+
+  it.each([
+    ["readonly", "E:\\profile"],
+    ["readonly", "E:\\profile\\mcp-data"],
+    ["readonly", "E:\\profile\\mcp-data\\sibling"],
+    ["readwrite", "E:\\profile\\mcp-data\\own"],
+  ] as const)("refuses overlapping %s policy for %s", (rank, path) => {
+    const spec = input();
+    const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
+    const grants = { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] };
+    const overlapping = { ...grants, [rank]: [...grants[rank], path] };
+    expect(() => buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory, grants: overlapping })).toThrow(/marketplace data isolation/);
+  });
+
   it("keeps UI enabled and endpoint scoping with query-only volume ancestors", () => {
     const request = buildMxcConfinedChildRequest(input());
     expect(request.ui).toEqual({ disable: false, clipboard: "none", allowInputInjection: false });

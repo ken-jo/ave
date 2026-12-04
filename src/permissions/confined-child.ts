@@ -31,7 +31,7 @@ import {
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
-import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
+import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
   getExtensionBackendPlan,
@@ -46,6 +46,7 @@ import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
+import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "./windows-data-directory.js";
 import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
 import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "./mxc-ranked-holder-filesystem.js";
@@ -200,6 +201,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly filesystemOwnership: MxcExtensionFilesystemOwnership;
   /** The holder's host-minted staging root, the one write grant inside the container's own state. */
   readonly stagingRoot?: string;
+  readonly dataOnlyDirectory?: string;
   readonly holder: object;
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
@@ -584,6 +586,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     });
     return { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy };
   });
+  const dataDirectory = spec.dataOnlyDirectory;
+  const dataIdentity = dataDirectory === undefined ? undefined : admitWindowsDataDirectory(dataDirectory);
   const prepared = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => composeFilesystem(true)));
   const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
   const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
@@ -650,6 +654,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }
     throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
   }
+  if (dataDirectory !== undefined) admitWindowsRequest("http://127.0.0.1:65535", spec.signal);
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
   const egress = openEgressInvocation(spec.egressOwner, { abortSignal: signal });
@@ -657,6 +662,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   let linuxStaging: LinuxHolderStaging | undefined;
   let native: MxcHolderProcess | undefined;
   let cwdHold: HeldWindowsDirectory | undefined;
+  let dataHold: HeldWindowsDirectory | undefined;
   const watchedClaim = grants.watched === undefined ? undefined : claimMxcWatchedRows(grants.watched, { commandId: egress.token });
   let binding: NativeHolderBinding | undefined;
   let starting: Promise<unknown> | undefined;
@@ -687,6 +693,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (startCleanupFailure !== undefined) failures.push(startCleanupFailure);
       if (failures.length) throw new MxcProcessCleanupError("Extension tree cleanup is unverified", { cause: new AggregateError(failures) });
       await cwdHold?.release();
+      await dataHold?.release();
       await lease?.close();
       // Guarded, not optional-chained: elsewhere the release below runs in the same turn as on main.
       if (linuxStaging) await linuxStaging.remove();
@@ -716,6 +723,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       admitted.assertStillValid();
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
     };
+    const assertDataHold = (): void => {
+      if (dataDirectory !== undefined && (!dataHold?.isHeld() || dataHold.source === undefined
+        || windowsDataDirectoryIdentity(dataDirectory, dataHold.facts) !== dataIdentity)) {
+        throw new MxcProcessContractError("Marketplace data directory hold is unavailable");
+      }
+    };
+    if (dataDirectory !== undefined) {
+      dataHold = await holdWindowsDirectory(dataDirectory, true);
+      assertDataHold();
+    }
     // A macOS or Linux holder whose stop is unverified keeps its port or socket bound and refusing until quit.
     let proxyUrl = "";
     if (linuxAdmission !== undefined) {
@@ -812,6 +829,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         assertHolder(phase);
         assertManagedChildProcessAdmissionOpen(spec.label);
         if (!cwdHold?.isHeld()) throw cwdRefusal();
+        assertDataHold();
         assertCwd();
       };
       let spent = false;
@@ -834,6 +852,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         startSignal.throwIfAborted();
         owned = await spawnMxcExtensionProcess(request, {
           cwdHold: hold,
+          ...(dataHold === undefined ? {} : { dataHold }),
           signal: startSignal,
           onOwned: (process) => { native = process; },
           paths: windowsFootprint(),
@@ -885,6 +904,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           },
         });
         if (!hold.isHeld()) throw cwdRefusal();
+        assertDataHold();
         await hold.release();
         cwdHold = undefined;
         return owned.startEvidence;

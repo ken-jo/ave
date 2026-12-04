@@ -864,6 +864,7 @@ export interface MxcBundledHolderInput {
   readonly allowWrite: readonly string[];
   /** Host-captured read roots of the owning incarnation (a plugin generation, a bundled payload). */
   readonly ownedReadRoots: readonly string[];
+  readonly dataOnlyDirectory?: string;
   /** The reads, among `allowRead`, held inside the protected read floor. Named by the host from the reviewed declaration, never by the plugin. */
   readonly floorPierces?: readonly string[];
   readonly egressOwner: WorkerEgressOwner;
@@ -962,6 +963,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       stagingRoot: staging.root,
       filesystemOwnership: { readRoots: [...input.ownedReadRoots], writeRoots: allowWrite, hostStorageRoots: [] },
       holder: Object.freeze({ label: input.label }),
+      ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),

@@ -431,6 +431,7 @@ function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly
 
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
   cwdHold: HeldWindowsDirectory;
+  dataHold?: HeldWindowsDirectory;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 }): Promise<OwnedMxcExtensionProcess> {
   const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
@@ -442,8 +443,13 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
   const root = requireMxcContainerStartRoot();
   const cwdSource = holder?.cwdHold?.source;
+  const dataHold = holder?.dataHold;
+  const dataSource = dataHold?.source;
   const assertDirectoryHold = () => {
     if (holder === undefined) return;
+    if (dataHold !== undefined && (dataSource === undefined || !dataHold.isHeld())) {
+      throw new MxcProcessContractError("Marketplace data directory hold is unavailable");
+    }
     const canonical = holder.cwdHold?.facts.canonical;
     if (cwdSource === undefined || !holder.cwdHold.isHeld() || canonical == null
       || stripExtendedPathPrefix(canonical) !== request.workingDirectory) {
@@ -457,7 +463,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     holder?.beforeSupervisor();
   };
   const paths = supervisorReleasePaths(request, holder?.paths ?? []);
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource));
+  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource, dataSource));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

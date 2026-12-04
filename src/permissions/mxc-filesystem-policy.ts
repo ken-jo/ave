@@ -16,6 +16,7 @@ function normalizePath(value: string): string {
 export function synthesizeMxcAncestorQueries(
   grants: MxcFilesystemGrants,
   entryDirectories: readonly string[] = [],
+  dataOnlyDirectory?: string,
 ): readonly string[] {
   const roots = [...grants.readwrite, ...grants.readonly].map(normalizePath);
   const denies = grants.denied.map(normalizePath);
@@ -30,10 +31,25 @@ export function synthesizeMxcAncestorQueries(
     throw new Error("Container admitted root or entry conflicts with a denied path");
   }
   const queries = new Map<string, string>();
+  const data = dataOnlyDirectory === undefined ? undefined : normalizePath(dataOnlyDirectory);
+  const dataParent = data === undefined ? undefined : winPath.dirname(data);
+  const sameData = (path: string): boolean => data !== undefined && path.toLowerCase() === data.toLowerCase();
+  if (dataParent !== undefined) {
+    const overlaps = (path: string): boolean => isWindowsPathAtOrUnder(path, dataParent) || isWindowsPathAtOrUnder(dataParent, path);
+    if (!grants.readonly.map(normalizePath).some(sameData)
+      || grants.readwrite.map(normalizePath).some(overlaps)
+      || roots.some((path) => !sameData(path) && overlaps(path))
+      || entries.some((path) => isWindowsPathAtOrUnder(path, dataParent))) {
+      throw new Error("Container filesystem policy conflicts with marketplace data isolation");
+    }
+  }
 
-  for (const directory of [...roots, ...entries]) {
+  for (const directory of [...roots.filter((path) => !sameData(path)), ...entries]) {
     let parent = winPath.dirname(directory);
     for (;;) {
+      if (dataParent !== undefined && isWindowsPathAtOrUnder(parent, dataParent)) {
+        throw new Error("Container filesystem query conflicts with marketplace data isolation");
+      }
       if (!roots.some((root) => isWindowsPathAtOrUnder(parent, root))) {
         if (denies.some((deny) => isWindowsPathAtOrUnder(parent, deny))) {
           throw new Error("Container ancestor query conflicts with a denied path");

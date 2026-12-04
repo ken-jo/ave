@@ -143,14 +143,14 @@ function enterMockHost(attempt: WindowsExtensionAttempt): void {
   attempt.enterHost();
 }
 
-function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>) {
+function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>, marketplacePackage?: ConstructorParameters<typeof McpClient>[9]) {
   const config = {
     id: "fs", transport: "stdio" as const, command: "ave-mcp-fs", args: ["--root", "C:\\data"],
     sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox", env: { FS_MODE: "ro" }, apiKey: "k-123", apiKeyEnv: "FS_TOKEN", ...overrides,
   };
   const approval = stdioApproval(config.id, config.command, { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" });
   return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
-    undefined, undefined, undefined, undefined, undefined, undefined, retire ? { retire } : undefined);
+    undefined, undefined, undefined, undefined, undefined, marketplacePackage, retire ? { retire } : undefined);
 }
 
 beforeEach(() => {
@@ -663,12 +663,13 @@ describe("MCP transport selection", () => {
       const payload = "C:\\ave\\mcp\\fs";
       const server = containedServer(LEGACY_HANDSHAKE);
       state.holderSpawn.mockResolvedValue(server.holder);
-      const mcp = client({ marketplacePayloadRoot: payload });
+      const mcp = client({ marketplacePayloadRoot: payload }, undefined, { root: payload, dataDirectory: own, digest: "fixture", assertCurrent: () => {} });
       try {
         await mcp.connect();
         expect(state.holderSpawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           allowRead: [payload, own],
           ownedReadRoots: [payload, own],
+          dataOnlyDirectory: own,
           allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"],
         }));
       } finally {

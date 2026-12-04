@@ -2098,9 +2098,8 @@ class StdioTransport implements McpTransport {
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
     const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
     const payload = payloadRoot ? [payloadRoot] : [];
-    const marketplaceReads = process.platform === "win32" && this.config.marketplacePayloadRoot
-      ? marketplaceDataReads(this.config) : [];
-    const ownedReads = [...payload, ...marketplaceReads];
+    const dataOnlyDirectory = process.platform === "win32" ? this.marketplacePackage?.dataDirectory : undefined;
+    const ownedReads = dataOnlyDirectory === undefined ? payload : [...payload, dataOnlyDirectory];
     return await spawnMxcBundledHolder({
       label,
       command: spawnCommand.command,
@@ -2111,6 +2110,7 @@ class StdioTransport implements McpTransport {
       allowRead: ownedReads,
       allowWrite,
       ownedReadRoots: ownedReads,
+      ...(dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory }),
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(process.platform === "win32" ? {

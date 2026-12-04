@@ -14,6 +14,7 @@ export interface MxcConfinedChildRequestInput {
   readonly home: string;
   readonly temp: string;
   readonly grants: MxcFilesystemGrants;
+  readonly dataOnlyDirectory?: string;
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
   /** Host-owned variables this holder kind already receives on its non-container path (an MCP server's configured
    * environment and API key, a hook's `AVE_HOOK_*` and plugin roots). They override forwarded values, as they do there;
@@ -68,7 +69,7 @@ export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput
   const request: ContainerRequest = {
     command,
     containment: { type: "processcontainer", config: { filesystem: {
-      enumeratePaths: [...synthesizeMxcAncestorQueries(input.grants, [input.cwd, winPath.dirname(input.command)])],
+      enumeratePaths: [...synthesizeMxcAncestorQueries(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory)],
     } } },
     workingDirectory: input.cwd,
     environment,

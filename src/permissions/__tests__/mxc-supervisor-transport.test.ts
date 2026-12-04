@@ -471,6 +471,35 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it.each([false, true])("requires the data handle source before native policy application (available: %s)", async (available) => {
+    const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
+    const source = { pid: 52, creationTime: "53", handles: ["54"] };
+    const close = vi.fn();
+    const release = createMxcReleaseGate(root, [root], undefined, source);
+    const f = transportFixture();
+    f.runtime.holdDirectory = vi.fn(() => {
+      if (!available) throw new MxcProcessContractError("Data hold was lost");
+      return close;
+    });
+    try {
+      const start = f.launch(undefined, undefined, undefined, undefined, { release });
+      if (available) {
+        const child = await start;
+        expect(f.spawn).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        await child.dispose();
+        expect(close).toHaveBeenCalledOnce();
+      } else {
+        await expect(start).rejects.toThrow("Data hold was lost");
+        expect(f.spawn).not.toHaveBeenCalled();
+      }
+      expect(f.runtime.holdDirectory).toHaveBeenCalledExactlyOnceWith(source);
+    } finally {
+      release.revoke();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("requires the supported platform and a packaged installation on the public path", async () => {
     await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), {
       beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
