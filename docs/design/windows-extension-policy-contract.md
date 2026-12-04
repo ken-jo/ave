@@ -240,6 +240,11 @@ chain and ACLs. It derives the native volume and path from the held leaf handle
 and checks that reopening the exact SDK token yields the same file identity.
 These checks cover Ave's own opens for both SDK calls.
 
+The create gate measures the staged entry and the host runtime image before
+process creation, and replacement of the owner-only stage by a same-user
+process outside the sandbox between measurement and creation is an accepted
+known limit.
+
 If an SDK lookup resolves `GLOBALROOT` through the caller's effective logon
 device map, an ordinary medium-integrity peer in the same logon session that
 can affect that map could shadow the name. Other logon sessions and accounts

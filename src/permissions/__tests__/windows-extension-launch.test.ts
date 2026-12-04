@@ -716,7 +716,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     return { job: { pid: 5, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop }, stopping, verifyExit };
   }
 
-  it.each(["launch", "tamper"] as const)("dispatches a retained linked entry with its package seal for %s", async outcome => {
+  it.each(["launch", "tamper", "live-tree edit"] as const)("dispatches a retained linked entry with its package seal for %s", async outcome => {
     const home = join(cwd, "p");
     vi.stubEnv("AVE_HOME", home);
     runtime.realDacls = true;
@@ -725,22 +725,26 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const sourceBinding = "a".repeat(64);
     const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot: join(home, "c") });
     const shim = "node_modules/.bin/resource.txt";
+    const sourceRoot = join(cwd, "source");
+    const sourceEntry = join(sourceRoot, "entry.cjs");
+    mkdirSync(sourceRoot);
+    writeFileSync(sourceEntry, [
+      `if (require.main === module) process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(shim)}, "utf8"));`,
+      "module.exports = async () => ({ handlers: {} });",
+    ].join("\n"));
     const capture = await store.retainLocalCapture(pluginId, { sourceBinding, files: [
       { path: "plugin.json", data: Buffer.from(JSON.stringify({
         $schema: AGENT_PLUGINS_SCHEMA_URL, name: pluginId, version: "1.0.0", description: "Fixture",
         extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Fixture", entry: "entry.cjs", tools: [] } },
       })) },
-      { path: "entry.cjs", data: Buffer.from([
-        `if (require.main === module) process.stdout.write(require("node:fs").readFileSync(${JSON.stringify(shim)}, "utf8"));`,
-        "module.exports = async () => ({ handlers: {} });",
-      ].join("\n")) },
+      { path: "entry.cjs", data: readFileSync(sourceEntry) },
       { path: shim, data: Buffer.from("staged resource") },
     ] });
     const trust = new PluginContributionTrustStore("extensionEntry");
     const owner = {
       pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
       localId: "entry", fingerprint: capture.receipt.artifactSha256,
-      localExecution: { sourceId: "linked-source", receiptScope: { child: "", physicalPath: cwd } },
+      localExecution: { sourceId: "linked-source", receiptScope: { child: "", physicalPath: sourceRoot } },
     };
     trust.approveLocal(owner, capture.receipt.artifactSha256);
     const localCapture = trust.bindLocalExtensionStart(owner, capture, signal.signal, () => {});
@@ -768,6 +772,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         chmodSync(input, 0o600);
         writeFileSync(input, "tampered resource");
       }
+      if (outcome === "live-tree edit") writeFileSync(sourceEntry, 'throw new Error("Live entry was loaded");');
       admission.assertCreate();
       create(admission.cwd);
       return holder.job;
