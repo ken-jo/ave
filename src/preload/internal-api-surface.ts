@@ -883,7 +883,8 @@ export function buildInternalApiSurface() {
 
   // routine_schedule; persistent routine list + lifecycle
   // With a project, only that project's items plus the unscoped ones stored before projects existed.
-  listRoutines: async (filter?: { projectRoot?: string }) => ipcRenderer.invoke(ROUTINES.list, filter),
+  listScheduleRunRecords: async (sessionId: string) => ipcRenderer.invoke(ROUTINES.listChatRecords, sessionId),
+  listRoutines: async (filter?: { projectRoot?: string; targetSessionId?: string; includeCompletedConnected?: boolean }) => ipcRenderer.invoke(ROUTINES.list, filter),
 
   removeRoutine: async (id: string) => ipcRenderer.invoke(ROUTINES.remove, id),
   triggerRoutineNow: async (id: string) => ipcRenderer.invoke(ROUTINES.triggerNow, id),

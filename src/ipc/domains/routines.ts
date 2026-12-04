@@ -73,7 +73,26 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     }
     if (!routinesStore) return { routines: [], invalid: [] } satisfies RoutineListResult;
     const projectRoot = projectRootFilter(filter);
-    return routinesStore.listScheduleDisplay(projectRoot === undefined ? undefined : { projectRoot });
+    const query = filter as { targetSessionId?: unknown; includeCompletedConnected?: unknown } | undefined;
+    if (query?.targetSessionId !== undefined) {
+      if (!isValidSessionId(query.targetSessionId)) return { routines: [], invalid: [] } satisfies RoutineListResult;
+      const routines = routinesStore.list().filter((routine) => routine.targetSessionId === query.targetSessionId);
+      const ids = new Set(routines.map(({ id }) => id));
+      return { routines, invalid: [], running: routinesScheduler?.runningNow().filter(({ routineId }) => ids.has(routineId)) };
+    }
+    const project = projectRoot === undefined ? undefined : { projectRoot };
+    return query?.includeCompletedConnected === true
+      ? routinesStore.listScheduleDisplay(project, { includeCompletedConnected: true })
+      : routinesStore.listScheduleDisplay(project);
+  });
+
+  ipcMain.handle(ROUTINES.listChatRecords, (e, sessionId: unknown) => {
+    if (!validateHostRendererSender(e)) {
+      auditUnauthorized(ROUTINES.listChatRecords);
+      return UNAUTHORIZED_FRAME;
+    }
+    if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
+    return { ok: true, records: memoryManager.sessions.listScheduleRunRecords(sessionId) };
   });
 
   ipcMain.handle(ROUTINES.remove, async (e, id: string) => {
@@ -291,7 +310,16 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
         const t = iso ? Date.parse(iso) : Number.NaN;
         return Number.isFinite(t) && t >= from && t < to;
       };
-      const statusOf = (firedAt: string): RoutineRun["status"] => (routine.lastFailure?.firedAt === firedAt ? "failed" : "done");
+      const pastRun = (firedAt: string): RoutineRun => {
+        const identity = { routineId: routine.id, firedAt };
+        if (routine.lastFailure?.firedAt === firedAt) {
+          return { ...identity, status: "failed", ...(routine.lastFailure.kind === "error" ? { reason: routine.lastFailure.reason } : {}) };
+        }
+        if (firedAt === routine.lastFiredAt && routine.lastSkippedReason === "chat-busy") {
+          return { ...identity, status: "skipped", reason: { code: "chat-busy" } };
+        }
+        return { ...identity, status: "done" };
+      };
       const seen = new Set<string>();
       const canOpenSession = (sessionId: string): boolean =>
         !(routine.orphanedAt && sessionId === routine.targetSessionId)
@@ -306,14 +334,14 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
         for (const session of memoryManager.sessions.listSessionsByRoutine(routine.id)) {
           if (!inRange(session.routineFiredAt) || seen.has(session.routineFiredAt)) continue;
           seen.add(session.routineFiredAt);
-          runs.push({ routineId: routine.id, firedAt: session.routineFiredAt, status: statusOf(session.routineFiredAt), sessionId: session.id });
+          runs.push({ ...pastRun(session.routineFiredAt), sessionId: session.id });
         }
       }
       // A failed run may have no session, and a notification item never has one.
       // A connected item's run is a turn in its chat, which 대화 열기 opens.
       if (!routine.lastTemplateSkip && inRange(routine.lastFiredAt) && !seen.has(routine.lastFiredAt)) {
         const chat = routine.targetSessionId && !routine.orphanedAt && canOpenSession(routine.targetSessionId) ? { sessionId: routine.targetSessionId } : {};
-        runs.push({ routineId: routine.id, firedAt: routine.lastFiredAt, status: statusOf(routine.lastFiredAt), ...chat });
+        runs.push({ ...pastRun(routine.lastFiredAt), ...chat });
       }
     }
     runs.sort((a, b) => a.firedAt.localeCompare(b.firedAt));

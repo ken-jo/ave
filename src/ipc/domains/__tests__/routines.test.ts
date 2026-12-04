@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ROUTINES } from "../../../shared/ipc-channels.js";
+import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
 
@@ -292,7 +293,7 @@ describe("schedule panel IPC", () => {
     expect(result).toEqual({
       ok: true,
       occurrences: [{ routineId: "routine-w", at: "2026-11-05T00:00:00.000Z", status: "scheduled" }],
-      runs: [{ routineId: "routine-w", firedAt: "2026-11-03T00:00:00.000Z", status: "failed", sessionId: "s1" }],
+      runs: [{ routineId: "routine-w", firedAt: "2026-11-03T00:00:00.000Z", status: "failed", reason: "429", sessionId: "s1" }],
       running: [],
     });
     expect(await invoke(ROUTINES.listOccurrences, { from: "2026-11-02T00:00:00.000Z", to: "2027-11-02T00:00:00.000Z" })).toEqual({ ok: false, error: "invalid-range" });
@@ -475,4 +476,16 @@ describe("routine occurrence session checks", () => {
     expect(deps.memoryManager.sessions.loadSessionMetadata).toHaveBeenCalledTimes(1);
     expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(1);
   });
+});
+
+it("reads only the requested main transcript through authenticated renderer IPC", async () => {
+  const deps = await setup([]);
+  const sessionId = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaa1";
+  const list = deps.memoryManager.sessions as typeof deps.memoryManager.sessions & { listScheduleRunRecords: ReturnType<typeof vi.fn> };
+  list.listScheduleRunRecords = vi.fn(() => []);
+  const read = requiredFixture(handlers.get(ROUTINES.listChatRecords));
+  expect(read({}, sessionId)).toMatchObject({ ok: false });
+  await expect(invoke(ROUTINES.listChatRecords, "../sessions")).resolves.toMatchObject({ ok: false, error: "invalid-session" });
+  await expect(invoke(ROUTINES.listChatRecords, sessionId)).resolves.toEqual({ ok: true, records: [] });
+  expect(list.listScheduleRunRecords).toHaveBeenCalledExactlyOnceWith(sessionId);
 });

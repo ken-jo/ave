@@ -1,3 +1,4 @@
+import { routineTurnFailure } from "./routine-turn-outcome.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 /**
  * RoutineEngine — routine execution engine.
@@ -49,6 +50,7 @@ export interface RoutineResult {
   sessionId?: string;
   /** No turn ran: another conversation holds the connected chat. */
   skipped?: "chat-busy";
+  failureReason?: string;
 }
 
 export interface RoutineEngineDeps {
@@ -347,15 +349,18 @@ export class RoutineEngine {
 
       observeRoutineSession(sessionId);
       let summary = "";
+      let failureReason: string | undefined;
       try {
         const result = await loop.runTurn(input.prePrompt, undefined, input.signal, {
           inputOrigin: "plugin-emitted",
           ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
         });
         summary = extractSummaryTag(result.text ?? "");
+        if (input.targetSessionId) failureReason = routineTurnFailure(result);
       } catch (err) {
         log.warn("runRoutine error (id=%s): %s", input.id, errorMessage(err));
         summary = t("be_routineEngine.runRoutineError", { message: errorMessage(err) });
+        if (input.targetSessionId) failureReason = errorMessage(err);
       }
 
       return {
@@ -364,6 +369,7 @@ export class RoutineEngine {
         summary,
         generatedAt,
         sessionId,
+        ...(failureReason !== undefined ? { failureReason } : {}),
       };
     } finally {
       this.activeLoops.delete(loop);

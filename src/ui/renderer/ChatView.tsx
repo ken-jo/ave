@@ -1,3 +1,4 @@
+import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
 import { chatSurface } from "./components/chat-surface.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import type { RewindMode } from "../../shared/code-rewind.js";
@@ -83,6 +84,7 @@ import { matchesShortcut } from "./hooks/use-shortcuts.js";
 /** Chat state comes from context; user-action callbacks remain explicit props. */
 export interface ChatViewProps {
   api: AveApi;
+  onOpenRoutine?: (routineId: string) => void;
   sessionChangePending: boolean;
   appDraftSuggestion?: AppDraftBannerProps;
   onAsk: (
@@ -167,7 +169,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onRefreshProjects, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onRefreshProjects, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -835,10 +837,15 @@ export function ChatView({ api, sessionChangePending, appDraftSuggestion, onAsk,
     return () => window.removeEventListener("keydown", handler);
   }, [streaming, onAbort]);
 
+  const scheduleRunRecords = useScheduleRunRecords(api, currentSessionId, onOpenRoutine !== undefined);
+
   const transcriptEntries = (
     <TranscriptRenderer
       observeTerminal={!hidden}
       entries={visibleEntries}
+      scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
+      onOpenRoutine={onOpenRoutine}
+      onRunRoutine={api.triggerRoutineNow}
       streaming={streaming}
       currentSessionId={currentSessionId}
       viewMode={viewMode}

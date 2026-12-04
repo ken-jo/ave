@@ -825,6 +825,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     checkForAppUpdates: vi.fn(async (): Promise<import("../../src/shared/restart-settings.js").AppUpdateCheckResult> => ({ ok: true })),
     // Routine API
     listRoutines: vi.fn(async () => ({ routines: [], invalid: [] })),
+    listScheduleRunRecords: vi.fn(async () => ({ ok: true, records: [] })),
 
     removeRoutine: vi.fn(async () => ({ ok: true })),
     triggerRoutineNow: vi.fn(async () => ({ ok: true })),

@@ -137,6 +137,8 @@ export async function queryLoop(
       onMemoryCaptureTaint?: (reason: "staged-guidance") => void;
       onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
       memoryQuery?: string;
+      scheduleContext?: string;
+      onScheduleContextSend?: () => Promise<void>;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
@@ -412,6 +414,7 @@ export async function queryLoop(
     refreshExtensionPolicy();
 
     let assistantRoundsRun = 0;
+  let scheduleContextSent = false;
     // Count progress outside history because compaction must not make a long turn appear short.
     const turnStartedAtMs = Date.now();
     let toolErrorsRun = 0;
@@ -734,6 +737,7 @@ export async function queryLoop(
         const appendedUserText: string[] = [];
         // Attach turn context only inside user input or guidance, never tool-result rows; attaching it is what records memory use.
         if (rows[rows.length - 1]?.role === "user") appendedUserText.push(turnContextForRound());
+        if (bounds.scheduleContext && assistantRoundsRun === 0) appendedUserText.push(bounds.scheduleContext);
         if (nudgeTextForRound !== undefined) appendedUserText.push(nudgeTextForRound);
         if (progressNudgeText !== undefined) appendedUserText.push(progressNudgeText);
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
@@ -889,6 +893,11 @@ export async function queryLoop(
         content: storedText(stripSuggestedReplies(carryTextAtStreamStart + streamedText), true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      if (!scheduleContextSent && bounds.onScheduleContextSend && continuationPrefillText === undefined && assistantRoundsRun === 0) {
+        abortSignal?.throwIfAborted();
+        scheduleContextSent = true;
+        await bounds.onScheduleContextSend();
+      }
       const stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,

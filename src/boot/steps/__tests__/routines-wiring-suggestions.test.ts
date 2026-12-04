@@ -46,9 +46,11 @@ function wire(
   };
   const send = vi.fn();
   const touchSessionTranscript = vi.fn();
+  const appendScheduleRunRecord = vi.fn(async () => true);
   const window = { isDestroyed: () => false, webContents: { send, isDestroyed: () => false } };
   const routinesScheduler = {
     onLlmSession: (handler: Handler) => { handlers.llm = handler; return () => {}; },
+    onSkipped: vi.fn(() => () => {}),
     onNotification: (handler: Handler) => { handlers.notification = handler; return () => {}; },
     onTemplateRun: () => () => {},
     markRunning: vi.fn(),
@@ -66,13 +68,14 @@ function wire(
     memoryManager: {
       sessions: {
         touchSessionTranscript,
+        appendScheduleRunRecord,
         loadSessionMetadata: (id: string) => chats[id] ?? null,
         hasSessionTranscript: (id: string) => chats[id] !== undefined && chats[id].noTranscript !== true,
       },
     },
   } as unknown as BootContext;
   wireRoutinesScheduler(ctx);
-  return { handlers, send, touchSessionTranscript, routinesStore, routinesScheduler, notificationService };
+  return { handlers, send, touchSessionTranscript, appendScheduleRunRecord, routinesStore, routinesScheduler, notificationService };
 }
 
 it("broadcasts a payload-free change after the schedule breaker pause is stored", withRoutinesStore(async ({ store, dir }) => {
@@ -255,11 +258,12 @@ describe("a schedule connected to a chat", () => {
   ])("skips with a recorded reason when %s", async (_label, live, headless) => {
     setRoutineChatWaker(async () => live);
     const run = vi.fn(async () => ({ summary: "", skipped: headless }));
-    const { handlers, send, routinesStore, routinesScheduler } = wire(run, { [TARGET]: {} });
+    const { handlers, send, routinesStore, routinesScheduler, appendScheduleRunRecord } = wire(run, { [TARGET]: {} });
     handlers.llm!({ routine: connected });
     await vi.waitFor(() => expect(routinesStore.markChatBusy).toHaveBeenCalledWith("routine-a", routine.lastFiredAt));
     await vi.waitFor(() => expect(routinesScheduler.markStopped).toHaveBeenCalledWith("routine-a"));
     expect(run).toHaveBeenCalledTimes(headless ? 1 : 0);
+    expect(appendScheduleRunRecord).toHaveBeenCalledExactlyOnceWith(TARGET, "Morning", expect.objectContaining({ status: "skipped", reason: { code: "chat-busy" } }));
     expect(routinesStore.recordRunOutcome).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalledWith(ROUTINES.fired, expect.anything());
     expect(send).not.toHaveBeenCalledWith(ROUTINES.failed, expect.anything());
@@ -385,4 +389,23 @@ it("does not create failure attention when scheduled notification delivery throw
   await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
   expect(routinesStore.recordRunOutcome).not.toHaveBeenCalled();
   expect(routinesStore.recordNotificationRunMetrics).toHaveBeenCalledWith(routine.id, routine.lastFiredAt, expect.objectContaining({ durationMs: expect.any(Number) }));
+});
+
+it("writes a live run failure to the chat without posting another assistant reply", async () => {
+  const targetSessionId = "22222222-2222-4222-8222-222222222222";
+  const run = vi.fn(async () => ({ summary: "" }));
+  const wake = vi.fn(async (): Promise<RoutineChatWakeResult> => ({ status: "failed", reason: "Model limit" }));
+  setRoutineChatWaker(wake);
+  try {
+    const { handlers, appendScheduleRunRecord, routinesStore } = wire(run, { [targetSessionId]: {} });
+    requiredFixture(handlers.llm)({ routine: { ...routine, targetSessionId } });
+    await vi.waitFor(() => expect(appendScheduleRunRecord).toHaveBeenCalledExactlyOnceWith(targetSessionId, "Morning", expect.objectContaining({
+      status: "failed", reason: "Model limit", firedAt: routine.lastFiredAt,
+    })));
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(routinesStore.recordRunOutcome).toHaveBeenCalledTimes(1);
+  } finally {
+    setRoutineChatWaker(null);
+  }
 });

@@ -166,14 +166,14 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  override async saveSession(sessionId: string, messages: unknown[]): Promise<void> {
+  override async saveSession(sessionId: string, messages: unknown[], scheduleRunCursor?: string): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
     await withFileLock(targetPath, async () => {
       this.mutateSessionSearchSource(sessionId, () => {
-        this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
+        this.writeSessionTranscriptLocked(sessionId, targetPath, messages, scheduleRunCursor);
         // Whole-history save supersedes orphan recovery state; retain sidecars for locally running turns.
         if (!this.isTurnJournalLive(sessionId)) {
           removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));

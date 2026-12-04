@@ -29,6 +29,7 @@ export const ALERTS = {
 
 export const ROUTINES = {
   list: "ave:routines:list",
+  listChatRecords: "ave:routines:list-chat-records",
   add: "ave:routines:add",
 
   remove: "ave:routines:remove",

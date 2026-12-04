@@ -995,3 +995,35 @@ describe("TranscriptRenderer — external-surface origin badge", () => {
     expect(queryByTestId("user-message-origin-badge")).toBeNull();
   });
 });
+
+it("shows one host schedule record between turns and keeps the original assistant reply", () => {
+  const onRunRoutine = vi.fn(async () => ({ ok: true as const }));
+  const onOpenRoutine = vi.fn();
+  const view = renderCore(<TranscriptRenderer
+    currentSessionId="s1"
+    streaming={false}
+    entries={[
+      { kind: "user", text: "Scheduled prompt", createdAt: 100 },
+      assistant("Original scheduled reply"),
+      { kind: "user", text: "Next question", createdAt: 300 },
+    ]}
+    scheduleRunRecords={[{
+      kind: "schedule-run", id: "result", title: "Daily digest", recordedAt: 200,
+      run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done",
+        metrics: { startedAt: "2026-12-04T00:00:00.000Z", durationMs: 11_000, tokens: { input: 30, output: 20, total: 50 } } },
+    }]}
+    onOpenRoutine={onOpenRoutine}
+    onRunRoutine={onRunRoutine}
+  />);
+  const line = view.getByTestId("schedule-run-record");
+  expect(line.textContent).toContain("Daily digest · 완료");
+  expect(view.getByTestId("routine-run-metrics").textContent).toContain("50");
+  const text = view.container.textContent ?? "";
+  expect(text.match(/Original scheduled reply/g)).toHaveLength(1);
+  expect(text.indexOf("Original scheduled reply")).toBeLessThan(text.indexOf("Daily digest"));
+  expect(text.indexOf("Daily digest")).toBeLessThan(text.indexOf("Next question"));
+  fireEvent.click(view.getByRole("button", { name: "지금 실행" }));
+  fireEvent.click(view.getByRole("button", { name: "스케줄에서 보기" }));
+  expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest");
+  expect(onOpenRoutine).toHaveBeenCalledExactlyOnceWith("digest");
+});

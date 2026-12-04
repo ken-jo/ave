@@ -5,11 +5,12 @@ import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { ROUTINES } from "../../shared/ipc-channels.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
+import { errorMessage } from "../../shared/error-message.js";
 import type { BootContext } from "../context.js";
 import { stageInSuggestionsSession } from "../../main/suggestions-session.js";
 import { fanOutToAllWindows } from "../../ipc/window-fanout.js";
-import { hasCurrentSkillMemoryRoutineEvidence, sanitizeRoutineFailureReason } from "../../main/routines-store.js";
-import type { RoutineRecord, RoutineRunOutcome, RoutineRunMetrics } from "../../shared/routines-types.js";
+import { hasCurrentSkillMemoryRoutineEvidence, routineRunFromOutcome, sanitizeRoutineFailureReason } from "../../main/routines-store.js";
+import type { RoutineRecord, RoutineRun, RoutineRunOutcome, RoutineRunMetrics } from "../../shared/routines-types.js";
 import { wakeRoutineChat } from "../../main/app-state.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import { fireScheduledTemplate } from "../../main/routines-template-run.js";
@@ -31,6 +32,22 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
     fanOutToAllWindows(appWindows(), channel, payload);
   };
 
+  const recordInChat = async (routine: RoutineRecord, run: RoutineRun): Promise<void> => {
+    if (!routine.targetSessionId) return;
+    try {
+      const appended = await memoryManager.sessions.appendScheduleRunRecord(
+        routine.targetSessionId, routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8), run,
+      );
+      if (appended) fanOutToAllWindows(appWindows(), ROUTINES.changed, undefined);
+    } catch (err) {
+      log.warn("routine transcript record persist failed (%s): %s", routine.id, (err as Error).message);
+    }
+  };
+
+  routinesScheduler.onSkipped(({ routine, firedAt }) => {
+    void recordInChat(routine, { routineId: routine.id, firedAt, status: "skipped", reason: { code: "plugins-missing" } });
+  });
+
   // The failure card is also a persisted record, so it survives a restart; a persist error is logged, never turned into a fake success.
   const persistRunOutcome = async (
     routineId: string,
@@ -49,7 +66,7 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
     }
   };
 
-  type RunResult = { summary: string; sessionId?: string; skipped?: "chat-busy" };
+  type RunResult = { summary: string; sessionId?: string; skipped?: "chat-busy"; failureReason?: string };
   // A connected schedule enters its chat: the open tile's normal turn path when one holds it, otherwise a headless routine loop that loads
   // the chat under the unattended routine policy. Either way the turn does not inherit what the chat's earlier turns were allowed for
   // this session (permission tree, "Delegated work"); the host sets that here, never from model or tool input.
@@ -75,6 +92,7 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
       const displayText = t("be_boot.routineWakeNote", { title, prompt });
       const live = await wakeRoutineChat(targetSessionId, { input: prompt, displayText });
       if (live.status === "ran") return { summary: "", sessionId: targetSessionId };
+      if (live.status === "failed") return { summary: "", sessionId: targetSessionId, failureReason: live.reason };
       if (live.status === "busy") return { summary: "", skipped: "chat-busy" };
       return routineEngine.runRoutine({
         id: routine.id,
@@ -120,7 +138,7 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
 
       let runSummary = "";
       let routineSessionId: string | undefined;
-      let runError: Error | undefined;
+      let runFailure: string | undefined;
       let skipped = false;
       const ownerEvidence: ScheduledEvidence | undefined = skillMemory && routine.createdBy === "user" && !routine.source && routine.prePrompt && routine.projectRoot
         && hasCurrentSkillMemoryRoutineEvidence(routine, routine.skillMemoryOwnerPromptDigest, routine.projectRoot)
@@ -142,32 +160,35 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
         skipped = runResult.skipped !== undefined;
         runSummary = runResult.summary;
         routineSessionId = runResult.sessionId;
-        if (routineSessionId) {
-          const updated = await routinesStore.update(routine.id, { lastRoutineSessionId: routineSessionId });
-          if (!updated) {
-            log.warn("routines llm-session session id persist failed: routine not found (%s)", routine.id);
-          }
-        }
+        runFailure = runResult.failureReason;
       } catch (err) {
-        log.warn("routines llm-session run failed: %s", (err as Error).message);
-        runError = err as Error;
+        runFailure = errorMessage(err);
+      }
+      if (routineSessionId) {
+        try {
+          const updated = await routinesStore.update(routine.id, { lastRoutineSessionId: routineSessionId });
+          if (!updated) log.warn("routines llm-session session id persist failed: routine not found (%s)", routine.id);
+        } catch (err) {
+          log.warn("routines llm-session session id persist failed (%s): %s", routine.id, errorMessage(err));
+        }
+      }
+      if (runFailure !== undefined) {
+        const reason = sanitizeRoutineFailureReason(runFailure);
+        log.warn("routines llm-session run failed: %s", reason);
         try {
           announce(ROUTINES.failed, {
             routineId: routine.id,
-            // The same masked, home-redacted text the store keeps; raw provider errors can carry secrets or paths.
-            error: sanitizeRoutineFailureReason((err as Error).message),
+            error: reason,
           });
         } catch {
           // non-fatal
         }
-      } finally {
-      // Clear running state on both success and failure.
-        routinesScheduler.markStopped(routine.id);
-        try {
-          fanOutToAllWindows(appWindows(), ROUTINES.runningFinished, routine.id);
-        } catch {
-          // non-fatal
-        }
+      }
+      routinesScheduler.markStopped(routine.id);
+      try {
+        fanOutToAllWindows(appWindows(), ROUTINES.runningFinished, routine.id);
+      } catch {
+        // non-fatal
       }
       // A busy chat took no turn: the fire is recorded as skipped, with no result card and no failure.
       if (skipped) {
@@ -176,13 +197,16 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
         } catch (err) {
           log.warn("routines chat-busy skip persist failed (%s): %s", routine.id, (err as Error).message);
         }
+        await recordInChat(routine, { routineId: routine.id, firedAt, status: "skipped", reason: { code: "chat-busy" } });
         return;
       }
+      const outcome: RoutineRunOutcome = runFailure === undefined ? { ok: true } : { ok: false, kind: "error", reason: runFailure };
+      const metrics = captured.metrics();
       const committed = await persistRunOutcome(
         routine.id, firedAt,
-        runError ? { ok: false, kind: "error", reason: runError.message } : { ok: true },
-        captured.metrics(), routineSessionId ?? captured.sessionId() ?? target,
+        outcome, metrics, routineSessionId ?? captured.sessionId() ?? target,
       );
+      if (target) await recordInChat(routine, routineRunFromOutcome(routine.id, firedAt, outcome, metrics));
       const summary = runSummary;
       // Allow-list event fields; spreading the routine could expose private content.
       try {
@@ -198,7 +222,7 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
       } catch (err) {
         log.warn("routines llm-session emit failed: %s", (err as Error).message);
       }
-      if (committed && !runError && ownerEvidence?.finished && ownerEvidence.sessionId === routineSessionId
+      if (committed && outcome.ok && ownerEvidence?.finished && ownerEvidence.sessionId === routineSessionId
         && routineSessionId && routine.skillMemoryOwnerPromptDigest) {
         void skillMemory?.queueUnattended({
           sessionId: routineSessionId, projectRoot: ownerEvidence.projectRoot, runKind: "scheduled",
