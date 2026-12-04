@@ -2079,15 +2079,15 @@ export const BashToolInputSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Run the command in the background and return a shellId immediately instead of waiting. " +
-        "Read incremental output with bash_output and stop it with bash_kill. `timeoutSeconds` " +
-        "is the maximum lifetime in a brokered disposable workload (up to 3600 seconds); " +
-        "plain local background shells instead live until stopped or the session ends. The shell is bound to this session and is " +
-        "terminated when the session ends, so it is for work you will read back during this " +
-        "session -- not for leaving a server, daemon or worker running for something that " +
-        "inspects it afterwards. Available on plain host and brokered disposable routes. Under " +
-        "the OS sandbox (ASRT), the command runs synchronously and the result is flagged " +
-        "backgroundUnavailable, because the sandbox cannot safely run concurrent commands.",
+      "Start a background command and return a session-bound shellId once it starts. " +
+        "Read incremental output with bash_output and stop it with bash_kill. Available for eligible plain host, " +
+        "brokered disposable, and isolated command blocks on macOS and Linux. An isolated block started in an " +
+        "attended conversation has no fixed deadline. It stops on request, conversation close, app exit, or loss " +
+        "of its container. Headless isolated starts default to 30 minutes and cap timeoutSeconds at 7200 seconds. " +
+        "A running foreground command moved to the background keeps its original deadline. " +
+        "Brokered workloads accept timeoutSeconds up to 3600 seconds. Plain local background shells run until " +
+        "they exit, are stopped, or the session ends. On routes without background support, Bash waits " +
+        "for completion and sets backgroundUnavailable.",
     ),
 }).superRefine(validateHostShellExecutionRequest);
 
@@ -2134,9 +2134,9 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     "Prefer the dedicated tools when one fits: grep_files instead of grep/rg, glob_files or list_files instead of " +
     "find/ls, read_file instead of cat/head/tail, edit_file or apply_patch instead of sed -i, write_file instead of " +
     "echo/heredoc redirects. Quote paths that contain spaces. " +
-    "A command runs until it exits or `timeoutSeconds` (default 120) elapses; for a slow build or test, pass a " +
-    "larger timeoutSeconds rather than retrying the same one. For a long-running process you will check on, set " +
-    "run_in_background, then read its output with bash_output (waitFor/waitMs) and stop it with bash_kill. " +
+    "A foreground command runs until it exits or timeoutSeconds (default 120) elapses. Set run_in_background to " +
+    "start an eligible command in the background, including isolated blocks on macOS and Linux. " +
+    "Use bash_output (waitFor/waitMs) to read it and bash_kill to stop it. " +
     "Output is previewed up to 12,000 characters; when a result says it was truncated, page the rest with " +
     "read_tool_result_chunk instead of rerunning the command. " +
     "Recursive copying and archive creation/extraction remain blocked in this shell: use copy_path for files or " +
