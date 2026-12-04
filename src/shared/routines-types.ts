@@ -83,6 +83,8 @@ export interface RoutineRecord {
   attachmentId?: string;
   /** Projected schedule-list state, independent of the last fire. */
   templateAttention?: "attachment-missing" | "attachment-unavailable" | "scope-changed" | "needs-new-version";
+  /** Projected from an unfinished chat deletion, independent of the last run. */
+  chatDeletionStatus?: "finalizing" | "failed";
   /** Latest scheduled-template skip, persisted with its reason. */
   lastTemplateSkip?: TemplateRoutineSkip;
   /** System prompt injected when execution === "llm-session". */

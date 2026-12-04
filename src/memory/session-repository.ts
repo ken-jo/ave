@@ -1,7 +1,7 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
@@ -11,6 +11,8 @@ import { deleteCodeCheckpoints } from "./code-checkpoints.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { withFileLock } from "../lib/with-file-lock.js";
+import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { errorMessage } from "../shared/error-message.js";
 import { writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
@@ -791,6 +793,7 @@ export class SessionRepository {
   // Retain terminal state and binding together so late writes cannot regress or reclassify detached wire tasks.
   protected readonly detachedWireTerminalTombstones = new Map<string, DetachedWireTerminalTombstone>();
   private readonly deletingSessions = new Set<string>();
+  private isSessionDeletionPending?: (sessionId: string) => boolean;
   private readonly sessionDirectoryIdentity: string;
   private sessionDeleting: ((
     sessionId: string,
@@ -2038,7 +2041,10 @@ export class SessionRepository {
   }
 
   protected assertSessionWritable(sessionId: string): void {
-    if (this.wasSessionDeleted(sessionId)) throw new Error("Conversation was deleted");
+    if (this.wasSessionDeleted(sessionId) || (!isSuggestionsSession(sessionId)
+      && this.isSessionDeletionPending?.(sessionId) && !this.hasSessionTranscript(sessionId))) {
+      throw new Error("Conversation was deleted");
+    }
   }
 
   wasSessionDeleted(sessionId: string): boolean {
@@ -2046,8 +2052,23 @@ export class SessionRepository {
       && statPathIfPresent(this.deletionMarkerPath(sessionId)) !== null && !this.hasSessionTranscript(sessionId);
   }
 
-  setSessionDeletingHandler(handler: NonNullable<SessionRepository["sessionDeleting"]>): void {
+  setSessionDeletingHandler(handler: NonNullable<SessionRepository["sessionDeleting"]>, isPending?: (sessionId: string) => boolean): void {
     this.sessionDeleting = handler;
+    this.isSessionDeletionPending = isPending;
+  }
+
+  pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): void {
+    const candidates = sessionId === undefined ? readdirSync(this.sessionsDir)
+      .filter((name) => name.startsWith(".") && name.endsWith(".deleted"))
+      .map((name) => name.slice(1, -".deleted".length)) : [sessionId];
+    for (const id of candidates) {
+      if (!isValidSessionId(id) || referencedIds.has(id)) continue;
+      try {
+        unlinkIfPresent(this.deletionMarkerPath(id));
+      } catch (error) {
+        log.warn("Conversation deletion marker could not be pruned for %s: %s", id, errorMessage(error));
+      }
+    }
   }
 
   async deleteSession(sessionId: string, confirmedScheduleIds?: ReadonlySet<string>): Promise<void> {
@@ -2100,10 +2121,12 @@ export class SessionRepository {
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       await deleteCodeCheckpoints(sessionId);
+      for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
+        const remove = () => rm(dir, { recursive: true, force: true });
+        if (process.platform === "win32") await retryOnTransientFsLock(remove, { attempts: 3 });
+        else await remove();
+      }
       this.deleteSessionSearchSource(sessionId, () => {
-        rmSync(join(this.sessionsDir, sessionId), { recursive: true, force: true });
-        rmSync(join(this.checkpointsDir, sessionId), { recursive: true, force: true });
-        rmSync(join(this.aveDir, "diff-cache", sessionId), { recursive: true, force: true });
         unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
         // Recovery uses the transcript as the commit point for artifact removal.
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);

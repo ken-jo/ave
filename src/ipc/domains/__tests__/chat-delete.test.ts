@@ -53,8 +53,13 @@ describe("ave:chat:sessionDelete", () => {
     const sessions = options?.memory?.sessions;
     const store = options?.store;
     if (sessions && store) {
-      sessions.setSessionDeletingHandler((id, removeArtifacts, ids) =>
-        store.deleteChat(id, removeArtifacts, () => sessions.hasSessionTranscript(id), ids));
+      sessions.setSessionDeletingHandler(async (id, removeArtifacts, ids) => {
+        try {
+          await store.deleteChat(id, removeArtifacts, () => sessions.hasSessionTranscript(id), ids);
+        } finally {
+          await store.pruneChatDeletionMarkers((referenced) => sessions.pruneSessionDeletionMarkers(referenced, id));
+        }
+      }, (id) => store.isChatDeletionPending(id));
     }
     vi.mocked(dialog.showMessageBox).mockClear();
     const surface = createConversationSurfaceRuntime();
@@ -238,7 +243,7 @@ describe("ave:chat:sessionDelete", () => {
       }
       const writeIntent = featureNamespace.writeAuthorityFileAtomicAtPath;
       const write = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath")
-        .mockImplementationOnce(writeIntent).mockRejectedValueOnce(new Error("Settlement write failed"));
+        .mockImplementationOnce(writeIntent).mockRejectedValue(new Error("Settlement write failed"));
       vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 2, checkboxChecked: false });
       try {
         await expect(remove()).resolves.toEqual({ ok: false, error: "session-delete-failed" });
@@ -246,17 +251,63 @@ describe("ave:chat:sessionDelete", () => {
         write.mockRestore();
       }
       expect(memory.sessions.hasSessionTranscript(DELETED)).toBe(survives);
-      expect(store.list()).toMatchObject([{ id: item.id, targetSessionId: DELETED }]);
-      expect(store.listPendingChatDeliveries()).toEqual(deliveries);
+      expect(store.list()).toMatchObject([{ id: item.id, chatDeletionStatus: "failed" }]);
+      expect(store.list()[0]?.targetSessionId).toBe(survives ? DELETED : undefined);
+      expect(store.listPendingChatDeliveries()).toEqual([]);
       const reopened = new RoutinesStore(path);
       await reopened.load();
-      await reopened.recoverChatDeletions((id) => restarted.sessions.recoverSessionDeletion(id));
+      await reopened.recoverChatDeletions((id) => restarted.sessions.recoverSessionDeletion(id), (id) => restarted.sessions.hasSessionTranscript(id));
       expect(JSON.parse(await readFile(path, "utf8")).pendingChatDeletions).toBeUndefined();
       expect(reopened.list().map(({ id }) => id)).toEqual(survives ? [item.id] : []);
       expect(reopened.listPendingChatDeliveries()).toEqual(survives ? deliveries : []);
       expect(restarted.sessions.wasSessionDeleted(DELETED)).toBe(!survives);
     } finally {
       restarted.sessions.closeSearchIndex();
+      memory.sessions.closeSearchIndex();
+    }
+  })());
+
+  it.each([false, true])("retries settlement without restarting when the rename landed: %s", (renamed) => withRoutinesStore(async ({ dir }) => {
+    const memory = new MemoryManager({ aveDir: dir });
+    const writeIntent = featureNamespace.writeAuthorityFileAtomicAtPath;
+    const store = new RoutinesStore(join(dir, "routines.json"),
+      (id) => memory.sessions.wasSessionDeleted(id), (id) => memory.sessions.hasSessionTranscript(id));
+    try {
+      await memory.sessions.saveSession(DELETED, []);
+      const input = { ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Check the build",
+        targetSessionId: DELETED, schedule: { at: futureIso() },
+      } as const;
+      const item = await store.add(input);
+      const { remove } = await setup(OPEN, { memory, store });
+      const firstFailure = deferred<void>();
+      const write = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(writeIntent)
+        .mockImplementationOnce(async (...args) => {
+          if (renamed) await writeIntent(...args);
+          firstFailure.resolve();
+          throw new Error("Settlement write failed");
+        });
+      const deleting = remove();
+      try {
+        await firstFailure.promise;
+        expect(memory.sessions.hasSessionTranscript(DELETED)).toBe(false);
+        expect(memory.sessions.wasSessionDeleted(DELETED)).toBe(true);
+        expect(store.list()[0]).toMatchObject({ id: item.id, chatDeletionStatus: "finalizing" });
+        expect(store.list()[0]?.targetSessionId).toBeUndefined();
+        await expect(memory.sessions.saveSession(DELETED, [])).rejects.toThrow("Conversation was deleted");
+        await expect(deleting).resolves.toEqual({ ok: true, wasLoaded: false });
+        expect(write).toHaveBeenCalledTimes(3);
+        expect(store.list()[0]?.chatDeletionStatus).toBeUndefined();
+        expect(store.list()[0]?.targetSessionId).toBeUndefined();
+        expect(memory.sessions.wasSessionDeleted(DELETED)).toBe(false);
+        await expect(store.add(input)).rejects.toThrow("chat-not-found");
+        await store.recordRunOutcome(item.id, new Date().toISOString(), { ok: true }, undefined, DELETED, DELETED, "Chat");
+        expect(store.listPendingChatDeliveries()).toEqual([]);
+        expect(await store.markFired(item.id)).not.toBeNull();
+      } finally {
+        await deleting;
+        write.mockRestore();
+      }
+    } finally {
       memory.sessions.closeSearchIndex();
     }
   })());

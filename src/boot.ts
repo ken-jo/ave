@@ -104,6 +104,7 @@ import { assertBootContextReady, createBootContext } from "./boot/context.js";
 import { assembleAppServices } from "./boot/assemble-services.js";
 import { setupNetworkFetch } from "./boot/steps/network-fetch-setup.js";
 import { setupNotifications } from "./boot/steps/notifications.js";
+import { t } from "./i18n/index.js";
 import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved, notifyHomeTrustPending } from "./boot/steps/home-privacy-notice.js";
 import { setupTerminalScrollback } from "./boot/steps/terminal-scrollback-setup.js";
 import { setupWorkBoard } from "./boot/steps/work-board-setup.js";
@@ -531,7 +532,8 @@ export async function bootstrap(
   ctx.permissionManager = permissionManager;
   // Routines SOT must exist before project reconciliation so durable routine
   // scope pruning can succeed before the permission registry is narrowed.
-  const routinesStore = new RoutinesStore(undefined, (sessionId) => memoryManager.sessions.wasSessionDeleted(sessionId));
+  const hasTranscript = (sessionId: string) => memoryManager.sessions.hasSessionTranscript(sessionId);
+  const routinesStore = new RoutinesStore(undefined, (sessionId) => memoryManager.sessions.wasSessionDeleted(sessionId), hasTranscript);
   await routinesStore.load().catch((err) => {
     log.warn(
       "boot: routines load failed (non-fatal): %s",
@@ -539,9 +541,28 @@ export async function bootstrap(
     );
   });
   ctx.routinesStore = routinesStore;
-  await routinesStore.recoverChatDeletions((sessionId) => memoryManager.sessions.recoverSessionDeletion(sessionId));
-  memoryManager.sessions.setSessionDeletingHandler((sessionId, removeArtifacts, confirmedScheduleIds) =>
-    routinesStore.deleteChat(sessionId, removeArtifacts, () => memoryManager.sessions.hasSessionTranscript(sessionId), confirmedScheduleIds));
+  memoryManager.sessions.setSessionDeletingHandler(async (sessionId, removeArtifacts, confirmedScheduleIds) => {
+    try {
+      await routinesStore.deleteChat(sessionId, removeArtifacts, () => hasTranscript(sessionId), confirmedScheduleIds);
+    } finally {
+      await routinesStore.pruneChatDeletionMarkers((referenced) => memoryManager.sessions.pruneSessionDeletionMarkers(referenced, sessionId));
+    }
+  }, (sessionId) => routinesStore.isChatDeletionPending(sessionId));
+  const failedDeletions = await routinesStore.recoverChatDeletions(
+    (sessionId) => memoryManager.sessions.recoverSessionDeletion(sessionId), hasTranscript,
+  ).catch((error) => {
+    log.warn("boot: conversation deletion records could not be read: %s", String(error));
+    return 0;
+  });
+  await routinesStore.pruneChatDeletionMarkers((referenced) => memoryManager.sessions.pruneSessionDeletionMarkers(referenced));
+  if (failedDeletions > 0 && host.desktop) {
+    ctx.notificationService.deliver({
+      kind: "system",
+      title: t("schedulePanel.chatDeletionFailedTitle"),
+      body: t("schedulePanel.chatDeletionFailed"),
+      bypassFocusGate: true,
+    });
+  }
   // Open every durable conversation namespace before reconciliation. The same
   // instances are wired into the live loops below, preserving root tombstones
   // against late writes in this process.

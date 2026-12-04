@@ -2596,9 +2596,18 @@ fire-time owner. When deleting one or more chats, the user can delete their
 linked schedules or keep them running. Direct deletion keeps schedules.
 The confirmation includes schedules whose first run reserved the chat.
 The store records the choice before removing chat artifacts and changes the
-schedules only after removal. Boot rolls back an interrupted deletion when
-its transcript survives and finishes it when the transcript is gone. A
-durable deletion marker prevents reuse of the deleted chat ID. Kept schedules
+schedules only after removal. The pending record blocks new fires for attached
+schedules and defers queued deliveries to the chat. Artifact removal and
+settlement backoff release the schedule queue. The transcript is removed last,
+and a removed chat is shown as disconnected while settlement is pending.
+Boot clears the intent and preserves the links when the transcript survives.
+If the transcript is gone, boot applies the recorded choice. Boot records up
+to three recovery attempts per deletion across launches. After three failed
+attempts, the record stays for diagnosis and the schedule shows the failure.
+Other records continue recovering. A durable deletion marker prevents reuse of the deleted
+chat ID while a schedule link or reservation, pending delivery, or unfinished
+deletion references it. Boot prunes old markers, and deletion prunes the
+settled chat's marker when its references are gone. Kept schedules
 lose their link or reservation and create a chat on their next run. Pending
 deliveries to the deleted chat are discarded. Notification schedules have no
 chat link. The project filter is for display

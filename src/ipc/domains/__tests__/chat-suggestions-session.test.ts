@@ -1,4 +1,5 @@
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 // Keep the Suggestions conversation in the list while staged cards still address it.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync } from "node:fs";
@@ -7,6 +8,8 @@ import { join } from "node:path";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
+
+withSourceHostResources();
 
 const DELETE = "ave:chat:session-delete";
 const UPDATE = "ave:chat:session-update";
@@ -41,6 +44,7 @@ async function register(): Promise<void> {
   await installNativeChatWindow();
   registerChatHandlers({
     conversationLoop: {
+      deps: {},
       getHistory: vi.fn(() => ({ getMessages: () => [], truncate: vi.fn(), restore: vi.fn() })),
       getSessionId: vi.fn(() => "active-session"),
       getSessionKind: vi.fn(() => "main"),

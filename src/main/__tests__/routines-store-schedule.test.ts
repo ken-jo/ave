@@ -334,6 +334,74 @@ describe("RoutinesStore — 대화에 연결", () => {
     await expect(store.add(connected({ targetSessionId: "../escape" }))).rejects.toThrow(/targetSessionId/);
   }));
 
+  it("isolates failed deletion recovery and stops trying after three restarts", withRoutinesStore(async ({ store, dir }) => {
+    const otherChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const affected = await store.add(connected());
+    const other = await store.add(connected({ targetSessionId: otherChat }));
+    const path = join(dir, "routines.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.pendingChatDeletions = [
+      { chatId: SESSION, choice: "keep", scheduleIds: [affected.id] },
+      { chatId: otherChat, choice: "delete", scheduleIds: [other.id], deleteScheduleIds: [other.id] },
+    ];
+    writeFileSync(path, JSON.stringify(file));
+    const recover = vi.fn(async (id: string) => {
+      if (id === SESSION) throw new Error("Cannot remove chat artifacts");
+      return true;
+    });
+
+    for (const [attempts, failureCount] of [[1, 0], [2, 0], [3, 1], [3, 1]] as const) {
+      const reopened = new RoutinesStore(path);
+      await expect(reopened.recoverChatDeletions(recover, () => false)).resolves.toBe(failureCount);
+      expect(JSON.parse(readFileSync(path, "utf8")).pendingChatDeletions).toEqual([
+        expect.objectContaining({ chatId: SESSION, recoveryAttempts: attempts }),
+      ]);
+      expect(reopened.list()).toMatchObject([{ id: affected.id, chatDeletionStatus: failureCount ? "failed" : "finalizing" }]);
+      expect(reopened.list()[0]?.targetSessionId).toBeUndefined();
+      expect(await reopened.markFired(affected.id)).toBeNull();
+    }
+    expect(recover.mock.calls).toEqual([[SESSION], [otherChat], [SESSION], [SESSION]]);
+  }));
+
+  it("prunes old tombstones and keeps each kind of live reference protected from reuse", withRoutinesStore(async ({ store, dir }) => {
+    const deliveryChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const unfinishedChat = "3c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const unreferencedChat = "4c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const linked = await store.add(connected());
+    const partial = await store.add(connected({ targetSessionId: undefined }));
+    await store.markFired(partial.id);
+    let reservedChat = "";
+    await expect(store.createScheduleChat(partial.id, async (id) => {
+      reservedChat = id;
+      throw new Error("Interrupted");
+    })).rejects.toThrow("Interrupted");
+    await store.recordRunOutcome(linked.id, new Date().toISOString(), { ok: true }, undefined, deliveryChat, deliveryChat, "Chat");
+    const path = join(dir, "routines.json");
+    const file = JSON.parse(readFileSync(path, "utf8"));
+    file.pendingChatDeletions = [{ chatId: unfinishedChat, choice: "keep", scheduleIds: [], recoveryAttempts: 3 }];
+    writeFileSync(path, JSON.stringify(file));
+
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      const sessions = memory.sessions;
+      const referenced = [SESSION, reservedChat, deliveryChat, unfinishedChat];
+      for (const id of [...referenced, unreferencedChat]) {
+        await sessions.saveSession(id, []);
+        await sessions.deleteSession(id);
+      }
+      const reopened = new RoutinesStore(path);
+      await reopened.pruneChatDeletionMarkers((ids) => sessions.pruneSessionDeletionMarkers(ids));
+      for (const id of referenced) {
+        expect(sessions.wasSessionDeleted(id)).toBe(true);
+        await expect(sessions.saveSession(id, [])).rejects.toThrow("Conversation was deleted");
+      }
+      expect(sessions.wasSessionDeleted(unreferencedChat)).toBe(false);
+      await expect(sessions.saveSession(unreferencedChat, [])).resolves.toBeUndefined();
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
+  }));
+
   it("keeps schedules running on headless delete and drops only deliveries owned by the deleted chat", withRoutinesStore(async ({ store, dir }) => {
     const otherChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
     const routine = await store.add(connected());

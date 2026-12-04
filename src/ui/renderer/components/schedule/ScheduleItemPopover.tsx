@@ -194,7 +194,12 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
       {props.missed && (
         <p className="rounded-md bg-muted px-2 py-1.5 text-xs text-warning" role="status" data-testid="schedule-missed-note">{t("schedulePanel.missedWhilePaused")}</p>
       )}
-      {routine.orphanedAt && (
+      {routine.chatDeletionStatus && (
+        <p className="rounded-md bg-muted px-2 py-1.5 text-xs text-warning" role="status">
+          {t(routine.chatDeletionStatus === "failed" ? "schedulePanel.chatDeletionFailed" : "schedulePanel.chatDeletionFinalizing")}
+        </p>
+      )}
+      {routine.orphanedAt && !routine.chatDeletionStatus && (
         <p className="rounded-md bg-muted px-2 py-1.5 text-xs text-warning" role="status" data-testid="schedule-orphaned-note">{t("schedulePanel.orphanedNote")}</p>
       )}
       {routine.lastSkippedReason === "chat-busy" && routine.lastFiredAt && (
@@ -228,7 +233,8 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
           <div className="flex items-end gap-2">
             <div className="min-w-0 flex-1">
               <ChatLinkField value={form.chat} onChange={(value) => set("chat", value)} chats={props.chats ?? []}
-                missing={Boolean(routine.orphanedAt) && form.chat === routine.targetSessionId} />
+                missing={(Boolean(routine.orphanedAt) && form.chat === routine.targetSessionId)
+                  || (Boolean(routine.chatDeletionStatus) && !routine.targetSessionId && form.chat === "")} />
             </div>
             {!completed && openChat}
           </div>
@@ -303,7 +309,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         {!completed && (routine.pausedAt
           ? <Button size="sm" variant="outline" onClick={props.onResume}><Play className="mr-1 h-3.5 w-3.5" />{t("schedulePanel.resume")}</Button>
           : <Button size="sm" variant="outline" onClick={props.onPause}><Pause className="mr-1 h-3.5 w-3.5" />{t("schedulePanel.pause")}</Button>)}
-        <Button size="sm" variant="outline" disabled={Boolean(routine.pausedAt) || Boolean(routine.orphanedAt) || props.running} onClick={props.onRunNow}>
+        <Button size="sm" variant="outline" disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus) || props.running} onClick={props.onRunNow}>
           <Play className="mr-1 h-3.5 w-3.5" />{t("routinePanel.triggerNowButton")}
         </Button>
         <Button size="sm" variant="outline" className="text-destructive" onClick={props.onDelete}>

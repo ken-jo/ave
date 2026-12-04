@@ -54,6 +54,7 @@ import type {
 import { MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_ROUTINE_SOURCE_LENGTH, scheduleRunKey } from "../shared/routines-types.js";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { sleep } from "../shared/abortable-deadline.js";
 import { ChangeSignal } from "../lib/change-signal.js";
 import type { MemoryManager } from "../memory/memory-manager.js";
 
@@ -125,7 +126,7 @@ function isValidRecord(r: unknown): r is StoredRoutine {
   if (x.pendingTemplateProjectRoot !== undefined && (x.execution !== "template-run" ||
     (x.pendingTemplateProjectRoot !== null && (typeof x.pendingTemplateProjectRoot !== "string" ||
       x.pendingTemplateProjectRoot.length === 0 || x.pendingTemplateProjectRoot.length > MAX_PROJECT_ROOT_LENGTH)))) return false;
-  if (x.attachmentId !== undefined || x.templateAttention !== undefined) return false;
+  if (x.attachmentId !== undefined || x.templateAttention !== undefined || x.chatDeletionStatus !== undefined) return false;
   if (x.execution === "template-run" && (x.trigger !== "schedule" || !x.schedule || !isTemplateId(x.id))) return false;
   if (x.lastTemplateSkip !== undefined && (x.execution !== "template-run" || !validTemplateSkip(x.lastTemplateSkip))) return false;
   if (x.lastFiredMinuteUTC !== undefined && typeof x.lastFiredMinuteUTC !== "string") return false;
@@ -254,7 +255,11 @@ interface StoredRoutine extends RoutineRecord {
   scheduleBreaker?: { consecutiveBad: number; firedAt: string };
 }
 
+const MAX_CHAT_DELETION_ATTEMPTS = 3;
+const CHAT_DELETION_RETRY_DELAY_MS = 50;
+
 type ChatDeletion = {
+  recoveryAttempts?: number;
   chatId: string;
   scheduleIds: string[];
 } & ({ choice: "keep" } | { choice: "delete"; deleteScheduleIds: string[] });
@@ -265,6 +270,9 @@ function isScheduleIdList(value: unknown): value is string[] {
 
 function isChatDeletion(value: unknown): value is ChatDeletion {
   if (!isRecord(value) || !isValidSessionId(value.chatId) || !isScheduleIdList(value.scheduleIds)) return false;
+  const { recoveryAttempts } = value;
+  if (recoveryAttempts !== undefined && (typeof recoveryAttempts !== "number"
+    || !Number.isInteger(recoveryAttempts) || recoveryAttempts < 1 || recoveryAttempts > MAX_CHAT_DELETION_ATTEMPTS)) return false;
   const affected = new Set(value.scheduleIds);
   return value.choice === "keep" || (value.choice === "delete" && isScheduleIdList(value.deleteScheduleIds)
     && value.deleteScheduleIds.every((id) => affected.has(id)));
@@ -558,6 +566,8 @@ export class RoutinesStore {
   private cache: StoredRoutine[] = [];
   private invalidCache: StoredInvalidRoutine[] = [];
   private pendingChatDeliveries: RoutineChatDelivery[] = [];
+  private pendingChatDeletions: ChatDeletion[] = [];
+  private readonly deletionDisplay = new Map<string, { disconnected: boolean; status: NonNullable<RoutineRecord["chatDeletionStatus"]> }>();
   private loaded = false;
   private readonly filePath: string;
   private templateAttachments?: TemplateAttachmentReader;
@@ -574,7 +584,11 @@ export class RoutinesStore {
   // Fires after every successful write so projections (the work-approvals list) re-read instead of polling.
   readonly changed = new ChangeSignal((err) => log.warn("[routines-store] change listener threw: %s", (err as Error).message));
 
-  constructor(filePath: string = defaultPath(), private readonly isChatDeleted?: (id: string) => boolean) {
+  constructor(
+    filePath: string = defaultPath(),
+    private readonly isChatDeleted?: (id: string) => boolean,
+    private readonly hasChatTranscript?: (id: string) => boolean,
+  ) {
     this.filePath = filePath;
   }
 
@@ -584,6 +598,7 @@ export class RoutinesStore {
     this.cache = file.routines;
     this.invalidCache = file.invalid;
     this.pendingChatDeliveries = file.pendingChatDeliveries;
+    this.pendingChatDeletions = file.pendingChatDeletions;
     if (notify) this.changed.emit();
   }
 
@@ -592,6 +607,7 @@ export class RoutinesStore {
     this.cache = file.routines;
     this.invalidCache = file.invalid;
     this.pendingChatDeliveries = file.pendingChatDeliveries;
+    this.pendingChatDeletions = file.pendingChatDeletions;
     for (const held of file.invalid) {
       log.warn(
         "[routines-store] holding back routine %s: %s %s is not a valid plugin id",
@@ -603,8 +619,56 @@ export class RoutinesStore {
     this.loaded = true;
   }
 
+  private getDeletionDisplay(routine: StoredRoutine) {
+    return (routine.targetSessionId && this.deletionDisplay.get(routine.targetSessionId))
+      || (routine.pendingChatId && this.deletionDisplay.get(routine.pendingChatId));
+  }
+
+  private displayRecord = (routine: StoredRoutine): RoutineRecord => {
+    const record = cloneRecord(routine);
+    const deletion = this.getDeletionDisplay(routine);
+    if (deletion) {
+      record.chatDeletionStatus = deletion.status;
+      if (deletion.disconnected) {
+        delete record.targetSessionId;
+        delete record.orphanedAt;
+      }
+    }
+    return record;
+  };
+
+  isChatDeletionPending(chatId: string): boolean {
+    return this.pendingChatDeletions.some((deletion) => deletion.chatId === chatId);
+  }
+
+  private assertChatLinkable(file: RoutinesFile, chatId: string): void {
+    if (file.pendingChatDeletions.some((entry) => entry.chatId === chatId) || this.isChatDeleted?.(chatId)
+      || this.hasChatTranscript?.(chatId) === false) throw new Error("chat-not-found");
+  }
+
+  async pruneChatDeletionMarkers(prune: (referencedIds: ReadonlySet<string>) => void): Promise<void> {
+    try {
+      await withInProcessFileQueue(this.filePath, async () => {
+        const file = await readFileOrEmpty(this.filePath);
+        const referencedIds = new Set(file.pendingChatDeletions.map(({ chatId }) => chatId));
+        for (const routine of [...file.routines, ...file.invalid.map(({ raw }) => raw)]) {
+          if (!isRecord(routine)) continue;
+          if (isValidSessionId(routine.targetSessionId)) referencedIds.add(routine.targetSessionId);
+          if (isValidSessionId(routine.pendingChatId)) referencedIds.add(routine.pendingChatId);
+        }
+        for (const { run } of file.pendingChatDeliveries) {
+          referencedIds.add(run.owningChatId);
+          if (run.sessionId) referencedIds.add(run.sessionId);
+        }
+        prune(referencedIds);
+      });
+    } catch (error) {
+      log.warn("Conversation deletion markers could not be pruned: %s", errorMessage(error));
+    }
+  }
+
   listPendingChatDeliveries(): RoutineChatDelivery[] {
-    return structuredClone(this.pendingChatDeliveries);
+    return structuredClone(this.pendingChatDeliveries.filter(({ run }) => !this.isChatDeletionPending(run.owningChatId)));
   }
 
   async acknowledgeChatDelivery(id: string, firedAt: string): Promise<void> {
@@ -621,12 +685,12 @@ export class RoutinesStore {
   // it is not an authorization boundary.
   list(filter?: { projectRoot?: string }): RoutineRecord[] {
     // Clone deeply so callers cannot mutate the cached state.
-    return this.cache.filter((r) => inProject(r, filter?.projectRoot)).map(cloneRecord);
+    return this.cache.filter((r) => inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
   // Active routines = not dismissed.
   listActive(filter?: { projectRoot?: string }): RoutineRecord[] {
-    return this.cache.filter((r) => !r.dismissedAt && inProject(r, filter?.projectRoot)).map(cloneRecord);
+    return this.cache.filter((r) => !r.dismissedAt && inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
   // Stored routines held back because they name a plugin id the contract rejects.
@@ -641,11 +705,13 @@ export class RoutinesStore {
 
   async listScheduleDisplay(filter?: { projectRoot?: string }, options?: { includeDismissed?: boolean; includeCompletedConnected?: boolean }): Promise<RoutineListResult> {
     const projectRoot = filter?.projectRoot;
-    const candidates = this.cache.filter(routine => (options?.includeDismissed || !routine.dismissedAt || (options?.includeCompletedConnected && routine.targetSessionId)) &&
+    const candidates = this.cache.filter(routine =>
       (inProject(routine, projectRoot) || (routine.pendingTemplateProjectRoot !== undefined &&
-        inProject({ projectRoot: routine.pendingTemplateProjectRoot ?? undefined }, projectRoot))));
+        inProject({ projectRoot: routine.pendingTemplateProjectRoot ?? undefined }, projectRoot)))
+      && (options?.includeDismissed || !routine.dismissedAt || (options?.includeCompletedConnected && routine.targetSessionId)
+        || this.getDeletionDisplay(routine)));
     const templateIds = new Set(candidates.filter(routine => routine.execution === "template-run").map(routine => routine.id));
-    if (templateIds.size === 0) return { routines: candidates.map(cloneRecord), invalid: this.listInvalid() };
+    if (templateIds.size === 0) return { routines: candidates.map(this.displayRecord), invalid: this.listInvalid() };
 
     const reader = this.requireTemplateAttachments();
     let attachments: Awaited<ReturnType<TemplateAttachmentReader["listActiveScheduleAttachments"]>>;
@@ -655,12 +721,12 @@ export class RoutinesStore {
       log.warn("schedule attachments could not be read: %s", errorMessage(error));
       return {
         routines: candidates.filter(routine => inProject(routine, projectRoot)).map(routine => ({
-          ...cloneRecord(routine), ...(routine.execution === "template-run" ? { templateAttention: "attachment-unavailable" as const } : {}),
+          ...this.displayRecord(routine), ...(routine.execution === "template-run" ? { templateAttention: "attachment-unavailable" as const } : {}),
         })),
         invalid: this.listInvalid(),
       };
     }
-    const routines = candidates.map(cloneRecord).map((routine): RoutineRecord => {
+    const routines = candidates.map(this.displayRecord).map((routine): RoutineRecord => {
       if (routine.execution !== "template-run") return routine;
       const active = attachments.get(routine.id);
       if (!active) return { ...routine, templateAttention: "attachment-missing" };
@@ -813,7 +879,7 @@ export class RoutinesStore {
 
     return withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
-      if (record.targetSessionId && this.isChatDeleted?.(record.targetSessionId)) throw new Error("chat-not-found");
+      if (record.targetSessionId) this.assertChatLinkable(file, record.targetSessionId);
       // llm-session sub-cap check (before total cap to give a specific error).
       if (record.execution === "llm-session") {
         const llmCount = file.routines.filter(
@@ -1037,7 +1103,7 @@ export class RoutinesStore {
 
   // A user edit from the schedule panel, validated exactly as add validates. Null for an unknown or dismissed item.
   async edit(id: string, patch: RoutineEditPatch, proof?: HostDecisionProof, ownerTypedPrompt?: true): Promise<RoutineRecord | null> {
-    return this.mutate(id, (r) => {
+    return this.mutate(id, (r, file) => {
       if (r.dismissedAt) return false;
       if ((patch as { execution?: unknown }).execution === "template-run" || r.execution === "template-run") {
         assertHostDecisionProof(proof);
@@ -1057,7 +1123,7 @@ export class RoutinesStore {
       if (typeof patch.targetSessionId === "string" && !canConnect(patch.targetSessionId, r.trigger, r.execution)) {
         throw new Error("RoutinesStore.edit: targetSessionId must be a valid chat id on a scheduled llm-session item");
       }
-      if (typeof patch.targetSessionId === "string" && this.isChatDeleted?.(patch.targetSessionId)) throw new Error("chat-not-found");
+      if (typeof patch.targetSessionId === "string") this.assertChatLinkable(file, patch.targetSessionId);
       if (patch.title === null) delete r.title;
       else if (patch.title !== undefined) r.title = patch.title;
       if (patch.prePrompt !== undefined) {
@@ -1081,11 +1147,12 @@ export class RoutinesStore {
         }
       }
       if (patch.targetSessionId !== undefined) {
+        const disconnected = r.orphanedAt || this.getDeletionDisplay(r);
         delete r.pendingChatId;
         if (patch.targetSessionId === null) delete r.targetSessionId;
         else r.targetSessionId = patch.targetSessionId;
         // Relinking or unlinking a 대화 없음 item works like resume: what it missed is not replayed.
-        if (r.orphanedAt) {
+        if (disconnected) {
           const now = new Date().toISOString();
           delete r.orphanedAt;
           r.resumedAt = now;
@@ -1119,7 +1186,7 @@ export class RoutinesStore {
     if (!this.loaded) await this.load();
     for (const routine of this.cache) {
       const firedAt = interruptedScheduleChatFire(routine);
-      if (firedAt) await this.recordRunOutcome(routine.id, firedAt, INTERRUPTED_SCHEDULE_CHAT);
+      if (firedAt && !this.pendingChatDeletions.some(({ chatId }) => isAttachedToChat(routine, chatId))) await this.recordRunOutcome(routine.id, firedAt, INTERRUPTED_SCHEDULE_CHAT);
     }
   }
 
@@ -1127,7 +1194,7 @@ export class RoutinesStore {
     return this.cache.filter((routine) => isAttachedToChat(routine, chatId)).map(({ id }) => id);
   }
 
-  /** Hold the same queue as first-chat provisioning, including while removing the transcript. */
+  /** Reserve deletion against first-chat provisioning before releasing the schedule queue for artifact I/O. */
   async deleteChat(
     chatId: string,
     removeArtifacts: () => Promise<void>,
@@ -1135,50 +1202,122 @@ export class RoutinesStore {
     confirmedIds?: ReadonlySet<string>,
   ): Promise<void> {
     if (!this.loaded) await this.load();
-    await withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
-      const pending = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
-      const hadTranscript = hasTranscript();
-      const scheduleIds = file.routines.filter((routine) => isAttachedToChat(routine, chatId)).map(({ id }) => id);
-      // A retry after transcript removal must finish the previously recorded choice.
-      const deletion: ChatDeletion = pending && !hadTranscript ? pending : {
-        chatId, scheduleIds,
-        ...(confirmedIds === undefined
-          ? { choice: "keep" }
-          : { choice: "delete", deleteScheduleIds: scheduleIds.filter((id) => confirmedIds.has(id)) }),
-      };
-      const clearIntent = () => {
+    await this.withChatDeletion(chatId, async () => {
+      const resuming = await withInProcessFileQueue(this.filePath, async () => {
+        const file = await readFileOrEmpty(this.filePath);
+        const pending = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
+        // Explicit retries preserve the recorded choice once the transcript is gone.
+        if (pending && !hasTranscript()) return true;
+        const scheduleIds = file.routines.filter((routine) => isAttachedToChat(routine, chatId)).map(({ id }) => id);
+        const deletion: ChatDeletion = {
+          chatId, scheduleIds,
+          ...(confirmedIds === undefined
+            ? { choice: "keep" }
+            : { choice: "delete", deleteScheduleIds: scheduleIds.filter((id) => confirmedIds.has(id)) }),
+        };
         file.pendingChatDeletions = file.pendingChatDeletions.filter((entry) => entry.chatId !== chatId);
-      };
-      clearIntent();
-      file.pendingChatDeletions.push(deletion);
-      await writeFileAtomic(this.filePath, file);
+        file.pendingChatDeletions.push(deletion);
+        await this.persist(file, false);
+        return false;
+      });
+      const hadTranscript = hasTranscript();
       try {
         await removeArtifacts();
       } catch (error) {
-        // If removal crossed the transcript commit point, leave the intent for recovery.
-        if ((!pending && !hadTranscript) || hasTranscript()) {
-          clearIntent();
-          await writeFileAtomic(this.filePath, file);
-        }
+        // A missing transcript on entry can be a reserved first fire.
+        const disconnected = !hasTranscript() && (hadTranscript || resuming || this.isChatDeleted?.(chatId) === true);
+        if (disconnected) this.showChatDeletion(chatId, true, "finalizing");
+        else await this.finalizeChatDeletionWithRetry(chatId, false);
         throw error;
       }
-      finishChatDeletion(file, deletion);
-      clearIntent();
-      await this.persist(file);
+      await this.finalizeChatDeletionWithRetry(chatId, true);
     });
   }
 
-  async recoverChatDeletions(recover: (chatId: string) => Promise<boolean>): Promise<void> {
+  private withChatDeletion<T>(chatId: string, work: () => Promise<T>): Promise<T> {
+    return withInProcessFileQueue(join(`${this.filePath}.chats`, chatId), work);
+  }
+
+  private showChatDeletion(chatId: string, disconnected: boolean, status: NonNullable<RoutineRecord["chatDeletionStatus"]>): void {
+    this.deletionDisplay.set(chatId, { disconnected, status });
+    this.changed.emit();
+  }
+
+  private async settleChatDeletion(chatId: string, deleted: boolean): Promise<void> {
     await withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
-      if (file.pendingChatDeletions.length === 0) return;
-      for (const deletion of file.pendingChatDeletions) {
-        if (await recover(deletion.chatId)) finishChatDeletion(file, deletion);
+      const deletion = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
+      if (deletion) {
+        if (deleted) finishChatDeletion(file, deletion);
+        file.pendingChatDeletions = file.pendingChatDeletions.filter((entry) => entry !== deletion);
       }
-      file.pendingChatDeletions = [];
-      await this.persist(file);
+      // A prior rename can have landed even though its directory sync failed. Retry the durable write.
+      await this.persist(file, false);
+      this.deletionDisplay.delete(chatId);
+      this.changed.emit();
     });
+  }
+
+  private async finalizeChatDeletionWithRetry(chatId: string, deleted: boolean): Promise<void> {
+    if (deleted) this.showChatDeletion(chatId, true, "finalizing");
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.settleChatDeletion(chatId, deleted);
+        return;
+      } catch (error) {
+        log.warn("Conversation deletion settlement failed for %s (attempt %d): %s", chatId, attempt, errorMessage(error));
+        if (attempt >= MAX_CHAT_DELETION_ATTEMPTS) {
+          this.showChatDeletion(chatId, deleted, "failed");
+          throw error;
+        }
+        await sleep(CHAT_DELETION_RETRY_DELAY_MS * attempt);
+      }
+    }
+  }
+
+  /** Reserve each recovery attempt durably before touching session artifacts. A failed record cannot block the others. */
+  async recoverChatDeletions(
+    recover: (chatId: string) => Promise<boolean>,
+    hasTranscript: (chatId: string) => boolean,
+  ): Promise<number> {
+    if (!this.loaded) await this.load();
+    let failed = 0;
+    for (const { chatId } of this.pendingChatDeletions) {
+      await this.withChatDeletion(chatId, async () => {
+        let attempts = 0;
+        try {
+          const reserved = await withInProcessFileQueue(this.filePath, async () => {
+            const file = await readFileOrEmpty(this.filePath);
+            const deletion = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
+            if (!deletion) return false;
+            attempts = deletion.recoveryAttempts ?? 0;
+            if (attempts >= MAX_CHAT_DELETION_ATTEMPTS) return false;
+            deletion.recoveryAttempts = attempts + 1;
+            await this.persist(file, false);
+            attempts += 1;
+            return true;
+          });
+          if (reserved) {
+            await this.settleChatDeletion(chatId, await recover(chatId));
+            return;
+          }
+          if (attempts < MAX_CHAT_DELETION_ATTEMPTS) return;
+        } catch (error) {
+          log.warn("Conversation deletion recovery failed for %s (attempt %d): %s", chatId, attempts, errorMessage(error));
+        }
+        const exhausted = attempts >= MAX_CHAT_DELETION_ATTEMPTS;
+        if (exhausted) failed += 1;
+        try {
+          const disconnected = !hasTranscript(chatId);
+          if (exhausted || disconnected) this.showChatDeletion(chatId, disconnected, exhausted ? "failed" : "finalizing");
+        } catch (error) {
+          log.warn("Conversation transcript could not be checked for %s: %s", chatId, errorMessage(error));
+          this.showChatDeletion(chatId, false, "failed");
+          if (!exhausted) failed += 1;
+        }
+      });
+    }
+    return failed;
   }
 
   async pause(id: string, by: RoutineActor): Promise<RoutineRecord | null> {
@@ -1212,7 +1351,8 @@ export class RoutinesStore {
       const r = file.routines.find((x) => x.id === id);
       this.cache = file.routines;
       this.invalidCache = file.invalid;
-      const delivery = options?.delivery;
+      const target = options?.delivery?.run.owningChatId;
+      const delivery = target && (this.isChatDeleted?.(target) || this.hasChatTranscript?.(target) === false) ? undefined : options?.delivery;
       if (delivery) queueChatDelivery(file, delivery.run, delivery.title);
       const active = r && !(options?.skipDismissed && r.dismissedAt) ? r : undefined;
       const changed = active && apply(active, file);
