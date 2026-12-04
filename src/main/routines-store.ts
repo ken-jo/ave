@@ -902,9 +902,9 @@ export class RoutinesStore {
 
   // The fire at `firedAt` did not run because its connected chat was busy. A one-shot stays listed as skipped instead of done; it is not
   // fired again by itself. A later fire is left as it is; null when the item is gone.
-  async markChatBusy(id: string, firedAt: string): Promise<RoutineRecord | null> {
+  async markChatBusy(id: string, firedAt: string, sessionId?: string): Promise<RoutineRecord | null> {
     return this.mutate(id, (r) => {
-      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" } });
+      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" }, ...(sessionId ? { sessionId } : {}) });
       if (r.lastFiredAt !== firedAt) return true;
       r.lastSkippedReason = "chat-busy";
       if (isOneShot(r) && r.dismissedAt === r.lastFiredAt) delete r.dismissedAt;
@@ -1095,7 +1095,7 @@ export class RoutinesStore {
       r.lastSkippedReason = "plugins-missing";
       r.needsAttention = { missingPluginIds: [...missingPluginIds] };
       if (minuteUTC !== undefined) r.lastSkippedMinuteUTC = minuteUTC;
-      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "plugins-missing" } });
+      appendRoutineRun(r, { routineId: id, firedAt, status: "skipped", reason: { code: "plugins-missing" }, ...(r.targetSessionId ? { sessionId: r.targetSessionId } : {}) });
       advanceRepeatingSchedule(r, firedAt);
       return true;
     });

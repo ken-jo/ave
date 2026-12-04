@@ -9,16 +9,17 @@ import { errorMessage } from "../../shared/error-message.js";
 import type { BootContext } from "../context.js";
 import { stageInSuggestionsSession } from "../../main/suggestions-session.js";
 import { fanOutToAllWindows } from "../../ipc/window-fanout.js";
-import { hasCurrentSkillMemoryRoutineEvidence, routineRunFromOutcome, sanitizeRoutineFailureReason } from "../../main/routines-store.js";
-import type { RoutineRecord, RoutineRun, RoutineRunOutcome, RoutineRunMetrics } from "../../shared/routines-types.js";
+import { hasCurrentSkillMemoryRoutineEvidence, sanitizeRoutineFailureReason } from "../../main/routines-store.js";
+import { scheduleRunKey, type RoutineRecord, type RoutineRun, type RoutineRunOutcome, type RoutineRunMetrics } from "../../shared/routines-types.js";
 import { wakeRoutineChat } from "../../main/app-state.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import { fireScheduledTemplate } from "../../main/routines-template-run.js";
 import { mayFire } from "../../work-board/workflow/schedule-breaker.js";
 
 const log = createLogger("ave");
+const SCHEDULE_RUN_RECONCILE_LIMIT = 20;
 
-export function wireRoutinesScheduler(ctx: BootContext): void {
+export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   const { routinesScheduler, routineEngine, routinesStore, getMainWindow, notificationService, memoryManager } = ctx;
   const skillMemory = ctx.conversationLoop?.deps?.skillMemory;
   // Routine state is app-wide: every open main window shows it.
@@ -32,20 +33,46 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
     fanOutToAllWindows(appWindows(), channel, payload);
   };
 
-  const recordInChat = async (routine: RoutineRecord, run: RoutineRun): Promise<void> => {
-    if (!routine.targetSessionId) return;
+  const appendToChat = async (routine: RoutineRecord, target: string, run: RoutineRun): Promise<void> => {
+    const appended = await memoryManager.sessions.appendScheduleRunRecord(
+      target, routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8), run,
+    );
+    if (appended) fanOutToAllWindows(appWindows(), ROUTINES.changed, undefined);
+  };
+  const warnAppendFailure = (routine: RoutineRecord, err: unknown) => {
+    log.warn("routine transcript record persist failed (%s): %s", routine.id, errorMessage(err));
+  };
+  const reconcile = async (routine: RoutineRecord): Promise<void> => {
+    const target = routine.targetSessionId;
+    if (!target || !routine.runs?.length) return;
     try {
-      const appended = await memoryManager.sessions.appendScheduleRunRecord(
-        routine.targetSessionId, routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8), run,
-      );
-      if (appended) fanOutToAllWindows(appWindows(), ROUTINES.changed, undefined);
+      if (!memoryManager.sessions.hasSessionTranscript(target)) return;
+      const recorded = new Set(memoryManager.sessions.listScheduleRunRecords(target).map((record) => record.id));
+      for (const run of routine.runs.slice(-SCHEDULE_RUN_RECONCILE_LIMIT)) {
+        if (run.sessionId && run.sessionId !== target) continue;
+        if (recorded.has(scheduleRunKey(run.routineId, run.firedAt))) continue;
+        await appendToChat(routine, target, run).catch((err) => warnAppendFailure(routine, err));
+      }
     } catch (err) {
-      log.warn("routine transcript record persist failed (%s): %s", routine.id, (err as Error).message);
+      warnAppendFailure(routine, err);
+    }
+  };
+  const recordInChat = async (routine: RoutineRecord | null, firedAt: string): Promise<void> => {
+    const target = routine?.targetSessionId;
+    if (!routine || !target) return;
+    const run = routine.runs?.find((row) => row.firedAt === firedAt);
+    if (!run || (run.sessionId && run.sessionId !== target)) return;
+    try {
+      await appendToChat(routine, target, run);
+    } catch (err) {
+      warnAppendFailure(routine, err);
+      const linked = routinesStore.list().find((item) => item.id === routine.id && item.targetSessionId === target);
+      if (linked) await reconcile(linked);
     }
   };
 
   routinesScheduler.onSkipped(({ routine, firedAt }) => {
-    void recordInChat(routine, { routineId: routine.id, firedAt, status: "skipped", reason: { code: "plugins-missing" } });
+    void recordInChat(routine, firedAt);
   });
 
   // The failure card is also a persisted record, so it survives a restart; a persist error is logged, never turned into a fake success.
@@ -55,14 +82,14 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
     outcome: RoutineRunOutcome,
     metrics: RoutineRunMetrics,
     sessionId?: string,
-  ): Promise<boolean> => {
+  ): Promise<RoutineRecord | null> => {
     try {
       const updated = await routinesStore.recordRunOutcome(routineId, firedAt, outcome, metrics, sessionId);
       if (!updated) log.warn("routines llm-session outcome persist failed: routine not found (%s)", routineId);
-      return Boolean(updated);
+      return updated;
     } catch (err) {
       log.warn("routines llm-session outcome persist failed (%s): %s", routineId, (err as Error).message);
-      return false;
+      return null;
     }
   };
 
@@ -193,11 +220,11 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
       // A busy chat took no turn: the fire is recorded as skipped, with no result card and no failure.
       if (skipped) {
         try {
-          await routinesStore.markChatBusy(routine.id, firedAt);
+          const updated = await routinesStore.markChatBusy(routine.id, firedAt, target);
+          if (target && updated?.targetSessionId === target) await recordInChat(updated, firedAt);
         } catch (err) {
           log.warn("routines chat-busy skip persist failed (%s): %s", routine.id, (err as Error).message);
         }
-        await recordInChat(routine, { routineId: routine.id, firedAt, status: "skipped", reason: { code: "chat-busy" } });
         return;
       }
       const outcome: RoutineRunOutcome = runFailure === undefined ? { ok: true } : { ok: false, kind: "error", reason: runFailure };
@@ -206,7 +233,7 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
         routine.id, firedAt,
         outcome, metrics, routineSessionId ?? captured.sessionId() ?? target,
       );
-      if (target) await recordInChat(routine, routineRunFromOutcome(routine.id, firedAt, outcome, metrics));
+      if (target && committed?.targetSessionId === target) await recordInChat(committed, firedAt);
       const summary = runSummary;
       // Allow-list event fields; spreading the routine could expose private content.
       try {
@@ -278,4 +305,6 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
       }
     })();
   });
+  // Recover outcomes committed before a prior process could append to the chat.
+  for (const routine of routinesStore.list()) await reconcile(routine);
 }

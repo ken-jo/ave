@@ -1,3 +1,6 @@
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { routineRunFromOutcome } from "../../../main/routines-store.js";
+import type { RoutineRunMetrics, RoutineRunOutcome } from "../../../shared/routines-types.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
@@ -29,6 +32,8 @@ import { requiredFixture } from "../../../__tests__/support/required-fixture.js"
 import { ChangeSignal } from "../../../lib/change-signal.js";
 import { mintHostDecisionProof } from "../../../main/workflow-template-decision.js";
 
+withSourceHostResources();
+
 type Handler = (event: { routine: Record<string, unknown> }) => void;
 
 function wire(
@@ -36,17 +41,26 @@ function wire(
   chats: Record<string, { projectRoot?: string; noTranscript?: true }> = {},
   persistedStore?: BootContext["routinesStore"],
   skillMemory?: Pick<SkillMemoryService, "queueUnattended">,
+  memory?: MemoryManager,
 ) {
   const handlers: { llm?: Handler; notification?: Handler } = {};
   const routinesStore = {
     changed: new ChangeSignal(vi.fn()),
+    list: () => [],
     recordNotificationRunMetrics: vi.fn(async () => ({})),
-    update: vi.fn(async () => ({})), recordRunOutcome: vi.fn(async () => ({})),
-    markOrphaned: vi.fn(async () => 1), markChatBusy: vi.fn(async () => ({})),
+    update: vi.fn(async () => ({})),
+    recordRunOutcome: vi.fn(async (id: string, at: string, outcome: RoutineRunOutcome, metrics: RoutineRunMetrics, target?: string) => ({
+      targetSessionId: target, title: routine.title, runs: [routineRunFromOutcome(id, at, outcome, metrics, target)],
+    })),
+    markOrphaned: vi.fn(async () => 1),
+    markChatBusy: vi.fn(async (id: string, firedAt: string, targetSessionId?: string) => ({
+      targetSessionId, title: routine.title,
+      runs: [{ routineId: id, firedAt, status: "skipped", reason: { code: "chat-busy" } }],
+    })),
   };
   const send = vi.fn();
   const touchSessionTranscript = vi.fn();
-  const appendScheduleRunRecord = vi.fn(async () => true);
+  const appendScheduleRunRecord = vi.fn(memory ? memory.sessions.appendScheduleRunRecord.bind(memory.sessions) : async () => true);
   const window = { isDestroyed: () => false, webContents: { send, isDestroyed: () => false } };
   const routinesScheduler = {
     onLlmSession: (handler: Handler) => { handlers.llm = handler; return () => {}; },
@@ -71,10 +85,11 @@ function wire(
         appendScheduleRunRecord,
         loadSessionMetadata: (id: string) => chats[id] ?? null,
         hasSessionTranscript: (id: string) => chats[id] !== undefined && chats[id].noTranscript !== true,
+        listScheduleRunRecords: (id: string) => memory?.sessions.listScheduleRunRecords(id) ?? [],
       },
     },
   } as unknown as BootContext;
-  wireRoutinesScheduler(ctx);
+  void wireRoutinesScheduler(ctx);
   return { handlers, send, touchSessionTranscript, appendScheduleRunRecord, routinesStore, routinesScheduler, notificationService };
 }
 
@@ -260,7 +275,7 @@ describe("a schedule connected to a chat", () => {
     const run = vi.fn(async () => ({ summary: "", skipped: headless }));
     const { handlers, send, routinesStore, routinesScheduler, appendScheduleRunRecord } = wire(run, { [TARGET]: {} });
     handlers.llm!({ routine: connected });
-    await vi.waitFor(() => expect(routinesStore.markChatBusy).toHaveBeenCalledWith("routine-a", routine.lastFiredAt));
+    await vi.waitFor(() => expect(routinesStore.markChatBusy).toHaveBeenCalledWith("routine-a", routine.lastFiredAt, TARGET));
     await vi.waitFor(() => expect(routinesScheduler.markStopped).toHaveBeenCalledWith("routine-a"));
     expect(run).toHaveBeenCalledTimes(headless ? 1 : 0);
     expect(appendScheduleRunRecord).toHaveBeenCalledExactlyOnceWith(TARGET, "Morning", expect.objectContaining({ status: "skipped", reason: { code: "chat-busy" } }));
@@ -409,3 +424,43 @@ it("writes a live run failure to the chat without posting another assistant repl
     setRoutineChatWaker(null);
   }
 });
+
+it.each(["startup", "failed append"] as const)("recovers missing connected run rows after %s", (scenario) => withRoutinesStore(async ({ store, dir }) => {
+  const target = "22222222-2222-4222-8222-222222222222";
+  const previous = "33333333-3333-4333-8333-333333333333";
+  const memory = new MemoryManager({ aveDir: dir });
+  memory.load();
+  const run = vi.fn(async () => ({ summary: "Done", sessionId: target }));
+  try {
+    await memory.sessions.saveSession(target, []);
+    const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+      title: routine.title, prePrompt: "check the build", targetSessionId: target, schedule: { at: futureIso(), repeat: { kind: "daily" } },
+    });
+    const recoveredAt = "2026-11-03T00:00:00.000Z";
+    const presentAt = "2026-11-02T00:00:00.000Z";
+    if (scenario === "startup") {
+      await store.recordRunOutcome(item.id, "2026-11-01T00:00:00.000Z", { ok: false, kind: "error", reason: "Old chat" }, undefined, previous);
+      const persisted = requiredFixture(await store.recordRunOutcome(item.id, presentAt, { ok: true }, undefined, target));
+      const present = requiredFixture(persisted.runs?.at(-1));
+      await memory.sessions.appendScheduleRunRecord(target, routine.title, present);
+      await store.markChatBusy(item.id, recoveredAt, target);
+      await store.load();
+    }
+    const { handlers, appendScheduleRunRecord, send } = wire(run, { [target]: {} }, store, undefined, memory);
+    if (scenario === "startup") {
+      await vi.waitFor(() => expect(memory.sessions.listScheduleRunRecords(target).map((row) => row.run.firedAt)).toEqual([presentAt, recoveredAt]));
+      expect(run).not.toHaveBeenCalled();
+      expect(appendScheduleRunRecord).toHaveBeenCalledTimes(1);
+    } else {
+      appendScheduleRunRecord.mockRejectedValueOnce(new Error("Transient transcript failure"));
+      const fired = requiredFixture(await store.markFired(item.id));
+      requiredFixture(handlers.llm)({ routine: { ...fired } });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+      expect(appendScheduleRunRecord).toHaveBeenCalledTimes(2);
+      expect(memory.sessions.listScheduleRunRecords(target).map((row) => row.run.firedAt)).toEqual([fired.lastFiredAt]);
+      expect(run).toHaveBeenCalledTimes(1);
+    }
+  } finally {
+    memory.sessions.closeSearchIndex();
+  }
+})());
