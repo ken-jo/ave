@@ -1720,7 +1720,7 @@ function approvalReviewRows(
       { label: t("toolApprovalDialog.rowTarget"), value: targetRowText(request.target?.filePath, pickSummary(parsed, ["path", "paths", "target", "targets", "file", "configKey", "taskId", "routineId", "id"], inputSummary)), monospace: true, testId: "tool-approval-input" },
       ...kept(
         optRow(t("toolApprovalDialog.rowChange"), ["operation", "action", "mode", "patch", "content", "body", "text"], { monospace: true }),
-        requestsScheduleChatLink(parsed?.execution, parsed?.connectToThisChat)
+        request.toolName === "routine_schedule" && requestsScheduleChatLink(parsed?.execution, parsed?.connectToThisChat)
           ? { label: t("toolApprovalDialog.rowConnection"), value: t("toolApprovalDialog.connectToThisChat"), testId: "tool-approval-connect-row" }
           : null,
         optRow(t("toolApprovalDialog.rowRecovery"), ["diff", "backup", "rollback", "undo"]),

@@ -89,8 +89,11 @@ function wire(
       sessions: {
         touchSessionTranscript,
         appendScheduleRunRecord,
-        loadSessionMetadata: (id: string) => chats[id] ?? null,
-        hasSessionTranscript: (id: string) => chats[id] !== undefined && chats[id].noTranscript !== true,
+        loadSessionMetadata: (id: string) => chats[id] ?? memory?.sessions.loadSessionMetadata(id) ?? null,
+        hasSessionTranscript: (id: string) => chats[id] !== undefined ? chats[id].noTranscript !== true : memory?.sessions.hasSessionTranscript(id) ?? false,
+        saveSession: memory?.sessions.saveSession.bind(memory.sessions),
+        saveSessionMetadata: memory?.sessions.saveSessionMetadata.bind(memory.sessions),
+        deleteSession: memory?.sessions.deleteSession.bind(memory.sessions),
         listScheduleRunRecords: (id: string) => memory?.sessions.listScheduleRunRecords(id) ?? [],
       },
     },
@@ -152,7 +155,7 @@ describe("routine cards and the Suggestions conversation", () => {
 });
 
 describe("routine run outcome persistence", () => {
-  it("delivers the card before staging review with a protected owner digest and clears it on non-owner edits", withRoutinesStore(async ({ store }) => {
+  it("delivers the card before staging review with a protected owner digest and clears it on non-owner edits", withRoutinesStore(async ({ store, dir }) => {
     const text = "Verify the build output.";
     const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: text,
       schedule: { at: futureIso(), repeat: { kind: "daily" } } }, undefined, true);
@@ -160,12 +163,14 @@ describe("routine run outcome persistence", () => {
     expect(isSensitivePath(join(aveHome(), "routine", "routines.json"), "write")).not.toBeNull();
     const release = deferred<void>();
     const queueUnattended = vi.fn<SkillMemoryService["queueUnattended"]>(() => release.promise);
+    const memory = new MemoryManager({ aveDir: dir });
     const run = vi.fn(async (input: Record<string, unknown>) => {
-      const proof = claimScheduledSkillEvidence("routine-session", TEST_OWNER.projectRoot, String(input.prePrompt));
+      const sessionId = String(input.targetSessionId);
+      const proof = claimScheduledSkillEvidence(sessionId, TEST_OWNER.projectRoot, String(input.prePrompt));
       if (proof) proof.finished = true;
-      return { summary: "Done", sessionId: "routine-session" };
+      return { summary: "Done", sessionId };
     });
-    const { handlers, send } = wire(run, {}, store, { queueUnattended });
+    const { handlers, send } = wire(run, {}, store, { queueUnattended }, memory);
     const fired = await store.markFired(item.id);
     if (!fired) throw new Error("Routine fire was not recorded");
     try {
@@ -186,6 +191,7 @@ describe("routine run outcome persistence", () => {
       expect(queueUnattended).toHaveBeenCalledOnce();
     } finally {
       release.resolve();
+      memory.sessions.closeSearchIndex();
     }
   }));
 
@@ -393,7 +399,7 @@ it("records a recovered child stream-error and parent end_turn as done with both
     [{ type: "text_delta", text: "<summary>Recovered</summary>" }, { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 60, outputTokens: 10 } }],
   ], parentRegistry);
   const engine = new RoutineEngine({ createConversationLoop: () => parent });
-  const { handlers, send } = wire((input) => engine.runRoutine(input as unknown as Routine), {}, store);
+  const { handlers, send } = wire((input) => engine.runRoutine(input as unknown as Routine), {}, store, undefined, memoryManager);
   const completion = deferred<void>();
   send.mockImplementation((channel) => {
     if (channel === ROUTINES.fired) completion.resolve();
@@ -655,3 +661,96 @@ it.each([false, true])("delivers a deleted in-flight routine once (restart requi
     memory.sessions.closeSearchIndex();
   }
 })());
+
+it("gives two fires admitted before the first link one chat and recreates it after a headless delete", withRoutinesStore(async ({ store, dir }) => {
+  const memory = new MemoryManager({ aveDir: dir });
+  memory.sessions.setSessionDeletedHandler((id) => store.handleChatDeleted(id));
+  const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+    title: "Morning check", prePrompt: "Check the build", schedule: { at: futureIso(), repeat: { kind: "daily" } },
+  });
+  const first = requiredFixture(await store.markFired(item.id));
+  const second = requiredFixture(await store.markFired(item.id));
+  expect(first.targetSessionId).toBeUndefined();
+  expect(second.targetSessionId).toBeUndefined();
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const run = vi.fn(async (input: Record<string, unknown>) => ({ summary: "Done", sessionId: String(input.targetSessionId) }));
+  run.mockImplementationOnce(async (input) => {
+    entered.resolve();
+    await release.promise;
+    return { summary: "First", sessionId: String(input.targetSessionId) };
+  });
+  const live = wire(run, {}, store, undefined, memory);
+  try {
+    await live.ready;
+    const fire = requiredFixture(live.handlers.llm);
+    fire({ routine: { ...first } });
+    fire({ routine: { ...second } });
+    await entered.promise;
+    const chatId = requiredFixture(store.list()[0]?.targetSessionId);
+    expect(memory.sessions.loadSessionMetadata(chatId)).toMatchObject({ sessionKind: "main", title: "Morning check", projectRoot: TEST_OWNER.projectRoot });
+    expect(memory.sessions.loadSessionMetadata(chatId)?.routineId).toBeUndefined();
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: chatId }));
+    release.resolve();
+    await vi.waitFor(() => expect(memory.sessions.listScheduleRunRecords(chatId)).toHaveLength(2));
+    expect(run.mock.calls.map(([input]) => input.targetSessionId)).toEqual([chatId, chatId]);
+    expect(store.list()[0]?.runs?.map((run) => run.owningChatId)).toEqual([chatId, chatId]);
+
+    const reopened = new RoutinesStore(join(dir, "routines.json"));
+    await reopened.load();
+    expect(reopened.list()[0]?.targetSessionId).toBe(chatId);
+    await memory.sessions.deleteSession(chatId);
+    const third = requiredFixture(await store.markFired(item.id));
+    expect(third.targetSessionId).toBeUndefined();
+    fire({ routine: { ...third } });
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+    const replacement = requiredFixture(store.list()[0]?.targetSessionId);
+    expect(replacement).not.toBe(chatId);
+    await vi.waitFor(() => expect(memory.sessions.listScheduleRunRecords(replacement)).toHaveLength(1));
+    expect(memory.sessions.hasSessionTranscript(chatId)).toBe(false);
+    expect(memory.sessions.listScheduleRunRecords(replacement)[0]?.run).toMatchObject({ firedAt: third.lastFiredAt, owningChatId: replacement });
+  } finally {
+    release.resolve();
+    memory.sessions.closeSearchIndex();
+  }
+}));
+
+it("discards a late result after deleting its owner even after the schedule is relinked", withRoutinesStore(async ({ dir, store }) => {
+  const memory = new MemoryManager({ aveDir: dir });
+  const deleted = "22222222-2222-4222-8222-222222222222";
+  const replacement = "33333333-3333-4333-8333-333333333333";
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const run = vi.fn(async () => {
+    entered.resolve();
+    await release.promise;
+    return { summary: "Done", sessionId: deleted };
+  });
+  try {
+    memory.sessions.setSessionDeletedHandler((id) => store.handleChatDeleted(id));
+    for (const id of [deleted, replacement]) {
+      await memory.sessions.saveSession(id, []);
+      await memory.sessions.saveSessionMetadata(id, { sessionKind: "main" });
+    }
+    const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+      prePrompt: "Check the build", targetSessionId: deleted, schedule: { at: futureIso(), repeat: { kind: "daily" } },
+    });
+    const live = wire(run, {}, store, undefined, memory);
+    await live.ready;
+    const fired = requiredFixture(await store.markFired(item.id));
+    requiredFixture(live.handlers.llm)({ routine: { ...fired } });
+    await entered.promise;
+    await memory.sessions.deleteSession(deleted);
+    await store.edit(item.id, { targetSessionId: replacement });
+    release.resolve();
+    await vi.waitFor(() => expect(live.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    expect(store.list()[0]?.runs?.[0]?.owningChatId).toBe(deleted);
+    expect(store.listPendingChatDeliveries()).toEqual([]);
+    expect(live.appendScheduleRunRecord).not.toHaveBeenCalled();
+    expect(memory.sessions.hasSessionTranscript(deleted)).toBe(false);
+    expect(memory.sessions.listScheduleRunRecords(replacement)).toEqual([]);
+  } finally {
+    release.resolve();
+    memory.sessions.closeSearchIndex();
+  }
+}));

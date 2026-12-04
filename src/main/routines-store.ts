@@ -1026,6 +1026,23 @@ export class RoutinesStore {
     }, { skipDismissed: true });
   }
 
+  /** Provision the first chat against the current schedule record, excluding concurrent edits and deletion. */
+  async createScheduleChat(id: string, create: () => Promise<string>): Promise<string> {
+    if (!this.loaded) await this.load();
+    return withInProcessFileQueue(this.filePath, async () => {
+      const file = await readFileOrEmpty(this.filePath);
+      const routine = file.routines.find((record) => record.id === id);
+      if (routine?.trigger !== "schedule" || routine.execution !== "llm-session" || routine.targetSessionId !== undefined) {
+        throw new Error("Schedule no longer needs a conversation");
+      }
+      const chatId = await create();
+      if (!isValidSessionId(chatId)) throw new Error("Invalid schedule chat");
+      routine.targetSessionId = chatId;
+      await this.persist(file);
+      return chatId;
+    });
+  }
+
   /** Unlink schedules and discard queued deliveries after chat deletion. Only explicitly confirmed items are removed. */
   async handleChatDeleted(sessionId: string, deleteRoutineIds: ReadonlySet<string> = new Set()): Promise<void> {
     if (!this.loaded) await this.load();

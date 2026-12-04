@@ -82,6 +82,7 @@ describe("RoutinePanel scope payload mapping", () => {
     await act(async () => { fireEvent.click(view.getByText("등록")); });
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledOnce());
     expect(api.chatSend).toHaveBeenCalledWith(expect.stringContaining("매일 아침 9시에 리포트"), undefined, "user-keyboard", intent);
+    expect(api.chatSend).toHaveBeenCalledWith(expect.stringContaining("connectToThisChat=false"), undefined, "user-keyboard", intent);
   });
 
   it("empty plugin selection submits scope.pluginIds = { mode: 'deny-all' }", async () => {

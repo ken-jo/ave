@@ -2,6 +2,7 @@
 import { captureRoutineRun } from "../../engine/routine-run-metrics.js";
 import { runWithScheduledSkillEvidence, type ScheduledEvidence } from "../../memory/skill-memory-service.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
+import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { ROUTINES } from "../../shared/ipc-channels.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
@@ -155,121 +156,176 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     });
   };
 
-  routinesScheduler.onLlmSession(({ routine }) => {
-    // Routine loops are isolated but persist through the normal session repository.
-    void (async () => {
-      const firedAt = routine.lastFiredAt ?? new Date().toISOString();
-      const title = routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8);
-      const target = routine.targetSessionId;
-      if (target !== undefined && !chatExists(target)) {
-        await cleanUpDeletedChat(target);
-        return;
+  const createScheduleChat = async (routine: RoutineRecord, title: string): Promise<string> => {
+    let createdChatId: string | undefined;
+    try {
+      return await routinesStore.createScheduleChat(routine.id, async () => {
+        createdChatId = createDlpSafeUuid();
+        await memoryManager.sessions.saveSession(createdChatId, []);
+        await memoryManager.sessions.saveSessionMetadata(createdChatId, {
+          sessionKind: "main",
+          title,
+          ...(routine.projectRoot ? { projectRoot: routine.projectRoot } : {}),
+        });
+        return createdChatId;
+      });
+    } catch (err) {
+      if (createdChatId) {
+        try {
+          await memoryManager.sessions.deleteSession(createdChatId);
+        } catch (cleanupError) {
+          log.warn("Failed to remove an unused schedule chat: %s", errorMessage(cleanupError));
+        }
       }
+      throw err;
+    }
+  };
 
-      // Emit running state immediately; completed events add the routine session id.
-      routinesScheduler.markRunning(routine.id, firedAt);
+  interface InitialScheduleRuns {
+    chatId?: string;
+    tail: Promise<void>;
+  }
+
+  const initialRuns = new Map<string, InitialScheduleRuns>();
+  const runLlmSession = async (routine: RoutineRecord, initial?: InitialScheduleRuns): Promise<void> => {
+    const firedAt = routine.lastFiredAt ?? new Date().toISOString();
+    const title = routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8);
+    let target = routine.targetSessionId ?? initial?.chatId;
+    if (target !== undefined && !chatExists(target)) {
+      await cleanUpDeletedChat(target);
+      return;
+    }
+
+    // Emit running state immediately; completed events add the routine session id.
+    routinesScheduler.markRunning(routine.id, firedAt);
+    try {
+      announce(ROUTINES.runningStarted, {
+        routineId: routine.id,
+        firedAt,
+        title,
+      });
+    } catch {
+      // non-fatal
+    }
+
+    let runSummary = "";
+    let routineSessionId: string | undefined;
+    let runFailure: string | undefined;
+    let skipped = false;
+    const ownerEvidence: ScheduledEvidence | undefined = skillMemory && routine.createdBy === "user" && !routine.source && routine.prePrompt && routine.projectRoot
+      && hasCurrentSkillMemoryRoutineEvidence(routine, routine.skillMemoryOwnerPromptDigest, routine.projectRoot)
+      ? { input: routine.prePrompt, projectRoot: routine.projectRoot, completionId: sha256Hex(JSON.stringify([routine.id, firedAt])) }
+      : undefined;
+    const run = async () => {
+      if (target === undefined && initial) {
+        target = await createScheduleChat(routine, title);
+        initial.chatId = target;
+      }
+      if (target !== undefined) return runConnected(routine, target, firedAt, title);
+      return routineEngine.runRoutine({
+        id: routine.id,
+        trigger: routine.trigger,
+        prePrompt: routine.prePrompt ?? "",
+        title: routine.title,
+        scope: routine.scope,
+        firedAt,
+      });
+    };
+    const captured = captureRoutineRun(() => ownerEvidence ? runWithScheduledSkillEvidence(ownerEvidence, run) : run());
+    try {
+      const runResult: RunResult = await captured.result;
+      skipped = runResult.skipped !== undefined;
+      runSummary = runResult.summary;
+      routineSessionId = runResult.sessionId;
+      runFailure = runResult.failureReason;
+    } catch (err) {
+      runFailure = errorMessage(err);
+    }
+    if (routineSessionId) {
       try {
-        announce(ROUTINES.runningStarted, {
+        await routinesStore.update(routine.id, { lastRoutineSessionId: routineSessionId });
+      } catch (err) {
+        log.warn("routines llm-session session id persist failed (%s): %s", routine.id, errorMessage(err));
+      }
+    }
+    if (runFailure !== undefined) {
+      const reason = sanitizeRoutineFailureReason(runFailure);
+      log.warn("routines llm-session run failed: %s", reason);
+      try {
+        announce(ROUTINES.failed, {
           routineId: routine.id,
-          firedAt,
-          title,
+          error: reason,
         });
       } catch {
         // non-fatal
       }
+    }
+    routinesScheduler.markStopped(routine.id);
+    try {
+      fanOutToAllWindows(appWindows(), ROUTINES.runningFinished, routine.id);
+    } catch {
+      // non-fatal
+    }
+    // A busy chat took no turn: the fire is recorded as skipped, with no result card and no failure.
+    if (skipped) {
+      try {
+        await routinesStore.markChatBusy(routine.id, firedAt, target ?? null, target ? title : undefined);
+        await recordInChat(routine.id, firedAt);
+      } catch (err) {
+        log.warn("routines chat-busy skip persist failed (%s): %s", routine.id, (err as Error).message);
+      }
+      return;
+    }
+    const outcome: RoutineRunOutcome = runFailure === undefined ? { ok: true } : { ok: false, kind: "error", reason: runFailure };
+    const metrics = captured.metrics();
+    const committed = await persistRunOutcome(
+      routine.id, firedAt,
+      outcome, metrics, routineSessionId ?? captured.sessionId() ?? target, target ?? null, title,
+    );
+    const summary = runSummary;
+    // Allow-list event fields; spreading the routine could expose private content.
+    try {
+      announce(ROUTINES.fired, {
+        id: routine.id,
+        trigger: routine.trigger,
+        execution: routine.execution,
+        firedAt,
+        title,
+        summary,
+        ...(routineSessionId ? { routineSessionId } : {}),
+      } satisfies import("../../shared/routines-types.js").RoutineFiredPayload);
+    } catch (err) {
+      log.warn("routines llm-session emit failed: %s", (err as Error).message);
+    }
+    if (committed && outcome.ok && ownerEvidence?.finished && ownerEvidence.sessionId === routineSessionId
+      && routineSessionId && routine.skillMemoryOwnerPromptDigest) {
+      void skillMemory?.queueUnattended({
+        sessionId: routineSessionId, projectRoot: ownerEvidence.projectRoot, runKind: "scheduled",
+        completionId: ownerEvidence.completionId, routineId: routine.id, routineDigest: routine.skillMemoryOwnerPromptDigest,
+      });
+    }
+  };
 
-      let runSummary = "";
-      let routineSessionId: string | undefined;
-      let runFailure: string | undefined;
-      let skipped = false;
-      const ownerEvidence: ScheduledEvidence | undefined = skillMemory && routine.createdBy === "user" && !routine.source && routine.prePrompt && routine.projectRoot
-        && hasCurrentSkillMemoryRoutineEvidence(routine, routine.skillMemoryOwnerPromptDigest, routine.projectRoot)
-        ? { input: routine.prePrompt, projectRoot: routine.projectRoot, completionId: sha256Hex(JSON.stringify([routine.id, firedAt])) }
-        : undefined;
-      const run = () => target !== undefined
-        ? runConnected(routine, target, firedAt, title)
-        : routineEngine.runRoutine({
-          id: routine.id,
-          trigger: routine.trigger,
-          prePrompt: routine.prePrompt ?? "",
-          title: routine.title,
-          scope: routine.scope,
-          firedAt,
-        });
-      const captured = captureRoutineRun(() => ownerEvidence ? runWithScheduledSkillEvidence(ownerEvidence, run) : run());
-      try {
-        const runResult: RunResult = await captured.result;
-        skipped = runResult.skipped !== undefined;
-        runSummary = runResult.summary;
-        routineSessionId = runResult.sessionId;
-        runFailure = runResult.failureReason;
-      } catch (err) {
-        runFailure = errorMessage(err);
-      }
-      if (routineSessionId) {
-        try {
-          await routinesStore.update(routine.id, { lastRoutineSessionId: routineSessionId });
-        } catch (err) {
-          log.warn("routines llm-session session id persist failed (%s): %s", routine.id, errorMessage(err));
-        }
-      }
-      if (runFailure !== undefined) {
-        const reason = sanitizeRoutineFailureReason(runFailure);
-        log.warn("routines llm-session run failed: %s", reason);
-        try {
-          announce(ROUTINES.failed, {
-            routineId: routine.id,
-            error: reason,
-          });
-        } catch {
-          // non-fatal
-        }
-      }
-      routinesScheduler.markStopped(routine.id);
-      try {
-        fanOutToAllWindows(appWindows(), ROUTINES.runningFinished, routine.id);
-      } catch {
-        // non-fatal
-      }
-      // A busy chat took no turn: the fire is recorded as skipped, with no result card and no failure.
-      if (skipped) {
-        try {
-          await routinesStore.markChatBusy(routine.id, firedAt, target ?? null, target ? title : undefined);
-          await recordInChat(routine.id, firedAt);
-        } catch (err) {
-          log.warn("routines chat-busy skip persist failed (%s): %s", routine.id, (err as Error).message);
-        }
-        return;
-      }
-      const outcome: RoutineRunOutcome = runFailure === undefined ? { ok: true } : { ok: false, kind: "error", reason: runFailure };
-      const metrics = captured.metrics();
-      const committed = await persistRunOutcome(
-        routine.id, firedAt,
-        outcome, metrics, routineSessionId ?? captured.sessionId() ?? target, target ?? null, title,
-      );
-      const summary = runSummary;
-      // Allow-list event fields; spreading the routine could expose private content.
-      try {
-        announce(ROUTINES.fired, {
-          id: routine.id,
-          trigger: routine.trigger,
-          execution: routine.execution,
-          firedAt,
-          title,
-          summary,
-          ...(routineSessionId ? { routineSessionId } : {}),
-        } satisfies import("../../shared/routines-types.js").RoutineFiredPayload);
-      } catch (err) {
-        log.warn("routines llm-session emit failed: %s", (err as Error).message);
-      }
-      if (committed && outcome.ok && ownerEvidence?.finished && ownerEvidence.sessionId === routineSessionId
-        && routineSessionId && routine.skillMemoryOwnerPromptDigest) {
-        void skillMemory?.queueUnattended({
-          sessionId: routineSessionId, projectRoot: ownerEvidence.projectRoot, runKind: "scheduled",
-          completionId: ownerEvidence.completionId, routineId: routine.id, routineDigest: routine.skillMemoryOwnerPromptDigest,
-        });
-      }
-    })();
+  routinesScheduler.onLlmSession(({ routine }) => {
+    const existing = initialRuns.get(routine.id);
+    const needsChat = routine.trigger === "schedule" && routine.targetSessionId === undefined;
+    // An unlinked fire after provisioning means the user unlinked or deleted that chat.
+    const initial: InitialScheduleRuns | undefined = needsChat && (!existing || existing.chatId !== undefined)
+      ? { tail: existing?.tail ?? Promise.resolve() }
+      : existing;
+    const run = () => runLlmSession(routine, initial).catch((err) => {
+      log.warn("Scheduled conversation run failed: %s", errorMessage(err));
+    });
+    if (!initial) {
+      void run();
+      return;
+    }
+    // Fires admitted while the first chat is being created wait for its turn to finish.
+    const completion = initial.tail.then(run).finally(() => {
+      if (initialRuns.get(routine.id) === initial && initial.tail === completion) initialRuns.delete(routine.id);
+    });
+    initial.tail = completion;
+    initialRuns.set(routine.id, initial);
   });
   routinesScheduler.onTemplateRun(fire => {
     const { routine } = fire;

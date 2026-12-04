@@ -1,4 +1,3 @@
-import { requestsScheduleChatLink } from "../../../shared/routines-types.js";
 import { t } from "../../../i18n/runtime.js";
 import { WORKFLOW_TEMPLATE_PROPOSE_TOOL } from "../../../shared/workflow-template-types.js";
 
@@ -71,7 +70,8 @@ export function getToolCallLabel(toolName: string, input: unknown): string {
     const label = action === "update"
       ? t("toolDisplay.routineScheduleUpdate")
       : action === "remove" ? t("toolDisplay.routineScheduleRemove") : getToolDisplayName(toolName);
-    return action !== "add" || requestsScheduleChatLink(args.execution, args.connectToThisChat) ? t("toolDisplay.routineScheduleConnected", { label }) : label;
+    // The saved result line shows a default or explicit link that the host actually made.
+    return action !== "add" || args.connectToThisChat === true ? t("toolDisplay.routineScheduleConnected", { label }) : label;
   }
   return getToolDisplayName(toolName);
 }

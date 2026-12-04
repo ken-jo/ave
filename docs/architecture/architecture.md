@@ -2588,7 +2588,15 @@ pane chat), then its saved metadata (a conversation outside any named project be
 workspace), and records the agent. It never uses the tool working directory,
 which can fall back to the process directory; with no session project it
 refuses. Only records stored before projects existed
-have no project; they show in every project. The project filter is for display
+have no project; they show in every project. Scheduled LLM turns link to the
+calling chat by default. An unlinked schedule creates and links a regular chat
+on its first run. Fires admitted during that setup reuse the same chat and
+wait for its initial turn to finish. The chat records each run under its
+fire-time owner. When deleting one or more chats, the user can delete their
+linked schedules or keep them running. Direct deletion keeps schedules.
+Kept schedules lose the link and create a chat on their next run. Pending
+deliveries to a deleted chat are discarded. Notification schedules have no
+chat link. The project filter is for display
 only. It is not an authorization boundary, and nothing may rely on it to keep
 one project's items from another. A user edit (`ROUTINES.update`) changes the
 title, prompt, notification text or schedule and passes the same validation as
