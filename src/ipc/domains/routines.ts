@@ -97,7 +97,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
       : routinesStore.listScheduleDisplay(project);
   });
 
-  ipcMain.handle(ROUTINES.listChatRecords, (e, sessionId: unknown): ScheduleChatRecordsResult => {
+  ipcMain.handle(ROUTINES.listChatRecords, (e, sessionId: unknown): ScheduleChatRecordsResult | typeof UNAUTHORIZED_FRAME => {
     if (!validateHostRendererSender(e)) {
       auditUnauthorized(ROUTINES.listChatRecords);
       return UNAUTHORIZED_FRAME;

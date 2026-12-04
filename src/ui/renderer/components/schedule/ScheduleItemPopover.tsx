@@ -158,6 +158,12 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
   const failure = routine.lastFailure && !routine.lastFailure.acknowledgedAt ? routine.lastFailure : null;
   // Only a scheduled turn has a chat to enter; a notification or a quit-time run has none.
   const connectable = scheduled && routine.execution === "llm-session";
+  const linkedChat = routine.targetSessionId;
+  const openChat = linkedChat && !routine.orphanedAt && props.onOpenSession ? (
+    <Button size="sm" variant="outline" className="h-8 shrink-0 self-end" onClick={() => props.onOpenSession?.(linkedChat)}>
+      {t("schedulePanel.openChat")}
+    </Button>
+  ) : null;
 
   return (
     <div className="flex max-h-[min(80vh,640px)] flex-col gap-3 overflow-y-auto text-sm" data-testid="schedule-item-popover">
@@ -224,11 +230,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
               <ChatLinkField value={form.chat} onChange={(value) => set("chat", value)} chats={props.chats ?? []}
                 missing={Boolean(routine.orphanedAt) && form.chat === routine.targetSessionId} />
             </div>
-            {!completed && routine.targetSessionId && !routine.orphanedAt && props.onOpenSession && (
-              <Button size="sm" variant="outline" className="h-8 shrink-0" onClick={() => props.onOpenSession?.(routine.targetSessionId!)}>
-                {t("schedulePanel.openChat")}
-              </Button>
-            )}
+            {!completed && openChat}
           </div>
         )}
 
@@ -273,11 +275,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
           </div>
         ))}
       </fieldset>
-      {completed && routine.targetSessionId && !routine.orphanedAt && props.onOpenSession && (
-        <Button size="sm" variant="outline" className="self-start" onClick={() => props.onOpenSession?.(routine.targetSessionId!)}>
-          {t("schedulePanel.openChat")}
-        </Button>
-      )}
+      {completed && openChat}
 
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         <dt className="text-muted-foreground">{t("schedulePanel.nextRun")}</dt>

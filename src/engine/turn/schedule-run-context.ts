@@ -2,7 +2,7 @@ import { escapeJsonForFence } from "../../shared/fence-sanitizer.js";
 import { MAX_ROUTINE_FAILURE_REASON_LENGTH, mergeScheduleRunRecords, type ScheduleRunRecord } from "../../shared/routines-types.js";
 import type { GenericMessage } from "../llm/types.js";
 
-export const MAX_PROJECTED_SCHEDULE_RUNS = 20;
+const MAX_PROJECTED_SCHEDULE_RUNS = 20;
 
 export function projectScheduleRunHistory(messages: GenericMessage[], records: ScheduleRunRecord[]): GenericMessage[] {
   const boundaryIndex = messages.findLastIndex((message) => message.meta?.compactedScheduleRunIds !== undefined);
