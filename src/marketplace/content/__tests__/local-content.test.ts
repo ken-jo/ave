@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,9 +6,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { captureLocalCandidate, captureLocalExtensionBuild, openLocalFolder } from "../local-content-capture.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../../plugins/public-contract.js";
 import { LocalContent } from "../local-content.js";
+import { FolderTree } from "../../sources/folder-tree.js";
 import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { SkillStore } from "../../../main/skill-store.js";
@@ -20,12 +23,22 @@ import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import { assertLocalExtensionStart, PluginContributionTrustStore, type LocalExtensionStartBinding } from "../../../plugins/plugin-contribution-trust.js";
 
 const watched = new Map<string, FSWatcher>();
+let controlledWatchPath: string | undefined;
+
+class ControlledWatcher extends EventEmitter implements FSWatcher {
+  close(): void { this.emit("close"); }
+  ref(): this { return this; }
+  unref(): this { return this; }
+}
+
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
   return {
     ...actual,
     watch(path: string, options: WatchOptions, listener: WatchListener<string>) {
-      const watcher = actual.watch(path, { ...options, encoding: "utf8" }, listener);
+      const watcher = path === controlledWatchPath
+        ? new ControlledWatcher().on("change", listener)
+        : actual.watch(path, { ...options, encoding: "utf8" }, listener);
       watched.set(path, watcher);
       watcher.once("close", () => {
         if (watched.get(path) === watcher) watched.delete(path);
@@ -625,49 +638,78 @@ it("discovers the first skill root created after workspace admission", async () 
 });
 
 it("reopens a failed watcher at idle and bounds repeated failures", async () => {
+  const platform = process.platform;
   const home = join(fixture, "profile");
-  vi.stubEnv("AVE_HOME", home);
   const root = join(fixture, "review");
   await mkdir(root);
+  await writeFile(join(root, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nSkill body");
+  vi.stubEnv("AVE_HOME", home);
+  controlledWatchPath = root;
   const skills = new SkillStore({ userDir: join(home, "skills") });
   const activity = createConversationActivityCoordinator();
+  let publication = deferred<void>();
+  // Exercise the non-recursive watch path while keeping native folder admission.
+  if (platform === "darwin") setProcessPlatform("linux");
   const runtime = new LocalContent({
     activity, skills,
     agents: new AgentProfileStore({ userDir: join(home, "agents") }),
     prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
-    policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    policy: policySource(), checkFiles: async () => {}, onPublished: () => publication.resolve(),
   });
-  let finish!: () => void;
-  const turn = activity.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  setProcessPlatform(platform);
+  const finishTurn = deferred<void>();
+  const resumeCapture = deferred<void>();
+  const captureStarted = deferred<void>();
+  const readSkill = FolderTree.prototype.readStandaloneSkillFiles;
+  const capture = vi.spyOn(FolderTree.prototype, "readStandaloneSkillFiles");
+  let turn: Promise<void> | undefined;
   try {
     await runtime.add(root, "skills");
+    publication = deferred<void>();
     const first = watched.get(root);
     if (!first) throw new Error("Expected an open watcher");
+    turn = activity.trackTurn(() => finishTurn.promise);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     first.emit("error", new Error("Simulated watcher error"));
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await vi.runOnlyPendingTimersAsync();
     expect(watched.has(root)).toBe(false);
-    finish();
+    finishTurn.resolve();
     await turn;
-    const replacement = await vi.waitFor(() => {
-      const watcher = watched.get(root);
-      if (!watcher || watcher === first) throw new Error("Expected a replacement watcher");
-      return watcher;
-    }, { timeout: 2000 });
-    await writeFile(join(root, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nLater save");
-    await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual(["review"]));
+    await publication.promise;
+    const replacement = watched.get(root);
+    if (!replacement || replacement === first) throw new Error("Expected a replacement watcher");
+
+    publication = deferred<void>();
+    replacement.emit("change", "change", "SKILL.md");
+    await vi.runOnlyPendingTimersAsync();
+    await publication.promise;
+    expect(runtime.list()[0]?.candidates).toEqual(["review"]);
+
+    publication = deferred<void>();
+    // The root watch has opened when capture starts. Fail it before the scan registers the file's directory.
+    capture.mockImplementationOnce(async function (this: FolderTree) {
+      captureStarted.resolve();
+      await resumeCapture.promise;
+      return readSkill.call(this);
+    });
     replacement.emit("error", new Error("Simulated watcher error"));
-    const retry = await vi.waitFor(() => {
-      const watcher = watched.get(root);
-      if (!watcher || watcher === replacement) throw new Error("Expected another replacement after a successful notification");
-      return watcher;
-    }, { timeout: 2000 });
+    await vi.runOnlyPendingTimersAsync();
+    await captureStarted.promise;
+    const retry = watched.get(root);
+    if (!retry || retry === replacement) throw new Error("Expected another replacement after a successful notification");
     retry.emit("error", new Error("Simulated watcher error"));
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    resumeCapture.resolve();
+    await publication.promise;
     expect(watched.has(root)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
-    finish();
+    finishTurn.resolve();
+    resumeCapture.resolve();
     await turn;
     runtime.close();
+    capture.mockRestore();
+    vi.useRealTimers();
+    controlledWatchPath = undefined;
     vi.unstubAllEnvs();
   }
 });
