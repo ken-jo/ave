@@ -5,8 +5,9 @@ import { t } from "../i18n/index.js";
 import { getHostResources } from "../main/host-resources.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
-  getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
+  getAsrtMacProxyPorts, getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/asrt-sandbox.js";
+import { holdSeatbeltLocalPortPolicy, seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
@@ -102,14 +103,21 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const held = programs === undefined ? undefined : await holdMxcLinuxPlaceholders(lookups,
     (current) => rankPosixContainerRows(model, "bubblewrap", current));
   if (held !== undefined) lifecycle.defer(() => held.release());
+  const localPorts = !linux && seatbeltLocalPortsEnabled()
+    ? holdSeatbeltLocalPortPolicy(listener.port, getAsrtMacProxyPorts()) : undefined;
+  let startedMacShell = false;
+  let verifiedExit = false;
+  lifecycle.defer(() => {
+    if (!startedMacShell || verifiedExit) localPorts?.release();
+  });
   const { request, grants, environment } = programs !== undefined && held !== undefined
     ? { grants: held.grants, ...buildBubblewrapShellRequest({
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
-    : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url }), environment: undefined };
+    : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
+      localPortDenies: localPorts?.reservedPorts }), environment: undefined };
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
   let marked = false;
-  let verifiedExit = false;
   lifecycle.defer(() => {
     if (!marked || verifiedExit) return rm(staging, { recursive: true });
   });
@@ -217,6 +225,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
             return grant();
           });
         });
+      startedMacShell = launch.child.pid !== undefined;
       const completion = launch.completion.then((exit) => {
         verifiedExit = !exit.cleanupUnverified;
         return exit;

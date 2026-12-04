@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel, type PolicyRow } from "../policy-model.js";
@@ -28,6 +29,50 @@ function fixture(paths = lookups) {
 }
 
 describe("Seatbelt shell profile", () => {
+  it("appends the local listening allowance and denies every reserved port after it", () => {
+    const off = buildSeatbeltShellProfile(fixture());
+    const on = buildSeatbeltShellProfile({ ...fixture(), localPortDenies: [8201, 8202, 8201] });
+    expect(on).toBe(off + [
+      '(allow network-bind network-inbound (local ip "*:*"))',
+      '(deny network-bind network-inbound (local ip "*:8201"))',
+      '(deny network-bind network-inbound (local ip "*:8202"))',
+      '(deny network-bind network-inbound (local ip "*:9000"))',
+      "",
+    ].join("\n"));
+  });
+
+  it.runIf(process.platform === "darwin")("enforces local port rules in the kernel for IPv4 and IPv6 TCP and UDP", () => {
+    const input = fixture();
+    const localPortDenies = [8201];
+    const probe = `
+use Socket qw(:DEFAULT pack_sockaddr_in6);
+use Errno qw(EPERM EACCES);
+my ($port, $ipv6, $udp) = @ARGV;
+my $family = $ipv6 ? AF_INET6 : AF_INET;
+socket(my $sock, $family, $udp ? SOCK_DGRAM : SOCK_STREAM, 0) or exit 9;
+my $addr = $ipv6 ? pack_sockaddr_in6($port, chr(0) x 16) : pack_sockaddr_in($port, INADDR_ANY);
+bind($sock, $addr) or exit(($! == EPERM || $! == EACCES) ? 1 : 9);
+listen($sock, 1) or exit 9 if !$udp;
+exit 0;
+`;
+    const profiles = [
+      { text: buildSeatbeltShellProfile(input), ports: [[0, 1]] },
+      { text: buildSeatbeltShellProfile({ ...input, localPortDenies }), ports: [[0, 0], [8201, 1], [9000, 1]] },
+    ];
+    for (const { text, ports } of profiles) {
+      for (const [port, expected] of ports) {
+        for (const ipv6 of [0, 1]) {
+          for (const udp of [0, 1]) {
+            const result = spawnSync("/usr/bin/sandbox-exec", ["-p", text, "/usr/bin/perl", "-e", probe,
+              "--", String(port), String(ipv6), String(udp)], { encoding: "utf8", timeout: 5_000 });
+            expect(result.status, `port=${port} ipv6=${ipv6} udp=${udp}: ${result.stderr}`).toBe(expected);
+          }
+        }
+      }
+    }
+  });
+
+
   it.each([
     ["/sessions/**/*.key", "^/sessions/(.*/)?[^/]*\\.key(/.*)?$"],
     ["/sessions/**/.env.*", "^/sessions/(.*/)?\\.env\\.[^/]*(/.*)?$"],

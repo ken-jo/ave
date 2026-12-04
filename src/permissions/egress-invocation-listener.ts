@@ -5,6 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { createLogger } from "../lib/logger.js";
+import { bindHostProxyLoopback } from "./seatbelt-local-ports.js";
 import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
 
 // Where the listener forwards, and as whom. Read once per forwarded request.
@@ -375,20 +376,14 @@ async function openListener(
     for (let retry = 0; port === undefined; retry++) {
       let candidate: number | undefined;
       for (let attempt = 0; attempt < MAX_LISTENER_BIND_ATTEMPTS; attempt++) {
-        options.admission?.assertCanBind();
-        if (closeRequested) throw new Error("invocation proxy listener closed while binding");
-        binding = new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
-          server.listen(0, "127.0.0.1", () => {
-            server.off("error", reject);
-            resolve();
-          });
+        const bound = bindHostProxyLoopback(server, () => {
+          options.admission?.assertCanBind();
+          if (closeRequested) throw new Error("invocation proxy listener closed while binding");
         });
-        await binding;
-        const address = server.address();
-        if (address === null || typeof address === "string") throw new Error("invocation proxy listener has no TCP address");
-        if (address.port < excludedStart || address.port > excludedEnd) {
-          candidate = address.port;
+        binding = bound.then(() => {}, () => {});
+        const boundPort = await bound;
+        if (boundPort < excludedStart || boundPort > excludedEnd) {
+          candidate = boundPort;
           break;
         }
         await unbind();

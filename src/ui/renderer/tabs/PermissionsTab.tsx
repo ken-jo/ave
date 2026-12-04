@@ -616,6 +616,8 @@ export function PermissionsTab({
   // this run. The stored value still decides the next run without it, so the control stays usable; what was missing was saying so.
   const envForcedPaths = useEnvForcedSettings();
   const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [localPortsEnabled, setLocalPortsEnabled] = useState(false);
+  const [localPortsBusy, setLocalPortsBusy] = useState(false);
   const [extensionTrustStatus, setExtensionTrustStatus] = useState<"idle" | "saving" | "revoked" | "error">("idle");
   // Plugin-worker confinement: its own setting, so the shell toggle above never confines workers
   // and this one never confines shells. `AVE_PLUGIN_WORKER_CONFINEMENT=1` is OR-ed with it at boot.
@@ -703,6 +705,7 @@ export function PermissionsTab({
       settle("settings", () => getApi().getSettings(), (settingsRes) => {
         setOwnerAwayAutoSkipMinutes(settingsRes.permissions?.ownerAwayAutoSkipMinutes ?? 0);
         setSandboxEnabled(settingsRes.features?.osToolSandbox ?? false);
+        setLocalPortsEnabled(settingsRes.features?.isolatedCommandLocalPorts === true);
         setWorkerConfinementEnabled(settingsRes.features?.pluginWorkerConfinement ?? false);
         // Normalized on load in main, so an out-of-enum value is a contract break: that section says so, without defaulting the
         // preference and without failing the other sections this read feeds.
@@ -1045,6 +1048,22 @@ export function PermissionsTab({
       setBusy(false);
     }
   };
+  const handleLocalPortsToggle = async (enabled: boolean) => {
+    if (localPortsBusy || sandboxCapability?.platform !== "darwin") return;
+    setLocalPortsBusy(true);
+    try {
+      const result = await window.ave.permission.updateSecuritySettings({ features: { isolatedCommandLocalPorts: enabled } });
+      if (isIpcErrorResult(result)) {
+        showBanner("error", ipcFailureText("Local ports", result, t("permissionsTab.localPortsToggleFailed")));
+      } else {
+        setLocalPortsEnabled(result.features?.isolatedCommandLocalPorts === true);
+      }
+    } catch {
+      showBanner("error", t("permissionsTab.localPortsToggleFailed"));
+    } finally {
+      setLocalPortsBusy(false);
+    }
+  };
   const handleSandboxToggle = () => toggleConfinementScope("shell");
   const handleWorkerConfinementToggle = () => toggleConfinementScope("pluginWorkers");
 
@@ -1303,6 +1322,26 @@ export function PermissionsTab({
             testId="os-sandbox-forced"
             className="mt-2"
           />
+          {sandboxCapability?.platform === "darwin" && (
+            <div className="mt-3 flex items-start gap-3" data-setting-row="features.isolatedCommandLocalPorts">
+              <Switch
+                checked={localPortsEnabled}
+                disabled={localPortsBusy}
+                data-setting-id="features.isolatedCommandLocalPorts"
+                aria-labelledby="isolated-command-local-ports-label"
+                aria-describedby="isolated-command-local-ports-hint"
+                className="mt-0.5 size-5"
+                onCheckedChange={(enabled) => void handleLocalPortsToggle(enabled)}
+              />
+              <div className="min-w-0 space-y-0.5">
+                <p id="isolated-command-local-ports-label" className="text-sm">{t("permissionsTab.localPortsLabel")}</p>
+                <p id="isolated-command-local-ports-hint" className="text-dense text-muted-foreground">{t("permissionsTab.localPortsHint")}</p>
+              </div>
+            </div>
+          )}
+          {sandboxCapability?.platform === "linux" && (
+            <p className="mt-3 text-dense text-muted-foreground">{t("permissionsTab.localPortsLinuxLimit")}</p>
+          )}
           <div className="mt-3 flex items-start gap-3" data-setting-row="features.pluginWorkerConfinement">
             <Switch
               checked={workerConfinementEffective}

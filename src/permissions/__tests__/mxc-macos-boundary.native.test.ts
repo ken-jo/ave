@@ -27,6 +27,7 @@ import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootFor
   setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import pins from "../mxc-launcher-pins.json" with { type: "json" };
 import { _runSeatbeltCanaryForTest, buildSeatbeltShellRequest, detectHostMxcMacShellSupport } from "../mxc-macos.js";
+import { configureSeatbeltLocalPorts } from "../seatbelt-local-ports.js";
 import { rawIpProbeShellLines } from "../mxc-macos-raw-ip.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
@@ -505,6 +506,30 @@ describe.runIf(NATIVE)("native product shell launch", () => {
   function run(launch: Awaited<ReturnType<typeof prepare>>) {
     return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease));
   }
+
+  it("protects Tailnet reservations for the lifetime of a shell started with local ports", async () => {
+    const latePort = 31_993;
+    let enabled = true;
+    configureSeatbeltLocalPorts(() => enabled);
+    startEgressRelayService({ ask: async () => false });
+    try {
+      const bind = "/usr/bin/perl -MSocket -e 'socket(my $sock, AF_INET, SOCK_STREAM, 0) or exit 9; bind($sock, pack_sockaddr_in(0, INADDR_ANY)) or exit 1; listen($sock, 1) or exit 9'";
+      const launch = await prepare(`${bind} && touch listening && exec /bin/sleep 30`);
+      const completion = run(launch);
+      await Promise.race([
+        vi.waitFor(() => expect(existsSync(join(project, "listening"))).toBe(true), { timeout: 10_000 }),
+        completion.then(exit => { throw new Error(`Shell exited before listening: ${JSON.stringify(exit)}`); }),
+      ]);
+      enabled = false;
+      expect(() => reserveTailnetListenerPort(latePort)).toThrow("isolated command block");
+      expect((await run(await prepare(bind))).code).toBe(1);
+      await leases[0]?.dispose();
+      expect(await completion).toMatchObject({ cancelled: true, cleanupUnverified: false });
+      reserveTailnetListenerPort(latePort)();
+    } finally {
+      configureSeatbeltLocalPorts(() => false);
+    }
+  }, LAUNCHER_START_TIMEOUT_MS);
 
   it("suppresses system Git config outside the standard install paths only for scheduled shells", async () => {
     startEgressRelayService({ ask: async () => false });

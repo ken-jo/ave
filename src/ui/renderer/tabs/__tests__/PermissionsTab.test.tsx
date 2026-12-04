@@ -892,6 +892,32 @@ describe("PermissionsTab — explicit-approval policy editability", () => {
 });
 
 describe("PermissionsTab — OS sandbox toggle and capability rendering", () => {
+  it.each(["en", "ko"] as const)("describes LAN exposure and saves through security settings in %s", async (locale) => {
+    const previousLocale = getLocale();
+    setLocale(locale);
+    try {
+      const ave = installApi([]);
+      ave.permission.sandboxCapability.mockResolvedValue({ ...await ave.permission.sandboxCapability(), platform: "darwin" });
+      settingsApi().updateSettings.mockResolvedValue({ features: { isolatedCommandLocalPorts: true } });
+      await act(async () => { render(<PermissionsTab />); });
+      const control = screen.getByRole("switch", { name: t("permissionsTab.localPortsLabel") });
+      expect(control).toHaveAttribute("aria-checked", "false");
+      expect(control).toHaveAccessibleDescription(/LAN/u);
+      fireEvent.click(control);
+      await waitFor(() => expect(control).toHaveAttribute("aria-checked", "true"));
+      expect(settingsApi().updateSettings).toHaveBeenCalledWith({ features: { isolatedCommandLocalPorts: true } });
+    } finally {
+      setLocale(previousLocale);
+    }
+  });
+
+  it("shows the private network namespace limit on Linux", async () => {
+    installApi([]);
+    await act(async () => { render(<PermissionsTab />); });
+    expect(screen.getByText(t("permissionsTab.localPortsLinuxLimit"))).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: t("permissionsTab.localPortsLabel") })).toBeNull();
+  });
+
   function settingsApi() {
     return window.aveApi as unknown as {
       getSettings: ReturnType<typeof vi.fn>;

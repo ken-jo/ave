@@ -8,10 +8,13 @@ import { EXTENSION_START_CONSENT_REQUIRED_CODE } from "../extension-start-consen
 import { ensureAveHomePrivate, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest, setAveHomePrivacyRefusalReporter } from "../../shared/ave-home.js";
 import { useTempDirs, useTempPaths } from "../../__tests__/test-helpers.js";
 import * as policyHome from "../../shared/policy-home.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive, resetAsrtSandbox, wrapWorkerCommand, wrapTerminalCommand, grantWindowsWorkerFilesystemAccess } from "../asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
 import { readAsrtWindowsStatus } from "../asrt-windows-support.js";
+
+withSourceHostResources();
 
 const runtime = vi.hoisted(() => ({ initialize: vi.fn(), wrap: vi.fn() }));
 
@@ -28,7 +31,7 @@ vi.mock("@anthropic-ai/sandbox-runtime", async () => {
     wrapWithSandboxArgv: runtime.wrap,
     reset: vi.fn(),
     // The macOS runtime probe opens an attributed listener and cleans up after its wrap.
-    openInvocationListener: vi.fn(async () => undefined),
+    openInvocationListener: vi.fn(async () => ({ port: 31_994 })),
     closeInvocationListener: vi.fn(),
     cleanupAfterCommand: vi.fn(),
     setParentProxyRouter: vi.fn(),

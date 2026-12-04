@@ -2138,6 +2138,11 @@ and, when retained, the output spill can be paged by the owning conversation.
 The desktop can stop individual tasks or every stoppable task in scope.
 Conversation close and app shutdown wait for the native exit and cleanup.
 
+The desktop-only local ports switch defaults off and lets new macOS isolated
+command blocks listen on any local address, including addresses reachable
+from the LAN, except reserved Tailnet listener and Ave proxy ports, with new
+Tailnet reservations refused if a live block can bind the port and no change
+to Linux’s private network namespace.
 The macOS profile keeps its per-invocation proxy egress boundary. Linux keeps
 its own network namespace and a running writable command can hold host Git
 operations until post-exit cleanup. A Linux recovery marker binds a launcher

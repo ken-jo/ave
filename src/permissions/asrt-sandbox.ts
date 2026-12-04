@@ -78,6 +78,7 @@ import {
   stopEgressRelayService,
   subscribeEgressRelayViolations,
 } from "./egress-relay/relay.js";
+import { isSeatbeltListenerPortProtected } from "./seatbelt-local-ports.js";
 import { asrtInvocationListenersSupported, noteAsrtUnixSocketPolicy } from "./egress-identity.js";
 import {
   getExtensionBackendPlan,
@@ -319,7 +320,15 @@ async function openEgressListener(
 ): Promise<void> {
   if (!asrtInvocationListenersSupported()) return;
   try {
-    await SandboxManager.openInvocationListener(commandId);
+    const listener = await SandboxManager.openInvocationListener(commandId);
+    if (process.platform === "darwin" && listener.port !== undefined) {
+      if (!isSeatbeltListenerPortProtected(listener.port)) {
+        SandboxManager.closeInvocationListener(commandId);
+        throw new Error("Proxy port may be in use by an isolated command block");
+      }
+      // A wrapped process can retain its port across invocation release.
+      macWrappedProxyPorts.add(listener.port);
+    }
   } catch (error) {
     const message = errorMessage(error);
     // Ended macOS listeners hold their ports for a quarantine (longer while their process group lives); an app restart releases them at once.
@@ -341,6 +350,14 @@ export function closeAllEgressConnections(): number {
 
 // Retained after initialization so revocation can close connections synchronously.
 let loadedSandboxManagerForRelease: Awaited<ReturnType<typeof loadSandboxManager>> | undefined;
+
+const macWrappedProxyPorts = new Set<number>();
+
+export function getAsrtMacProxyPorts(): number[] {
+  const manager = loadedSandboxManagerForRelease;
+  return [...macWrappedProxyPorts, manager?.getProxyPort(), manager?.getSocksProxyPort()]
+    .filter((port): port is number => port !== undefined);
+}
 
 function withTailnetPortDenies(network: NetworkConfig, ownerDenies: readonly string[]): NetworkConfig {
   const { deniedDomainReasons, ...rest } = network;
