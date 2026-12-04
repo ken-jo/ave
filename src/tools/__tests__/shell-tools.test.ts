@@ -572,7 +572,7 @@ describe("powershell tool", () => {
       vi.stubEnv("OPENAI_API_KEY", "must-not-inherit");
       try {
         const result = await _spawnPowerShellForTest(
-          '[Console]::Write($env:HTTPS_PROXY + "|" + $env:NO_PROXY + "|" + $env:OPENAI_API_KEY)', process.cwd(), 30,
+          '[Console]::Write($env:HTTPS_PROXY + "|" + $env:NO_PROXY + "|" + $env:OPENAI_API_KEY)', process.cwd(), 30, getHostShellExecutionPlan(),
         );
         expect(result.metadata?.returncode).toBe(0);
         expect(result.output).toBe("http://proxy.example:8443|localhost,.internal.example|");
@@ -613,7 +613,7 @@ describe("powershell tool", () => {
 
     it("drains both large output streams and preserves the exit status", async () => {
       const result = await _spawnPowerShellForTest(
-        "[Console]::Out.Write('x' * 1048576); [Console]::Error.Write('y' * 1048576); exit 7", process.cwd(), 30,
+        "[Console]::Out.Write('x' * 1048576); [Console]::Error.Write('y' * 1048576); exit 7", process.cwd(), 30, getHostShellExecutionPlan(),
       );
       expect(result.metadata?.returncode).toBe(7);
       expect(result.output.length).toBeLessThan(12_100);
@@ -636,7 +636,7 @@ describe("powershell tool", () => {
       let progress = "";
       const pending = _spawnPowerShellForTest(
         "$child = Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -PassThru; [Console]::Out.WriteLine('child-pid:' + $child.Id); $child.WaitForExit()",
-        dir, 60, controller.signal, undefined, {
+        dir, 60, getHostShellExecutionPlan(), controller.signal, undefined, {
           write(text) {
             progress += text;
             const match = /^child-pid:([1-9][0-9]*)\r?$/m.exec(progress);

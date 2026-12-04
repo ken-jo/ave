@@ -3520,6 +3520,7 @@ export const en = {
   "inputActionBar.conversationIsolationEffect": "Commands run as you, with access to your files and network. The egress proxy does not apply. Approval rules still apply.",
   "inputActionBar.conversationIsolationEnvironmentForced": "The environment requires shell isolation.",
   "inputActionBar.conversationIsolationHomeTrustPending": "Shell isolation is required while application home trust is pending.",
+  "inputActionBar.conversationIsolationWorkloadBroker": "The workload broker requires commands to run in isolation.",
   "inputActionBar.conversationIsolationWithheld": "This session cannot change its command isolation.",
   "inputActionBar.conversationIsolationUpdateFailed": "Could not change command isolation for this conversation.",
   "inputActionBar.sandboxLabel": "Sandbox",

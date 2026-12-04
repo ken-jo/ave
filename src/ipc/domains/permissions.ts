@@ -276,12 +276,14 @@ function broadcastSandboxCapabilityChanged(deps: PermissionConfigBroadcastTarget
 }
 
 function conversationShellRouteStatus(manager: PermissionManager, sessionId: string): ConversationShellRouteStatus {
-  const supported = (process.platform === "darwin" || process.platform === "linux") && isShellSandboxRequestedAtBoot();
+  const supported = process.platform === "darwin" || process.platform === "linux";
+  const blocker = manager.conversationShellRouteBlocker(sessionId);
   const availability = !supported ? "hidden"
+    : blocker === "workload-broker-active" ? blocker
+    : !isShellSandboxRequestedAtBoot() ? "hidden"
     : envForcedValueForSettingsPath("features.osToolSandbox") === true ? "environment-forced"
     : isAveHomeTrustPendingAtBoot() ? "home-trust-pending"
-    : manager.canSetConversationShellRoute(sessionId) ? "available"
-    : "session-authority-withheld";
+    : blocker ?? "available";
   return { sessionId, route: manager.conversationShellRoute(sessionId), availability };
 }
 

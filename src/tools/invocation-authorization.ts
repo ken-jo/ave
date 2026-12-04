@@ -1,4 +1,5 @@
 import type { CommandRoute } from "../shared/agent-observation.js";
+import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -1031,6 +1032,7 @@ export async function authorizeToolInvocation(
           id: approvalRequestId,
           ...(context.cardRequestId === undefined ? {} : {
             onSettled: (answer: ApprovalDecision) => {
+              assertIssuedConversationShellRoute(hostShellExecutionPlan);
               admitApprovalAnswer(answer, { requestId: approvalRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
               services.invocationTerminal.selectRationaleDenial(answer, "user denied approval request");
             },
@@ -1191,6 +1193,7 @@ export async function authorizeToolInvocation(
         }
 
         // §F3: requestAndWait 실패 시 감사 로그 보장 후 deny-once 처리
+        assertIssuedConversationShellRoute(hostShellExecutionPlan);
         let decision;
         try {
           await auditCurrentPermissionAsk(
@@ -1260,6 +1263,7 @@ export async function authorizeToolInvocation(
             durationMs,
           });
         }
+        if (!abortSignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
         // Outside the gate-error handling above: an answer to another card ends this call as the host's own failure.
         admitApprovalAnswer(decision, { requestId: approvalRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
 
@@ -1296,7 +1300,12 @@ export async function authorizeToolInvocation(
             : answerVerdict?.kind === "denied" ? answerVerdict.fresh.reason
               : staleAllow ? t("be_executor.answerQuestionChanged") : undefined);
         // The allow the person asked this card to remember is written only now: the answer stands and nothing above refuses the call.
-        if (approvalInvalidationReason === undefined && approvalCard) approvalInvalidationReason = (await saveStandingAnswerRule(approvalCard, decision)).refusal;
+        if (approvalInvalidationReason === undefined && approvalCard) {
+          approvalInvalidationReason = (await saveStandingAnswerRule(approvalCard, decision)).refusal;
+          if (abortSupersedesApprovalDecision(abortSignal, decision)) {
+            return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
+          }
+        }
         if (approvalInvalidationReason !== undefined) {
           const reason = approvalInvalidationReason;
           const msg = t("be_executor.permBlockDeny", {

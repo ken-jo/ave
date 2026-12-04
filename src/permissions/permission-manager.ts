@@ -8,7 +8,7 @@ import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import type { HostTerminalCommandScope } from "../tools/terminal-run.js";
 import { isIssuedUserOwnedBrowserScope, type UserOwnedBrowserScope } from "./user-owned-browser-scope.js";
-import type { ConversationShellRoute } from "../shared/conversation-shell-route.js";
+import type { ConversationShellRoute, ConversationShellRouteBlocker } from "../shared/conversation-shell-route.js";
 import { ConversationShellRouteStore } from "./conversation-shell-route-store.js";
 import { UserOwnedSurfaceStore } from "./user-owned-surface-store.js";
 import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
@@ -46,7 +46,7 @@ import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExcee
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, parsePowerShellCommand, powerShellRuleShape } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
-import { getActiveWorkloadBrokerProjection } from "../workload/runtime.js";
+import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
@@ -1229,20 +1229,28 @@ export class PermissionManager {
     return this.floorSessionGrants.has(sessionId);
   }
 
-  canSetConversationShellRoute(sessionId: string): boolean {
-    return !turnExtensionPolicyContext.getStore()?.unattendedStage
-      && !sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))
-      && runSessionOf(sessionId) === undefined;
+  conversationShellRouteBlocker(sessionId: string): ConversationShellRouteBlocker | undefined {
+    if (isWorkloadBrokerActive()) return "workload-broker-active";
+    if (turnExtensionPolicyContext.getStore()?.unattendedStage
+      || sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))
+      || runSessionOf(sessionId) !== undefined) return "session-authority-withheld";
+    return undefined;
   }
 
   conversationShellRoute(sessionId: string | undefined): ConversationShellRoute {
-    return sessionId !== undefined && this.conversationShellRoutes.get(sessionId) === "host" && this.canSetConversationShellRoute(sessionId)
+    return sessionId !== undefined && this.conversationShellRoutes.get(sessionId) === "host" && this.conversationShellRouteBlocker(sessionId) === undefined
       ? "host"
       : "contained";
   }
 
+  selectConversationShellRoute(sessionId: string) {
+    return this.conversationShellRoutes.select(sessionId, () => this.conversationShellRoute(sessionId));
+  }
+
   setConversationShellRoute(sessionId: string, route: ConversationShellRoute): void {
-    if (!this.canSetConversationShellRoute(sessionId)) throw new Error("Conversation shell route authority is withheld");
+    const blocker = this.conversationShellRouteBlocker(sessionId);
+    if (blocker === "workload-broker-active") throw new Error("The workload broker requires isolated commands");
+    if (blocker !== undefined) throw new Error("Conversation shell route authority is withheld");
     if (!this.conversationShellRoutes.set(sessionId, route)) return;
     this.policyGeneration += 1;
     this.broadcastConfigChanged?.();

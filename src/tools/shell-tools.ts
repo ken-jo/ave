@@ -1,3 +1,4 @@
+import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
@@ -146,7 +147,7 @@ import {
 } from "../permissions/host-shell-execution-permit.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
-import { attachHostShellControlChannel, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
+import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
 import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -675,6 +676,7 @@ interface ContainedBackgroundExit {
   status: Exclude<BackgroundShellStatus, "running">;
   exitCode: number | null;
   cleanupUnverified: boolean;
+  routeChanged?: boolean;
   endedBy?: ShellTaskEndReason;
   completion?: string;
   metadata?: Record<string, unknown>;
@@ -1491,6 +1493,13 @@ function createManager(): BackgroundShellManager {
         return { status: "failed", exitCode: null, cleanupUnverified: true,
           completion: t("sandboxPolicy.containerShellCleanupUnverified") };
       }).then((exit) => {
+        if (exit.routeChanged && !exit.cleanupUnverified) {
+          shells.delete(shellId);
+          settle();
+          notify(entry);
+          input.outputCapture?.()?.abandon?.();
+          return;
+        }
         entry.terminal = exit;
         const capture = input.outputCapture?.();
         const artifact = normalizeToolOutputArtifactInfo(exit.metadata?.outputArtifact);
@@ -2186,9 +2195,10 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       }
       try {
         return input.run_in_background === true
-          ? await startBrokeredBash(brokeredAuthority, input, resolvedCwd, ctx)
-          : await runBrokeredBash(brokeredAuthority, input, resolvedCwd, ctx);
+          ? await startBrokeredBash(brokeredAuthority, input, resolvedCwd, ctx, hostShellPlan)
+          : await runBrokeredBash(brokeredAuthority, input, resolvedCwd, ctx, hostShellPlan);
       } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         return brokerFailureResult(error);
       }
     }
@@ -2274,6 +2284,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
           : canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories),
       });
       if (spawnAuthorization === undefined) {
+        if (authorizeShellStart(hostShellPlan) === "route-changed") throw new ConversationShellRouteChangedError();
         return {
           output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`,
           isError: true,
@@ -2352,12 +2363,12 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       await refreshShellRemoteAuthority();
       assertShellRemoteAuthority();
       const result = await spawnBackground(input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd,
-        sessionIdFromContext(ctx), prepared, hostSpawnAuthorization, ctx.abortSignal, outputCapture);
+        sessionIdFromContext(ctx), prepared, hostShellPlan, hostSpawnAuthorization, ctx.abortSignal, outputCapture);
       return disposableExecution ? withDisposableExecutionMetadata(result) : withUnsandboxedExecutionPlan(result, hostShellPlan);
     }
 
     const checked = await checkedShellResult(() => spawnWithTimeout(
-      input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd, input.timeoutSeconds, prepared, ctx.abortSignal,
+      input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd, input.timeoutSeconds, prepared, hostShellPlan, ctx.abortSignal,
       outputCapture, outputProgress, hostSpawnAuthorization,
       sessionIdFromContext(ctx), !holdsOutput && !hostShellPlan.requiresExplicitUserApproval && hostSpawnAuthorization === undefined &&
         !disposableExecution && process.platform !== "win32",
@@ -2524,6 +2535,7 @@ async function runBrokeredBash(
   input: z.infer<typeof BashToolInputSchema>,
   resolvedCwd: string,
   ctx: ToolExecutionContext,
+  plan: HostShellExecutionPlan,
 ): Promise<ToolExecutionResult> {
   const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
   if (timeoutMs > WORKLOAD_BROKER_LIMITS.maximumTimeoutMs) {
@@ -2538,6 +2550,7 @@ async function runBrokeredBash(
   await raceWithAbort(refreshShellRemoteAuthority(), ctx.abortSignal);
   ctx.abortSignal?.throwIfAborted();
   assertShellRemoteAuthority();
+  if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
   const result = await authority.runtime.executeBrokeredWorkloadRequest(
     authority.capability,
     "shell.run",
@@ -2589,6 +2602,7 @@ async function startBrokeredBash(
   input: z.infer<typeof BashToolInputSchema>,
   resolvedCwd: string,
   ctx: ToolExecutionContext,
+  plan: HostShellExecutionPlan,
 ): Promise<ToolExecutionResult> {
   const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
   const capabilityExpiresAt = Date.parse(authority.capability.expiresAt);
@@ -2619,6 +2633,8 @@ async function startBrokeredBash(
   let registered = false;
   let sent = false;
   try {
+  ctx.abortSignal?.throwIfAborted();
+  if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
   const result = await authority.runtime.executeBrokeredWorkloadRequest(
     authority.capability,
     "shell.start",
@@ -2681,7 +2697,7 @@ async function startBrokeredBash(
  * background shell runs until it exits, bash_kill, session end, or app quit.
  */
 async function spawnBackground(command: string, cwd: string, sessionId: string, prepared: PreparedShellInvocation,
-  authorization?: HostShellSpawnAuthorization, signal?: AbortSignal, outputCaptureFactory?: BoundOutputCaptureFactory): Promise<SpawnResult> {
+  plan: HostShellExecutionPlan, authorization?: HostShellSpawnAuthorization, signal?: AbortSignal, outputCaptureFactory?: BoundOutputCaptureFactory): Promise<SpawnResult> {
   const releaseClaim = claimPreparedShellInvocation(prepared);
   try {
    const prelude = authorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(authorization.cwdIdentity, "bash", process.platform);
@@ -2700,7 +2716,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       return { output: refusal, isError: true, metadata: {} };
     }
   }
-  const observation = startShellObservation(command, cwd);
+  let observation: AgentTerminalObservationLease | undefined;
   let shellId: string | undefined;
   let spawned: ChildProcess | undefined;
   let control: HostShellControl | undefined;
@@ -2708,6 +2724,8 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
     const launch = (hold?: HostShellSpawnDirectoryHold) => {
       signal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen("tool:bash:background");
+      observation = startShellObservation(command, cwd);
+      if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       const child = process.platform === "win32"
         ? spawnWindowsJobProcess(shell.cmd, [...argv], { cwd, env }, hold)
         : spawn(shell.cmd, [...argv], {
@@ -2723,7 +2741,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       if (held === undefined) child.once("close", cleanup);
       else void held.verdict.then(cleanup);
       control = prelude === undefined || authorization === undefined ? undefined : attachHostShellControlChannel(
-        child, authorization, AbortSignal.any([AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellCeilingGraceMs), ...(signal ? [signal] : [])]),
+        child, authorization, plan, AbortSignal.any([AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellCeilingGraceMs), ...(signal ? [signal] : [])]),
       );
       return backgroundShellManager.register({
         sessionId,
@@ -2749,10 +2767,15 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
     observation?.finish(hostProcessOutcome(spawned, control, { exitCode: null, status: signal?.aborted ? "cancelled" : "failed" }));
     throw error;
   }
-  if (control !== undefined && !await control.ready) {
-    control.dispose();
-    observation?.finish({ kind: "not-run", reason: "denied" });
-    throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
+  if (control !== undefined) {
+    const start = await control.ready;
+    if (start !== "start") {
+      control.dispose();
+      observation?.finish({ kind: "not-run", reason: "denied" });
+      signal?.throwIfAborted();
+      if (start === "route-changed") throw new ConversationShellRouteChangedError();
+      throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
+    }
   }
   observation?.markBackground?.(shellId);
   return {
@@ -2825,7 +2848,7 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   try {
     result = await shellObservations.run(observationScope, execute);
   } catch (error) {
-    if (!requiresResultCheck) throw error;
+    if (!requiresResultCheck || error instanceof ConversationShellRouteChangedError) throw error;
     const prefix = identity.dialect === "powershell" ? "PowerShell " : "";
     result = { output: `${prefix}spawn failed: ${errorMessage(error)}`, isError: true, metadata: {} };
   }
@@ -3149,6 +3172,7 @@ async function runPosixContainerShell(input: {
   let shellId: string | undefined;
   let detached = false;
   let ready = false;
+  let routeChanged = false;
   let nativeExit: ContainedBackgroundExit | undefined;
   let nativeSettled = false;
   const execute = async (): Promise<SpawnResult> => {
@@ -3203,7 +3227,15 @@ async function runPosixContainerShell(input: {
       // Linux spends it here, before the start.
       if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);
       else assertHostShellSpawnDirectory(input.spawnAuthorization);
-      const { child, completion, readiness } = launch.start(label, hostShellGrantAuthorizer(input.spawnAuthorization));
+      const authorize = hostShellGrantAuthorizer(input.spawnAuthorization, input.plan);
+      const { child, completion, readiness } = launch.start(label, async grant => {
+        const decision = await authorize(grant);
+        routeChanged = decision === "route-changed";
+        return decision === "start";
+      }, () => {
+        routeChanged = authorizeShellStart(input.plan) === "route-changed";
+        return !routeChanged;
+      });
       if (input.transferPreparation) lifecycle.defer(input.transferPreparation());
       started = child.pid !== undefined;
       // Own the spawned supervisor even when output setup throws.
@@ -3215,7 +3247,7 @@ async function runPosixContainerShell(input: {
       collector = outputCollector;
       child.stdout.on("data", collector.collect);
       child.stderr.on("data", collector.collectStderr);
-      if (input.background !== undefined && sessionId !== undefined) {
+      if (input.background !== undefined && sessionId !== undefined && !routeChanged) {
         const publish = (id: string): void => {
           detached = true;
           signal?.removeEventListener("abort", cancelCall);
@@ -3281,7 +3313,7 @@ async function runPosixContainerShell(input: {
       const runFailed = "runFailed" in exit && exit.runFailed;
       const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
       const startFailed = "startFailed" in exit && exit.startFailed;
-      const refused = "grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected;
+      const refused = routeChanged || ("grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected);
       const cleanupNotice = "cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? exit.cleanupNotice : undefined;
       const completionNotice = exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
         : exit.timedOut ? t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })
@@ -3291,11 +3323,13 @@ async function runPosixContainerShell(input: {
           : exit.code === -1 ? "failed" : "exited",
         exitCode: exit.code === -1 ? null : exit.code,
         cleanupUnverified: exit.cleanupUnverified,
+        ...(routeChanged ? { routeChanged: true } : {}),
         endedBy: exit.timedOut ? "timed-out" : exit.cancelled && detached ? "backend-lost" : undefined,
         completion: [completionNotice, cleanupNotice].filter(Boolean).join("\n") || undefined,
       };
       observedOutcome = refused
-        ? { kind: "not-run", reason: exit.cancelled ? "cancelled-before-start" : "container-refused" }
+        ? { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start"
+          : routeChanged ? "denied" : exit.cancelled ? "cancelled-before-start" : "container-refused" }
         : { kind: "ran", exitCode: exit.code === -1 ? null : exit.code,
           status: exit.cleanupUnverified ? "failed" : exit.cancelled ? "cancelled" : interrupted ? "failed" : undefined,
           timedOut: exit.timedOut ? true : undefined, cleanupUnverified: exit.cleanupUnverified ? true : undefined };
@@ -3313,7 +3347,7 @@ async function runPosixContainerShell(input: {
         }, failures, "code");
       }
       collector.finishObservation(observedOutcome);
-      if (("cwdChanged" in exit && exit.cwdChanged) || ("grantWithheld" in exit && exit.grantWithheld)) {
+      if (routeChanged || ("cwdChanged" in exit && exit.cwdChanged) || ("grantWithheld" in exit && exit.grantWithheld)) {
         // Nothing ran. A permit's refusal reads as the host route's revoked approval.
         result = input.spawnAuthorization === undefined
           ? { output: t("sandboxPolicy.containerShellNotStarted"), isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
@@ -3369,7 +3403,7 @@ async function runPosixContainerShell(input: {
         },
       ]);
       logReleaseFailures(label, failures);
-      if (error instanceof Error && error.message === "remote-controller-revoked") {
+      if (error instanceof ConversationShellRouteChangedError || error instanceof Error && error.message === "remote-controller-revoked") {
         logReleaseFailures(label, await lifecycle.dispose());
         throw error;
       }
@@ -3390,7 +3424,12 @@ async function runPosixContainerShell(input: {
     return withReleaseFailures(result, await lifecycle.dispose(), "code");
   };
   const settled = execute().finally(() => foregroundShellTasks.delete(taskId));
-  return Promise.race([settled, handoff]);
+  const result = await Promise.race([settled, handoff]);
+  if (routeChanged) {
+    signal?.throwIfAborted();
+    throw new ConversationShellRouteChangedError();
+  }
+  return result;
 }
 
 export async function spawnWithSandbox(
@@ -3405,9 +3444,10 @@ export async function spawnWithSandbox(
   waitForClose = false,
   sessionId?: string,
   spawnAuthorization?: HostShellSpawnAuthorization,
-  plan?: HostShellExecutionPlan,
+  suppliedPlan?: HostShellExecutionPlan,
   background?: PosixBackgroundOptions,
 ): Promise<SpawnResult> {
+  const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
   let cwdHold: HostShellSpawnDirectoryHold | undefined;
   try {
@@ -3417,7 +3457,7 @@ export async function spawnWithSandbox(
   cwdHold = directoryHold;
   const { shell, homePath, hostHome: home, environment } = preparedShellCommand(prepared);
   if (!homePath) throw new Error("Sandbox shell preparation has no owned HOME");
-  if ((plan?.platform === "darwin" || plan?.platform === "linux") && plan.substrate === "mxc") {
+  if (suppliedPlan !== undefined && (plan.platform === "darwin" || plan.platform === "linux") && plan.substrate === "mxc") {
     const { argv, probe } = preparedShellCwdProbe(prepared);
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${[shell.cmd, ...argv].map(shellQuote).join(" ")}`, cwd: resolvedCwd,
@@ -3498,10 +3538,15 @@ export async function spawnWithSandbox(
   }
   const childEnv = preparedSandboxEnvironment(prepared, wrapped.env);
   let observation: AgentTerminalObservationLease | undefined;
-  try { observation = startShellObservation(command, resolvedCwd, egress.token); }
-  catch (error) { void cleanupAsrtSandboxAfterCommand(); egress.release(); throw error; }
+  try {
+    observation = startShellObservation(command, resolvedCwd, egress.token);
+  } catch (error) {
+    observation?.finish({ kind: "not-run", reason: "container-refused" });
+    logReleaseFailures("tool:bash:asrt", await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]));
+    throw error;
+  }
 
-  return await new Promise<SpawnResult>((resolveResult) => {
+  return await new Promise<SpawnResult>((resolveResult, rejectResult) => {
     // CRITICAL: shell:false — the wrapper argv is the literal program+args; a
     // shell here would re-parse and break quoting / inject a second shell.
     let child: PipedChild | undefined;
@@ -3513,6 +3558,7 @@ export async function spawnWithSandbox(
       assertHostShellSpawnDirectory(spawnAuthorization);
       directoryHold.assertHeld();
       const target = directoryHold.command(cmd, args);
+      if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       child = spawn(target.executable, target.args, {
         windowsHide: true,
         detached: process.platform !== "win32",
@@ -3524,6 +3570,13 @@ export async function spawnWithSandbox(
       held = bindForegroundShellHold(directoryHold, child, sessionId);
     } catch (err) {
       observation?.finish(shellProcessOutcome(child, "container-refused", { exitCode: null, status: "failed" }));
+      if (err instanceof ConversationShellRouteChangedError) {
+        void runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]).then(released => {
+          logReleaseFailures("tool:bash:asrt", released);
+          rejectResult(err);
+        }, rejectResult);
+        return;
+      }
       void (async () => {
         const released = await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]);
         const annotated = await annotateSandboxCommandResult(egress.token, wrapped, `spawn failed: ${(err as Error).message}`, command, true, policyNotices);
@@ -3635,6 +3688,7 @@ async function spawnWithTimeout(
   cwd: string,
   timeoutSeconds: number,
   prepared: PreparedShellInvocation,
+  plan: HostShellExecutionPlan,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -3650,7 +3704,7 @@ async function spawnWithTimeout(
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
   const { argv, probe } = preparedShellCwdProbe(prepared, prelude);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<SpawnResult> => new Promise((resolve) => {
+  const launch = (): Promise<SpawnResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:bash");
@@ -3659,6 +3713,7 @@ async function spawnWithTimeout(
     try {
       assertPreparedShellAvailable(prepared);
       const target = launchHold?.command(shell.cmd, argv) ?? { executable: shell.cmd, args: [...argv] };
+      if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       child = spawn(target.executable, target.args, {
         windowsHide: true,
         detached: process.platform !== "win32",
@@ -3672,7 +3727,7 @@ async function spawnWithTimeout(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal);
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
     // Detached from the result, so a failure is logged.
     const releaseAfterClose = async (): Promise<void> => {
@@ -3698,10 +3753,10 @@ async function spawnWithTimeout(
       sessionId,
       snapshot: () => ({
         shellId: taskId, command, startedAt, status: "running", backgrounded: false,
-        canBackground: backgroundable, canStop: false, ...shellTaskOutputPreview(backgroundable ? outputCollector.handoffSnapshot().output : outputCollector.format(), outputCollector.handoffSnapshot().truncated),
+        canBackground: backgroundable && control?.rejected !== true, canStop: false, ...shellTaskOutputPreview(backgroundable ? outputCollector.handoffSnapshot().output : outputCollector.format(), outputCollector.handoffSnapshot().truncated),
       }),
       background: () => {
-        if (!backgroundable || settled || lifetime.aborted || lifetime.timedOut || child.exitCode !== null || child.signalCode !== null ||
+        if (!backgroundable || control?.rejected === true || settled || lifetime.aborted || lifetime.timedOut || child.exitCode !== null || child.signalCode !== null ||
           backgroundShellManager.capacityRefusal(sessionId, false) !== undefined) {
           return { ok: false, error: "background-unavailable" };
         }
@@ -3754,6 +3809,10 @@ async function spawnWithTimeout(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(outcome);
+      if (control !== undefined && await control.ready === "route-changed") {
+        reject(new ConversationShellRouteChangedError());
+        return;
+      }
       const formatted = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
@@ -4377,6 +4436,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
             : canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories),
         });
         if (spawnAuthorization === undefined) {
+          if (authorizeShellStart(hostShellPlan) === "route-changed") throw new ConversationShellRouteChangedError();
           throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
         }
         hostSpawnAuthorization = spawnAuthorization;
@@ -4386,6 +4446,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const startupPinned = isPowerShellStartupPinned(hostShellPlan.platform, hostShellPlan);
     if (!startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -4400,12 +4461,12 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
       const parsed = mxcCwdIdentity != null
-        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, markMxcTiming)
+        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
         : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
     } catch (error) {
-      if (error instanceof UnattendedShellIsolationError) throw error;
+      if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
       return { output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
         metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
     }
@@ -4443,6 +4504,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     // start only after the exact one-shot authority was verified and consumed.
     if (startupPinned) {
       try { authorizeHostSpawn(); } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
@@ -4490,7 +4552,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           resolvedCwd,
           mxcCwdIdentity,
           writePaths,
-          input.timeoutSeconds, ctx.abortSignal, outputCapture,
+          input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, runtimeReads, verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
@@ -4504,10 +4566,10 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         command,
         spawnCwd,
         writePaths,
-        input.timeoutSeconds, ctx.abortSignal, outputCapture,
+        input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-        runtimeReads, verified, sessionId, hostSpawnAuthorization, commandReadPaths, hostShellPlan, workbookIdentity,
+        runtimeReads, verified, sessionId, hostSpawnAuthorization, commandReadPaths, workbookIdentity,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       const block = sandboxBlockForResult(checked.result);
@@ -4518,7 +4580,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const command = workbookIdentity === undefined ? input.command : awaitedHostScriptCommand(input.command, commandAst.commands[0]);
     if (command === null) return { output: "PowerShell command blocked: host script runtime has no parser extent", isError: true };
     const checked = await checkedShellResult(() => spawnPowerShell(
-      command, spawnCwd, input.timeoutSeconds, ctx.abortSignal,
+      command, spawnCwd, input.timeoutSeconds, hostShellPlan, ctx.abortSignal,
       outputCapture, outputProgress, hostSpawnAuthorization, verified,
       sessionIdFromContext(ctx), workbookIdentity,
     ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
@@ -4792,7 +4854,7 @@ function startMxcPowerShellTiming(): MxcPowerShellTiming | undefined {
   };
 }
 
-async function parsePowerShellAstInMxc(command: string, cwd: string, identity: ShellWorkingDirectoryIdentity, ctx: ToolExecutionContext, timeoutSeconds: number, markTiming?: MxcPowerShellTiming): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
+async function parsePowerShellAstInMxc(command: string, cwd: string, identity: ShellWorkingDirectoryIdentity, ctx: ToolExecutionContext, timeoutSeconds: number, plan: HostShellExecutionPlan, markTiming?: MxcPowerShellTiming): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
   const sessionId = boundarySessionOf(ctx);
   // Only AST input is embedded; decoding never executes the supplied source.
   const input = Buffer.from(command, "utf8").toString("base64");
@@ -4803,7 +4865,7 @@ async function parsePowerShellAstInMxc(command: string, cwd: string, identity: S
   }, sessionId));
   markTiming?.("parser-write-roots-ready");
   const response = createPowerShellParserResponse();
-  const result = await spawnPowerShellInMxc(parserScript, cwd, identity, writePaths, timeoutSeconds, ctx.abortSignal, undefined, undefined,
+  const result = await spawnPowerShellInMxc(parserScript, cwd, identity, writePaths, timeoutSeconds, plan, ctx.abortSignal, undefined, undefined,
     typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined, response, [], undefined, sessionId,
     undefined, [], markTiming);
   if (result.isError) return { failure: result };
@@ -4920,6 +4982,7 @@ async function spawnPowerShellWithSandbox(
   cwd: string,
   writePaths: readonly string[],
   timeoutSeconds: number,
+  plan: HostShellExecutionPlan,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -4929,7 +4992,6 @@ async function spawnPowerShellWithSandbox(
   sessionId?: string,
   spawnAuthorization: HostShellSpawnAuthorization | undefined = undefined,
   commandReadPaths: readonly string[] = [],
-  plan?: HostShellExecutionPlan,
   workbookIdentity?: string,
 ): Promise<ToolExecutionResult> {
   const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
@@ -4956,7 +5018,7 @@ async function spawnPowerShellWithSandbox(
   catch (error) { sandboxHome.cleanup(); throw error; }
   const sandboxCommand = isWindows ? powerShellLaunch.args.at(-1)!
     : [executable, ...powerShellLaunch.args].map(posixSingleQuote).join(" ");
-  if ((plan?.platform === "darwin" || plan?.platform === "linux") && plan.substrate === "mxc") {
+  if ((plan.platform === "darwin" || plan.platform === "linux") && plan.substrate === "mxc") {
     try {
       return await runPosixContainerShell({
         command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
@@ -5044,10 +5106,15 @@ async function spawnPowerShellWithSandbox(
     XDG_CONFIG_HOME: powerShellLaunch.env.XDG_CONFIG_HOME!, PSModulePath: powerShellLaunch.env.PSModulePath!,
   }), workbookIdentity);
   let observation: AgentTerminalObservationLease | undefined;
-  try { observation = startShellObservation(command, cwd, egress.token); }
-  catch (error) { void cleanupAsrtSandboxAfterCommand(); egress.release(); sandboxHome.cleanup(); throw error; }
+  try {
+    observation = startShellObservation(command, cwd, egress.token);
+  } catch (error) {
+    observation?.finish({ kind: "not-run", reason: "container-refused" });
+    logReleaseFailures("tool:powershell:asrt", await releaseSandboxResources());
+    throw error;
+  }
 
-  return await new Promise<ToolExecutionResult>((resolveResult) => {
+  return await new Promise<ToolExecutionResult>((resolveResult, rejectResult) => {
     let child: PipedChild | undefined;
     let held: HeldWindowsRun | undefined;
     try {
@@ -5057,6 +5124,7 @@ async function spawnPowerShellWithSandbox(
       assertHostShellSpawnDirectory(spawnAuthorization);
       cwdHold.assertHeld();
       const target = cwdHold.command(cmd, args);
+      if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       child = spawn(target.executable, target.args, {
         windowsHide: true,
         detached: process.platform !== "win32",
@@ -5068,6 +5136,13 @@ async function spawnPowerShellWithSandbox(
       held = bindForegroundShellHold(cwdHold, child, sessionId);
     } catch (err) {
       observation?.finish(shellProcessOutcome(child, "container-refused", { exitCode: null, status: "failed" }));
+      if (err instanceof ConversationShellRouteChangedError) {
+        void releaseSandboxResources().then(released => {
+          logReleaseFailures("tool:powershell:asrt", released);
+          rejectResult(err);
+        }, rejectResult);
+        return;
+      }
       void (async () => {
         const released = await releaseSandboxResources();
         const annotated = await annotateSandboxCommandResult(egress.token, wrapped, `PowerShell spawn failed: ${(err as Error).message}`, command, true, policyNotices);
@@ -5180,6 +5255,7 @@ async function spawnPowerShellInMxc(
   cwdIdentity: ShellWorkingDirectoryIdentity,
   writePaths: readonly string[],
   timeoutSeconds: number,
+  plan: HostShellExecutionPlan,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -5335,6 +5411,7 @@ async function spawnPowerShellInMxc(
     try {
       if (parserResponse === undefined) markTiming?.("launch");
       else markParserTiming?.("launch");
+      if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
       child = spawn(target.executable, target.args, {
         // The launcher runs from its own (per-machine, admin-only) directory, so
         // nothing in the workspace sits beside it; the container's working
@@ -5353,7 +5430,7 @@ async function spawnPowerShellInMxc(
         onFailure: () => lifecycle.revoke(),
       });
     } catch (error) {
-      if (error instanceof HostShellDirectoryHoldError) throw error;
+      if (error instanceof HostShellDirectoryHoldError || error instanceof ConversationShellRouteChangedError) throw error;
       confirmContainerAfterLauncherError(error, backendObservation);
       throw launcherError(error);
     }
@@ -5364,7 +5441,7 @@ async function spawnPowerShellInMxc(
       ? { kind: "ran", exitCode: null, status: "failed" }
       : { kind: "not-run", reason: cancelled ? "cancelled-before-start" : "container-refused" })]);
     const released = [...ended, ...await lifecycle.dispose()];
-    if (error === controllerRevoked) {
+    if (error === controllerRevoked || error instanceof ConversationShellRouteChangedError) {
       logReleaseFailures(MXC_SHELL_LABEL, released);
       throw error;
     }
@@ -5555,6 +5632,7 @@ async function spawnPowerShell(
   command: string,
   cwd: string,
   timeoutSeconds: number,
+  plan: HostShellExecutionPlan,
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
@@ -5568,13 +5646,15 @@ async function spawnPowerShell(
   const executable = resolvePowerShellExecutable();
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "powershell", process.platform);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve) => {
+  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:powershell");
     const observation = startShellObservation(command, cwd);
     let child: PipedChild;
-    try { child = spawnManagedPowerShell(
+    try {
+      if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
+      child = spawnManagedPowerShell(
       executable, (prelude ?? "") + (verified?.command ?? command),
       {
         windowsHide: true,
@@ -5588,7 +5668,7 @@ async function spawnPowerShell(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, plan, signal);
     if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:powershell" });
 
     const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, progress, observation });
@@ -5609,6 +5689,10 @@ async function spawnPowerShell(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(hostProcessOutcome(child, control, observedShellExit(code, signal, lifetime, failedPin(pin))));
+      if (control !== undefined && await control.ready === "route-changed") {
+        reject(new ConversationShellRouteChangedError());
+        return;
+      }
       const output = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));

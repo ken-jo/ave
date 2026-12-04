@@ -1458,6 +1458,23 @@ describe("conversation shell route control", () => {
     expect(route.setConversationShellRoute).toHaveBeenLastCalledWith("first", "contained");
   });
 
+  it("shows a restore failure beside the chip with the permissions popover closed", async () => {
+    const route = mockRoutes();
+    route.routes.set("first", "host");
+    route.setConversationShellRoute.mockRejectedValueOnce(new Error("Fixture IPC failure"));
+    const view = renderBar({ sessionId: "first" });
+    const chip = await view.findByTestId("composer-host-commands");
+    fireEvent.click(chip);
+    const error = t("inputActionBar.conversationIsolationUpdateFailed");
+    expect(await view.findByRole("alert")).toHaveTextContent(error);
+    expect(chip).toHaveAccessibleDescription(error);
+    expect(chip).toBeEnabled();
+    expect(view.queryByTestId("conversation-shell-route-row")).toBeNull();
+    fireEvent.click(chip);
+    await waitFor(() => expect(view.queryByTestId("composer-host-commands")).toBeNull());
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
   it("follows the active session and ignores route updates for other sessions", async () => {
     const route = mockRoutes();
     route.routes.set("first", "host");
@@ -1478,6 +1495,7 @@ describe("conversation shell route control", () => {
   });
 
   it.each([
+    ["workload-broker-active", "inputActionBar.conversationIsolationWorkloadBroker"],
     ["environment-forced", "inputActionBar.conversationIsolationEnvironmentForced"],
     ["home-trust-pending", "inputActionBar.conversationIsolationHomeTrustPending"],
     ["session-authority-withheld", "inputActionBar.conversationIsolationWithheld"],

@@ -141,8 +141,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     },
     /** macOS spends a host permit at the workload's grant (`authorize`); Linux has no grant, so its caller spends it before start. */
     spendsPermitAtGrant: !linux,
-    /** `authorize` is the caller's final check before user code runs; this route's own admission is checked inside it. */
-    start(label: string, authorize: MxcShellRunAuthorizer) {
+    /** macOS releases the workload by grant; Linux releases it by writing its staged environment. */
+    start(label: string, authorize: MxcShellRunAuthorizer, authorizeEnvironmentRelease: () => boolean) {
       if (egress.active) throw new Error("Container shell launch already started");
       assertAdmission();
       egress.activate();
@@ -152,16 +152,16 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         programs.validate();
         held.validate();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);
-        let backgroundMarkerError: unknown;
-        const authorizeEnvironment = input.backgroundable ? (pid: number): boolean => {
+        let environmentReleaseError: unknown;
+        const authorizeEnvironment = (pid: number): boolean => {
           try {
-            recordOwner(pid, programs.launcher);
-            return true;
+            if (input.backgroundable) recordOwner(pid, programs.launcher);
+            return authorizeEnvironmentRelease();
           } catch (error) {
-            backgroundMarkerError = error;
+            environmentReleaseError = error;
             return false;
           }
-        } : undefined;
+        };
         let launch: ReturnType<typeof startMxcLinuxShell>;
         try {
           launch = startMxcLinuxShell(programs, { ...staged, ...stagedEnvironment },
@@ -194,7 +194,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           if ("error" in outcome) throw outcome.error;
           verifiedExit = !outcome.exit.cleanupUnverified;
           if (markerError !== undefined) throw markerError;
-          if (backgroundMarkerError !== undefined) throw backgroundMarkerError;
+          if (environmentReleaseError !== undefined) throw environmentReleaseError;
           return { ...outcome.exit, ...(cleanupNotice === undefined ? {} : { cleanupNotice }) };
         });
         lifecycle.jobStarted(completion);
@@ -203,15 +203,17 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       if (shellStart === undefined) throw new Error("macOS container shell request has no staged cwd identity");
       // A failed admission throws out of the final check, which withholds the grant.
       const launch = startMxcShellSupervisor(shellStart, input.timeoutMs, lifecycle.signal, revoke, label, undefined,
-        (grant) => authorize(() => {
-          assertAdmission();
+        async (grant) => {
           if (input.backgroundable) {
             const pid = launch.child.pid;
             if (pid === undefined) return false;
             recordOwner(pid, process.execPath);
           }
-          return grant();
-        }));
+          return authorize(() => {
+            assertAdmission();
+            return grant();
+          });
+        });
       const completion = launch.completion.then((exit) => {
         verifiedExit = !exit.cleanupUnverified;
         return exit;

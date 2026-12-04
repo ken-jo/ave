@@ -8,7 +8,10 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
-import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
+import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
+import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
+import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
+  setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
 import { EgressGrantStore } from "../../permissions/egress-grants.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
@@ -29,13 +32,22 @@ const route = { kind: "contained", backend: "seatbelt" } as const;
 afterEach(() => {
   setAgentTerminalObservationSink(undefined);
   backgroundShellManager._resetForTest();
+  __resetActiveSandboxCapabilityForTest();
+  __resetContainerShellSubstrateForTest();
+  __resetSandboxRequestedAtBootForTest();
   vi.clearAllMocks();
 });
 
-function fixture(release?: () => void) {
-  const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true, shellSubstrate: "mxc",
-    activeCapability: { kind: "asrt", platform: "darwin", confidence: "verified", reason: "test container",
-      confines: { filesystem: true, process: true, network: true } } });
+function fixture(release?: () => void, changedAtRelease?: "grant" | "environment") {
+  const platform = process.platform;
+  if (platform !== "darwin" && platform !== "linux") throw new Error("Expected POSIX shell platform");
+  setShellSandboxRequestedAtBoot(true);
+  setActiveSandboxCapability({ kind: "asrt", platform, confidence: "verified", reason: "test container",
+    confines: { filesystem: true, process: true, network: true } });
+  setContainerShellSubstrate(platform, { state: "available" });
+  const routes = new ConversationShellRouteStore();
+  const selection = routes.select(owner.sessionId, () => routes.get(owner.sessionId));
+  const plan = getHostShellExecutionPlan("default", "shell", { conversationRoute: selection });
   const cwd = process.cwd();
   const command = "printf ready";
   const prepared = prepareSandboxFixture(command, cwd);
@@ -49,6 +61,7 @@ function fixture(release?: () => void) {
   const stop = vi.fn();
   const finish = vi.fn();
   const markBackground = vi.fn();
+  const releaseWorkload = vi.fn(() => true);
   const output = vi.fn();
   setAgentTerminalObservationSink({
     start: () => ({
@@ -62,9 +75,18 @@ function fixture(release?: () => void) {
     if (release) lifecycle.defer(release);
     return {
       proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
-      spendsPermitAtGrant: false, checkBackend: () => {},
-      start: () => {
+      spendsPermitAtGrant: changedAtRelease === "grant", checkBackend: () => {},
+      start: (_label, authorize, authorizeEnvironmentRelease) => {
         lifecycle.jobStarted(completion.promise);
+        const releaseEnvironment = () => authorizeEnvironmentRelease() && releaseWorkload();
+        if (changedAtRelease !== undefined) {
+          routes.set(owner.sessionId, "host");
+          const released = changedAtRelease === "grant" ? authorize(releaseWorkload) : releaseEnvironment();
+          void Promise.resolve(released).then((allowed) => {
+            ready.resolve(allowed);
+            completion.resolve({ code: -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: !allowed });
+          });
+        } else releaseEnvironment();
         started.resolve();
         return {
           child: child as ReturnType<Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>["start"]>["child"],
@@ -80,10 +102,20 @@ function fixture(release?: () => void) {
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
         spawnWithSandbox(command, cwd, [cwd], seconds, prepared, controller.signal, undefined,
           undefined, false, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
-  return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, start };
+  return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, releaseWorkload, start };
 }
 
 describe.skipIf(process.platform === "win32")("isolated background Bash", () => {
+  it.each(["grant", "environment"] as const)("refuses an obsolete plan at the %s release before publishing a background handle", async (release) => {
+    const run = fixture(undefined, release);
+    await expect(run.start(true)).rejects.toBeInstanceOf(ConversationShellRouteChangedError);
+    expect(run.releaseWorkload).not.toHaveBeenCalled();
+    expect(run.markBackground).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledWith({ kind: "not-run", reason: "denied" });
+    expect(listShellTasks(owner.sessionId)).toEqual([]);
+    expect(existsSync(run.home)).toBe(false);
+  });
+
   it("B3 BG1 BG6 keeps the issued block, owned HOME and invocation when the turn ends", async () => {
     const run = fixture();
     const start = run.start(true);

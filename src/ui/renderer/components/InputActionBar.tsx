@@ -322,6 +322,9 @@ export function ComposerStatusRow({
   const { vendorModel, activeChatModel, permissionMode, pendingApprovals } = statusRow;
   const shellRoute = useConversationShellRoute(sessionId);
   const isHostRoute = shellRoute.current?.route === "host";
+  const routeErrorId = useId();
+  const restoreError = isHostRoute && shellRoute.error !== undefined
+    ? formatIpcError(shellRoute.error, undefined) : undefined;
   // No connected provider means no model: the row offers setup in the model's place instead of naming the vendor default
   // nobody chose. A retired provider keeps its picker; choosing a model there is how the retirement notice is resolved.
   const noActiveModel = activeChatModel?.kind === "none" && activeChatModel.reason === "no-connected-provider";
@@ -371,6 +374,7 @@ export function ComposerStatusRow({
           type="button"
           className="shrink-0 rounded-full border border-warning px-1.5 text-caption text-warning focus-visible:ring-1"
           data-testid="composer-host-commands"
+          aria-describedby={restoreError === undefined ? undefined : routeErrorId}
           title={t("inputActionBar.conversationIsolationRestore")}
           aria-label={t("inputActionBar.conversationIsolationRestore")}
           disabled={shellRoute.busy || shellRoute.current?.availability !== "available"}
@@ -379,6 +383,11 @@ export function ComposerStatusRow({
           {t("inputActionBar.conversationHostCommands")}
         </button>
       ) : null}
+      {restoreError === undefined ? null : (
+        <span id={routeErrorId} role="alert" className="shrink-0 text-destructive">
+          {restoreError}
+        </span>
+      )}
       <PermissionQuickPicker
         permissionMode={permissionMode}
         onOpenPermissions={onOpenPermissions}
@@ -531,12 +540,6 @@ function PermissionQuickPicker({
   );
 }
 
-const CONVERSATION_ROUTE_BLOCKER_TEXT = {
-  "environment-forced": "inputActionBar.conversationIsolationEnvironmentForced",
-  "home-trust-pending": "inputActionBar.conversationIsolationHomeTrustPending",
-  "session-authority-withheld": "inputActionBar.conversationIsolationWithheld",
-} as const;
-
 function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<typeof useConversationShellRoute> }) {
   const { t } = useTranslation();
   const checkboxId = useId();
@@ -546,7 +549,7 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
   const checked = current.route === "host";
   const detail = current.availability === "available"
     ? checked ? t("inputActionBar.conversationIsolationEffect") : undefined
-    : t(CONVERSATION_ROUTE_BLOCKER_TEXT[current.availability]);
+    : formatIpcError(current.availability, undefined);
   return (
     <div className="border-t border-border/(--opacity-medium) px-3 py-2" data-testid="conversation-shell-route-row">
       <div className="flex items-center gap-2">
@@ -560,7 +563,7 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
         <label htmlFor={checkboxId} className="text-sm">{t("inputActionBar.conversationIsolationLabel")}</label>
       </div>
       {detail === undefined ? null : <p id={detailId} className="mt-1 pl-6 text-caption text-muted-foreground">{detail}</p>}
-      {error === undefined ? null : (
+      {checked || error === undefined ? null : (
         <p role="alert" className="mt-1 pl-6 text-caption text-destructive">
           {formatIpcError(error, undefined)}
         </p>

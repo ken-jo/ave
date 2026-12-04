@@ -848,7 +848,9 @@ choice when issuing the shell plan. A bound remote owner in that conversation
 uses the same issued route and passes the existing live identity checks.
 Only the local desktop can change the route. Environment-forced shell
 isolation, pending Ave home trust and withheld session authority prevent a
-change.
+change. The exclusive workload broker disables the control and uses its
+isolated workload for commands. Conversation status and turn context reflect
+the broker restriction even if the conversation previously selected host execution.
 
 The conversation host plan records `disabled-for-conversation` without
 changing boot intent. Its path through the [permission decision
@@ -857,9 +859,11 @@ approval memory, mode, the reviewer and all human-only floors. The approval
 card, block and audit identify the issued route. Host commands run with the
 desktop user's filesystem and network access, outside the shell egress proxy.
 The contained and conversation-host plans use distinct remembered-approval
-keys. A route change invalidates pending approvals through the existing
-policy epoch. A fresh request uses the current route. An already started
-command, including a background shell, keeps the plan it started with.
+keys. The issued plan binds the conversation choice from planning through
+launch. A route change retires any open card for the old selection and
+restarts authorization for the same pending invocation. The current decision
+determines whether a new card is needed. An already started command, including
+a background shell, keeps the plan it started with.
 
 A failed native filesystem sandbox attempt may have partially changed state. Only a host-branded, per-command attributed filesystem denial bound to the exact command and cwd can request escalation. The executor creates a distinct host invocation, reruns admission/rules/floors/mode/review and obtains any required normal approval before a single host effect. The card warns that the first attempt may have partially executed. No host replay occurs on cancellation, timeout, a newly applicable deny or a mismatched command. A headless ordinary request reviews first in auto; a human fallback denies with no-retry guidance.
 

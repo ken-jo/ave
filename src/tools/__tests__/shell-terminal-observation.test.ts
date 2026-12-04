@@ -4,13 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { clearShellSessionCwd, readShellSessionCwd } from "../shell-session-cwd.js";
 import type { ToolExecutionContext } from "../base.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as windowsJobLauncher from "../../main/windows-job-launcher.js";
-import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import { runWithInvocationOrigin } from "../../plugins/runtime/origin-chain.js";
 import type { ObservationIdentity } from "../../shared/agent-observation.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationInput, type AgentTerminalObservationLease } from "../agent-terminal-observation.js";
@@ -56,7 +55,8 @@ afterEach(async () => {
 
 function execute(command: string, background = false, signal?: AbortSignal, timeoutSeconds = 5) {
   return new BashTool().execute({ command, timeoutSeconds, run_in_background: background }, {
-    cwd: directory, extraAllowedDirectories: [], metadata: { ...identity }, hostShellExecutionPlan: getHostShellExecutionPlan(),
+    cwd: directory, extraAllowedDirectories: [], metadata: { ...identity },
+    hostShellExecutionPlan: getHostShellExecutionPlan(),
     ...(signal ? { abortSignal: signal } : {}),
   });
 }
