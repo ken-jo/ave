@@ -8,6 +8,7 @@ import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
+import { assertMxcSupervisorRuntimeSupported } from "./mxc-supervisor-transport.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
@@ -186,13 +187,7 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
 }
 
 export async function bootstrapMxcSupervisor(nodeModules: string): Promise<MxcSupervisorRuntime> {
-  if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
-    throw new MxcCapabilityUnavailableError("Native extension supervisor requires a supported Windows architecture");
-  }
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  if (!((major === 24 && minor >= 21) || (major === 26 && minor >= 8) || major > 26)) {
-    throw new MxcCapabilityUnavailableError("Native extension supervisor runtime is unsupported");
-  }
+  assertMxcSupervisorRuntimeSupported();
   const require = createRequire(import.meta.url);
   return bootstrap(nodeModules, process.arch, process.env, {
     verify: verifyMxcSdk, verifyRuntime: () => verifyMxcSupervisorRuntime(process.execPath, resolve(nodeModules, "..", ".."), process.arch), loadAddon: (file) => require(file) as typeof Ffi,

@@ -1,6 +1,16 @@
 import type { Readable } from "node:stream";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcProcessContractError } from "./mxc-extension-errors.js";
+
+export function assertMxcSupervisorRuntimeSupported(): void {
+  if (process.platform !== "win32" || !["x64", "arm64"].includes(process.arch)) {
+    throw new MxcCapabilityUnavailableError("Native extension supervisor requires a supported Windows architecture");
+  }
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (!((major === 24 && minor >= 21) || (major === 26 && minor >= 8) || major > 26)) {
+    throw new MxcCapabilityUnavailableError("Native extension supervisor runtime is unsupported");
+  }
+}
 
 export function isMxcSupervisorLoaderOverride(key: string): boolean {
   const name = key.toUpperCase();

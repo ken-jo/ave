@@ -462,11 +462,17 @@ export function relayStdioOverLoopback(opts: {
   readonly exited: Promise<string>;
   readonly request: RelayRequest;
   readonly timeoutMs: number;
+  readonly writeRequest?: (write: () => void) => void;
   readonly onFailure: (error: Error) => void;
 }): { readonly stdin: Writable; readonly stdout: Readable } {
   const requestLine = encodeRelayRequest(opts.request);
   const stdin = new PassThrough();
   const stdout = new PassThrough();
+  const fail = (error: unknown) => {
+    stdin.resume();
+    stdout.end();
+    opts.onFailure(error instanceof Error ? error : new Error(String(error)));
+  };
   connectToAnnouncedChild({ stdout: opts.stdout, exited: opts.exited, timeoutMs: opts.timeoutMs }).then(
     (socket) => {
       // Attach before sending the launch request; no program output can exist yet.
@@ -476,14 +482,19 @@ export function relayStdioOverLoopback(opts: {
         stdin.unpipe(socket);
         stdin.resume();
       });
-      socket.write(requestLine);
+      try {
+        const write = () => { socket.write(requestLine); };
+        if (opts.writeRequest) opts.writeRequest(write);
+        else write();
+      } catch (error) {
+        opts.stdout.unpipe(stdout);
+        socket.destroy();
+        fail(error);
+        return;
+      }
       stdin.pipe(socket);
     },
-    (error: unknown) => {
-      stdin.resume();
-      stdout.end();
-      opts.onFailure(error instanceof Error ? error : new Error(String(error)));
-    },
+    fail,
   );
   return { stdin, stdout };
 }

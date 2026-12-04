@@ -1614,6 +1614,32 @@ describe("Tailnet identity authorization", () => {
 describe("Tailnet Web root and browser pairing", () => {
   const CODE = "ave-pair-v1." + "A".repeat(43);
 
+  it.each([
+    ["none", "Enter the invitation code", "초대 코드를 입력"],
+    ["pending", "Waiting for approval", "승인 대기 중"],
+    ["active", "Share the current conversation", "현재 대화를 공유"],
+  ] as const)("localizes the %s pairing document", async (pairing, english, korean) => {
+    const sharing = pairedSharing({ observe: false, control: false });
+    const { server } = await fixture({
+      pairedSharing: sharing.authorizer,
+      pairing: { claimInvitation: vi.fn(async () => null), deviceStatus: async () => ({ pairing, ownDevice: false }) },
+      web: { origin: WEB_ORIGIN },
+    });
+    for (const [acceptLanguage, locale, guidance] of [
+      ["ko-KR;q=0.5,en-US;q=0.9", "en", english],
+      ["ko-KR,en-US;q=0.5", "ko", korean],
+    ]) {
+      const page = await requestTailnetGet(server, "/", {
+        ...tailnetRoleHeaders(["observer", "pairing"]),
+        ...NAVIGATION_HEADERS,
+        "Accept-Language": acceptLanguage,
+      });
+      expect(page.status).toBe(200);
+      expect(page.body).toContain(`<html lang="${locale}">`);
+      expect(page.body).toContain(guidance);
+    }
+  });
+
   it("serves the Web document at the tailnet root a person is actually given", async () => {
     const sharing = pairedSharing({ observe: true, control: false });
     const { server } = await fixture({
@@ -1640,7 +1666,11 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(document.status).toBe(404);
   });
 
-  it("renders a code entry page instead of raw JSON and redeems it same-origin", async () => {
+  it.each([
+    ["e\u200d\u0301", "é"],
+    ["\u0000\u200d", undefined],
+    [{ unexpected: true }, undefined],
+  ])("redeems a same-origin claim with optional label %j", async (label, expectedLabel) => {
     const claimInvitation = vi.fn(async () => ({ expiresAt: 4_102_444_800_000 }));
     const sharing = pairedSharing({ observe: false, control: false });
     const { server } = await fixture({
@@ -1703,11 +1733,12 @@ describe("Tailnet Web root and browser pairing", () => {
         ...webSessionHeaders(cookieToken!, csrfToken!, ["pairing"]),
         "content-type": "application/json",
       },
-      body: JSON.stringify({ code: CODE }),
+      body: JSON.stringify({ code: CODE, label }),
     });
     expect(accepted.status).toBe(202);
     expect(await accepted.json()).toMatchObject({ ok: true, pending: true });
-    expect(claimInvitation).toHaveBeenCalledWith(CODE, PAIRED_ACTOR_ID, expect.any(Function));
+    const labelArgs = expectedLabel === undefined ? [] : [expectedLabel];
+    expect(claimInvitation).toHaveBeenCalledExactlyOnceWith(CODE, PAIRED_ACTOR_ID, expect.any(Function), ...labelArgs);
 
     const nativeFromBrowser = await fetch(url(server, "/tailnet/v2/pairing/claim"), {
       method: "POST",
@@ -1723,9 +1754,9 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(await nativeFromBrowser.json()).toMatchObject({ error: "browser-pairing-not-ready" });
   });
 
-  it("skips the code for the desktop's own device and still waits for its approval", async () => {
+  it("guides a pending pairing to desktop approval without showing the code form again", async () => {
     const claimInvitation = vi.fn(async () => ({ expiresAt: 4_102_444_800_000 }));
-    const deviceStatus = vi.fn(async () => ({ pairing: "pending" as const, ownDevice: true }));
+    const deviceStatus = vi.fn(async () => ({ pairing: "pending" as const, ownDevice: false }));
     const sharing = pairedSharing({ observe: false, control: false });
     const { server } = await fixture({
       pairedSharing: sharing.authorizer,
@@ -1740,7 +1771,7 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(page.status).toBe(200);
     expect(deviceStatus).toHaveBeenCalledWith("owner@example.com", PAIRED_ACTOR_ID, expect.any(Function));
     expect(claimInvitation).not.toHaveBeenCalled();
-    expect(page.body).toContain("데스크톱에서 승인을 기다리는 중");
+    expect(page.body).toContain("Waiting for approval");
     expect(page.body).not.toContain("<form");
     expect(page.body).not.toContain("/tailnet/v2/web/pairing/claim");
 
@@ -1773,9 +1804,9 @@ describe("Tailnet Web root and browser pairing", () => {
       ...NAVIGATION_HEADERS,
     });
     expect(page.status).toBe(200);
-    expect(page.body).toContain("대화를 공유하기를 기다리는 중");
-    expect(page.body).not.toContain("승인을 기다리는 중");
-    expect(page.body).toContain("같은 Tailscale 계정으로 확인되었습니다");
+    expect(page.body).toContain("Share the current conversation");
+    expect(page.body).not.toContain("Waiting for approval");
+    expect(page.body).toContain("This device uses the same account as the desktop.");
     expect(page.body).not.toContain("<form");
   });
 
@@ -1783,8 +1814,8 @@ describe("Tailnet Web root and browser pairing", () => {
     const GUEST_ACTOR: `tailnet:${string}` = `tailnet:${"e".repeat(64)}`;
     const sharing = pairedSharing({ observe: false, control: false });
     for (const [state, sentence] of [
-      ["pending", "승인을 기다리는 중"],
-      ["active", "대화를 공유하기를 기다리는 중"],
+      ["pending", "Waiting for approval"],
+      ["active", "Share the current conversation"],
     ] as const) {
       const { server } = await fixture({
         pairedSharing: { ...sharing.authorizer, probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), currentOwnerLogin: () => "owner@example.com", ownerIdentityError: () => null, actorIdFor: () => GUEST_ACTOR },
@@ -1802,8 +1833,8 @@ describe("Tailnet Web root and browser pairing", () => {
       expect(page.status).toBe(200);
       expect(page.body).toContain(sentence);
       expect(page.body).not.toContain("<form");
-      expect(page.body).not.toContain("같은 Tailscale 계정으로 확인되었습니다");
-      expect(page.body).toContain("이 데스크톱에 연결되어 있습니다");
+      expect(page.body).not.toContain("This device uses the same account as the desktop.");
+      expect(page.body).toContain("This device is paired with the desktop.");
     }
   });
 
@@ -1869,6 +1900,31 @@ describe("Tailnet Web root and browser pairing", () => {
 });
 
 describe("local owner identity boundary", () => {
+  it.each([
+    ["en-US", "en", "Reconnect required"],
+    ["ko-KR", "ko", "다시 연결해야 합니다"],
+  ])("localizes an identity-unavailable refusal for a %s document navigation", async (language, locale, guidance) => {
+    const sharing = pairedSharing({ observe: true, control: true });
+    const { server } = await fixture({
+      pairedSharing: sharing.authorizer,
+      web: { origin: WEB_ORIGIN },
+      ownerIdentityError: () => "tailnet-owner-identity-unavailable",
+    });
+    const page = await requestTailnetGet(server, "/", {
+      ...observerHeaders(), ...NAVIGATION_HEADERS, "Accept-Language": language,
+    });
+    expect(page.status).toBe(403);
+    expect(responseHeader(page.headers["content-type"])).toContain("text/html");
+    expect(page.body).toContain(`<html lang="${locale}">`);
+    expect(page.body).toContain(guidance);
+    expect(page.headers["set-cookie"]).toBeUndefined();
+    expect(page.body).not.toContain("csrfToken");
+
+    const api = await fetch(url(server, "/tailnet/v2/web/snapshot"), { headers: observerHeaders() });
+    expect(api.status).toBe(403);
+    expect(await api.json()).toMatchObject({ ok: false, error: "tailnet-owner-identity-unavailable" });
+  });
+
   it.each(["tailnet-owner-identity-unavailable", "tailnet-owner-identity-mismatch"] as const)("denies authenticated native and browser requests with %s", async error => {
     const sharing = pairedSharing({ observe: true, control: true });
     const ownerIdentityError = vi.fn(() => error);
@@ -2525,7 +2581,7 @@ it("reports the port as applied when manual enable binds a fileless observer", a
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
-      tailnetName: null, serveConfigured: false, serveTargetPort: null, detail: null,
+      tailnetName: null, serveConfigured: false, serveTargetPort: null, privateServePort: null, detail: null,
     }),
   });
   try {
@@ -2575,7 +2631,7 @@ it.each([
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
-      tailnetName: null, serveConfigured: false, serveTargetPort: null, detail: null,
+      tailnetName: null, serveConfigured: false, serveTargetPort: null, privateServePort: null, detail: null,
     }),
   });
   const status = async (capability: string) => {
@@ -2639,7 +2695,7 @@ it.each([
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
-      tailnetName: null, serveConfigured: false, serveTargetPort: null, detail: null,
+      tailnetName: null, serveConfigured: false, serveTargetPort: null, privateServePort: null, detail: null,
     }),
   });
   const status = async (headers: Record<string, string>) => {
@@ -2731,7 +2787,7 @@ it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => ({
         state: "ready", cliPath: null, login: "owner@example.com", dnsName: new URL(WEB_ORIGIN).hostname,
-        tailnetName: null, serveConfigured: true, serveTargetPort: port, detail: null,
+        tailnetName: null, serveConfigured: true, serveTargetPort: port, privateServePort: null, detail: null,
       }),
     });
     const before = (await service.snapshot()).saved;

@@ -126,7 +126,7 @@ function cwdIdentityOf(path: string) {
   return { realpath: path, dev: String(stats.dev), ino: String(stats.ino) };
 }
 
-async function collectShell(launch: ReturnType<typeof startMxcShellSupervisor>) {
+async function collectShell(launch: ReturnType<Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>["start"]>) {
   let stdout = "";
   let stderr = "";
   launch.child.stdout.setEncoding("utf8").on("data", (data: string) => { stdout += data; });

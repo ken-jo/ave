@@ -199,6 +199,7 @@ import type {
   RuntimePlugin,
 } from "../../types.js";
 import { servePluginChild } from "../plugin-child-main.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../../../permissions/windows-extension-lifecycle.js";
 import { createOutOfProcessPluginFactory, PluginSandboxGrantError, pluginFactoryDeadlineMs, spawnConfinedPluginChild } from "../out-of-process-plugin.js";
 import { TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../../shared/tool-timeout-policy.js";
 import { setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
@@ -1231,6 +1232,19 @@ describe("native floor pierces", () => {
 
 // The runtime routes a factory to one route from the selection it reads then; a later change is refused, never run.
 describe.skipIf(process.platform !== "win32")("container backend selection changed after routing", () => {
+  it.each([undefined, "local/linked-entry"] as const)("uses the canonical entry child lifecycle key for principal %s", async principal => {
+    const waiting = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal ?? MANIFEST.id, "entry"));
+    waiting.enterHost();
+    const roots = spawnableRoots();
+    try {
+      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, ...(principal ? { principal } : {}),
+        launch: { kind: "entry", entryPath: process.execPath } });
+      await expect(factory(hostContext(fakeHostApi(), roots.context))).rejects.toThrow("Trusted Windows extension start was refused");
+    } finally {
+      waiting.abandon();
+      roots.remove();
+    }
+  });
   it("refuses the start in either direction, on no route", async () => {
     const roots = spawnableRoots();
     const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
@@ -2794,6 +2808,95 @@ describe("on Windows a confined child holds a grant on its own directories for e
       // A start that failed leaves no throwaway HOME behind.
       expect(existsSync(windowsGrant.calls[0]!.allowRead.at(-1)!)).toBe(false);
     }, { own });
+  });
+
+  it.for(["account", "legacy"] as const)("blocks a host successor after a failed %s start until the direct child closes", async (route, { onTestFinished }) => {
+    const own = testResources(onTestFinished);
+    const layout = aveLayout(undefined, own);
+    const principal = MANIFEST.id;
+    await asWindows(layout, async () => {
+      const child = fakeChild(undefined, own);
+      child.kill.mockReset().mockReturnValue(true);
+      const confinement = route === "account" ? "windows-srt" : "unconfined";
+      spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
+        spec.assertStillValid?.("create", confinement);
+        const announce = setImmediate(() => {
+          if (route === "account") child.stdout.write("not an announcement\n");
+          else child.emit("error", new Error("Fixture child failed during IPC startup"));
+        });
+        own("malformed announce immediate", () => clearImmediate(announce));
+        spec.windowsAttempt?.createChild(route, () => child as unknown as import("node:child_process").ChildProcess);
+        return { child, confinement };
+      });
+      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, principal,
+        launch: { kind: "entry", entryPath: process.execPath } });
+      await expect(factory(hostContext(fakeHostApi(), layout.context))).rejects.toThrow(route === "account"
+        ? "something other than its announce" : "Fixture child failed during IPC startup");
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+      const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
+      try {
+        successor.enterHost();
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("exit", null, "SIGTERM");
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("close", null, "SIGTERM");
+        await Promise.resolve();
+        expect(() => successor.assertPrepare("host")).not.toThrow();
+      } finally {
+        successor.abandon();
+      }
+    }, { sandboxActive: route === "account", own });
+  });
+
+  it.for(["account", "legacy"] as const)("blocks a host successor after %s child invalidation until direct-child close", async (route, { onTestFinished }) => {
+    const own = testResources(onTestFinished);
+    const layout = aveLayout(undefined, own);
+    const principal = MANIFEST.id;
+    await asWindows(layout, async () => {
+      const child = fakeChild(undefined, own);
+      const stopping = deferred<void>();
+      child.kill.mockImplementation(() => { stopping.resolve(); return true; });
+      let valid = true;
+      const confinement = route === "account" ? "windows-srt" : "unconfined";
+      spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
+        spec.assertStillValid?.("create", confinement);
+        spec.windowsAttempt?.createChild(route, () => child as unknown as import("node:child_process").ChildProcess);
+        if (route === "account") {
+          serveOwnedLoopback(own, {
+            announce: line => child.stdout.write(line), acceptTimeoutMs: 5_000, handshakeTimeoutMs: 5_000,
+          }, socket => { socket.resume(); }, () => undefined);
+        }
+        valid = false;
+        return { child, confinement };
+      });
+      const factory = createOutOfProcessPluginFactory({
+        manifest: MANIFEST,
+        launch: { kind: "entry", entryPath: process.execPath },
+        registerSandboxEnvelope: () => ({
+          assertCurrent() { if (!valid) throw new Error("Fixture registration changed after spawn"); },
+          dispose() {}, quarantine() {}, terminating() {},
+        }),
+      });
+      const result = Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))).catch((error: unknown) => error);
+      const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
+      try {
+        await Promise.race([stopping.promise, result]);
+        expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+        successor.enterHost();
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("exit", null, "SIGTERM");
+        expect(await result).toMatchObject({ message: "Fixture registration changed after spawn" });
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("close", null, "SIGTERM");
+        await Promise.resolve();
+        expect(() => successor.assertPrepare("host")).not.toThrow();
+      } finally {
+        child.emit("exit", null, "SIGTERM");
+        child.emit("close", null, "SIGTERM");
+        successor.abandon();
+        await result;
+      }
+    }, { sandboxActive: route === "account", own });
   });
 
   /** Simulate process death before return or at acceptance while descendant listener and channel remain alive. */

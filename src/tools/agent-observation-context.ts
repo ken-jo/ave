@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ObservationIdentity } from "../shared/agent-observation.js";
+import type { CommandRoute, ObservationIdentity } from "../shared/agent-observation.js";
 import { currentInvocationOrigin } from "../plugins/runtime/origin-chain.js";
 
 export type ObservedFileEffect = { path: string } & ({ content: Buffer | string | null } | { copyFrom: string });
@@ -12,7 +12,7 @@ export interface AgentObservationSink {
 }
 
 interface ObservationTurn { sessionId: string; turnId: string; active: boolean; revocations: Set<() => void> }
-interface ObservationInvocation { identity: ObservationIdentity; turn: ObservationTurn; active: boolean }
+interface ObservationInvocation { identity: ObservationIdentity; turn: ObservationTurn; active: boolean; commandRoute: CommandRoute | undefined }
 const turnContext = new AsyncLocalStorage<ObservationTurn>();
 const invocationContext = new AsyncLocalStorage<ObservationInvocation | undefined>();
 let observationSink: AgentObservationSink | undefined;
@@ -63,6 +63,12 @@ export function currentAgentObservationIdentity(): ObservationIdentity | undefin
   return invocation?.active && turn?.active && invocation.turn === turn ? invocation.identity : undefined;
 }
 
+export function requireObservedCommandRoute(): CommandRoute {
+  const route = invocationContext.getStore()?.commandRoute;
+  if (route === undefined) throw new Error("Observed shell invocation has no issued route.");
+  return route;
+}
+
 /** Native callbacks retain a revocable admission, never ambient callback metadata. */
 export function captureAgentObservationInvocation(): { identity: ObservationIdentity; isCurrent(): boolean } | undefined {
   const identity = currentAgentObservationIdentity();
@@ -71,15 +77,22 @@ export function captureAgentObservationInvocation(): { identity: ObservationIden
   return { identity, isCurrent: () => invocation.active && invocation.turn.active };
 }
 
+/** Refused commands can be presented for the current turn without admitting effects. */
+export function refusedCommandObservationIdentity(sessionId: string | undefined, toolUseId: string): ObservationIdentity | undefined {
+  const turn = turnContext.getStore();
+  if (!turn?.active || turn.sessionId !== sessionId || currentInvocationOrigin() !== undefined) return undefined;
+  return { sessionId: turn.sessionId, turnId: turn.turnId, toolUseId };
+}
+
 /** Entered only after the executor's final permission/approval admission. */
 export async function runWithAgentObservationInvocation<T>(
-  identity: { sessionId?: string; toolUseId: string }, run: () => Promise<T>, preparedHome?: string, signal?: AbortSignal,
+  identity: { sessionId?: string; toolUseId: string; commandRoute: CommandRoute | undefined }, run: () => Promise<T>, preparedHome?: string, signal?: AbortSignal,
 ): Promise<T> {
   const turn = turnContext.getStore();
   const origin = currentInvocationOrigin();
   if (!turn?.active || turn.sessionId !== identity.sessionId || origin === "ui" || origin === "mcp-app") return invocationContext.run(undefined, run);
   const admitted = Object.freeze({ sessionId: turn.sessionId, turnId: turn.turnId, toolUseId: identity.toolUseId });
-  const invocation = { identity: admitted, turn, active: true };
+  const invocation = { identity: admitted, turn, active: true, commandRoute: identity.commandRoute };
   const sink = observationSink;
   let revoked = false;
   const revoke = (): void => {

@@ -10,6 +10,7 @@ import { OBSERVATION_LIMITS, type AgentObservationEvent, type TerminalObservedCo
 import { en } from "../../../../i18n/messages/en.js";
 import type { EgressGrantScope } from "../../../../shared/egress-grant-scopes.js";
 import type { EgressDecisionBasis } from "../../../../permissions/egress-observation.js";
+import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 
 function TerminalObservationHarness({ sessionId, observe, retryKey }: { sessionId?: string; observe: boolean; retryKey?: number }) {
@@ -233,6 +234,24 @@ describe("agent terminal observation view", () => {
     expect(screen.queryByTestId("terminal-observation-commands")).toBeNull();
   });
 
+  it("rebinds a restored pane whose initial snapshot was revoked before it could be acknowledged", async () => {
+    await open();
+    acknowledge.mockResolvedValueOnce({ ok: false, error: "unauthorized" });
+    acknowledge.mockImplementation(async (request: { action: string }): Promise<ObservationResponse> =>
+      request.action === "subscribe-terminal"
+        ? { ok: true, observation: { targetId: OTHER_TARGET, sessionId: SESSION, seq: 0 } }
+        : { ok: true });
+    await emit(snapshot(1, []));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(acknowledge.mock.calls.filter(([request]) => request.action === "subscribe-terminal")).toHaveLength(2);
+    await emit(snapshot(2, [command({ command: "retired snapshot" })]));
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
+    await emit(snapshot(1, [command()], { target: { id: OTHER_TARGET, path: "agent-terminal" } }));
+    expect(screen.getByTestId("terminal-observation-command").textContent).toBe("bun test");
+    expect(acknowledge).toHaveBeenLastCalledWith({ action: "rendered", targetId: OTHER_TARGET, sessionId: SESSION, seq: 1 });
+  });
+
   it("bounds snapshots waiting for the subscription reply and reports overload", async () => {
     acknowledge.mockImplementation(() => new Promise<ObservationResponse>(() => {}));
     render(<TerminalObservationHarness sessionId={SESSION} observe />);
@@ -244,6 +263,19 @@ describe("agent terminal observation view", () => {
     await open();
     await emit(snapshot(1, [command({ outputAvailability: "on-completion" })]));
     expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain("완료 시 출력 제공");
+  });
+
+  it("ignores a synthetic click on the command handoff button", async () => {
+    const openTerminal = vi.fn();
+    const unregister = handleTerminalAtRequests(openTerminal);
+    try {
+      await open();
+      await emit(snapshot(1, [command({ canPrefill: true, status: "completed" })]));
+      fireEvent.click(screen.getByRole("button", { name: ko["terminalObservation.openInTerminal"] }));
+      expect(openTerminal).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 
   it("provides both locale labels for running and completed activity", () => {

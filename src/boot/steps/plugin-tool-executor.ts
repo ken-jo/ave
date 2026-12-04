@@ -1,3 +1,5 @@
+import { configureWindowsExtensionDesktop } from "../../permissions/windows-extension-launch.js";
+import { createHostSecretStore } from "../../lib/host-secret-store.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { admitToolInvocation, admitToolInvocationWhileOpen, appendToolInvocationAudit, toolInvocationsSealed } from "../../tools/invocation-ledger.js";
 import { HostExitAbortError, isHostExitAbort } from "../../shared/host-exit-abort.js";
@@ -92,6 +94,16 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
   const { toolRegistry, permissionManager, bashAstValidator, approvalGate, pluginRuntime, lateBinding } = ctx;
 
   setExtensionStartAsker(bootExtensionStartAsker(ctx));
+  if (process.platform === "win32" && ctx.host?.desktop) {
+    configureWindowsExtensionDesktop({
+      secrets: () => createHostSecretStore(ctx.host.encryption),
+      surface: (sessionId) => {
+        const contents = ctx.host.desktop?.findSessionSurface(sessionId);
+        return contents && !contents.isDestroyed() ? contents : undefined;
+      },
+      policyEpoch: () => permissionManager.getPolicyEpoch(),
+    });
+  }
 
   // External hooks use the single trust-quarantine path; the in-process runner is internal only.
   const hookRunner = createHookRunner();

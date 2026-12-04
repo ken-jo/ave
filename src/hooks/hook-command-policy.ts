@@ -117,6 +117,7 @@ export function createHookCommandAuthorizer(deps: {
     const opened = card?.epochs;
     let answer: StandingAnswer | undefined;
     if (asksPerson) {
+      const executionPlan = getHostShellExecutionPlanAuditProjection(plan);
       approval = await deps.approvalGate.requestAndWait(bindPendingAnswerRequest({
         id, category: "tool", toolName: "bash", toolCategory: "shell",
         args: { ...args, hook: hook.id, event: payload.hookType }, reason: result.reason,
@@ -128,7 +129,7 @@ export function createHookCommandAuthorizer(deps: {
         reviewerApprovalBasis: result.reviewer?.approvalBasis,
         ...(result.forceModal ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false,
           ...(opened !== undefined && offersFloorSessionAllow(result) ? { floorSessionAllowed: true as const, floorSessionPolicyEpoch: opened.epoch } : {}) } : {}),
-        executionPlan: getHostShellExecutionPlanAuditProjection(plan),
+        executionPlan, commandRoute: executionPlan.route,
         processCwd: { directory },
         ...(plan.requiresExplicitUserApproval ? { hostShellExecutionPermitBinding: binding } : {}),
       }, card));

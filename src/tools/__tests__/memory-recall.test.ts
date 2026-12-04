@@ -172,7 +172,7 @@ describe("memory recall use log", () => {
   it("records memory_read as read with the turn's user message as anchor", async () => {
     const { entry: entry } = await manager.saveMemory("Deploy note", "Deploy then verify.", { projectRoot }, "user");
     const read = await runWithAgentObservationTurn({ sessionId: SESSION, turnId: "msg-user-7" }, () =>
-      runWithAgentObservationInvocation({ sessionId: SESSION, toolUseId: "tu-1" }, () =>
+      runWithAgentObservationInvocation({ sessionId: SESSION, toolUseId: "tu-1", commandRoute: undefined }, () =>
         call("memory_read", { id: entry.id }, sessionCtx())));
     expect(read.isError, read.output).toBe(false);
     expect(usage).toEqual([{ memoryIds: [entry.id], via: "read", sessionId: SESSION, anchorMessageId: "msg-user-7" }]);

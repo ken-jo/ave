@@ -1,10 +1,60 @@
 import type { HostShellExecutionPlan, HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
-import { isWindowsContainerShell } from "./container-platform.js";
+import type { CommandRoute } from "./agent-observation.js";
+import { containerPlatform, isWindowsContainerShell } from "./container-platform.js";
 import { t } from "../i18n/runtime.js";
 import { exactRulePassesUnsandboxedShellAsk, requiresUnsandboxedShellAsk } from "./unsandboxed-shell-ask.js";
 
 type ShellEnvironmentPlan = Pick<HostShellExecutionPlanAuditProjection,
   "platform" | "mode" | "substrate" | "capability" | "requiresExplicitUserApproval" | "fallbackReason" | "installHints">;
+
+type CommandRoutePlan = Pick<HostShellExecutionPlanAuditProjection,
+  "platform" | "mode" | "executionRequest" | "fallbackReason">;
+
+/** Describe the route selected by the shell plan. */
+export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
+  if (projection.mode === "blocked") return { kind: "not-run", reason: "denied" };
+  if (projection.mode === "asrt") {
+    const platform = containerPlatform(projection.platform);
+    if (platform === undefined) throw new Error("Contained shell platform has no backend.");
+    return { kind: "contained", backend: platform.backend };
+  }
+  if (projection.executionRequest === "host") return { kind: "host", reason: "explicit-host" };
+  switch (projection.fallbackReason) {
+    case "disabled-by-setting": return { kind: "host", reason: "sandbox-off" };
+    case "platform-unsupported": return { kind: "host", reason: "platform-unsupported" };
+    case "active-sandbox-not-shell-contained":
+    case "requested-sandbox-unavailable":
+    case "windows-partial-shell-acl-unsafe": return { kind: "host", reason: "no-confinement" };
+    default: throw new Error("Host shell route has no reason.");
+  }
+}
+
+type PreStartCommandRoute = Extract<CommandRoute, { kind: "not-run" }>;
+
+/** Keep the approval card's route when the command ends before launch. */
+export function preStartCommandRouteOf(
+  route: CommandRoute | undefined,
+  reason: PreStartCommandRoute["reason"],
+): PreStartCommandRoute {
+  return route === undefined || route.kind === "not-run"
+    ? { kind: "not-run", reason }
+    : { kind: "not-run", reason, selectedRoute: route };
+}
+
+export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
+  if (route.kind === "contained") return translate("terminalObservation.isolatedLabel");
+  if (route.kind === "disposable") return translate(route.authority === "workload-broker" ? "commandRoute.disposableGuest" : "commandRoute.disposableContainer");
+  const label = translate(`commandRoute.${route.kind}`);
+  const outcome = `${label} · ${translate(`commandRoute.reason.${route.reason}`)}`;
+  return route.kind === "not-run" && route.selectedRoute !== undefined
+    ? `${commandRouteLabel(route.selectedRoute, translate)} / ${outcome}`
+    : outcome;
+}
+
+export function commandRouteBackendDetail(route: CommandRoute, translate: typeof t): string | undefined {
+  const selected = route.kind === "not-run" ? route.selectedRoute : route;
+  return selected?.kind === "contained" ? translate("commandRoute.backend", { backend: selected.backend }) : undefined;
+}
 
 const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", ripgrep: "ripgrep (rg)" } as const;
 

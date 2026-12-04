@@ -91,7 +91,7 @@ describe("browser observation desktop boundary", () => {
     if (!owned) throw new Error("Missing live tab");
     await runWithAgentObservationTurn(turnIdentity, async () => {
       const lease = browserTabRegistry.acquireControl(owned, actor);
-      if (presentation !== "unobserved") await runWithAgentObservationInvocation(turnIdentity, () => observeAgentBrowserCommand(owned, "snapshot", async () => 1));
+      if (presentation !== "unobserved") await runWithAgentObservationInvocation({ ...turnIdentity, commandRoute: undefined }, () => observeAgentBrowserCommand(owned, "snapshot", async () => 1));
       browserTabRegistry.releaseControl(owned.handle, lease.id);
       await flush();
       if (presentation !== "unobserved") {

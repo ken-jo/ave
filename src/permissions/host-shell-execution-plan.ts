@@ -1,3 +1,5 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
+import { commandRouteOf } from "../shared/shell-execution-environment.js";
 // Path-string ACL grants cannot make one-shot filesystem leases reparse-safe; until handle-bound/no-follow grants exist, the plain-host Windows route requires per-invocation consent.
 
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -70,6 +72,7 @@ export interface HostShellExecutionPlan {
 export interface HostShellExecutionPlanAuditProjection {
   readonly version: typeof HOST_SHELL_EXECUTION_PLAN_VERSION;
   readonly identity: string;
+  readonly route: CommandRoute;
   readonly platform: NodeJS.Platform;
   readonly requestedSandbox: boolean;
   // Explicit per-invocation request, separate from sandbox availability.
@@ -108,6 +111,7 @@ export function getHostShellExecutionPlanAuditProjection(
   const projection = Object.freeze({
     version: plan.version,
     identity: plan.identity,
+    route: Object.freeze(commandRouteOf(plan)),
     platform: plan.platform,
     requestedSandbox: plan.requestedSandbox,
     executionRequest: plan.executionRequest,
@@ -140,7 +144,7 @@ export function isIssuedHostShellExecutionPlanAuditProjection(
 
 // Stable approval/reviewer-cache partition for a host shell execution plan. This deliberately hashes the complete renderer-safe projection instead of relying on HostShellExecutionPlan.identity alone. Requested intent, the actual sandboxed route and confinement dimensions must all partition approvals and reviewer verdicts.
 export function getHostShellExecutionPlanCacheIdentity(
-  projection: HostShellExecutionPlanAuditProjection,
+  projection: Omit<HostShellExecutionPlanAuditProjection, "route">,
 ): string {
   // Keep this explicit, ordered shape rather than relying on object insertion order. Every authority-relevant projection field participates, including the distinction between an omitted legacy `confines` value and all-false.
   const canonicalProjection = JSON.stringify({

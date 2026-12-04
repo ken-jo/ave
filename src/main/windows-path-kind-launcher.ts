@@ -143,6 +143,16 @@ export async function queryWindowsDocumentsDirectory(signal?: AbortSignal): Prom
   }));
 }
 
+export function queryWindowsDocumentsDirectorySync(): string {
+  return withWindowsPathKindHelper(helper => {
+    const timeout = TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
+    const result = spawnSync(helper, ["--documents-directory"], { windowsHide: true, timeout, maxBuffer: 128 * 1024 });
+    if (isWindowsPathKindHelperTimeout(result.error)) throw helperTimeout("The Windows Documents lookup", timeout);
+    if (result.error || result.status !== 0) throw new Error("The Windows Documents lookup failed", { cause: result.error });
+    return decodeWindowsNativeReply(result.stdout).replace(/\r?\n$/u, "");
+  });
+}
+
 // QueryDosDeviceW opens nothing on the drive; no-mapping is a classification, while helper failure is a broken-install error.
 // See multi-source-git-marketplace.md §18.4.1 for the path contract.
 export async function queryDosDevice(drive: string): Promise<string | null> {

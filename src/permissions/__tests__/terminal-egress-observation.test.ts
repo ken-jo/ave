@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 function command() {
-  const lease = adapter.start(identity, { kind: "shell", command: "fetch data", cwd: directory,
+  const lease = adapter.start(identity, { kind: "shell", command: "fetch data", cwd: directory, route: { kind: "contained", backend: "seatbelt" },
     sandbox: { mode: "isolated", detail: "filesystem/process confinement" } });
   lease.bindEgress(token.token);
   return lease;

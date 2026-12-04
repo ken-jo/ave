@@ -1,3 +1,4 @@
+import type { ContainerBackend } from "./container-platform.js";
 import type { PreviewTableDocument } from "./preview-document.js";
 import type { PreviewAnyFormat, PreviewDocumentFor, PreviewPageDocument, PreviewDocumentElement } from "./preview-page-document.js";
 import type { EgressGrantScope } from "./egress-grant-scopes.js";
@@ -67,6 +68,16 @@ export interface TerminalObservationDecision {
 
 export type TerminalOutputAvailability = "streaming" | "on-completion" | "withheld-user-input";
 
+type SelectedCommandRoute =
+  | { readonly kind: "disposable"; readonly authority: "workload-broker" | "operator-container" }
+  | { readonly kind: "contained"; readonly backend: ContainerBackend }
+  | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "no-confinement" | "platform-unsupported" };
+
+export type CommandNotRunReason = "denied" | "container-refused" | "cancelled-before-start";
+
+export type CommandRoute = SelectedCommandRoute
+  | { readonly kind: "not-run"; readonly reason: CommandNotRunReason; readonly selectedRoute?: SelectedCommandRoute };
+
 export interface TerminalObservedCommand {
   id: string;
   toolUseId: string;
@@ -79,8 +90,13 @@ export interface TerminalObservedCommand {
   startedAt: number;
   finishedAt: number | null;
   durationMs: number;
-  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "not-run";
   exitCode: number | null;
+  route?: CommandRoute;
+  timedOut?: true;
+  signal?: NodeJS.Signals;
+  nextCwd?: string;
+  canPrefill?: true;
   outputTail: string;
   outputTruncated: boolean;
   sandbox: { mode: "isolated" | "unconfined" | "disposable"; detail: string };

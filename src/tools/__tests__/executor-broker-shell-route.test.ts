@@ -14,6 +14,10 @@ import {
   __resetSandboxRequestedAtBootForTest,
   setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
+import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { runWithAgentObservationTurn } from "../agent-observation-context.js";
+import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { BashTool } from "../shell-tools.js";
@@ -120,12 +124,50 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setAgentTerminalObservationSink(undefined);
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
   await cleanupTmpDir(root);
 });
 
+withSourceHostResources();
+
 describe("executor broker shell route", () => {
+  it.each(["allow-once", "deny-once"] as const)("uses the guest card selection for the block after %s", async (choice) => {
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("default");
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const requestAndWait = answeringRequestAndWait<ApprovalRequestInput>(() => ({ choice }));
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never);
+    const finish = vi.fn();
+    const start = vi.fn<AgentTerminalObservationSink["start"]>(() => ({
+      signal: new AbortController().signal, finish, write: vi.fn(), bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn(),
+    }));
+    setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
+    broker.execute.mockResolvedValueOnce(successfulBrokerResponse("guest completed"));
+    const owner = { sessionId: "guest-card", turnId: "guest-turn" };
+    const [result] = await runWithAgentObservationTurn(owner, () => executor.executeAll([
+      { id: "guest-command", name: "bash", input: { command: "rm -rf ./build" } },
+    ], { sessionId: owner.sessionId, executionCwd: root,
+      permissionContext: { trustOrigin: "llm-tool-arg", userIntent: "Review this guest command" } }));
+
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    const cardRoute = requestAndWait.mock.calls[0][0].commandRoute;
+    expect(cardRoute).toEqual({ kind: "disposable", authority: "workload-broker" });
+    expect(start).toHaveBeenCalledOnce();
+    expect(start.mock.calls[0][1].route).toBe(cardRoute);
+    expect(start.mock.calls[0][1].cwd).toBe("/app");
+    if (choice === "allow-once") {
+      expect(result?.is_error).toBeUndefined();
+      expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", status: "completed", exitCode: 0 });
+    } else {
+      expect(result?.is_error).toBe(true);
+      expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "denied" });
+      expect(broker.execute).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([
     { cwd: "/git", expectedCwd: "/git" },
     { cwd: "nested", expectedCwd: "/app/nested" },
@@ -199,6 +241,7 @@ describe("executor broker shell route", () => {
       },
       expect.objectContaining({ operation: "shell.run", toolName: "bash" }),
       expect.any(AbortSignal),
+      expect.any(Function),
     );
     expect(hostPrepare).not.toHaveBeenCalled();
     expect(hostPathInspection).not.toHaveBeenCalled();
@@ -344,7 +387,7 @@ describe("ordinary broker shell consent", () => {
         expect(check.mock.results[0]?.value.pipelineRequest?.floor).toBeUndefined();
       }
       expect(broker.execute).toHaveBeenCalledTimes(2);
-      expect(broker.execute).toHaveBeenCalledWith(broker.capability, "shell.run", expect.objectContaining({ command }), expect.objectContaining({ operation: "shell.run", toolName: "bash" }), expect.any(AbortSignal));
+      expect(broker.execute).toHaveBeenCalledWith(broker.capability, "shell.run", expect.objectContaining({ command }), expect.objectContaining({ operation: "shell.run", toolName: "bash" }), expect.any(AbortSignal), expect.any(Function));
       expect(hostPrepare).not.toHaveBeenCalled();
       expect(hostPathInspection).not.toHaveBeenCalled();
       expect(hostToolPathInspection).not.toHaveBeenCalled();

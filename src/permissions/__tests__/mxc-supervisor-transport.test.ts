@@ -8,11 +8,12 @@ import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
 import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
-import { _spawnMxcExtensionProcessForTest, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
+import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
-import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
+import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
-import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
+import { assertMxcSdkInventory, MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
+import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
@@ -20,9 +21,9 @@ import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
@@ -35,6 +36,47 @@ import * as releaseGate from "../mxc-release-gate.js";
 
 vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
+
+
+function passingPayloadVerifiers() {
+  return {
+    verifyMxcSdk: vi.fn(() => ({ sdkRoot: "", nativeDirectories: [], addonPath: "" })),
+    verifyMxcSupervisorRuntime: vi.fn(() => [process.execPath]),
+  };
+}
+
+function withPackagedSupervisor(run: (parent: string, nodeModules: string) => void): void {
+  const parent = mkdtempSync(join(tmpdir(), "mxc-supervisor-preflight-"));
+  const entry = join(parent, "app.asar", "dist", "src", "main");
+  const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
+  vi.mocked(getHostResources).mockReturnValue({ resourcePath: parent, isPackaged: true });
+  const previousNoAsar = process.noAsar;
+  // The fixture uses an unpacked directory at the packaged supervisor path.
+  process.noAsar = true;
+  try {
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(join(entry, "mxc-extension-supervisor.js"), "");
+    const nodeModules = join(parent, "app.asar.unpacked", "node_modules");
+    const architecture = process.arch as keyof typeof PINS.sdk.architectures;
+    for (const relative of Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[architecture] })) {
+      const file = join(nodeModules, relative);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    const runtimePins = join(parent, "mxc", process.arch, "supervisor-runtime-pins.json");
+    mkdirSync(dirname(runtimePins), { recursive: true });
+    writeFileSync(runtimePins, "");
+    run(parent, nodeModules);
+  } finally {
+    vi.mocked(getHostResources).mockReset();
+    staging.mockRestore();
+    try {
+      rmSync(parent, { recursive: true, force: true });
+    } finally {
+      process.noAsar = previousNoAsar;
+    }
+  }
+}
 
 function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?: (complete: () => void) => void) {
   const fixture = createMxcNativeProcess();
@@ -442,7 +484,79 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), unadmitted)).rejects.toThrow(/requires row-2 admission/);
   });
 
-  it.runIf(process.platform === "win32")("refuses the ranked writable ancestor before the production or diagnostic supervisor starts", async () => {
+  it.runIf(process.platform === "win32").each([false, true])(
+    "checks the real start frame at the 64 KiB boundary (oversized: %s)", oversized => {
+      withPackagedSupervisor(parent => {
+        const request = createMxcExtensionRequest();
+        const network = request.network?.runtimeConfig;
+        const environment = request.environment;
+        if (!network || !environment) throw new Error("Expected a network and environment fixture");
+        network.networkProxy = "http://127.0.0.1:65535";
+        environment.FRAME_PADDING = "";
+        const frame = encodeMxcFrame({ version: 1, generation: "0".repeat(64), sequence: 0, type: "start", request },
+          Buffer.alloc(32), "host", "windows-extension");
+        environment.FRAME_PADDING = "x".repeat(MXC_FRAME_MAX_BYTES - frame.readUInt32BE(0) + Number(oversized));
+        const preflight = () => assertMxcExtensionSupervisorPreflight(request, parent, [], passingPayloadVerifiers());
+        if (oversized) expect(preflight).toThrow(new MxcProcessContractError("Supervisor frame exceeds limit"));
+        else expect(preflight).not.toThrow();
+      });
+    },
+  );
+
+  it.runIf(process.platform === "win32")("preserves an SDK integrity refusal from supervisor preflight", () => {
+    withPackagedSupervisor(parent => {
+      const deps = passingPayloadVerifiers();
+      const error = new MxcIntegrityError("Native payload hash mismatch");
+      deps.verifyMxcSdk.mockImplementation(() => { throw error; });
+      expect(() => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], deps)).toThrow(error);
+      expect(deps.verifyMxcSupervisorRuntime).not.toHaveBeenCalled();
+    });
+  });
+
+  it.runIf(process.platform === "win32")("refuses an obstructed supervisor-state path without allocating it in preflight", () => {
+    withPackagedSupervisor(parent => {
+      const state = join(parent, "supervisor-state");
+      const preflight = () => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], passingPayloadVerifiers());
+      preflight();
+      expect(existsSync(state)).toBe(false);
+      writeFileSync(state, "file occupying the supervisor-state directory");
+      expect(preflight).toThrow(expect.objectContaining({ constructor: Error, code: "EEXIST" }));
+      expect(readFileSync(state, "utf8")).toBe("file occupying the supervisor-state directory");
+    });
+  });
+
+  it.runIf(process.platform === "win32")("rejects an unsupported supervisor architecture in preflight", () => {
+    withPackagedSupervisor(parent => {
+      const arch = Object.getOwnPropertyDescriptor(process, "arch");
+      if (!arch) throw new Error("Expected the process architecture descriptor");
+      Object.defineProperty(process, "arch", { ...arch, value: "ia32" });
+      try {
+        expect(() => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], passingPayloadVerifiers()))
+          .toThrow(new MxcCapabilityUnavailableError("Native extension supervisor requires a supported Windows architecture"));
+      } finally {
+        Object.defineProperty(process, "arch", arch);
+      }
+    });
+  });
+
+  it.runIf(process.platform === "win32")("refuses a new SDK dist entry on the next protected-name preflight", () => {
+    withPackagedSupervisor((parent, nodeModules) => {
+      const deps = passingPayloadVerifiers();
+      const arch = process.arch as keyof typeof PINS.sdk.architectures;
+      const sdkRoot = join(nodeModules, PINS.sdk.packages["@microsoft/mxc-sdk"]);
+      deps.verifyMxcSdk.mockImplementation(() => {
+        assertMxcSdkInventory(nodeModules, PINS, arch);
+        return { sdkRoot, nativeDirectories: [], addonPath: "" };
+      });
+      const preflight = () => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], deps);
+      preflight();
+      writeFileSync(join(sdkRoot, "dist", "unexpected.js"), "");
+      expect(preflight).toThrow("Unexpected packaged SDK file: @microsoft/mxc-sdk/dist/unexpected.js");
+      expect(deps.verifyMxcSupervisorRuntime).toHaveBeenCalledOnce();
+    });
+  });
+
+  it.runIf(process.platform === "win32")("checks artifacts only in trusted-host classification and keeps ordinary supervisor launch ordering", async () => {
     const request = createMxcExtensionRequest();
     const { workingDirectory: grant, filesystem } = request;
     ok(grant && filesystem);
@@ -485,6 +599,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       () => spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle }),
     ];
     try {
+      expect(() => assertMxcExtensionSupervisorArtifacts()).toThrow("Native extension supervisor is unavailable");
       for (const start of launch) {
         await expect(start()).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant });
       }
@@ -835,7 +950,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     let blocked!: (error?: Error | null) => void;
     const input = new Writable({ write(_chunk, _encoding, callback) { blocked = callback; } });
     Object.defineProperty(f.fixture.native, "standardInput", { get: () => input });
-    const kill = f.fixture.native.kill.getMockImplementation()!;
+    const kill = f.fixture.native.kill.getMockImplementation();
+    if (!kill) throw new Error("Expected the native kill fixture");
     f.fixture.native.kill.mockImplementation(() => { blocked?.(Object.assign(new Error("closed"), { code: "EPIPE" })); kill(); });
     const owned = await f.launch();
     owned.stdin.write(Buffer.alloc(32768));
@@ -1130,7 +1246,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     let pinnedIdentity: { id: number; processHandle: string } | undefined;
     const close = vi.fn(() => { pinClosed = true; });
     f.runtime.pinProcess = vi.fn(() => ({ value: "161803", close }));
-    const wait = f.fixture.native.wait.getMockImplementation()!;
+    const wait = f.fixture.native.wait.getMockImplementation();
+    if (!wait) throw new Error("Expected the native wait fixture");
     f.fixture.native.wait.mockImplementation(() => wait().then((result) => { nativeTerminated = true; return result; }));
     let release: (() => Promise<void>) | undefined;
     const send = MxcExtensionChannel.prototype.send;

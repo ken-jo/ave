@@ -193,6 +193,11 @@ export function encodeMxcFrame(frame: MxcStreamFrame, key: Buffer, direction: Ch
   return Buffer.concat([header, body, authenticate(body, key, direction)]);
 }
 
+export function assertMxcStartFrameEncodable(request: ContainerRequest): void {
+  encodeMxcFrame({ version: 1, generation: "0".repeat(64), sequence: 0, type: "start", request },
+    Buffer.alloc(32), "host", "windows-extension");
+}
+
 /** Consume frames synchronously; the transport must await downstream drain before reading again. */
 export class MxcFrameDecoder {
   private header = Buffer.alloc(4);

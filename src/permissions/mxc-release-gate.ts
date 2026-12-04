@@ -23,6 +23,10 @@ function filesystemIdentity(paths: readonly string[]): string {
   return hash.digest("hex");
 }
 
+export function assertMxcReleasePathsMeasurable(root: string, paths: readonly string[]): void {
+  filesystemIdentity([root, ...paths]);
+}
+
 /** A one-use marker in the already-proved host-only runtime root. */
 export function createMxcReleaseGate(root: string, paths?: readonly string[], cwdHold?: WindowsDirectoryHandleSource): MxcReleaseProof & { revoke(): void } {
   const path = join(root, `release-${randomUUID()}`);

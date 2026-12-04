@@ -63,8 +63,7 @@ import { ApprovalEditDiff } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
-import { shellExecutionEnvironmentLines } from "../../../shared/shell-execution-environment.js";
-import { containerPlatform } from "../../../shared/container-platform.js";
+import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentLines } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
 import {
@@ -997,7 +996,8 @@ export function ToolApprovalContent({
   const explicitHostExecution = request.executionPlan !== undefined
     && "executionRequest" in request.executionPlan
     && request.executionPlan.executionRequest === "host";
-  const requiresHostConsent = request.executionPlan?.mode === "plain"
+  const showsHostExecution = request.commandRoute ? request.commandRoute.kind === "host" : request.executionPlan?.sandboxed !== true;
+  const requiresHostConsent = showsHostExecution && request.executionPlan?.mode === "plain"
     && request.executionPlan.requiresExplicitUserApproval;
   const isShellAnalysisLimit = request.shellAnalysisLimited === true;
   const showFullArgsByDefault = requiresHostConsent || isShellAnalysisLimit || outputCard !== undefined;
@@ -1187,12 +1187,13 @@ export function ToolApprovalContent({
                   {sandboxSummary ? (
                     <p
                       className="mt-0.5 break-words text-tiny text-muted-foreground"
+                      title={request.commandRoute && commandRouteBackendDetail(request.commandRoute, tHook)}
                       data-testid={sandboxSummary.testId}
                     >
                       {sandboxSummary.value}
                     </p>
                   ) : null}
-                  {request.executionPlan ? (
+                  {request.executionPlan && request.commandRoute?.kind !== "disposable" ? (
                     <div className="mt-1 space-y-0.5 text-xs text-muted-foreground" data-testid="tool-approval-shell-environment">
                       {shellExecutionEnvironmentLines(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).map((line) => <p key={line}>{line}</p>)}
                     </div>
@@ -1449,7 +1450,7 @@ export function ToolApprovalContent({
             {shellRule ? (
               <div className="space-y-1" data-testid="approval-shell-rule-context">
                 {/* Only unconfined runs display the outside-sandbox warning. */}
-                {request.executionPlan?.sandboxed !== true ? (
+                {showsHostExecution ? (
                   <p className="text-dense text-muted-foreground" data-testid="approval-shell-outside-sandbox">{tHook("toolApprovalDialog.shellOutsideSandbox")}</p>
                 ) : null}
                 <p className="break-all text-tiny text-muted-foreground" data-testid="approval-shell-rule-scope-target">
@@ -1627,36 +1628,24 @@ function parseArgs(args: unknown): ParsedSummary | null {
   return args as ParsedSummary;
 }
 
-function shellSandboxBackendLabel(plan: NonNullable<ApprovalRequest["executionPlan"]>): string {
-  switch (containerPlatform(plan.platform)?.backend) {
-    case "process-container":
-      return plan.substrate === "mxc" ? t("toolApprovalDialog.sandboxBackendMxc") : t("toolApprovalDialog.sandboxBackendSrt");
-    case "seatbelt":
-      return t("toolApprovalDialog.sandboxBackendSeatbelt");
-    case "bubblewrap":
-      return t("toolApprovalDialog.sandboxBackendBubblewrap");
-    default:
-      throw new Error(`No shell sandbox backend for ${plan.platform}`);
-  }
-}
-
 function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null {
   const plan = request.executionPlan;
   const cap = plan?.capability ?? request.sandboxCapability;
-  if (!cap) return null;
+  if (!cap && !request.commandRoute) return null;
 
   let value: string;
-  if (cap.kind === "partial") {
+  if (request.commandRoute) {
+    value = commandRouteLabel(request.commandRoute, t);
+  } else if (cap?.kind === "partial") {
     value = t("toolApprovalDialog.sandboxPartial");
-  } else if (cap.kind === "fs-only") {
+  } else if (cap?.kind === "fs-only") {
     value = t("toolApprovalDialog.sandboxFsOnly");
-  } else if (cap.kind === "none" || cap.confidence === "assumed") {
+  } else if (cap?.kind === "none" || cap?.confidence === "assumed") {
     value = t("toolApprovalDialog.sandboxNone");
-  } else if (cap.kind === "disposable-container") {
-    // The broker guest: filesystem and process tree are the guest's own and are discarded with it; egress is the guest's policy, not "partial".
-    value = t("toolApprovalDialog.sandboxDisposableGuest");
+  } else if (cap?.kind === "disposable-container") {
+    value = t("commandRoute.disposableGuest");
   } else if (
-    cap.confines &&
+    cap?.confines &&
     !(cap.confines.filesystem && cap.confines.process && cap.confines.network)
   ) {
     value = t("toolApprovalDialog.sandboxNetworkOnly", {
@@ -1665,10 +1654,9 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
       proc: cap.confines.process ? "✓" : "✗",
     });
   } else {
-    const kind = plan?.sandboxed === true ? shellSandboxBackendLabel(plan) : cap.kind;
-    value = t("toolApprovalDialog.sandboxActive", { kind });
+    value = t("toolApprovalDialog.sandboxActive");
   }
-  if (plan?.requiresExplicitUserApproval === true) {
+  if (!request.commandRoute && plan?.requiresExplicitUserApproval === true) {
     value += ` · ${t("toolApprovalDialog.allowOnce")}`;
   }
   return {

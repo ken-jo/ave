@@ -39,11 +39,27 @@ interface TailnetSharingPairingSummary {
   readonly actorFingerprint: string;
   readonly state: "pending" | "active";
   readonly expiresAt: number | null;
+  readonly label: string | null;
+  readonly lastSeenAt: number | null;
+  readonly claimedAt: number | null;
+}
+
+export const TAILNET_DEVICE_LABEL_MAX_LENGTH = 64;
+
+export function sanitizeTailnetDeviceLabel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .normalize("NFC");
+  return Array.from(cleaned).slice(0, TAILNET_DEVICE_LABEL_MAX_LENGTH).join("").trimEnd() || null;
 }
 
 interface TailnetSharingShareSummary {
   readonly id: string;
   readonly pairingId: string;
+  readonly isCurrentConversation: boolean;
   /** Opaque, shortened local fingerprint; never a Tailnet login. */
   readonly actorFingerprint: string;
   readonly permission: TailnetSharePermission;
@@ -190,8 +206,10 @@ function parseInvitationSummary(value: unknown): TailnetSharingInvitationSummary
   return Object.freeze({ id: value.id, expiresAt: value.expiresAt });
 }
 
-function parsePairingSummary(value: unknown): TailnetSharingPairingSummary | null {
-  if (!isRecord(value) || !hasExactKeys(value, ["actorFingerprint", "expiresAt", "id", "state"])
+function parsePairingSummary(input: unknown): TailnetSharingPairingSummary | null {
+  if (!isRecord(input)) return null;
+  const { label, lastSeenAt, claimedAt, ...value } = input;
+  if (!hasExactKeys(value, ["actorFingerprint", "expiresAt", "id", "state"])
     || !isTailnetSharingId(value.id)
     || typeof value.actorFingerprint !== "string"
     || !ACTOR_FINGERPRINT.test(value.actorFingerprint)
@@ -203,14 +221,18 @@ function parsePairingSummary(value: unknown): TailnetSharingPairingSummary | nul
     id: value.id,
     actorFingerprint: value.actorFingerprint,
     state: value.state,
+    label: typeof label === "string" && Array.from(label).length <= TAILNET_DEVICE_LABEL_MAX_LENGTH ? label : null,
+    lastSeenAt: isNonNegativeSafeInteger(lastSeenAt) ? lastSeenAt : null,
+    claimedAt: isNonNegativeSafeInteger(claimedAt) ? claimedAt : null,
     expiresAt: value.expiresAt,
   });
 }
 
 function parseShareSummary(value: unknown): TailnetSharingShareSummary | null {
-  if (!isRecord(value) || !hasExactKeys(value, ["actorFingerprint", "expiresAt", "id", "pairingId", "permission"])
+  if (!isRecord(value) || !hasExactKeys(value, ["actorFingerprint", "expiresAt", "id", "isCurrentConversation", "pairingId", "permission"])
     || !isTailnetSharingId(value.id)
     || !isTailnetSharingId(value.pairingId)
+    || typeof value.isCurrentConversation !== "boolean"
     || typeof value.actorFingerprint !== "string"
     || !ACTOR_FINGERPRINT.test(value.actorFingerprint)
     || !isTailnetSharePermission(value.permission)
@@ -220,6 +242,7 @@ function parseShareSummary(value: unknown): TailnetSharingShareSummary | null {
   return Object.freeze({
     id: value.id,
     pairingId: value.pairingId,
+    isCurrentConversation: value.isCurrentConversation,
     actorFingerprint: value.actorFingerprint,
     permission: value.permission,
     expiresAt: value.expiresAt,

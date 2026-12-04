@@ -3,6 +3,7 @@ import { MxcCapabilityUnavailableError, MxcProcessContractError } from "./mxc-ex
 import { classifyMxcReleaseGate, type MxcExtensionReleaseGateEvidence, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
 
 let releaseGateEvidence: MxcExtensionReleaseGateEvidence | undefined;
+let releaseGateRecordRefused = false;
 let releaseGateGeneration = 0;
 const releaseGateListeners = new Set<() => void>();
 
@@ -36,6 +37,18 @@ export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGate
 
 export function getMxcReleaseGateState(): Exclude<WindowsExtensionMxcState, { state: "checking" }> | undefined {
   return releaseGateEvidence === undefined ? undefined : classifyMxcReleaseGate(releaseGateEvidence);
+}
+
+export function getMxcExtensionReleaseGateState(): ReturnType<typeof getMxcReleaseGateState> {
+  return releaseGateRecordRefused ? { state: "unavailable", reason: "native-validation-required" } : getMxcReleaseGateState();
+}
+
+export function registerMxcReleaseGateRefusal(): () => void {
+  releaseGateRecordRefused = true;
+  return () => {
+    if (!releaseGateRecordRefused) return;
+    releaseGateRecordRefused = false;
+  };
 }
 
 let windowsDeveloperOptIn: boolean | undefined;

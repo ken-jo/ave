@@ -60,6 +60,27 @@ afterEach(() => {
 });
 
 describe("the shared extension-start card", () => {
+  it("only accepts the live desktop owner's explicit trust answer for a trusted Windows row", async () => {
+    const { wc, gate, audit } = makeGate();
+    const asker = createExtensionStartAsker({ approvalGate: gate, reason: () => "Windows extension start", notify: vi.fn() });
+    const reply = asker.ask([{
+      key: "mcp-stdio:local", identity: ID, kind: "mcp-stdio", label: "Local server", cause: "no-backend",
+      trustedWindows: { source: "Configured server", command: "C:\\Tools\\server.exe", cwd: "D:\\Work",
+        reason: "mxc-base-container-unavailable", argv: ["[redacted]"] },
+    }], SESSION);
+    const card = await cardSent(wc);
+    expect(rowsOf(card)[0]?.trustedWindows).toMatchObject({ reason: "mxc-base-container-unavailable", argv: ["[redacted]"] });
+    const response = { requestId: card.id, choice: "allow-once" as const, extensionStartChoices: answers(card, ["trust-definition"]),
+      nonce: card.nonce, hmac: card.hmac };
+    expect(gate.resolve(card.id, response)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, response, { ...wc } as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, { ...response, extensionStartChoices: undefined }, wc as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, response, wc as never)).not.toBeNull();
+    expect(await reply).toEqual(new Map([["mcp-stdio:local", "trust-definition"]]));
+    expect(gate.resolveFromDesktopRenderer(card.id, response, wc as never)).toBeNull();
+    expect(JSON.stringify(audit())).not.toContain("server.exe");
+  });
+
   it("shows three waiting starts as one card and starts exactly the two answered yes", async () => {
     const { wc, gate, spawned, notify } = waitingStarts();
     const settling = settlePendingExtensionStarts(SESSION);

@@ -83,6 +83,13 @@ export class ScriptHookManager {
     return { ...options, ...(this.httpHooks ? { httpHooks: this.httpHooks } : {}), ...(this.commandAuthorizer ? { authorizeCommand: this.commandAuthorizer } : {}) };
   }
 
+  private readonly toRunnable = (entry: HookRegistryEntry): RunnableHook => {
+    const runnable = toRunnable(entry);
+    if (process.platform !== "win32" || !entry.owner) return runnable;
+    const key = pluginProjectionKey(entry.owner);
+    return { ...runnable, isPluginActivationCurrent: () => this.pluginRegistries.get(key)?.includes(entry) === true };
+  };
+
   setHttpHookRuntime(runtime: HttpHookRuntime): void {
     this.httpHooks = runtime;
     this.generation += 1;
@@ -190,7 +197,7 @@ export class ScriptHookManager {
         owner: projection.owner,
         confinement: projection.confinement,
       }));
-      replacements.set(pluginProjectionKey(projection), Object.freeze(entries));
+      replacements.set(pluginProjectionKey(projection.owner), Object.freeze(entries));
     }
     let published = false;
     const admitPublication = bindAveHomeAuthority();
@@ -354,7 +361,7 @@ export class ScriptHookManager {
       };
       // The first denial stops the chain for audit, but lifecycle callers must ignore its decision.
       const result = await this.runWithGenerationLeases(entries, (activeEntries) =>
-        runHookChain(activeEntries.map(toRunnable), stdinPayload, this.executionOptions(options)));
+        runHookChain(activeEntries.map(this.toRunnable), stdinPayload, this.executionOptions(options)));
       if (result.decision === "deny") {
         log.warn("lifecycle hook %s reported a non-blocking failure or denial: %s", event, redactForLLM(result.reason).redacted);
       }
@@ -397,7 +404,7 @@ export class ScriptHookManager {
       };
       // The first denial, including timeout/exit/parse/spawn failures, is authoritative; callers must refuse the turn.
       return await this.runWithGenerationLeases(entries, (activeEntries) =>
-        runHookChain(activeEntries.map(toRunnable), stdinPayload, this.executionOptions(options)));
+        runHookChain(activeEntries.map(this.toRunnable), stdinPayload, this.executionOptions(options)));
     } catch (err) {
       // Unexpected blocking dispatch errors must deny the turn.
       log.warn(
@@ -447,7 +454,7 @@ export class ScriptHookManager {
     };
     // Each config hook uses its own clamped timeout; scripts use the caller option or default.
     return this.runWithGenerationLeases(entries, (activeEntries) =>
-      runHookChain(activeEntries.map(toRunnable), stdinPayload, this.executionOptions(options)));
+      runHookChain(activeEntries.map(this.toRunnable), stdinPayload, this.executionOptions(options)));
   }
 
   private async runWithGenerationLeases<T>(
@@ -508,8 +515,7 @@ function toRunnable(entry: HookRegistryEntry): RunnableHook {
   };
 }
 
-function pluginProjectionKey(projection: PreparedPluginHookProjection): string {
-  const owner = projection.owner;
+function pluginProjectionKey(owner: PreparedPluginHookProjection["owner"]): string {
   return [owner.pluginId, owner.pluginVersion, owner.generationId, owner.localId, owner.fingerprint].join("|");
 }
 

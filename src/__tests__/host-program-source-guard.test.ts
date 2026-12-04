@@ -81,6 +81,7 @@ const LAUNCH_FILES = [
   "permissions/verified-shell-command.ts",
   "permissions/rules/verified-read-inputs.ts", // Fixed system mount query with an owned environment
   "permissions/windows-acl-grant-holder.ts",
+  "permissions/windows-extension-job.ts",
   "permissions/windows-process-start-time.ts",
   "permissions/worker-spawn.ts",
   "plugins/installed-entry-fs.ts",

@@ -336,6 +336,7 @@ describe("preload contextBridge world shape lock", () => {
             "upstreamProxySet",
             "watchedQuarantineList",
             "watchedQuarantineRestore",
+            "windowsExtensionTrustRevoke",
           ],
           "pluginConfig": [
             "get",

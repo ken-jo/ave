@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
 
 import { answerEachStart, FIXTURE_START_IDENTITY as ID } from "../../__tests__/support/approved-extension-start.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -12,7 +13,7 @@ import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import {
   __resetExtensionStartsForTest, deferExtensionStart, dropExtensionStart, dropPluginExtensionStarts, EXTENSION_START_CONSENT_REQUIRED_CODE, EXTENSION_START_GRANT_TTL_MS, extensionStartIdentity, listPendingExtensionStarts,
-  requestExtensionStartConsent, runExtensionStart, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
+  requestExtensionStartConsent, runExtensionStart, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant, trustedWindowsDesktopOwner,
   type ExtensionStartAsker, type ExtensionStartAuthority, type PendingExtensionStart,
 } from "../extension-start-consent.js";
 import {
@@ -483,6 +484,66 @@ function heldAsker() {
 }
 
 describe("one card for every waiting start", () => {
+  it("runs a recovered ordinary start while a Windows takeover awaits its desktop answer", async () => {
+    const offered = deferred<void>();
+    const answer = deferred<void>();
+    const retryOrdinary = vi.fn(async () => {});
+    deferExtensionStart({
+      ...start("mcp-stdio:takeover", async () => {
+        offered.resolve();
+        await answer.promise;
+      }),
+      trustedWindowsTakeover: {
+        cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: "current",
+      },
+      recheck: () => "no-backend",
+    });
+    deferExtensionStart({ ...start("mcp-stdio:recovered", retryOrdinary), recheck: () => "confined" });
+    const settling = trustedWindowsDesktopOwner.run({ sessionId: ATTENDED.sessionId },
+      () => settlePendingExtensionStarts(ATTENDED));
+    try {
+      await offered.promise;
+      expect(retryOrdinary).toHaveBeenCalledOnce();
+    } finally {
+      answer.resolve();
+      await settling;
+    }
+  });
+
+  it("keeps a replacement request queued when an earlier Windows takeover finishes", async () => {
+    const offered = deferred<void>();
+    const answer = deferred<void>();
+    const retryOld = vi.fn(async () => {});
+    const retryReplacement = vi.fn(async () => {});
+    const candidate = (key: string, identity: string, retry: () => Promise<void>): PendingExtensionStart => ({
+      ...start(key, retry), kind: "mcp-stdio", identity,
+      trustedWindowsTakeover: {
+        cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: identity,
+      },
+      recheck: () => "no-backend",
+    });
+    deferExtensionStart(candidate("mcp-stdio:first", "first", async () => {
+      offered.resolve();
+      await answer.promise;
+    }));
+    const key = "mcp-stdio:second";
+    deferExtensionStart(candidate(key, "old", retryOld));
+    const settle = () => trustedWindowsDesktopOwner.run({ sessionId: ATTENDED.sessionId },
+      () => settlePendingExtensionStarts(ATTENDED));
+    const settling = settle();
+    try {
+      await offered.promise;
+      deferExtensionStart(candidate(key, "replacement", retryReplacement));
+    } finally {
+      answer.resolve();
+      await settling;
+    }
+    expect(listPendingExtensionStarts()).toMatchObject([{ key, identity: "replacement", state: "pending" }]);
+    expect(retryOld).not.toHaveBeenCalled();
+    await settle();
+    expect(retryReplacement).toHaveBeenCalledOnce();
+  });
+
   it("lists three waiting starts on one card and starts exactly the two that got a yes, each once", async () => {
     const asker = fakeAsker(["yes", "no", "yes"]);
     setExtensionStartAsker(asker);

@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { setWindowSize, buildE2eBaseSettings, buildLlmSettings, builtMainExists, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import type { AgentObservationEvent } from "../../../src/shared/agent-observation.js";
+import { en } from "../../../src/i18n/messages/en.js";
+import { ko } from "../../../src/i18n/messages/ko.js";
 
 // The host executes a real command; the loopback endpoint only supplies its model tool request.
 for (const locale of ["en", "ko"] as const) {
@@ -115,18 +117,27 @@ test(`agent shell output streams locally while user terminal commands stay outsi
         .flatMap((event) => event.after.commands).findLast((command) => command.toolUseId === "agent-terminal-command");
       if (!observed) throw new Error("Missing authenticated command observation");
       const capability = await window.ave.permission.sandboxCapability();
-      return { observedSandbox: observed.sandbox, nativeCapability: {
+      return { observedSandbox: observed.sandbox, observedRoute: observed.route, nativeCapability: {
         platform: capability.platform, enabled: capability.enabled, potentialKind: capability.kind,
         runtimeAvailable: capability.runtime?.available ?? false, runtimeKind: capability.runtime?.kind ?? "none",
         shell: capability.shell, confines: capability.confines,
       } };
     });
+    const messages = locale === "en" ? en : ko;
+    const route = executionEvidence.observedRoute;
     if (executionEvidence.observedSandbox.mode === "unconfined") {
-      await expect(transcript.getByTestId("terminal-approved-host-identity")).toHaveText(locale === "en" ? "Agent (approved host command)" : "에이전트 (승인된 호스트 명령)");
+      const label = route?.kind === "host"
+        ? `${messages["commandRoute.host"]} · ${messages[`commandRoute.reason.${route.reason}`]}`
+        : messages["terminalObservation.approvedHostLabel"];
+      await expect(transcript.getByTestId("terminal-approved-host-identity")).toHaveText(label);
       await expect(transcript.getByTestId("terminal-isolated-identity")).toHaveCount(0);
     } else {
       expect(["isolated", "disposable"]).toContain(executionEvidence.observedSandbox.mode);
       await expect(transcript.getByTestId("terminal-isolated-identity")).toHaveText(locale === "en" ? "Agent (isolated)" : "에이전트 (격리)");
+      if (route?.kind === "contained") {
+        await expect(transcript.getByTestId("terminal-isolated-identity")).toHaveAttribute("title",
+          messages["commandRoute.backend"].replace("{backend}", route.backend));
+      }
       await expect(transcript.getByTestId("terminal-approved-host-identity")).toHaveCount(0);
     }
     const executionEvidencePath = test.info().outputPath(`shell-execution-domain-${locale}.json`);
@@ -145,7 +156,11 @@ test(`agent shell output streams locally while user terminal commands stay outsi
     await expect(row).toContainText(locale === "en" ? "Exit 7" : "종료 코드 7");
     await expect(ctx.page.getByTestId("terminal-observation-command-row")).toHaveCount(1);
     await expect(ctx.page.getByTestId("terminal-observation-content")).not.toContainText("user-only-terminal-marker");
-    await expect(ctx.page.getByTestId("terminal-observation-content").locator("input, textarea, button")).toHaveCount(0);
+    const activity = transcript.getByTestId("terminal-observation-content");
+    await expect(activity.locator("input, textarea")).toHaveCount(0);
+    // A completed command may offer a draft in a separate manual terminal.
+    await expect(activity.getByRole("button", { name: messages["terminalObservation.openInTerminal"], exact: true })).toHaveCount(route === undefined ? 0 : 1);
+    await expect(activity.locator("button")).toHaveCount(route === undefined ? 0 : 1);
     const events = await ctx.page.evaluate(() =>
       (window as unknown as { terminalObservationEvents: AgentObservationEvent[] }).terminalObservationEvents);
     const terminal = events.filter((event) => event.source === "terminal");

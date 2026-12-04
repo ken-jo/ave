@@ -1,4 +1,6 @@
+import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { requestTerminalAt } from "../utils/app-shell-requests.js";
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { EgressDecisionBasis } from "../../../permissions/egress-observation.js";
@@ -60,21 +62,30 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
   const notHosted = useRef<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const acknowledged = useRef("");
+  const activeBinding = useRef<ObservationBinding | undefined>(undefined);
+  const rebound = useRef(false);
 
   useEffect(() => {
     setView(null);
     setSubscriptionError(null);
     notHosted.current = null;
     acknowledged.current = "";
+    rebound.current = false;
   }, [sessionId]);
 
   // Retry only while main refuses this conversation as not hosted, so transcript growth never tears a hosted subscription down.
   useEffect(() => {
-    if (sessionId !== undefined && notHosted.current === sessionId) setRetryToken((token) => token + 1);
+    if (sessionId !== undefined && notHosted.current === sessionId) {
+      rebound.current = false;
+      setRetryToken((token) => token + 1);
+    }
   }, [retryKey, sessionId]);
 
   useEffect(() => {
-    if (!sessionId || !observe) return;
+    if (!sessionId || !observe) {
+      rebound.current = false;
+      return;
+    }
     const preview = window.ave.preview;
     let disposed = false;
     let binding: ObservationBinding | undefined;
@@ -97,7 +108,7 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
       });
     };
     const accept = (events: readonly TerminalObservationEvent[]): void => {
-      if (!binding || disposed) return;
+      if (!binding || disposed || activeBinding.current !== binding) return;
       for (const event of events) {
         if (event.target.id !== binding.targetId || event.sessionId !== sessionId || event.seq <= lastSeq) continue;
         lastSeq = event.seq;
@@ -139,6 +150,7 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
       if (disposed) { release(result.observation); return; }
       const owner = result.observation;
       binding = owner;
+      activeBinding.current = owner;
       lastSeq = owner.seq;
       accept(pending);
       pending = [];
@@ -147,6 +159,7 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
       disposed = true;
       stop();
       pending = [];
+      if (activeBinding.current === binding) activeBinding.current = undefined;
       if (binding) release(binding);
     };
   }, [sessionId, observe, retryToken]);
@@ -156,17 +169,34 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
   const commands = useMemo(() => current?.commands ?? [], [current?.commands]);
 
   useEffect(() => {
-    if (!current) return;
+    if (!current || activeBinding.current !== current.binding) return;
     const key = `${current.binding.targetId}:${current.seq}`;
     if (acknowledged.current === key) return;
     acknowledged.current = key;
     const fail = (): void => {
-      setView((previous) => previous?.binding.targetId === current.binding.targetId && previous.sessionId === current.sessionId
+      if (activeBinding.current !== current.binding) return;
+      setView((previous) => previous?.binding === current.binding && previous.seq === current.seq
         ? { ...previous, commands: [], error: "unavailable" } : previous);
     };
     void window.ave.preview.acknowledgeObservation({ action: "rendered", targetId: current.binding.targetId,
-      sessionId: current.sessionId, seq: current.seq }).then((result) => { if (!result.ok) fail(); }, fail);
-  }, [current?.binding.targetId, current?.sessionId, current?.seq]);
+      sessionId: current.sessionId, seq: current.seq }).then((result) => {
+      if (activeBinding.current !== current.binding) return;
+      if (result.ok) {
+        rebound.current = false;
+      } else if (result.error === "unauthorized") {
+        // Main retired this binding. Recheck the conversation through a fresh subscription.
+        activeBinding.current = undefined;
+        setView((previous) => previous?.binding === current.binding ? null : previous);
+        if (rebound.current) notHosted.current = current.sessionId;
+        else {
+          rebound.current = true;
+          setRetryToken((token) => token + 1);
+        }
+      } else {
+        fail();
+      }
+    }, fail);
+  }, [current]);
 
   return useMemo(() => ({ sessionId, commands, error }), [sessionId, commands, error]);
 }
@@ -215,28 +245,48 @@ export function TerminalObservationCommands({ observation, commands = observatio
       {!error ? <ol className="mt-1 max-h-44 overflow-y-auto" data-testid="terminal-observation-commands">
         {commands.map((command) => <li key={command.id} className={cn("min-w-0 border-b border-l-4 pl-2 last:border-b-0", command.sandbox.mode === "unconfined" ? "border-l-primary" : "border-l-agent")}>
           <span className={cn("mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium", command.sandbox.mode === "unconfined" ? "bg-primary/(--opacity-subtle) text-primary" : "bg-agent/(--opacity-subtle) text-agent")}
+            title={command.route ? commandRouteBackendDetail(command.route, t) : undefined}
             data-testid={command.sandbox.mode === "unconfined" ? "terminal-approved-host-identity" : "terminal-isolated-identity"}>
-            {t(command.sandbox.mode === "unconfined" ? "terminalObservation.approvedHostLabel" : "terminalObservation.isolatedLabel")}
+            {command.route
+              ? commandRouteLabel(command.route, t)
+              : t(command.sandbox.mode === "unconfined" ? "terminalObservation.approvedHostLabel" : "terminalObservation.isolatedLabel")}
           </span>
+          {command.canPrefill && command.status !== "running" ? <button
+            type="button"
+            className="ml-2 rounded px-1.5 py-0.5 text-dense text-primary hover:bg-muted"
+            onClick={(event) => {
+              if (event.nativeEvent.isTrusted) requestTerminalAt({ dir: command.cwd, command: command.command });
+            }}
+          >{t("terminalObservation.openInTerminal")}</button> : null}
           <details className="group py-1" data-testid="terminal-observation-command-row" data-command-id={command.id}>
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-dense marker:hidden">
               <span aria-hidden="true" className="text-muted-foreground">›</span>
               <span className="min-w-0 flex-1 truncate font-mono" title={command.command}>{command.command}</span>
               {command.outputAvailability === "withheld-user-input"
                 ? <span className="shrink-0 text-muted-foreground" data-testid="terminal-observation-withheld-marker">{t("terminalObservation.outputWithheldShort")}</span> : null}
-              <span className="shrink-0 text-muted-foreground">{t(`terminalObservation.status.${command.status}`)}</span>
+              {command.status === "not-run" ? null
+                : <span className="shrink-0 text-muted-foreground">{t(`terminalObservation.status.${command.status}`)}</span>}
               <span className="shrink-0 font-mono text-muted-foreground">{elapsedSeconds(command, now)}s</span>
               <span className="flex w-full min-w-0 gap-2 pl-3 text-tiny text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono" title={command.cwd} data-testid="terminal-observation-cwd">{command.cwd}</span>
-                <span>{t("terminalObservation.exitCode", { code: command.exitCode === null ? t("terminalObservation.unknown") : command.exitCode })}</span>
+                {command.timedOut
+                  ? <span>{t("terminalObservation.timedOut")}</span>
+                  : command.signal
+                    ? <span>{t("terminalObservation.signal", { signal: command.signal })}</span>
+                    : (command.status !== "running" || command.route === undefined) && command.route?.kind !== "not-run"
+                      ? <span>{t("terminalObservation.exitCode", { code: command.exitCode === null ? t("terminalObservation.unknown") : command.exitCode })}</span>
+                      : null}
               </span>
+              {command.nextCwd ? <span className="w-full break-all pl-3 font-mono text-tiny text-muted-foreground" data-testid="terminal-observation-next-cwd">
+                {t("terminalObservation.nextCwd", { cwd: command.nextCwd })}
+              </span> : null}
             </summary>
             <div className="space-y-1 pb-1 pl-3 text-tiny text-muted-foreground">
               <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-                <span>{t(`terminalObservation.sandbox.${command.sandbox.mode}`)}</span>
+                {command.route === undefined ? <span>{t(`terminalObservation.sandbox.${command.sandbox.mode}`)}</span> : null}
                 {command.outputAvailability === "on-completion" ? <span>{t("terminalObservation.outputOnCompletion")}</span> : null}
               </div>
-              {command.sandbox.detail ? <div className="break-words">{command.sandbox.detail}</div> : null}
+              {command.route === undefined && command.sandbox.detail ? <div className="break-words">{command.sandbox.detail}</div> : null}
               {command.outputAvailability === "withheld-user-input"
                 ? <p className="break-words" data-testid="terminal-observation-withheld">{t("terminalObservation.outputWithheldUserInput")}</p> : null}
               {command.outputTail ? <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/(--opacity-medium) p-1.5 font-mono text-tiny text-foreground"

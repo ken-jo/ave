@@ -1,9 +1,9 @@
-import type { ObservationIdentity } from "../../shared/agent-observation.js";
+import type { CommandRoute, ObservationIdentity } from "../../shared/agent-observation.js";
 import { AsyncResource } from "node:async_hooks";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 
 /** Runs `run` inside an agent model turn and its already authorized tool invocation, as host tool execution does. */
-export function runAdmittedAgentWork<T>(identity: ObservationIdentity, run: () => Promise<T>): Promise<T> {
+export function runAdmittedAgentWork<T>(identity: ObservationIdentity & { commandRoute: CommandRoute | undefined }, run: () => Promise<T>): Promise<T> {
   return runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, run));
 }
 
@@ -17,7 +17,7 @@ export function openAgentObservationTurn(identity: Pick<ObservationIdentity, "se
   });
   return {
     run<T>(invocation: Pick<ObservationIdentity, "toolUseId">, run: () => Promise<T>): Promise<T> {
-      return context.runInAsyncScope(() => runWithAgentObservationInvocation({ ...identity, toolUseId: invocation.toolUseId }, run));
+      return context.runInAsyncScope(() => runWithAgentObservationInvocation({ ...identity, toolUseId: invocation.toolUseId, commandRoute: undefined }, run));
     },
     async finish(): Promise<void> {
       end();

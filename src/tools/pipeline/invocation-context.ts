@@ -99,6 +99,7 @@ export interface UserAbortDeps {
   abortSignal?: AbortSignal;
   approvalCancellation?: { content: string; permission: PermissionCheckResult };
   audit?: ToolExecutionAuditMetadata;
+  onCancelled?: () => void;
   /** The attempt's terminal ledger; its claim refuses a row the host already wrote. */
   terminal: InvocationTerminal;
 }
@@ -151,6 +152,8 @@ export async function returnUserAbort(deps: UserAbortDeps): Promise<ToolResult> 
     audit,
     { row, kind: "cancelled" },
   );
+  const before = deps.terminal.state;
   await commitTerminalRow(deps.terminal, write);
+  if (before === "open" && deps.terminal.denyKind === "cancelled") deps.onCancelled?.();
   return { tool_use_id: toolUse.id, content: msg, is_error: true, durationMs };
 }

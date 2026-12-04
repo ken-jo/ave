@@ -1,3 +1,4 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
 import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
@@ -250,6 +251,7 @@ export interface ExecutionStageContext {
   targetFilePaths: string[];
   sensitivePathPattern: string | null;
   invocationAllowedScope: { directories: string[] };
+  commandRoute: CommandRoute | undefined;
   hostShellExecutionPlanAudit: HostShellExecutionPlanAuditProjection | undefined;
   approvalReasonPrefix: string | undefined;
   parentEffectLedger: EffectLedger | undefined;
@@ -318,6 +320,7 @@ export async function executeAuthorizedToolInvocation(
     sensitivePathPattern,
     invocationAllowedScope,
     hostShellExecutionPlanAudit,
+    commandRoute,
     approvalReasonPrefix,
     parentEffectLedger,
     effectLedger,
@@ -1137,6 +1140,7 @@ export async function executeAuthorizedToolInvocation(
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
       ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell" }),
       sensitivePathPattern, evaluationContext,
+      ...(commandRoute === undefined ? {} : { commandRoute }),
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
       ...(approvalMemory ? { approvalMemory } : {}),
       ...(approvalPurpose ? { approvalPurpose } : {}),
@@ -1317,7 +1321,7 @@ export async function executeAuthorizedToolInvocation(
                 const replayRoot = checkReplayRootBinding(context.replayRootBinding);
                 if (!replayRoot.valid) throw new Error(replayRoot.reason);
               }
-              return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id },
+              return runWithAgentObservationInvocation({ sessionId, toolUseId: toolUse.id, commandRoute },
                 () => {
                   const denial = services.skillAdmissionCheck?.(sessionId, toolUse.name, finalInput);
                   if (denial) throw new Error(denial);

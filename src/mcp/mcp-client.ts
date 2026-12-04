@@ -1,3 +1,8 @@
+import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
+import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
+import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtensionMxcAdmission } from "../permissions/windows-extension-launch.js";
+import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
+import { MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -63,6 +68,7 @@ import {
 } from "../main/managed-child-processes.js";
 import {
   isPluginWorkerConfinementActive,
+  isWindowsExtensionAccountConfinementActive,
   assertExtensionStartAllowed,
   cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
@@ -400,7 +406,13 @@ interface PendingRequest extends PendingJsonRpcRequest<NodeJS.Timeout | null> {
   method: string;
 }
 
+interface WindowsStdioLifecycle {
+  readonly retire: () => Promise<void>;
+}
+
 export class McpClient {
+  private windowsStdioKey: WindowsExtensionKey | undefined;
+
   private readonly skills = new Map<string, McpSkill>();
   private nextRequestId = 1;
   private readonly pendingRequests = new Map<number, PendingRequest>();
@@ -445,6 +457,9 @@ export class McpClient {
      * request so the advertised capabilities track the active turn. Omitted ⇒ a fixed sound default (elicitation form+url). */
     private readonly capabilityProvider?: McpClientCapabilityProvider,
     private readonly admitStart?: AveHomeAuthorityEffect,
+    private readonly windowsProject?: WindowsExtensionProject | null,
+    private readonly marketplacePackage?: VerifiedMcpPackage,
+    private readonly windowsLifecycle?: WindowsStdioLifecycle,
   ) {
     this.state = {
       id: config.id,
@@ -485,9 +500,17 @@ export class McpClient {
     try {
       const admit = this.admitStart;
       const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
+      const bundled = process.platform === "win32" && this.config.transport === "stdio"
+        ? this.governance.getApproval(this.config.id)?.bundled : undefined;
+      const key = windowsExtensionKey("mcp-stdio", bundled?.package ?? null, bundled?.server ?? this.config.id);
+      if (process.platform === "win32" && this.config.transport === "stdio") this.windowsStdioKey = key;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
-          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, startup?.signal)
+          ? new StdioTransport(this.config as McpStdioServerConfig,
+            openWindowsExtensionAttempt(key, this.windowsLifecycle),
+            admitSpawn, startup?.signal, () => {
+              if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
+            }, this.windowsProject, this.marketplacePackage)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
 
@@ -1189,7 +1212,9 @@ export class McpClient {
   getState(): McpServerState {
     // A server id quarantined by an unverified contained termination stays refused until restart; the row says so before
     // any reconnect attempt surfaces the refusal.
-    return quarantinedContainedMcpServers.has(this.config.id) ? { ...this.state, containedQuarantined: true } : { ...this.state };
+    const quarantined = quarantinedContainedMcpServers.has(this.config.id)
+      || (this.windowsStdioKey !== undefined && isWindowsExtensionQuarantined(this.windowsStdioKey));
+    return quarantined ? { ...this.state, containedQuarantined: true } : { ...this.state };
   }
 
   /** Enforce ui:// in main before app-resource requests; renderer checks and method-level governance cannot distinguish this path from core reads. */
@@ -1773,12 +1798,13 @@ export class McpClient {
 const quarantinedContainedMcpServers = new Set<string>();
 /** The pending termination of each server's last contained incarnation; a replacement starts only after it settles. */
 const terminatingContainedMcpServers = new Map<string, Promise<void>>();
-
 class StdioTransport implements McpTransport {
   readonly kind = "stdio" as const;
   /** The contained incarnation (`spawnMxcBundledHolder`) when the extension container backend is selected. */
-  private native: MxcBundledHolder | null = null;
+  private native: MxcBundledHolder | WindowsExtensionJobHolder | null = null;
   private nativeEnded = false;
+  private hostRelease: Promise<void> | undefined;
+  private hostReleaseUnconfirmed = false;
   private process: ChildProcess | null = null;
   private inputBuffer = Buffer.alloc(0);
   private messageHandler: ((msg: JsonRpcResponse) => void) | null = null;
@@ -1800,10 +1826,13 @@ class StdioTransport implements McpTransport {
 
   constructor(
     private readonly config: McpStdioServerConfig,
+    private readonly attempt: WindowsExtensionAttempt,
     private readonly admitStart?: AveHomeAuthorityEffect,
     private readonly startSignal?: AbortSignal,
+    private readonly assertWindowsLaunchAllowed?: () => void,
+    private readonly windowsProject?: WindowsExtensionProject | null,
+    private readonly marketplacePackage?: VerifiedMcpPackage,
   ) {}
-
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
   }
@@ -1813,6 +1842,13 @@ class StdioTransport implements McpTransport {
   }
 
   async open(): Promise<void> {
+    try {
+      await this.openRoute();
+    } finally {
+      this.attempt.abandon();
+    }
+  }
+  private async openRoute(): Promise<void> {
     if (!this.config.command) {
       throw new Error(`[mcp-client] ${t("be_mcpClient.stdioCommandRequired")}`);
     }
@@ -1848,21 +1884,68 @@ class StdioTransport implements McpTransport {
       ...holderEnv,
     };
 
-    // A selected container backend runs the server as its own extension holder through the native entry; the legacy
-    // wrap below would be refused by the start guard (`native-entry-required`).
-    if (isMxcExtensionBackendSelected()) {
-      // The container gets no inherited environment, so its base is the forwarded runtime set (SystemRoot, COMSPEC,
-      // PATHEXT, …) the request validator requires, with the host-owned variables on top.
-      await this.openContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv);
-      return;
-    }
+    const cwd = this.config.cwd ?? this.config.sandboxRoot;
+    const identity = mcpStdioStartIdentity(this.config);
+    const startKey = mcpStdioStartKey(this.config.id);
+    const safeEnvironment = buildSafeChildEnv(holderEnv);
+    return startWindowsExtension(cwd === undefined || this.windowsProject === null ? undefined : {
+      kind: "mcp-stdio", componentId: this.config.id, attempt: this.attempt, waitingKey: startKey,
+      ...(this.startSignal ? { signal: this.startSignal } : {}),
+      ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
+      assertCurrent: () => {
+        if (this.closedExternally) throw new Error("MCP transport is closing");
+        this.startSignal?.throwIfAborted();
+        this.admitStart?.();
+      },
+    }, {
+      mxcSelected: isMxcExtensionBackendSelected,
+      ordinary: deferred => this.openOrdinary(spawnCommand, baseEnv, holderEnv, deferred),
+      managed: async start => {
+        const result = await start({
+          mxc: admission => this.prepareContained(spawnCommand, safeEnvironment, holderEnv, admission),
+          readDefinition: () => {
+            if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
+            const command = this.config.command;
+            if (!command) throw new Error("Windows stdio MCP command is missing");
+            const current = resolveStdioSpawnCommand(command, this.config.args ?? []);
+            const currentVariables = {
+              ...(process.env.NODE_ENV !== undefined ? { NODE_ENV: process.env.NODE_ENV } : {}),
+              ...this.config.env,
+              ...(this.config.apiKey && this.config.apiKeyEnv ? { [this.config.apiKeyEnv]: this.config.apiKey } : {}),
+            };
+            assertConfiguredLauncherEnvironment(currentVariables);
+            const currentEnvironment = buildSafeChildEnv(currentVariables);
+            return {
+              source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
+              generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
+              ...(this.marketplacePackage ? { packageHash: this.marketplacePackage.digest, assertPackageCurrent: this.marketplacePackage.assertCurrent } : {}),
+              command: resolveHostProgram(current.command, currentEnvironment), commandDefinition: command,
+              args: current.args, cwd: this.config.cwd ?? this.config.sandboxRoot ?? cwd, environment: currentEnvironment,
+              ...(this.windowsProject ? { project: this.windowsProject } : {}),
+            };
+          },
+        });
+        this.attachContained(result.route === "mxc" ? result.process : windowsExtensionJobHolder(result.process));
+        if (result.route === "ordinary-windows" && this.closedExternally) {
+          await this.close(true);
+          throw new Error("MCP transport is closing");
+        }
+      },
+    });
+  }
 
+  private async openOrdinary(
+    spawnCommand: { command: string; args: string[] },
+    baseEnv: NodeJS.ProcessEnv,
+    holderEnv: Record<string, string>,
+    retry: boolean,
+  ): Promise<void> {
     // When the OS-tool sandbox is active, route this long-lived stdio worker through ASRT's wrapWorkerCommand so its egress is enforced by the attributed worker proxy policy and its writes are confined to the per-server filesystem jail. ASRT is stdio-transparent on mac/linux: it wraps as `[shell, -c, <wrapped>]`; a child spawned with
     // inherited stdio:["pipe","pipe","pipe"] passes stdin/stdout through, so MCP's newline-delimited framing survives. srt-win relays no stdin and grants no per-exec allow, so on Windows openWrapped hands the server to the host's stdio relay under a held ACL grant (openWrappedWindows). Gate OFF ⇒ the plain spawn below is UNCHANGED.
     // One crossing for this server start: it takes the consent waiting for it, if any, and spends it.
     const startKey = mcpStdioStartKey(this.config.id);
-    assertExtensionStartAllowed({ start: { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey), spend: true } });
-    if (isPluginWorkerConfinementActive()) {
+    assertExtensionStartAllowed({ start: { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: retry ? undefined : takeExtensionStartGrant(startKey), spend: true } });
+    if (retry ? isWindowsExtensionAccountConfinementActive() : isPluginWorkerConfinementActive()) {
       try {
         assertConfiguredLauncherEnvironment(holderEnv);
         await this.openWrapped(spawnCommand, baseEnv);
@@ -1881,15 +1964,24 @@ class StdioTransport implements McpTransport {
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
+    if (retry) throw new MxcProcessContractError("The deferred Windows MCP admission no longer stands");
     const executable = resolveHostProgram(spawnCommand.command, baseEnv);
+    this.attempt.assertPrepare("legacy", true);
+    if (this.attempt.needsHandoff("legacy")) {
+      this.admitStart?.();
+      await this.attempt.handoff("legacy");
+      if (this.closedExternally) throw new Error("MCP transport is closing");
+      this.startSignal?.throwIfAborted();
+      assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
+    }
     this.admitStart?.();
-    this.process = spawn(executable, spawnCommand.args, {
+    this.process = this.attempt.createChild("legacy", () => spawn(executable, spawnCommand.args, {
       stdio: ["pipe", "pipe", "pipe"],
       // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
       windowsHide: true,
       env: baseEnv,
       ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-    });
+    }));
 
     trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}` });
     this.processStdin = this.process.stdin;
@@ -1985,6 +2077,7 @@ class StdioTransport implements McpTransport {
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
   ): Promise<void> {
+    this.attempt.assertPrepare("account", true);
     const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
     const spawned = await spawnWindowsBundledProcess({
@@ -2000,6 +2093,13 @@ class StdioTransport implements McpTransport {
       allowWrite,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
       ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      windowsAttempt: this.attempt,
+      ...(this.startSignal ? { windowsStartSignal: this.startSignal } : {}),
+      ...(this.attempt.needsHandoff("account") ? { refreshStillValid: async () => {
+        await this.attempt.handoff("account");
+        if (this.closedExternally) throw new Error("MCP transport is closing");
+        this.startSignal?.throwIfAborted();
+      } } : {}),
     });
     this.wrappedThroughAsrt = true;
     this.sandboxHomeCleanup = spawned.releaseHold;
@@ -2013,25 +2113,27 @@ class StdioTransport implements McpTransport {
   /** The container form: native pipes carry the MCP framing, and the server keeps its sandbox/data write roots and payload
    * read root. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
    * previous incarnation's verified termination and is refused for good when that termination is unverified. */
-  private async openContained(
+  private async prepareContained(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
     holderEnv: Record<string, string>,
-  ): Promise<void> {
+    admission: WindowsExtensionMxcAdmission,
+  ): Promise<MxcBundledHolder> {
     // The per-server sandbox root is persistent and already write-granted, so it is the default working directory; the
     // private staging HOME (removed with every incarnation) is the default only for a server without one.
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
     const id = this.config.id;
     const label = `mcp:${id}`;
     await terminatingContainedMcpServers.get(id);
-    if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(label);
+    this.assertContainedNotQuarantined();
+    this.attempt.assertPrepare("mxc", true);
     // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
     const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
     const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
     const payload = payloadRoot ? [payloadRoot] : [];
-    const holder = await spawnMxcBundledHolder({
+    return await spawnMxcBundledHolder({
       label,
       command: spawnCommand.command,
       args: spawnCommand.args,
@@ -2043,8 +2145,23 @@ class StdioTransport implements McpTransport {
       ownedReadRoots: payload,
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
-      ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      ...(process.platform === "win32" ? {
+        ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+        ...(admission.allowExternalImageLimitation ? { allowExternalImageLimitation: true } : {}),
+        ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+        windowsAttempt: this.attempt,
+        ...(admission.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
+        ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),
+      } : this.admitStart ? { assertStillValid: this.admitStart } : {}),
     });
+  }
+
+  private assertContainedNotQuarantined(): void {
+    if (quarantinedContainedMcpServers.has(this.config.id)) throw new MxcHolderQuarantinedError(`mcp:${this.config.id}`);
+  }
+
+  private attachContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
+    const id = this.config.id;
     this.native = holder;
     this.nativeEnded = false;
     this.processStdin = holder.process.stdin;
@@ -2067,7 +2184,7 @@ class StdioTransport implements McpTransport {
     ).catch((error: unknown) => log.error(`${id} contained exit handling failed: %s`, errorMessage(error)));
   }
 
-  private containedEnded(holder: MxcBundledHolder, detail: string): void {
+  private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string): void {
     if (this.native !== holder || this.nativeEnded) return;
     this.nativeEnded = true;
     log.warn(`${this.config.id} contained process exited: ${detail}`);
@@ -2083,7 +2200,7 @@ class StdioTransport implements McpTransport {
     const isResponse = typeof response === "object" && response !== null && response.jsonrpc === "2.0"
       && (typeof response.id === "number" || typeof response.id === "string")
       && (Object.hasOwn(response, "result") || Object.hasOwn(response, "error"));
-    if (isResponse && this.native !== null && !this.nativeEnded && this.wrappedOwner === null) {
+    if (isResponse && this.native !== null && this.native.confinement !== "unconfined" && !this.nativeEnded && this.wrappedOwner === null) {
       this.wrappedOwner = markMcpServerWrapped(this.config.id);
     }
   }
@@ -2094,18 +2211,27 @@ class StdioTransport implements McpTransport {
     this.wrappedOwner = null;
   }
 
-  private releaseContained(holder: MxcBundledHolder): void {
+  private quarantineContained(error: unknown): void {
     const id = this.config.id;
-    const pending = holder.release().catch((error: unknown) => {
-      quarantinedContainedMcpServers.add(id);
-      log.error(`${id} contained process termination is unverified; reconnect refused until restart: %s`, errorMessage(error));
+    quarantinedContainedMcpServers.add(id);
+    log.error(`${id} contained process termination is unverified; reconnect refused until restart: %s`, errorMessage(error));
+  }
+
+  private releaseContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
+    const id = this.config.id;
+    const pending = this.attempt.stop(holder.release).catch((error: unknown) => {
+      if (holder.confinement === "unconfined") this.hostReleaseUnconfirmed = true;
+      else this.quarantineContained(error);
     });
+    if (holder.confinement === "unconfined") {
+      this.hostRelease = pending;
+      return;
+    }
     terminatingContainedMcpServers.set(id, pending);
     void pending.finally(() => {
       if (terminatingContainedMcpServers.get(id) === pending) terminatingContainedMcpServers.delete(id);
     });
   }
-
   /** Release the per-command ASRT state exactly ONCE after the wrapped worker has definitively exited or closed. Shutdown intent alone must not release confinement while a TERM-ignoring child is still alive. Consequences of running this: 1. Drops the no-leak reviewer marker
    * (`unmarkMcpServerWrapped`) so a later reconnect that takes the plain-spawn path cannot inherit a stale `asrt` report; exactly the leak class #1359 targeted. 2. Runs `cleanupAsrtSandboxAfterCommand()`; decrements the ASRT activeSandboxCount ref-counter and tears down Linux bwrap mount artifacts. */
   private runAsrtCleanupOnce(): void {
@@ -2157,9 +2283,10 @@ class StdioTransport implements McpTransport {
         this.nativeEnded = true;
         this.releaseContained(contained);
       }
-      if (waitForExit) {
-        await terminatingContainedMcpServers.get(this.config.id);
-        if (contained.quarantined) {
+      if (waitForExit || contained.confinement === "unconfined") {
+        await (contained.confinement === "unconfined" ? this.hostRelease : terminatingContainedMcpServers.get(this.config.id));
+        if (waitForExit && (contained.confinement === "unconfined"
+          ? this.hostReleaseUnconfirmed : contained.quarantined)) {
           this.native = contained;
           throw new Error("MCP holder teardown could not be verified");
         }
@@ -2182,7 +2309,7 @@ class StdioTransport implements McpTransport {
     }
     const exited = waitForExit && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
       ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined;
-    const forceKillTimer = terminateChildProcess(proc, 3_000, { processGroup: wrappedGroup });
+    const forceKillTimer = this.attempt.stop(() => terminateChildProcess(proc, 3_000, { processGroup: wrappedGroup }));
     const clearForceKill = (): void => clearTimeout(forceKillTimer);
     proc.once("exit", clearForceKill);
     proc.once("close", clearForceKill);
@@ -2197,7 +2324,6 @@ class StdioTransport implements McpTransport {
   private setupProcessHandlers(): void {
     if (!this.process) return;
     const proc = this.process;
-
     this.processStdout?.on("data", (chunk: Buffer) => {
       try {
         this.handleStdout(chunk);

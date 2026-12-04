@@ -1,3 +1,4 @@
+import { getWindowsContainerBackendLossEpoch } from "../../../permissions/windows-confinement-evidence.js";
 /** Stop-path holder ordering: a stopped child's grant holders are released only after its process has really exited.
  * The child process, its loopback channel and the grant holder are in-memory stand-ins; no socket, process or wall-clock wait. */
 import { EventEmitter } from "node:events";
@@ -11,6 +12,21 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 const events = vi.hoisted(() => [] as string[]);
 
 const spawnConfinedChild = vi.hoisted(() => vi.fn());
+const dispatchManaged = vi.hoisted(() => vi.fn());
+vi.mock("../../../permissions/windows-extension-launch.js", async original => {
+  const actual = await original<typeof import("../../../permissions/windows-extension-launch.js")>();
+  return {
+    ...actual,
+    startWindowsExtension: (input: Parameters<typeof actual.startWindowsExtension>[0], adapter: Parameters<typeof actual.startWindowsExtension>[1]) =>
+      dispatchManaged.getMockImplementation() && adapter.mxcSelected()
+        ? adapter.managed(async managed => {
+          await expect(managed.mxc({ allowProtectedNameLimitation: true })).rejects.toMatchObject({ name: "MxcProtectedNameLimitationError" });
+          return dispatchManaged(input, managed.readDefinition());
+        })
+        : actual.startWindowsExtension(input, adapter),
+  };
+});
+
 const spawnNativeChild = vi.hoisted(() => vi.fn());
 // The staging parent start-up establishes under the runtime root, as a synthetic path.
 vi.mock("../../../permissions/mxc-runtime-root.js", async (importOriginal) => {
@@ -65,6 +81,10 @@ vi.mock("../child-loopback-link.js", async (importOriginal) => ({
   connectToAnnouncedChild: async () => loopback.channel,
 }));
 
+import { windowsSubstrateFor } from "../../../boot/steps/windows-sandbox-plan.js";
+import { __resetWindowsSandboxSubstrateForTest, setPluginWorkerConfinementRequestedAtBoot, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
+import { ExtensionStartConsentRequiredError } from "../../../permissions/extension-start-consent.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
@@ -240,6 +260,7 @@ afterEach(() => {
   loopback.channel = undefined;
   spawnConfinedChild.mockReset();
   spawnNativeChild.mockReset();
+  dispatchManaged.mockReset();
   if (previousAveHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousAveHome;
   rmSync(root, { recursive: true, force: true });
@@ -324,6 +345,100 @@ describe.runIf(process.platform === "win32")("a stopped Windows child keeps its 
     expect(holder.dispose).toHaveBeenCalledOnce();
     expect(holder.quarantine).not.toHaveBeenCalled();
   });
+});
+
+it.runIf(process.platform === "win32")("keeps ordinary plugin entry consent with typed container absence and missing release evidence", async () => {
+  setPluginWorkerConfinementRequestedAtBoot(true);
+  setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: root, sid: "S-1-5-21-1000" });
+  setWindowsSandboxSubstrate(windowsSubstrateFor({
+    shellRequested: false, workerRequested: true, srtWinReady: false, windowsBuild: null,
+    mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
+  }, "none"));
+  const takeExtensionStart = vi.fn(() => undefined);
+  try {
+    const factory = createOutOfProcessPluginFactory(spec({ takeExtensionStart }));
+    const context = runtimeContext({
+      pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+    });
+    const error = await Promise.resolve(factory(context)).catch((failure: unknown) => failure);
+
+    expect(takeExtensionStart).toHaveBeenCalledOnce();
+    expect(spawnConfinedChild).not.toHaveBeenCalled();
+    expect(spawnNativeChild).not.toHaveBeenCalled();
+    expect(dispatchManaged).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(ExtensionStartConsentRequiredError);
+    expect(error).toMatchObject({ unconfinedCause: "no-backend" });
+  } finally {
+    setPluginWorkerConfinementRequestedAtBoot(false);
+    _resetAveHomePrivacyForTest();
+    __resetWindowsSandboxSubstrateForTest();
+  }
+});
+
+it.runIf(process.platform === "win32")("uses the ordinary boundary and framed protocol for a verified Windows limitation", async () => {
+  const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
+  const denied = join(root, "protected");
+  const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
+    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }], getWindowsContainerBackendLossEpoch());
+  const prepareMxcChild = vi.fn(async () => { throw limitation; });
+  const { register } = registration();
+  const onChildSpawned = vi.fn();
+  const pipes = childPipes();
+  const exit = deferred<{ kind: "verified"; code: number }>();
+  const stop = vi.fn(async () => {
+    const outcome = { kind: "verified" as const, code: 0 };
+    exit.resolve(outcome);
+    return outcome;
+  });
+  dispatchManaged.mockResolvedValue({ route: "ordinary-windows", process: {
+    pid: 42, stdin: pipes.hostToChild, stdout: pipes.childToHost, stderr: new PassThrough(), exit: exit.promise, stop,
+  } });
+  const pluginRoot = join(root, "plugin");
+  const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild, registerSandboxEnvelope: register, onChildSpawned }));
+  const instance = await factory(runtimeContext({ pluginRoot, pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets") }));
+  try {
+    expect(dispatchManaged).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "plugin-child" }), expect.objectContaining({ cwd: pluginRoot }));
+    expect(onChildSpawned).toHaveBeenCalledWith("unconfined");
+    expect(spawnConfinedChild).not.toHaveBeenCalled();
+    expect(spawnNativeChild).not.toHaveBeenCalled();
+  } finally {
+    const stopping = track(instance.stop?.());
+    await runOutStopGrace();
+    expect(await stopping.outcome).toBeUndefined();
+  }
+});
+
+it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine after trusted startup cleanup is unverified", async () => {
+  const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
+  const denied = join(root, "protected");
+  const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
+    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }], getWindowsContainerBackendLossEpoch());
+  const prepareMxcChild = vi.fn<NonNullable<OutOfProcessPluginSpec["prepareMxcChild"]>>()
+    .mockRejectedValueOnce(limitation)
+    .mockImplementation(async () => nativePluginLaunch());
+  const { holder, register } = registration();
+  const registerSandboxEnvelope = () => {
+    if (holder.quarantine.mock.calls.length > 0) throw Object.assign(new Error("Plugin lifecycle quarantined"), {
+      code: "plugin-lifecycle-quarantined",
+    });
+    return register();
+  };
+  const failure = new MxcProcessCleanupError("Windows extension job cleanup was not confirmed");
+  dispatchManaged.mockRejectedValueOnce(failure);
+  spawnNativeChild.mockRejectedValueOnce(new Error("Unexpected MXC replacement"));
+  const context = runtimeContext({
+    pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+  });
+  const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild, registerSandboxEnvelope }));
+  const firstFailure = await Promise.resolve(factory(context)).catch((error: unknown) => error);
+  await expect(factory(context)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
+  expect(firstFailure).toMatchObject({ code: "plugin-child-termination-unverified", cause: failure });
+  expect(holder.quarantine).toHaveBeenCalledOnce();
+  expect(holder.dispose).not.toHaveBeenCalled();
+  expect(dispatchManaged).toHaveBeenCalledOnce();
+  expect(prepareMxcChild).toHaveBeenCalledOnce();
+  expect(spawnNativeChild).not.toHaveBeenCalled();
 });
 
 describe("a stopped native child whose exit cannot be verified", () => {

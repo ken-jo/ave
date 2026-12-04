@@ -1,3 +1,5 @@
+import type { WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import type { WindowsExtensionMxcAdmission } from "../../permissions/windows-extension-launch.js";
 import { homedir } from "node:os";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { statSync } from "node:fs";
@@ -41,7 +43,7 @@ export interface MxcPluginChild {
   readonly pid: number;
   /** The container it runs in, reported only after native spawn and transport setup. Not named `confinement`: that
    * key marks the legacy confined child. */
-  readonly containerConfinement: MxcConfinedChildSpawn["confinement"];
+  readonly containerConfinement: MxcConfinedChildSpawn["confinement"] | "unconfined";
   /** Rejecting means termination is unverified; the owner must refuse replacement. */
   waitForExit(): Promise<void>;
   /** Told synchronously, once, when termination begins for any reason; replayed to late listeners. */
@@ -50,7 +52,7 @@ export interface MxcPluginChild {
 
 /** Adapt the owned streams without letting stream payloads or the supervisor PID select the recipient. */
 export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPluginChildLaunch, "signal" | "release">, pluginId: string,
-  confinement: MxcConfinedChildSpawn["confinement"], sensitiveValues?: readonly string[]): MxcPluginChild {
+  confinement: MxcPluginChild["containerConfinement"], sensitiveValues?: readonly string[]): MxcPluginChild {
   // Always take diagnostics, even when protocol construction has not begun.
   capturePluginStderr(owned.stderr, pluginId, sensitiveValues);
   let cleanup: Promise<void> | undefined;
@@ -201,6 +203,7 @@ export async function spawnMxcPluginChild(
   intent: MxcPluginChildIntent,
   /** Attached before the post-spawn recheck, so even a child terminated inside this call is reported. */
   onTerminating?: () => void,
+  admission?: WindowsExtensionMxcAdmission & { readonly attempt: WindowsExtensionAttempt },
 ): Promise<MxcPluginChild> {
   const admitStart = bindAveHomeAuthority();
   let admitted: MxcConfinedChildSpawn;
@@ -237,7 +240,12 @@ export async function spawnMxcPluginChild(
       },
       // Checked on a snapshot of the exact request admission later consumes, so this is the request that runs. A macOS
       // launch is composed from these very command, arguments and directory, so there is no request to compare.
-      ...(process.platform === "win32" ? { assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }) } : {}),
+      ...(process.platform === "win32" ? {
+        ...(admission ? { windowsAttempt: admission.attempt } : {}),
+        ...(admission?.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+        ...(admission?.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
+        assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
+      } : {}),
     });
   } catch (error) {
     // Unverified startup cleanup keeps the planner's state: the process may still exist.

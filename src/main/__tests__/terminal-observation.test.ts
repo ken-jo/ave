@@ -4,7 +4,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { ObservationDaemon } from "../../observation/daemon.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { TerminalObservationEvent, ObservationBinding } from "../../shared/agent-observation.js";
-import { beginAgentTerminalObservation, releaseAgentTerminalObservationSessions } from "../../tools/agent-terminal-observation.js";
+import { beginShellCommandObservation, releaseAgentTerminalObservationSessions } from "../../tools/agent-terminal-observation.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 
 const state = vi.hoisted(() => ({ defaultSession: {}, holder: null as unknown, registered: true,
@@ -29,7 +29,7 @@ const deps = { getAppWindows: () => state.registered ? [{ id: 1, isDestroyed: ()
   sideChatConversationLoop: { getSessionId: () => state.railSessionId },
   getSubAgentRunner: () => ({ liveOriginSessionId: (id: string) => id === "child-session" ? state.childParent : undefined }) } as never;
 const identity = { sessionId: "session-one", turnId: "turn-one", toolUseId: "tool-one" };
-const input = { kind: "shell" as const, command: "bun test", cwd: "/workspace", sandbox: { mode: "isolated" as const, detail: "filesystem/process confinement" } };
+const input = { command: "bun test", cwd: "/workspace" };
 let daemon: ObservationDaemon;
 let runtime: TerminalObservationRuntime;
 
@@ -39,7 +39,7 @@ function subscribe(): ObservationBinding {
   return result!.observation!;
 }
 const events = (): TerminalObservationEvent[] => sender.send.mock.calls.flatMap((call) => call[1] as TerminalObservationEvent[]);
-const start = () => runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, async () => beginAgentTerminalObservation(input)!));
+const start = () => runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "seatbelt" } }, async () => beginShellCommandObservation(input)!));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -118,7 +118,7 @@ describe("terminal observation desktop binding", () => {
     const latest = events().at(-1)!;
     expect(latest).toMatchObject({ source: "terminal", after: { commands: [{ command: "bun test", outputTail: "testing\n", status: "running" }] } });
     runtime.acknowledge(event, { action: "rendered", ...binding, seq: latest.seq });
-    lease.finish(3);
+    lease.finish({ kind: "ran", exitCode: 3 });
     await vi.advanceTimersByTimeAsync(100);
     expect(events().at(-1)).toMatchObject({ after: { commands: [{ exitCode: 3, status: "failed" }] } });
   });
