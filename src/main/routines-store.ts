@@ -460,6 +460,12 @@ interface TemplateAttachmentReader {
   listActiveScheduleAttachments(scheduleIds: ReadonlySet<string>): Promise<ReadonlyMap<string, { attachment: ScheduleAttachment; template: WorkflowTemplate; needsNewVersion: boolean }>>;
 }
 
+export interface RoutineFireOptions {
+  scheduled?: boolean;
+  expectedChatId?: string;
+  manualMinuteUTC?: string;
+}
+
 export class RoutinesStore {
   private cache: StoredRoutine[] = [];
   private invalidCache: StoredInvalidRoutine[] = [];
@@ -1080,7 +1086,7 @@ export class RoutinesStore {
   }
 
   /** A fire and its attachment are registered together against reattach and detach. */
-  registerTemplateFire(id: string, options?: { scheduled?: boolean }): Promise<TemplateRoutineFire | null> {
+  registerTemplateFire(id: string, options?: RoutineFireOptions): Promise<TemplateRoutineFire | null> {
     return this.withTemplateSchedule(id, async () => {
       const routine = await this.markFired(id, [], options);
       if (!routine) return null;
@@ -1100,7 +1106,7 @@ export class RoutinesStore {
   // evaluator. Returns the updated record.
   // `scheduled` marks a scheduler pass: the scan decided due-ness from a snapshot taken before an await, so the item is re-checked
   // here inside the file queue. A paused item never fires, on either path.
-  async markFired(id: string, missingPluginIds: string[] = [], options?: { scheduled?: boolean }): Promise<RoutineRecord | null> {
+  async markFired(id: string, missingPluginIds: string[] = [], options?: RoutineFireOptions): Promise<RoutineRecord | null> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
@@ -1112,13 +1118,16 @@ export class RoutinesStore {
         || isMissedWhilePaused(r)
         || (r.schedule?.repeat?.kind !== "cron" && r.schedule?.at !== undefined && Date.parse(r.schedule.at) > nowMs)
       )));
-      if (!r || r.pausedAt || r.orphanedAt || stale) {
+      if (!r || r.pausedAt || r.orphanedAt || stale
+        || (options?.expectedChatId !== undefined && r.targetSessionId !== options.expectedChatId)
+        || (options?.manualMinuteUTC !== undefined && r.lastFiredMinuteUTC === options.manualMinuteUTC)) {
         this.cache = file.routines;
         this.invalidCache = file.invalid;
         return null;
       }
       const firedAt = nextRoutineFireTime(r, nowMs);
       r.lastFiredAt = firedAt;
+      if (options?.manualMinuteUTC !== undefined && r.schedule?.repeat?.kind === "cron") r.lastFiredMinuteUTC = options.manualMinuteUTC;
       delete r.lastSkippedReason;
       delete r.lastTemplateSkip;
       delete r.lastSkippedMinuteUTC;
@@ -1137,10 +1146,11 @@ export class RoutinesStore {
   }
 
   // Keep a skipped routine visible without creating a result or consuming a one-shot.
-  async markPluginsMissing(id: string, missingPluginIds: string[], now: string, minuteUTC?: string, scheduled = false): Promise<{ routine: RoutineRecord; firedAt: string } | null> {
+  async markPluginsMissing(id: string, missingPluginIds: string[], now: string, minuteUTC?: string, scheduled = false, expectedChatId?: string): Promise<{ routine: RoutineRecord; firedAt: string } | null> {
     let firedAt: string | undefined;
     const routine = await this.mutate(id, (r, file) => {
       if (r.pausedAt || r.orphanedAt || (r.dismissedAt && (scheduled || !r.targetSessionId))) return false;
+      if (expectedChatId !== undefined && r.targetSessionId !== expectedChatId) return false;
       if (minuteUTC !== undefined && r.lastSkippedMinuteUTC === minuteUTC) return false;
       if (scheduled && isOneShot(r) && r.lastSkippedReason === "plugins-missing") return false;
       firedAt = nextRoutineFireTime(r, Date.parse(now));

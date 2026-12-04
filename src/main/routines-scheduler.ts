@@ -1,5 +1,5 @@
 // Cron schedules use wall-clock evaluation rather than advancing a stored timestamp; deduplicate each routine per minute.
-import type { RoutinesStore, RoutineRecord, TemplateRoutineFire } from "./routines-store.js";
+import type { RoutineFireOptions, RoutinesStore, RoutineRecord, TemplateRoutineFire } from "./routines-store.js";
 import { isMissedWhilePaused } from "../routines/schedule-advance.js";
 import { matchesCron } from "../routines/cron-evaluator.js";
 import { createLogger } from "../lib/logger.js";
@@ -147,32 +147,28 @@ onNotification(handler: NotificationHandler): () => void {
   }
 
   // Manual triggers share scheduled execution, persistence, deduplication, and fired-event delivery.
-  async dispatchNow(routineId: string): Promise<boolean | "plugins-missing" | "paused" | "orphaned"> {
+  async dispatchNow(routineId: string, expectedChatId?: string): Promise<boolean | "plugins-missing" | "paused" | "orphaned"> {
     const routine = this.store.list().find((r) => r.id === routineId && (!r.dismissedAt || r.targetSessionId));
-    if (!routine) return false;
+    if (!routine || (expectedChatId !== undefined && expectedChatId !== routine.targetSessionId)) return false;
     // A paused item runs only after the user resumes it.
     if (routine.pausedAt) return "paused";
     // A 대화 없음 item runs only after the user relinks or unlinks it.
     if (routine.orphanedAt) return "orphaned";
     const missingPluginIds = await this.getMissingPluginIds(routine);
     if (this.areAllPluginsMissing(routine, missingPluginIds)) {
-      await this.skipMissingPlugins(routine, missingPluginIds, new Date());
-      return "plugins-missing";
+      const skipped = await this.skipMissingPlugins(routine, missingPluginIds, new Date(), false, expectedChatId);
+      return skipped || expectedChatId === undefined ? "plugins-missing" : false;
     }
-    // Persist minuteKey before manual dispatch so the scheduled tick cannot fire the same minute twice.
-    if (routine.schedule?.repeat?.kind === "cron") {
-      const minuteKey = minuteKeyUTC(new Date());
-      if (routine.lastFiredMinuteUTC === minuteKey) return false;
-      await this.store.update(routine.id, { lastFiredMinuteUTC: minuteKey });
-    }
-    return this.registerAndDispatch(routine, missingPluginIds);
+    const manualMinuteUTC = routine.schedule?.repeat?.kind === "cron" ? minuteKeyUTC(new Date()) : undefined;
+    return this.registerAndDispatch(routine, missingPluginIds, { expectedChatId, manualMinuteUTC });
   }
 
-  private async skipMissingPlugins(routine: RoutineRecord, missingPluginIds: string[], now: Date, scheduled = false): Promise<void> {
+  private async skipMissingPlugins(routine: RoutineRecord, missingPluginIds: string[], now: Date, scheduled = false, expectedChatId?: string): Promise<boolean> {
     const firedAt = now.toISOString();
     const minuteUTC = routine.schedule?.repeat?.kind === "cron" ? minuteKeyUTC(now) : undefined;
-    const updated = await this.store.markPluginsMissing(routine.id, missingPluginIds, firedAt, minuteUTC, scheduled);
+    const updated = await this.store.markPluginsMissing(routine.id, missingPluginIds, firedAt, minuteUTC, scheduled, expectedChatId);
     if (updated) this.dispatch(this.skippedHandlers, updated);
+    return updated !== null;
   }
 private async getMissingPluginIds(routine: RoutineRecord): Promise<string[]> {
     const scope = routine.scope?.pluginIds;
@@ -186,7 +182,7 @@ private async getMissingPluginIds(routine: RoutineRecord): Promise<string[]> {
     return missing.length > 0 && scope?.mode === "allow" && scope.ids.every((id) => missing.includes(id));
   }
 
-  private async registerAndDispatch(routine: RoutineRecord, missingPluginIds: string[], options?: { scheduled?: boolean }): Promise<boolean> {
+  private async registerAndDispatch(routine: RoutineRecord, missingPluginIds: string[], options?: RoutineFireOptions): Promise<boolean> {
     if (routine.execution === "template-run") {
       const fire = await this.store.registerTemplateFire(routine.id, options);
       if (!fire) return false;

@@ -219,7 +219,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                   {routine.prePrompt ? <p className="line-clamp-2 text-xs text-foreground">{routine.prePrompt}</p> : null}
                 </div>
                 <ScheduleLastResult routine={routine} last={runs[0]} runningAt={runningAt}
-                  onRun={() => void runAction(() => api.triggerRoutineNow(routine.id))}
+                  onRun={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}
                   onDismiss={(firedAt) => void runAction(() => api.acknowledgeRoutineFailure(routine.id, firedAt))}
                   onReveal={(firedAt) => requestAnimationFrame(() => {
                     document.getElementById(scheduleRunKey(routine.id, firedAt))?.scrollIntoView?.({ block: "center" });
@@ -236,7 +236,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                 <DropdownMenuItem onSelect={() => onOpenRoutine(routine.id)}>
                   <CalendarDays className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipOpenInSchedule")}
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id))}>
+                <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}>
                   <Play className="mr-2 h-4 w-4" aria-hidden />
                   <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
                 </DropdownMenuItem>

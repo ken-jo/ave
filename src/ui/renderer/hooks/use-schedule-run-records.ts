@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import type { AveApi } from "../types.js";
 
-const NO_RECORDS: readonly ScheduleRunRecord[] = [];
+const EMPTY = { records: [], runnableRoutineIds: new Set<string>() };
 
-export function useScheduleRunRecords(api: AveApi, sessionId: string | null | undefined, enabled: boolean): readonly ScheduleRunRecord[] {
-  const [loaded, setLoaded] = useState<{ sessionId: string; records: ScheduleRunRecord[] }>();
+export function useScheduleRunRecords(api: AveApi, sessionId: string | null | undefined, enabled: boolean): {
+  records: readonly ScheduleRunRecord[];
+  runnableRoutineIds: ReadonlySet<string>;
+} {
+  const [loaded, setLoaded] = useState<{ sessionId: string; records: ScheduleRunRecord[]; runnableRoutineIds: ReadonlySet<string> }>();
   useEffect(() => {
     if (!sessionId || !enabled) return undefined;
     let active = true;
@@ -15,7 +18,7 @@ export function useScheduleRunRecords(api: AveApi, sessionId: string | null | un
       const result = await api.listScheduleRunRecords(sessionId);
       if (active && request === sequence && result.ok) {
         const records = [...result.records].sort((a, b) => a.recordedAt - b.recordedAt);
-        setLoaded({ sessionId, records });
+        setLoaded({ sessionId, records, runnableRoutineIds: new Set(result.runnableRoutineIds) });
       }
     };
     const update = () => { void refresh().catch(() => {}); };
@@ -26,5 +29,5 @@ export function useScheduleRunRecords(api: AveApi, sessionId: string | null | un
       unsubscribe();
     };
   }, [api, sessionId, enabled]);
-  return loaded && loaded.sessionId === sessionId ? loaded.records : NO_RECORDS;
+  return enabled && loaded && loaded.sessionId === sessionId ? loaded : EMPTY;
 }

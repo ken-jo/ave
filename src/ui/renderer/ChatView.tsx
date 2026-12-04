@@ -837,7 +837,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     return () => window.removeEventListener("keydown", handler);
   }, [streaming, onAbort]);
 
-  const scheduleRunRecords = useScheduleRunRecords(api, currentSessionId, onOpenRoutine !== undefined);
+  const { records: scheduleRunRecords, runnableRoutineIds } = useScheduleRunRecords(api, currentSessionId, onOpenRoutine !== undefined);
 
   const transcriptEntries = (
     <TranscriptRenderer
@@ -846,6 +846,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
       onOpenRoutine={onOpenRoutine}
       onRunRoutine={api.triggerRoutineNow}
+      runnableRoutineIds={runnableRoutineIds}
       streaming={streaming}
       currentSessionId={currentSessionId}
       viewMode={viewMode}

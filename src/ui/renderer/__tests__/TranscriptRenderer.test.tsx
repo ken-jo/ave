@@ -1014,6 +1014,7 @@ it.each([150, 250])("shows one host schedule record around the original assistan
     }]}
     onOpenRoutine={onOpenRoutine}
     onRunRoutine={onRunRoutine}
+    runnableRoutineIds={new Set(replyAt === 150 ? ["digest"] : [])}
   />);
   const line = view.getByTestId("schedule-run-record");
   expect(line.textContent).toContain("Daily digest · 완료");
@@ -1024,8 +1025,13 @@ it.each([150, 250])("shows one host schedule record around the original assistan
   const runIndex = text.indexOf("Daily digest");
   expect(replyIndex < runIndex).toBe(replyAt < 200);
   expect(text.indexOf("Daily digest")).toBeLessThan(text.indexOf("Next question"));
-  fireEvent.click(view.getByRole("button", { name: "지금 실행" }));
+  if (replyAt === 150) {
+    fireEvent.click(view.getByRole("button", { name: "지금 실행" }));
+    expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest", "s1");
+  } else {
+    expect(view.queryByRole("button", { name: "지금 실행" })).toBeNull();
+    expect(onRunRoutine).not.toHaveBeenCalled();
+  }
   fireEvent.click(view.getByRole("button", { name: "스케줄에서 보기" }));
-  expect(onRunRoutine).toHaveBeenCalledExactlyOnceWith("digest");
   expect(onOpenRoutine).toHaveBeenCalledExactlyOnceWith("digest");
 });

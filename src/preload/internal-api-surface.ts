@@ -888,7 +888,7 @@ export function buildInternalApiSurface() {
   listRoutines: async (filter?: { projectRoot?: string; targetSessionId?: string; includeCompletedConnected?: boolean }) => ipcRenderer.invoke(ROUTINES.list, filter),
 
   removeRoutine: async (id: string) => ipcRenderer.invoke(ROUTINES.remove, id),
-  triggerRoutineNow: async (id: string) => ipcRenderer.invoke(ROUTINES.triggerNow, id),
+  triggerRoutineNow: async (id: string, expectedChatId?: string) => ipcRenderer.invoke(ROUTINES.triggerNow, id, expectedChatId),
   listPendingRoutineResults: async () =>
     ipcRenderer.invoke(ROUTINES.pendingResults) as Promise<
       import("../shared/routines-types.js").RoutineFiredPayload[]

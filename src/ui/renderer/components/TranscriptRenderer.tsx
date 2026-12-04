@@ -106,6 +106,7 @@ export interface SharedTranscriptProps {
   scheduleRunRecords?: readonly ScheduleRunRecord[];
   onOpenRoutine?: (id: string) => void;
   onRunRoutine?: AveApi["triggerRoutineNow"];
+  runnableRoutineIds?: ReadonlySet<string>;
   streaming: boolean;
   observeTerminal?: boolean;
   currentSessionId: string;
@@ -149,6 +150,7 @@ export function TranscriptRenderer({
   scheduleRunRecords,
   onOpenRoutine,
   onRunRoutine,
+  runnableRoutineIds,
   streaming,
   observeTerminal = false,
   currentSessionId,
@@ -283,7 +285,10 @@ export function TranscriptRenderer({
       const record = scheduleRunRecords[nextRecord];
       if (!record || record.recordedAt >= before) break;
       nextRecord++;
-      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRunRoutine} />);
+      const onRun = onRunRoutine && runnableRoutineIds?.has(record.run.routineId)
+        ? (id: string) => onRunRoutine(id, currentSessionId)
+        : undefined;
+      rendered.push(<ScheduleRunRecordLine key={record.id} record={record} onOpen={onOpenRoutine} onRun={onRun} />);
     }
   };
   let i = 0;
@@ -853,6 +858,7 @@ export function TranscriptRenderer({
     onPreviewTarget,
     onOpenRoutine,
     onRunRoutine,
+    runnableRoutineIds,
     scheduleRunRecords,
     openNativeContextMenu,
     renderAfterUserMessage,

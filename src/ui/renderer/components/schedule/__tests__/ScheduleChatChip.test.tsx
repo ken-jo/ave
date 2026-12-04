@@ -109,7 +109,7 @@ describe("ScheduleChatChip", () => {
     await pick(/스케줄에서 보기/);
     expect(onOpenRoutine).toHaveBeenLastCalledWith("build");
     await pick(/지금 실행/);
-    await waitFor(() => expect(api.triggerRoutineNow).toHaveBeenCalledWith("build"));
+    await waitFor(() => expect(api.triggerRoutineNow).toHaveBeenCalledWith("build", CHAT));
     await pick(/일시정지/);
     await waitFor(() => expect(api.pauseRoutine).toHaveBeenCalledWith("build"));
     await pick(/시각·프롬프트 편집/);

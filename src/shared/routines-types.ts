@@ -257,3 +257,7 @@ export interface RoutineListResult {
   routines: RoutineRecord[];
   invalid: InvalidRoutine[];
 }
+
+export type ScheduleChatRecordsResult =
+  | { ok: true; records: ScheduleRunRecord[]; runnableRoutineIds: string[] }
+  | { ok: false; error: string };

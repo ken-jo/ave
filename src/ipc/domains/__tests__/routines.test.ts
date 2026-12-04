@@ -1,3 +1,13 @@
+import { deferred } from "../../../__tests__/support/deferred.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { futureIso, TEST_OWNER } from "../../../main/__tests__/routines-fixture.js";
+import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
+import { RoutinesScheduler } from "../../../main/routines-scheduler.js";
+import { scheduleRunKey } from "../../../shared/routines-types.js";
+import type { IpcDeps } from "../../types.js";
+
+withSourceHostResources();
+
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ROUTINES } from "../../../shared/ipc-channels.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
@@ -487,6 +497,63 @@ it("reads only the requested main transcript through authenticated renderer IPC"
   const read = requiredFixture(handlers.get(ROUTINES.listChatRecords));
   expect(read({}, sessionId)).toMatchObject({ ok: false });
   await expect(invoke(ROUTINES.listChatRecords, "../sessions")).resolves.toMatchObject({ ok: false, error: "invalid-session" });
-  await expect(invoke(ROUTINES.listChatRecords, sessionId)).resolves.toEqual({ ok: true, records: [] });
+  await expect(invoke(ROUTINES.listChatRecords, sessionId)).resolves.toEqual({ ok: true, records: [], runnableRoutineIds: [] });
   expect(list.listScheduleRunRecords).toHaveBeenCalledExactlyOnceWith(sessionId);
 });
+
+it.each([{ installed: [] }, { installed: ["required-plugin"] }])("keeps run ownership local when relinking between chats (installed: $installed)", ({ installed }) => withRoutinesStore(async ({ store }) => {
+  const chatA = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaa1";
+  const chatB = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbb2";
+  const routine = await store.add({
+    ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Check the build", targetSessionId: chatA,
+    schedule: { at: futureIso(), repeat: { kind: "daily" } },
+    scope: { pluginIds: { mode: "allow", ids: ["required-plugin"] }, forcedPluginIds: [], directories: [] },
+  });
+  const firedA = requiredFixture((await store.markFired(routine.id))?.lastFiredAt);
+  const runA = requiredFixture((await store.recordRunOutcome(routine.id, firedA,
+    { ok: false, kind: "error", reason: "Chat A failure" }, undefined, chatA, chatA))?.runs?.at(-1));
+  const recordA = { kind: "schedule-run", id: scheduleRunKey(routine.id, firedA), title: "Digest", recordedAt: Date.now(), run: runA };
+  const readRecords = vi.fn((id: string) => id === chatA ? [recordA] : []);
+  const deps = makeDeps([]);
+  const pluginRead = deferred<string[]>();
+  const entered = deferred<void>();
+  const scheduler = new RoutinesScheduler(store, () => {
+    entered.resolve();
+    return pluginRead.promise;
+  });
+  const dispatched = vi.fn();
+  const skipped = vi.fn();
+  scheduler.onLlmSession(dispatched);
+  scheduler.onSkipped(skipped);
+  const { registerRoutineHandlers } = await import("../routines.js");
+  registerRoutineHandlers({
+    ...deps, routinesStore: store, routinesScheduler: scheduler,
+    memoryManager: { sessions: { ...deps.memoryManager.sessions, listScheduleRunRecords: readRecords } },
+  } as unknown as IpcDeps);
+
+  expect(await invoke(ROUTINES.listChatRecords, chatA)).toMatchObject({ runnableRoutineIds: [routine.id] });
+  const staleClick = invoke(ROUTINES.triggerNow, routine.id, chatA);
+  await entered.promise;
+  await store.edit(routine.id, { targetSessionId: chatB });
+  pluginRead.resolve(installed);
+  expect(await staleClick).toMatchObject({ ok: false });
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(skipped).not.toHaveBeenCalled();
+  expect(await invoke(ROUTINES.list, { targetSessionId: chatA })).toMatchObject({ routines: [] });
+  const inB = { targetSessionId: chatB };
+  expect(await invoke(ROUTINES.list, inB)).toMatchObject({ routines: [{ runs: [] }] });
+  expect(JSON.stringify(await invoke(ROUTINES.list, inB))).not.toContain("Chat A failure");
+  expect(await invoke(ROUTINES.listChatRecords, chatA)).toMatchObject({ records: [recordA], runnableRoutineIds: [] });
+
+  const firedB = requiredFixture((await store.markFired(routine.id))?.lastFiredAt);
+  const runB = requiredFixture((await store.recordRunOutcome(routine.id, firedB, { ok: true }, undefined, chatB, chatB))?.runs?.at(-1));
+  expect(await invoke(ROUTINES.list, inB)).toMatchObject({ routines: [{ runs: [runB], lastFiredAt: firedB }] });
+
+  await store.edit(routine.id, { targetSessionId: chatA });
+  expect(await invoke(ROUTINES.triggerNow, routine.id, chatB)).toMatchObject({ ok: false });
+  expect(await invoke(ROUTINES.list, { targetSessionId: chatA })).toMatchObject({ routines: [{ runs: [runA] }] });
+  expect(await invoke(ROUTINES.listChatRecords, chatA)).toMatchObject({ runnableRoutineIds: [routine.id] });
+  await store.edit(routine.id, { targetSessionId: null });
+  expect(await invoke(ROUTINES.triggerNow, routine.id, chatA)).toMatchObject({ ok: false });
+  expect(await invoke(ROUTINES.listChatRecords, chatA)).toMatchObject({ runnableRoutineIds: [] });
+})());
