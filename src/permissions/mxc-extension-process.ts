@@ -10,7 +10,7 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { mxcStagingParent, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confinement-evidence.js";
-import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
@@ -27,7 +27,7 @@ import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
   | { type: "native-created"; id: number; processHandle: string; supervisorPid: number }
-  | { type: "creating"; imageChain: readonly MxcHeldImageEntry[] }
+  | { type: "creating"; imageChain: readonly MxcHeldImageEntry[]; originalImageChain?: readonly MxcHeldImageEntry[] }
   | { type: "spawning" } | { type: "stopped"; spawnPendingAtCancellation: boolean };
 type LifecycleObserver = (event: MxcProcessLifecycleEvent) => void;
 
@@ -145,7 +145,8 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         if (!frame.imageChain) throw new MxcProcessContractError("Missing supervisor image chain");
         if (this.creationRequested || this.id) throw new MxcProcessContractError("Duplicate supervisor creation receipt");
         this.creationRequested = true;
-        this.observe({ type: "creating", imageChain: frame.imageChain });
+        this.observe({ type: "creating", imageChain: frame.imageChain,
+          ...(frame.originalImageChain === undefined ? {} : { originalImageChain: frame.originalImageChain }) });
         if (this.stopping || this.failure) continue;
         try {
           await this.channel.send({ type: "spawn-authorized", ...(this.release ? { releasePath: this.release.path, releaseDigest: this.release.digest } : {}) }, () => {
@@ -484,6 +485,7 @@ export async function spawnMxcExtensionProcess(request: ContainerRequest, option
   if (typeof options?.beforeSpawn !== "function" || typeof options.beforeSupervisor !== "function") {
     throw new MxcProcessContractError("Native extension spawn requires row-2 admission at the spawn boundary; use spawnMxcConfinedChild");
   }
+  requireMxcHolderRequest(request);
   return spawnPackaged(request, options, options);
 }
 

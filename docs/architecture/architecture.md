@@ -3999,7 +3999,12 @@ in its directory.
   it fails the command closed. This assumes the per-machine installer
   (`nsis.perMachine`): the file lives where only administrators can write, so
   the signed-in user cannot swap it after the check. A source checkout's
-  `resources/` is user-writable; that is a developer setup.
+  `resources/` is user-writable; that is a developer setup. For extension
+  holders, the owner approved one exact read-only file grant for the
+  certified-digest `ave-job.exe` on 2026-12-05. The host checks the SHA-256
+  against the release-gate record entry `windows-job/<arch>/ave-job.exe`
+  before admission and rechecks before native creation, which requires the
+  same protected-install image hold as the workload.
 - **Boot plan** (`windows-sandbox-plan.ts`). When Windows shell or worker confinement is requested, Ave starts the relay. Shell containment requires live MXC readiness. Extension containment additionally requires the packaged release record and per-start proof.
   The relay supplies network mediation. Eligible host shells require approval
   when MXC is unavailable. Windows isolated agent terminals are unavailable.

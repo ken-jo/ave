@@ -1,11 +1,32 @@
 import { win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import { parseMxcHolderCommand } from "./mxc-holder-command.js";
+import { isWindowsPathAtOrUnder } from "./mxc-windows.js";
 
 type RequestFilesystem = NonNullable<ContainerRequest["filesystem"]>;
 type ValidatedMxcExtensionRequest = ContainerRequest & {
   filesystem: RequestFilesystem & Required<Pick<RequestFilesystem, "readwritePaths" | "readonlyPaths" | "deniedPaths">>;
 };
+
+export function requireMxcHolderRequest(request: ContainerRequest) {
+  assertMxcExtensionRequest(request);
+  const launch = parseMxcHolderCommand(request.command);
+  const { readonlyPaths, readwritePaths, deniedPaths } = request.filesystem;
+  const env = request.environment;
+  const home = env?.HOME;
+  const temp = env?.TMPDIR;
+  const fail = () => new MxcProcessContractError("Invalid extension holder bootstrap request");
+  if (!launch || !env || !home || !temp || readonlyPaths.filter(path => winPath.relative(path, launch.bootstrap) === "").length !== 1
+    || [launch.bootstrap, launch.originalImage].some(image =>
+      [...readwritePaths, ...deniedPaths].some(path => isWindowsPathAtOrUnder(image, path)))
+    || !readonlyPaths.some(path => isWindowsPathAtOrUnder(launch.originalImage, path))
+    || winPath.basename(home) !== "home" || temp !== winPath.join(winPath.dirname(home), "temp")
+    || env.TEMP !== temp || env.TMP !== temp || env.LOCALAPPDATA !== home
+    || ![home, temp].every(directory => readwritePaths.some(path => isWindowsPathAtOrUnder(directory, path))
+      && !deniedPaths.some(path => isWindowsPathAtOrUnder(directory, path)))) throw fail();
+  return launch;
+}
 
 /** Admission and ancestor-query synthesis belong to the plan owner. This boundary never expands it. */
 export function assertMxcExtensionRequest(value: unknown): asserts value is ValidatedMxcExtensionRequest {

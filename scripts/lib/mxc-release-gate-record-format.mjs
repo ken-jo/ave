@@ -66,5 +66,7 @@ export function parseMxcReleaseGateRecord(text, build) {
   if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256
       || !sameMxcReleasePayloadIdentity(record.payloadIdentity, build.payloadIdentity)
       || (build.payload !== undefined && !sameMxcReleasePayload(record.payload, build.payload))) return { ok: false, reason: "build-mismatch" };
-  return { ok: true, evidence: Object.freeze({ ...record.evidence }) };
+  const bootstrapSha256 = record.payload[`windows-job/${record.arch}/ave-job.exe`];
+  return { ok: true, evidence: Object.freeze({ ...record.evidence }),
+    ...(bootstrapSha256 === undefined ? {} : { bootstrapSha256 }) };
 }

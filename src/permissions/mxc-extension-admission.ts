@@ -4,7 +4,7 @@ import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan } f
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
-import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import { requireMxcHolderRequest } from "./mxc-extension-request.js";
 import { classifyMxcExtensionReadiness, settleWindowsExtensionReadiness,
   type MxcExtensionReleaseGateEvidence, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
 import { assertMxcReleaseGateEvidence, getMxcReleaseGateEvidence } from "./windows-extension-release-gate.js";
@@ -26,7 +26,7 @@ export interface MxcExtensionAdmission { readonly [MXC_EXTENSION_ADMISSION]: tru
 interface AdmissionIdentity {
   readonly request: ContainerRequest;
   readonly holder: object;
-  /** Digest of the admitted executable's realpath and file identity, re-measured synchronously at spawn. */
+  /** Digest of the ordered bootstrap and workload file identities, re-measured synchronously at spawn. */
   readonly executableIdentity: string;
   readonly bootPlan: SandboxWindowsExtensionPlan;
 }
@@ -42,7 +42,7 @@ const admissions = new WeakMap<MxcExtensionAdmission, AdmissionRecord>();
 /** Mints the receipt that authorizes native creation for this exact request. It carries no readiness: the holder is
  * admitted only by `admitMxcExtensionStart`, on the evidence of its own start. */
 export function createMxcExtensionAdmission(input: AdmissionIdentity): MxcExtensionAdmission {
-  assertMxcExtensionRequest(input.request);
+  requireMxcHolderRequest(input.request);
   assertSandboxWindowsExtensionPlan(input.bootPlan);
   if (input.bootPlan.selectedBackend !== "mxc" || input.bootPlan.readiness !== "ready"
       || !/^[a-f0-9]{64}$/u.test(input.executableIdentity) || !input.holder || typeof input.holder !== "object") {
@@ -69,7 +69,7 @@ export function assertMxcExtensionAdmission(admission: MxcExtensionAdmission, id
       || record.requestDigest !== mxcRequestDigest(identity.request)) {
     throw new MxcProcessContractError("Native admission evidence does not match this holder request");
   }
-  assertMxcExtensionRequest(identity.request);
+  requireMxcHolderRequest(identity.request);
 }
 
 export function consumeMxcExtensionAdmission(admission: MxcExtensionAdmission, identity: AdmissionIdentity): void {

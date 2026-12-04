@@ -2,13 +2,15 @@ import { win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { FORWARD_ENV_KEYS, isSandboxWrapperEnvKey } from "../tools/safe-env.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLine } from "../shared/windows-command-line.js";
-import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
+import { mxcHolderCommand } from "./mxc-holder-command.js";
 import { assertMxcFilesystemPolicy } from "./mxc-filesystem-policy.js";
 import { isWindowsPathAtOrUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 
 /** These roots have already passed shared admission. Environment paths never add grants. */
 export interface MxcConfinedChildRequestInput {
   readonly command: string;
+  readonly bootstrap: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly home: string;
@@ -25,6 +27,17 @@ export interface MxcConfinedChildRequestInput {
 
 /** Build only the SDK public contract; no shell, account mutation or compatibility retry. */
 export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput): ContainerRequest {
+  const request = buildMxcRequest(input, input.bootstrap);
+  requireMxcHolderRequest(request);
+  return request;
+}
+
+/** Direct control for native verification of the underlying primitive. */
+export function buildMxcDiagnosticChildRequest(input: Omit<MxcConfinedChildRequestInput, "bootstrap">): ContainerRequest {
+  return buildMxcRequest(input);
+}
+
+function buildMxcRequest(input: Omit<MxcConfinedChildRequestInput, "bootstrap">, bootstrap?: string): ContainerRequest {
   if (!/^[a-z]:\\.*\.exe$/i.test(input.command) || /[\0\r\n]/.test(input.command)) {
     throw new Error("Container executable must be an admitted absolute executable path");
   }
@@ -35,9 +48,8 @@ export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput
     throw new Error("Container runtime, home and temp must already be admitted");
   }
   if (input.args.some((arg) => /[\0\r\n]/.test(arg))) throw new Error("Container arguments contain a forbidden control character");
-  // Contract with the row-3 plugin-child factory: `request.command` must equal the shared Windows command-line helper's
-  // output for (command, args). Never use a probe's quoting here.
-  const command = windowsCommandLine(input.command, input.args);
+  const originalLine = windowsCommandLine(input.command, input.args);
+  const command = bootstrap === undefined ? originalLine : mxcHolderCommand(bootstrap, originalLine);
   if (command.length + 1 > WINDOWS_COMMAND_LINE_LIMIT) throw new Error("Container command line exceeds the process limit");
   const safeKeys = new Set<string>(FORWARD_ENV_KEYS.map((key) => key.toUpperCase()));
   const environment: Record<string, string> = {};
@@ -57,10 +69,8 @@ export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput
     if (isSandboxWrapperEnvKey(name)) continue;
     environment[key] = value;
   }
-  // Profile and working-directory hints must not point back into the host profile; APPDATA and LOCALAPPDATA are two.
-  // These are applied last, so neither a forwarded nor a holder value overrides them. Inside the
-  // AppContainer, Windows places the process's TEMP at `<LOCALAPPDATA>\Packages\<moniker>\AC\Temp`; with LOCALAPPDATA
-  // at the staging HOME, that temp stays inside the tree the holder adapter removes.
+  // Apply the sealed profile and temp last. The bootstrap restores the staging
+  // values from HOME and TMPDIR before starting the workload.
   Object.assign(environment, {
     HOME: input.home, USERPROFILE: input.home, APPDATA: input.home, LOCALAPPDATA: input.home,
     HOMEDRIVE: winPath.parse(input.home).root.slice(0, 2), HOMEPATH: input.home.slice(2),

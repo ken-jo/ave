@@ -3,6 +3,10 @@ import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../../permissions/mxc-extension-protocol.js";
 import type { MxcExtensionReleaseGateEvidence } from "../../permissions/mxc-extension-readiness.js";
+import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
+
+export const MXC_FIXTURE_BOOTSTRAP = "C:\\Program Files\\Ave\\resources\\windows-job\\x64\\ave-job.exe";
 
 /** Contract fields 8-13 all observed: the install record a test registers in place of the release gate. */
 export const MXC_RELEASE_GATE_EVIDENCE: MxcExtensionReleaseGateEvidence = {
@@ -53,5 +57,17 @@ export function createMxcExtensionRequest(): ContainerRequest {
     filesystem: { readwritePaths: ["C:\\Ave\\staging"], readonlyPaths: ["C:\\Ave", "C:\\Windows"], deniedPaths: [], clearPolicyOnExit: true },
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: "http://127.0.0.1:12345" } },
     ui: { disable: false, clipboard: "none", allowInputInjection: false },
+  };
+}
+
+export function createMxcHolderRequest(command = "C:\\Ave\\runtime.exe", args: readonly string[] = [], cwd = "C:\\Ave\\staging"): ContainerRequest {
+  const request = createMxcExtensionRequest();
+  const home = "C:\\Ave\\staging\\home";
+  const temp = "C:\\Ave\\staging\\temp";
+  const filesystem = request.filesystem;
+  if (filesystem?.readonlyPaths === undefined) throw new Error("Expected fixture read-only paths");
+  return { ...request, command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(command, args)), workingDirectory: cwd,
+    environment: { ...request.environment, HOME: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp, TMPDIR: temp },
+    filesystem: { ...filesystem, readonlyPaths: [...filesystem.readonlyPaths, MXC_FIXTURE_BOOTSTRAP] },
   };
 }

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { recordMxcSupervisorRuntime } from "../../../scripts/lib/mxc-sdk-packaging.mjs";
 import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";
@@ -8,11 +9,20 @@ import { buildMainBoundaryBundle } from "../../plugins/isolation/__tests__/child
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 
+export function mxcFixtureBootstrapSha256(resources: string): string {
+  const helper = join(resources, "windows-job", process.arch, "ave-job.exe");
+  if (!existsSync(helper)) throw new Error(`Missing ave-job.exe in the provisioned fixture at ${helper}. Provision a payload containing the built helper.`);
+  return createHash("sha256").update(readFileSync(helper)).digest("hex");
+}
+
 /** Stage the packaged supervisor layout beneath a fixture-owned machine installation. */
 export async function stageMxcSupervisor(install: string, executable: string): Promise<string> {
   const arch = process.arch;
   if (arch !== "x64" && arch !== "arm64") throw new Error("Unsupported supervisor fixture architecture");
   const checkout = process.cwd();
+  const bootstrap = join("windows-job", arch, "ave-job.exe");
+  const builtBootstrap = join(checkout, "resources", bootstrap);
+  if (!existsSync(builtBootstrap)) throw new Error(`Missing built ave-job.exe at ${builtBootstrap}. Run bun run build:windows-job first.`);
   const resources = join(install, "resources");
   const app = join(resources, "app.asar");
   const entryDir = join(app, "dist", "src", "main");
@@ -29,6 +39,9 @@ export async function stageMxcSupervisor(install: string, executable: string): P
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(source, target);
   };
+  copy(builtBootstrap, join(resources, bootstrap));
+  icacls(resources, "/setowner", "*S-1-5-32-544");
+  icacls(join(resources, "windows-job"), "/setowner", "*S-1-5-32-544", "/T");
   copy(executable, command);
   icacls(command, "/setowner", "*S-1-5-32-544");
   copy(windowsPathKindHelperIn(join(checkout, "resources")), windowsPathKindHelperIn(resources));

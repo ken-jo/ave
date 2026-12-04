@@ -7,7 +7,7 @@ import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-s
 import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
-import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcExtensionRequest, createMxcHolderRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
@@ -446,6 +446,50 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.runtime.holdExecutable).toHaveBeenCalledWith(createMxcExtensionRequest().command);
   });
 
+  it("holds both images until a split bootstrap record and preserves the following binary stderr", async () => {
+    const request = createMxcHolderRequest();
+    const f = transportFixture(request);
+    const observed = deferred<void>();
+    const release = vi.fn();
+    f.runtime.holdExecutable = vi.fn(command => ({ command, chain: IMAGE_CHAIN, release }));
+    const starting = f.launch(undefined, event => {
+      if (event.type === "creating") expect(event.originalImageChain).toEqual(IMAGE_CHAIN);
+      if (event.type === "native-created") observed.resolve();
+    });
+    await observed.promise;
+    expect(f.runtime.holdExecutable).toHaveBeenNthCalledWith(1, request.command);
+    expect(f.runtime.holdExecutable).toHaveBeenNthCalledWith(2, "C:\\Ave\\runtime.exe");
+    expect(f.spawn).toHaveBeenCalledExactlyOnceWith(request);
+    const record = Buffer.alloc(12);
+    record.write("AVEMXC01");
+    const payload = Buffer.from([0, 255, 65, 10]);
+    f.fixture.stderr.write(record.subarray(0, 5));
+    expect(release).not.toHaveBeenCalled();
+    f.fixture.stderr.end(Buffer.concat([record.subarray(5), payload]));
+    const child = await starting;
+    expect(release).toHaveBeenCalledTimes(2);
+    f.fixture.stdout.end();
+    f.fixture.resolve({ exitCode: 23, timedOut: false });
+    expect(await collect(child.stderr)).toEqual(payload);
+    await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
+  });
+
+  it("observes native creation and disposes when the bootstrap refuses startup", async () => {
+    const f = transportFixture(createMxcHolderRequest());
+    const record = Buffer.alloc(12);
+    record.write("AVEMXC01");
+    record.writeUInt32LE(5, 8);
+    const events: string[] = [];
+    const start = f.launch(undefined, event => {
+      events.push(event.type);
+      if (event.type === "native-created") f.fixture.stderr.write(record);
+    });
+    await expect(start).rejects.toThrow(/bootstrap refused startup/);
+    expect(events).toContain("native-created");
+    expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+    expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
+  });
+
   it.each(["revoked authorization", "replaced filesystem identity", "current authorization"])("checks %s at the SDK call after authenticated delivery", async (change) => {
     const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
     try {
@@ -501,7 +545,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
   });
 
   it("requires the supported platform and a packaged installation on the public path", async () => {
-    await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), {
+    await expect(spawnMxcExtensionProcess(createMxcHolderRequest(), {
       beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
       cwdHold: {} as Parameters<typeof spawnMxcExtensionProcess>[1]["cwdHold"],
     })).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
@@ -586,7 +630,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
   });
 
   it.runIf(process.platform === "win32")("checks artifacts only in trusted-host classification and keeps ordinary supervisor launch ordering", async () => {
-    const request = createMxcExtensionRequest();
+    const request = createMxcHolderRequest();
     const { workingDirectory: grant, filesystem } = request;
     ok(grant && filesystem);
     const directDeny = win32.join(grant, "private");

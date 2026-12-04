@@ -523,7 +523,10 @@ below the shared private HOME, temp or handoff roots. Holder adapters (rows 3 an
 place them in the dedicated staging tree, `<staging parent>\<opaque-id>`. On
 Windows the parent is `<runtime root>\staging` under the account's local
 application data (see [Runtime root](#runtime-root)). Each holder gets an exact
-grant for its own staging tree. Requests carry zero ancestor enumeration grants,
+grant for its own staging tree. On 2026-12-05, the owner approved one exact
+read-only file grant for the certified-digest `ave-job.exe` bootstrap through
+ranked admission, subject to hard denies. The release-gate record pins the
+SHA-256 for `windows-job/<arch>/ave-job.exe`. Requests carry zero ancestor enumeration grants,
 including for the staging parent and the ancestors of plugin data and payload
 roots. Requested grants cannot declare their own ownership. Admission
 rejects grants at or above plugin, cache and private HOME/temp namespace roots,

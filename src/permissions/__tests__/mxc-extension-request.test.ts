@@ -19,7 +19,12 @@ describe("sealed extension request boundary", () => {
       case "inheritance": request.inheritDefaultEnvironment = true; break;
       case "backend": request.containment = { type: "process" }; break;
       case "cwd": request.workingDirectory = "D:\\outside"; break;
-      case "drive-root": request.filesystem!.readonlyPaths!.push("C:\\"); break;
+      case "drive-root": {
+        const paths = request.filesystem?.readonlyPaths;
+        if (paths === undefined) throw new Error("Expected fixture read-only paths");
+        paths.push("C:\\");
+        break;
+      }
       case "proxy": request.network!.runtimeConfig!.networkProxy = "http://example.test:80"; break;
       case "environment": request.environment!.MXC_FFI_DIR = "C:\\override"; break;
       case "enumeration": if (request.containment?.type === "processcontainer") delete request.containment.config!.filesystem!.enumeratePaths; break;
@@ -29,7 +34,9 @@ describe("sealed extension request boundary", () => {
 
   it.each(["C:\\", "C:\\profile\\mcp-data", "C:\\profile\\mcp-data\\own"])("rejects enumeration of %s", (path) => {
     const request = createMxcExtensionRequest();
-    request.filesystem!.readonlyPaths!.push("C:\\profile\\mcp-data\\own");
+    const paths = request.filesystem?.readonlyPaths;
+    if (paths === undefined) throw new Error("Expected fixture read-only paths");
+    paths.push("C:\\profile\\mcp-data\\own");
     if (request.containment?.type !== "processcontainer") throw new Error("Expected a process container fixture");
     request.containment.config!.filesystem!.enumeratePaths = [path];
     expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);

@@ -9,6 +9,7 @@ import type { MxcHolderProcess } from "../../permissions/confined-child.js";
 import { isMxcConfinedChildLive, spawnMxcConfinedChild, type MxcConfinedChildSpawn } from "../../permissions/confined-child.js";
 import { assertMxcHolderStaging, type MxcExtensionFilesystemOwnership } from "../../permissions/mxc-filesystem-ownership.js";
 import { mxcStagingParent } from "../../permissions/mxc-runtime-root.js";
+import { parseMxcHolderCommand } from "../../permissions/mxc-holder-command.js";
 import { atOrUnder, posixExecutableReadRoot } from "../../permissions/mxc-posix.js";
 import { registerMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { isWindowsPathAtOrUnder } from "../../permissions/mxc-windows.js";
@@ -141,7 +142,9 @@ export interface MxcPluginChildIntent {
 
 /** Compare the exact command and physical cwd the holder admitted. */
 export function assertLaunchMatchesIntent(request: ContainerRequest, intent: Pick<MxcPluginChildIntent, "command" | "args" | "cwd">): void {
-  if (request.command !== windowsCommandLine(intent.command, intent.args)) {
+  const wrapped = parseMxcHolderCommand(request.command);
+  if (!wrapped) throw new MxcProcessContractError("Admitted plugin request does not use the holder bootstrap");
+  if (wrapped.originalLine !== windowsCommandLine(intent.command, intent.args)) {
     throw new MxcProcessContractError("Admitted plugin request does not run the derived command");
   }
   if (request.workingDirectory !== intent.cwd) {

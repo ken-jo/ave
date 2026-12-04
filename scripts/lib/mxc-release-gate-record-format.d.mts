@@ -17,7 +17,7 @@ export interface MxcReleaseGateRecordEvidence {
   readonly reparseSubstitutionRefused: boolean;
 }
 export type MxcReleaseGateRecordParse =
-  | { readonly ok: true; readonly evidence: MxcReleaseGateRecordEvidence }
+  | { readonly ok: true; readonly evidence: MxcReleaseGateRecordEvidence; readonly bootstrapSha256?: string }
   | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch" };
 
 export interface MxcReleaseGateRecord {

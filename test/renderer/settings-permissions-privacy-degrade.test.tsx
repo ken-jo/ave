@@ -17,7 +17,7 @@ const extensionPlan: SandboxWindowsExtensionPlan = {
   requestedBackend: "mxc", selectedBackend: "none", uiPolicy: "ui-enabled", egressIdentity: "shared",
   proxyOwnerVerified: false, hostLoopback: "bidirectional", inboundProtection: "host-firewall",
   egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" },
-  ancestorAccess: "query-enumerate-only", ancestorNameExposure: true, readiness: "unavailable", reason: "native-validation-required",
+  ancestorAccess: "none", ancestorNameExposure: false, readiness: "unavailable", reason: "native-validation-required",
 };
 const snapshot = {
   platform: "win32", enabled: true, available: true, kind: "partial", reason: "r", potentialReason: "r",

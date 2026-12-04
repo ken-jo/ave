@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
+import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -23,7 +24,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
-import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
+import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
@@ -40,9 +41,16 @@ import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.j
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 
 const FIXTURE_RESOURCES = join(process.cwd(), "fixture-ave", "resources");
+const BOOTSTRAP = "C:\\host\\resources\\windows-job\\x64\\ave-job.exe";
+
+function mxcPolicyModel(lists: Parameters<typeof buildFixturePolicy>[0]) {
+  return buildFixturePolicy({ ...lists, allowRead: [...new Set([...lists.allowRead ?? [], BOOTSTRAP])] });
+}
 const PREFLIGHT_PROTECTED_NAME = "D:\\work\\.ave\\commands";
 
 const state = vi.hoisted(() => ({
+  verifyBootstrap: vi.fn(),
+  bootstrapReadPath: undefined as string | undefined,
   plan: { selectedBackend: "mxc", readiness: "ready" },
   realPlan: false,
   executableStamp: 1n,
@@ -118,6 +126,36 @@ vi.mock("../sandbox-capability.js", async (original) => {
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
+vi.mock("../mxc-holder-bootstrap.js", () => ({
+  resolveMxcHolderBootstrap: () => {
+    state.verifyBootstrap();
+    return { path: BOOTSTRAP, sha256: "a".repeat(64) };
+  },
+  assertMxcBootstrapDigest: () => {},
+}));
+
+it.each([
+  { scenario: "digest mismatch", digest: "a".repeat(64) },
+  { scenario: "missing record entry", digest: undefined },
+])("refuses a tampered or uncertified ave-job.exe ($scenario) without creating a child", async ({ digest }) => {
+  const { getConfiguredHostResources } = await import("../../main/host-resources.js");
+  const previous = getConfiguredHostResources();
+  const bootstrap = await vi.importActual<typeof import("../mxc-holder-bootstrap.js")>("../mxc-holder-bootstrap.js");
+  unregisterReleaseGate?.();
+  unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, digest);
+  configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
+  try {
+    state.bootstrapReadPath = win32.join(FIXTURE_RESOURCES, "windows-job", process.arch, "ave-job.exe");
+    state.verifyBootstrap.mockImplementationOnce(bootstrap.resolveMxcHolderBootstrap);
+    await expect(spawnMxcConfinedChild(spec())).rejects.toBeInstanceOf(MxcImagePathUnverifiedError);
+    expect(state.verifyBootstrap).toHaveBeenCalledOnce();
+    expect(state.lease).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+  } finally {
+    state.bootstrapReadPath = undefined;
+    configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+  }
+});
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
   assertMxcExtensionSupervisorArtifacts: () => {},
@@ -193,7 +231,7 @@ vi.mock("node:fs", async (original) => {
       return actual.statSync(path, options);
     },
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => args[0] === "C:\\runtime\\runtime.exe" || args[0] === "C:\\runtime\\node.exe"
-      || args[0] === "D:\\work\\entry.js" ? Buffer.from("fixture executable") : actual.readFileSync(...args),
+      || args[0] === "D:\\work\\entry.js" || args[0] === state.bootstrapReadPath ? Buffer.from("fixture executable") : actual.readFileSync(...args),
   };
 });
 
@@ -355,6 +393,19 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it("passes one helper leaf through ranked admission without adding its directory", async () => {
+    const input = spec();
+    const holder = await spawnMxcConfinedChild(input);
+    try {
+      if (input.allowRead === undefined) throw new Error("Expected fixture read grants");
+      expect(state.admit.mock.calls[0]?.[0].allowRead).toEqual([...input.allowRead, BOOTSTRAP]);
+      const request = state.spawn.mock.calls[0]?.[0];
+      const helperDirectory = win32.dirname(BOOTSTRAP);
+      expect(request.filesystem.readonlyPaths.filter((path: string) => path.startsWith(helperDirectory))).toEqual([BOOTSTRAP]);
+      expect(request.containment.config.filesystem.enumeratePaths).toEqual([]);
+    } finally { await holder.release(); }
+  });
+
   it.runIf(ORIGINAL_PLATFORM === "win32").each((["mcp", "hook"] as const).flatMap(caller => [
     { caller, mode: "attended", policy: {} },
     { caller, mode: "headless", policy: { headless: true } },
@@ -386,6 +437,7 @@ describe("native confined holder admission", () => {
         allowExternalImageLimitation: holder.allowExternalImageLimitation && holder.command === command,
       }));
     vi.stubEnv("Path", "C:\\runtime");
+    vi.stubEnv("PATH", "C:\\runtime");
     try {
       const result = await runWithWindowsExtensionDesktopOwner("fixture", undefined, () =>
         turnExtensionPolicyContext.run({ allowExternalHooks: true, ...policy }, async () => {
@@ -978,6 +1030,7 @@ describe("native confined holder admission", () => {
       floors: [policyFloorRow(deny, "ro", "protected-name", true), requiredWriteDenyRow(deny)],
       userGrants: [], launchGrants: [],
       extensionManifests: [policyGrantRow(work, "rw", "extension-manifest", true),
+        policyGrantRow(BOOTSTRAP, "ro", "extension-manifest", true),
         policyGrantRow("C:\\runtime", "ro", "extension-manifest", true),
         policyGrantRow("C:\\Windows", "ro", "extension-manifest", true)],
     }), assertStillValid: state.validate });

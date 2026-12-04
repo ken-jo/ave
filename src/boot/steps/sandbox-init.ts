@@ -56,7 +56,7 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
     }
     return;
   }
-  unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence);
+  unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence, record.bootstrapSha256);
   log.info({ mxcReleaseGateState: getMxcReleaseGateState()?.state }, "boot: release-gate record registered");
 }
 

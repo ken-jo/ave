@@ -46,6 +46,8 @@ import { openMxcEgressLease, openMxcEgressSocketLease } from "./egress-host-list
 import type { LinuxHolderRows, LinuxHolderStaging } from "./holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
+import { assertMxcBootstrapDigest, resolveMxcHolderBootstrap } from "./mxc-holder-bootstrap.js";
+import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
 import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "./windows-data-directory.js";
@@ -54,6 +56,7 @@ import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type O
 import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "./mxc-ranked-holder-filesystem.js";
 import {
   MxcExternalImageLimitationError,
+  MxcImagePathUnverifiedError,
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
@@ -310,7 +313,7 @@ function holderPaths(): HolderPaths {
 
 /** Rechecked before spawn using object identity, size and timestamps. Refusing executables inside any holder's writable
  * root prevents a confined co-holder from making a same-size rewrite and restoring the timestamps. */
-function measureExecutableIdentity(command: string): string {
+function measureExecutableIdentity(command: string): { digest: string; held: MxcHeldImageEntry } {
   return withLocalityDecision(() => {
     const executable = admitWindowsLookupPaths([command], "mxc-launch").get(command);
     if (executable?.kind !== "file" || executable.identity === null || executable.changeTime === null) {
@@ -321,8 +324,12 @@ function measureExecutableIdentity(command: string): string {
       return route.followedLink ? undefined : localFs.lstatBigint(route.verdict);
     });
     if (!stat?.isFile()) throw new MxcProcessContractError("Container executable is not a regular file");
-    return createHash("sha256").update([winPath.normalize(executable.target).toLowerCase(), executable.identity.volumeSerial,
+    const digest = createHash("sha256").update([winPath.normalize(executable.target).toLowerCase(), executable.identity.volumeSerial,
       executable.identity.fileId, executable.changeTime, stat.size, stat.mtimeNs, stat.birthtimeNs].join("\0")).digest("hex");
+    const volume = Buffer.alloc(8);
+    volume.writeBigUInt64LE(BigInt(executable.identity.volumeSerial));
+    const held = { path: executable.target, identity: volume.toString("hex") + executable.identity.fileId.slice(2).toLowerCase() };
+    return { digest, held };
   });
 }
 
@@ -414,6 +421,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   // Checked before filesystem admission, the egress invocation and the lease. macOS has no build-time record; its
   // readiness is the boot check's proof (lead decision L2).
   if (!posixHolder) assertMxcReleaseGateEvidence();
+  const bootstrap = posixHolder ? undefined : resolveMxcHolderBootstrap();
+  const measureWindowsImages = () => {
+    if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
+    assertMxcBootstrapDigest(bootstrap.path, bootstrap.sha256);
+    const images = [measureExecutableIdentity(bootstrap.path), measureExecutableIdentity(spec.command)];
+    return {
+      executableIdentity: createHash("sha256").update(images.map(image => image.digest).join("\0")).digest("hex"),
+      images: images.map(image => image.held),
+    };
+  };
   // A runtime root that was not proved private refuses every container start.
   const runtimeRoot = requireMxcContainerStartRoot();
   spec = Object.freeze({ ...spec, args: Object.freeze([...spec.args]),
@@ -537,8 +554,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         if (measured() !== atAdmission) throw new MxcProcessContractError("Container filesystem changed after admission");
       } };
     } else {
+      if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
       const windows = admitMxcExtensionFilesystem({
-        allowRead: [...(spec.allowRead ?? [])], allowWrite: [...(spec.allowWrite ?? [])],
+        allowRead: [...(spec.allowRead ?? []), bootstrap.path], allowWrite: [...(spec.allowWrite ?? [])],
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
@@ -565,6 +583,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const footprintList = [
       ...grants.readwrite, ...grants.readonly, ...grants.denied, ...spec.filesystemOwnership.writeRoots,
       spec.cwd, ...(cwdIdentity === undefined ? [] : [cwdIdentity.realpath]), spec.home, spec.temp, spec.command,
+      ...(bootstrap === undefined ? [] : [bootstrap.path]),
     ];
     let footprintPaths: ReadonlyMap<string, string | undefined>;
     let protectedNameLimitation: ReturnType<typeof inspectMxcProtectedNameLimitation>;
@@ -587,7 +606,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       writable: forms([...grants.readwrite, spec.home, spec.temp, ...spec.filesystemOwnership.writeRoots]),
       paths: forms([...grants.readwrite, ...grants.readonly, ...grants.denied, spec.cwd, spec.home, spec.temp]),
       privateDirectories: forms([spec.home, spec.temp]),
-      command: forms([spec.command]),
+      command: forms(bootstrap === undefined ? [spec.command] : [bootstrap.path, spec.command]),
     });
     return { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy };
   });
@@ -597,8 +616,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
   const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
   // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
-  const measureIdentity = !posixHolder ? measureExecutableIdentity
-    : interpreted.length === 0 ? measurePosixExecutableIdentity
+  const measureIdentity = interpreted.length === 0 ? measurePosixExecutableIdentity
       : (command: string): string => createHash("sha256")
         .update([command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
   const assertNesting = (): void => assertNoCoHolderNesting(ownRoots);
@@ -610,23 +628,42 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   };
   assertHolderIdentity();
   const windowsFootprint = ({ footprintPaths } = prepared) => [...footprintPaths.keys(), ...[...footprintPaths.values()].filter((target): target is string => target !== undefined)];
+  const prepareWindowsLaunch = () => {
+    if (bootstrap === undefined) throw new MxcProcessContractError("Missing extension holder bootstrap");
+    const cwd = windowsCwd().realpath;
+    assertNoCoHolderNesting(prepared.ownRoots);
+    const lookup = admitWindowsLookupPaths([spec.home, spec.temp], "mxc-launch");
+    const home = lookup.get(spec.home), temp = lookup.get(spec.temp);
+    if (home?.kind !== "dir" || temp?.kind !== "dir"
+      || (spec.stagingRoot !== undefined && (
+        winPath.relative(spec.stagingRoot, spec.home) !== "home" || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
+        || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
+      throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
+    }
+    const request = buildMxcConfinedChildRequest({ ...spec, bootstrap: bootstrap.path, cwd,
+      grants: grants as MxcFilesystemGrants, proxyUrl: "http://127.0.0.1:65535" });
+    return { request, cwd, ...measureWindowsImages() };
+  };
   // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
   // See the PR description's F-admission refusal enumeration.
-  const admitWindowsRequest = (proxyUrl: string, signal: AbortSignal | undefined, filesystem = prepared,
-    checkProtectedName = false) => withLocalityDecision(() => {
+  const admitWindowsRequest = (launch: ReturnType<typeof prepareWindowsLaunch> | undefined, proxyUrl: string,
+    signal: AbortSignal | undefined, checkProtectedName = false) => withLocalityDecision(() => {
     const bootPlan = isMacExtensionPlan(plan) ? undefined : plan;
     if (bootPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
     signal?.throwIfAborted();
     spec.assertStillValid?.();
     assertParent();
-    if (checkProtectedName) filesystem.assertWindowsPolicy?.();
-    else filesystem.admitted.assertStillValid();
+    if (checkProtectedName) prepared.assertWindowsPolicy?.();
+    else admitted.assertStillValid();
     if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
 
-    const cwd = windowsCwd().realpath;
-    const request = buildMxcConfinedChildRequest({ ...spec, cwd, grants: filesystem.grants as MxcFilesystemGrants, proxyUrl });
-    assertNoCoHolderNesting(filesystem.ownRoots);
-    const admissionInput = { request, holder: spec.holder, executableIdentity: measureIdentity(spec.command), bootPlan };
+    assertNoCoHolderNesting(prepared.ownRoots);
+    if (launch === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
+    const { cwd, executableIdentity, images } = launch;
+    const network = launch.request.network;
+    if (network === undefined) throw new MxcProcessContractError("Missing extension network policy");
+    const request = { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
+    const admissionInput = { request, holder: spec.holder, executableIdentity, bootPlan };
     spec.assertRequest?.(structuredClone(request), cwd);
     const admission = createMxcExtensionAdmission(admissionInput);
     if (checkProtectedName) {
@@ -634,14 +671,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (getWindowsContainerBackendLossEpoch() !== backendLossEpoch || requireMxcContainerStartRoot() !== runtimeRoot) {
         throw new MxcProcessContractError("Extension backend changed before admission");
       }
-      assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint(filesystem));
+      assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint());
       assertManagedChildProcessAdmissionOpen(spec.label);
       assertMxcHolderLifetimeAdmissionOpen();
       assertHomeOutsideState();
       assertCwd();
-      if (filesystem.grants.watched !== undefined) assertMxcWatchedRowsCurrent(filesystem.grants.watched);
+      if (grants.watched !== undefined) assertMxcWatchedRowsCurrent(grants.watched);
     }
-    return { request, admissionInput, admission, cwd };
+    return { request, admissionInput, admission, cwd, images };
   });
   const isExternalImage = () => {
     if (!spec.allowExternalImageLimitation || spec.parent !== undefined
@@ -651,15 +688,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       && !isWindowsPathAtOrUnder(spec.command, winPath.dirname(resources.resourcePath));
   };
   const externalImage = isExternalImage();
+  const windowsLaunch = posixHolder ? undefined : withLocalityDecision(prepareWindowsLaunch);
   if (protectedNameLimitation !== undefined || externalImage) {
     // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
-    admitWindowsRequest("http://127.0.0.1:65535", spec.signal, prepared, true);
+    admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal, true);
     if (externalImage && protectedNameLimitation !== undefined) {
       throw new MxcWritableDenyAncestorError(protectedNameLimitation.denied, protectedNameLimitation.grant);
     }
     throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
   }
-  if (dataDirectory !== undefined) admitWindowsRequest("http://127.0.0.1:65535", spec.signal);
+  if (dataDirectory !== undefined) admitWindowsRequest(windowsLaunch, "http://127.0.0.1:65535", spec.signal);
   assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
@@ -835,8 +873,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         for (const admission of [signal, parentAdmission]) admission?.removeEventListener("abort", revoke);
       }
     } else {
-      const { request, admissionInput, admission } = admitWindowsRequest(proxyUrl, signal);
-      const currentIdentity = () => ({ ...admissionInput, executableIdentity: measureIdentity(spec.command) });
+      const { request, admissionInput, admission, images } = admitWindowsRequest(windowsLaunch, proxyUrl, signal);
+      const currentIdentity = () => ({ ...admissionInput, executableIdentity: measureWindowsImages().executableIdentity });
       const assertPreparation = (phase?: "create") => {
         assertHolder(phase);
         assertManagedChildProcessAdmissionOpen(spec.label);
@@ -867,6 +905,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           ...(dataHold === undefined ? {} : { dataHold }),
           signal: startSignal,
           onOwned: (process) => { native = process; },
+          onLifecycle: (event) => {
+            if (event.type !== "creating") return;
+            const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
+            if (images.some((expected, index) => {
+              const actual = leaves[index];
+              return !actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity;
+            })) throw new MxcImagePathUnverifiedError();
+          },
           paths: windowsFootprint(),
           beforeSupervisor: () => withLocalityDecision(() => {
             assertPreparation();
