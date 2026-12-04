@@ -1593,6 +1593,7 @@ export class McpManager {
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
           windowsLifecycle,
+          windowsStdio ? local?.componentLaunchEvidence("mcp", projection.owner.localId) : undefined,
         );
         try {
           await client.connect(signal);

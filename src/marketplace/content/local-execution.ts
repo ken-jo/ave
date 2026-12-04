@@ -27,7 +27,7 @@ function candidateCleanupUnverified(error: unknown): boolean {
 }
 
 export interface LocalExecutionCandidate extends Omit<InstalledAgentPluginRuntime, "dir" | "generationId"> {
-  source: Omit<LocalExecutionAuthority, "assertStart" | "assertReconnect" | "componentDir" | "signal" | "launchReason">;
+  source: Omit<LocalExecutionAuthority, "assertStart" | "assertReconnect" | "componentDir" | "componentLaunchEvidence" | "signal" | "launchReason">;
   path: string;
 }
 
@@ -40,7 +40,7 @@ interface LocalActivation {
   candidate: LocalExecutionCandidate;
   generation: LocalGeneration;
   definition: string;
-  item: InstalledAgentPluginRuntime;
+  item: InstalledAgentPluginRuntime & { localExecution: LocalExecutionAuthority };
   revoked: AbortController;
   retirements: Promise<void>[];
   approvedComponents: LocalApprovedComponent[];
@@ -127,7 +127,7 @@ export class LocalExecution {
     if (active?.definition === definition && !active.revoked.signal.aborted && candidate.source.isCurrent(candidate.source.workspace)) {
       const connected = new Set(this.manager.listServers().filter(({ status }) => status === "connected").map(({ id }) => id));
       if (this.mcp.allServersConnected(candidate.name, connected)) {
-        active.item.localExecution?.assertStart();
+        active.item.localExecution.assertStart();
         await this.updateReview(active);
         return;
       }
@@ -135,6 +135,10 @@ export class LocalExecution {
     const componentFiles = new Map([
       ...components.hooks.map((_, index) => [`hook:${index}`, reachableHooks.get(index) ?? null] as const),
       ...Object.keys(components.mcpServers).map((name) => [`mcp:${name}`, reachableMcp.get(name) ?? null] as const),
+    ]);
+    const commandDefinitions = new Map<string, string | undefined>([
+      ...components.hooks.map(({ command }, index) => [`hook:${index}`, command[0]] as const),
+      ...Object.entries(components.mcpServers).map(([id, server]) => [`mcp:${id}`, server.transport === "stdio" ? server.command : undefined] as const),
     ]);
     const generation = await stageLocalGeneration(files, componentFiles);
     const revoked = new AbortController();
@@ -145,6 +149,13 @@ export class LocalExecution {
       signal: revoked.signal,
       launchReason: "reload",
       componentDir: (kind, id) => generation.componentDir(`${kind}:${id}`),
+      componentLaunchEvidence: (kind, id) => {
+        const commandDefinition = commandDefinitions.get(`${kind}:${id}`);
+        const packageHash = kind === "hook" ? digests.hooks[Number(id)] : digests.mcpServers[id];
+        if (!commandDefinition || !packageHash) throw new Error("Local command has no sealed launch definition");
+        return Object.freeze({ generation: JSON.stringify([candidate.name, generation.generationId]), commandDefinition,
+          packageHash, assertPackageCurrent: localExecution.assertStart });
+      },
       isCurrent: (workspace) => !revoked.signal.aborted && candidate.source.isCurrent(workspace),
       assertReconnect: () => {
         if (!candidate.source.isCurrent(this.workspace())) throw new Error("Local MCP source is unavailable in this workspace");
@@ -251,7 +262,6 @@ export class LocalExecution {
   ): Promise<Promise<void>[]> {
     const retired: Promise<void>[] = [];
     const base = active.item.localExecution;
-    if (!base) throw new Error("Local activation has no execution authority");
     let preparing = true;
     const preparationSignal = AbortSignal.any([signal, base.signal]);
     const localExecution: LocalExecutionAuthority = {

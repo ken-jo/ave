@@ -42,6 +42,7 @@ const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
   connect: vi.fn<(config: McpServerConfig, signal?: AbortSignal, admitStart?: () => void) => Promise<void>>(async () => {}),
   windowsProjects: vi.fn(),
+  windowsEvidence: vi.fn<(evidence?: import("../../../permissions/windows-extension-launch.js").WindowsExtensionLocalEvidence) => void>(),
   disconnect: vi.fn(),
   audit: vi.fn(),
 }));
@@ -53,8 +54,10 @@ vi.mock("../../../mcp/mcp-client.js", () => ({
   McpClient: class {
     constructor(private readonly config: McpServerConfig, _policy: unknown, private readonly registry: ToolRegistry,
       _fetch?: unknown, _auth?: unknown, _inputs?: unknown, _secret?: unknown, private readonly admitStart?: () => void,
-      windowsProject?: unknown) {
+      windowsProject?: unknown, _package?: unknown, _lifecycle?: unknown,
+      evidence?: import("../../../permissions/windows-extension-launch.js").WindowsExtensionLocalEvidence) {
       calls.windowsProjects(windowsProject);
+      calls.windowsEvidence(evidence);
     }
     async connect(signal?: AbortSignal) {
       await calls.connect(this.config, signal, this.admitStart);
@@ -458,7 +461,7 @@ it("uses an attended one-start answer for local stdio and withdraws the question
 
   expect(ask).toHaveBeenCalledOnce();
   expect(manager.listServers()).toHaveLength(1);
-  await runtime.replace(item, reloadSignal);
+  await runtime.replace({ ...item, version: "1.0.1" }, reloadSignal);
   expect(listPendingExtensionStarts()).toHaveLength(1);
   await runtime.withdraw("source");
   expect(listPendingExtensionStarts()).toEqual([]);
@@ -491,7 +494,7 @@ it.runIf(process.platform === "win32").each(["current", "stopped"] as const)("re
     admitStart?.();
     nativeStart();
   });
-  await runtime.replace(item, reloadSignal);
+  await runtime.replace({ ...item, version: "1.0.1" }, reloadSignal);
   expect(listPendingExtensionStarts()).toHaveLength(1);
   await settlePendingExtensionStarts({ sessionId: "fixture", attended: true });
   expect(ask).not.toHaveBeenCalled();
@@ -513,7 +516,7 @@ it.runIf(process.platform === "win32").each(["current", "stopped"] as const)("re
   expect(manager.listServers()).toHaveLength(state === "stopped" ? 0 : 1);
 });
 
-it.runIf(process.platform === "win32")("passes the admitted Windows project identity to the staged MCP client", async () => {
+it.runIf(process.platform === "win32")("passes the project identity and the exact local stdio seal to the Windows MCP client", async () => {
   const item = candidate("fixture");
   const project = { id: "physical-project", root: workspace };
   item.content.components.mcpServers.review = {
@@ -522,6 +525,13 @@ it.runIf(process.platform === "win32")("passes the admitted Windows project iden
   await runtime.replace({ ...item, source: { ...item.source, project } }, reloadSignal);
   await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
   expect(calls.windowsProjects).toHaveBeenLastCalledWith(project);
+  const evidence = calls.windowsEvidence.mock.lastCall?.[0];
+  const packageHash = agentPluginComponentDigests(item.content.components, item.content.files, true).mcpServers.review;
+  expect(evidence).toMatchObject({ commandDefinition: "node", packageHash });
+  expect(evidence?.assertPackageCurrent).toBeTypeOf("function");
+  evidence?.assertPackageCurrent();
+  await runtime.withdraw("source");
+  expect(() => evidence?.assertPackageCurrent()).toThrow(/unavailable/u);
 });
 
 it("rotates one credential from its activated seal without starting another connector", async () => {

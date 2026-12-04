@@ -118,6 +118,10 @@ export interface WindowsExtensionDefinition {
   readonly assertPackageCurrent?: () => void;
 }
 
+export type WindowsExtensionLocalEvidence = Required<Pick<WindowsExtensionDefinition,
+  "generation" | "commandDefinition" | "packageHash" | "assertPackageCurrent"
+>>;
+
 interface WindowsExtensionRequest {
   readonly kind: ExactLaunchDefinition["kind"];
   readonly componentId: string;
@@ -322,6 +326,7 @@ async function startTrustedWindowsExtension<T>(
   input.assertDenyRules?.();
   assertPathsAllowed([launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : []),
     ...(limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
+  launch.assertPackageCurrent?.();
   const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
   try {
     attempt.enterHost();

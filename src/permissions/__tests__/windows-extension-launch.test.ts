@@ -10,6 +10,8 @@ import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import type { LocalExecutionAuthority } from "../../marketplace/content/service.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../plugins/isolation/plugin-child-main.js";
@@ -258,6 +260,8 @@ vi.mock("../windows-extension-trust.js", async (original) => ({
   windowsExtensionFingerprintKey: () => Buffer.alloc(32, 7),
   prepareWindowsExtensionTrustStorage: async () => {},
 }));
+
+withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("ordinary Windows target admission", () => {
   let cwd: string;
@@ -735,7 +739,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
-  function pluginHookFixture(pluginId = "fixture") {
+  function pluginHookFixture(pluginId = "fixture", localExecution?: LocalExecutionAuthority) {
     const manager = new ScriptHookManager();
     const trust = new PluginHookTrustStore();
     vi.spyOn(trust, "isApproved").mockReturnValue(true);
@@ -743,7 +747,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const publish = (activationId: string, generationId = "installed", level = "strict", entryId = "pre",
       entries = [{ id: entryId, matcher: undefined as string | undefined }], args: string[] = []) => {
       manager.publishPluginGeneration([{
-        owner: { pluginId, pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
+        owner: { pluginId, pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId,
+          ...(localExecution ? { localExecution } : {}) },
         entries: entries.map(({ id, matcher }) => ({
           id, event: "pre", command: [command, ...args], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config",
           ...(matcher === undefined ? {} : { matcher }),
@@ -757,6 +762,45 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     publish("first activation");
     return { manager, publish, run };
   }
+
+  it.each(["hook", "stdio MCP"] as const)("refuses %s creation when the local package seal changes during handoff", async (kind) => {
+    const controller = new AbortController();
+    const id = "local-package-seal";
+    let sealed = true;
+    const assertPackageCurrent = vi.fn(() => {
+      if (!sealed) throw new Error("Local package seal changed");
+    });
+    const evidence = { generation: "local generation", commandDefinition: command,
+      packageHash: "a".repeat(64), assertPackageCurrent };
+    const local: LocalExecutionAuthority = {
+      sourceId: "linked-source", receiptScope: { child: "", physicalPath: cwd }, signal: controller.signal,
+      launchReason: "reload", source: "linked", scope: "profile", refreshPolicy: async () => {},
+      isCurrent: () => true, assertStart: () => {}, assertReconnect: () => {},
+      componentDir: () => cwd, componentLaunchEvidence: () => evidence,
+    };
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
+    const client = new McpClient({ id, transport: "stdio", command, cwd, bundledPayloadRoot: cwd },
+      governance, new ToolRegistry(), unusedNetworkFetch, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, evidence);
+    const create = vi.fn();
+    answer("yes", () => { expect(assertPackageCurrent).toHaveBeenCalled(); });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      sealed = false;
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    if (kind === "hook") {
+      const result = await pluginHookFixture(id, local).run("local");
+      expect(result.results[0]?.reason).toContain("Local package seal changed");
+    } else {
+      await expect(runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect()))
+        .rejects.toThrow("Local package seal changed");
+    }
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+  });
 
   it.each(["hook", "entry child"] as const)("asks again when the %s definition changes during its card", async caller => {
     const version = "1.0.0";

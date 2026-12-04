@@ -1005,6 +1005,7 @@ export function createOutOfProcessPluginFactory(
             return {
               source: context.pluginRoot,
               generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity }),
+              ...(local ? { packageHash: local.capture.receipt.artifactSha256, assertPackageCurrent: assertLocalCurrent } : {}),
               command: intent.command, args: intent.args, scripts: [childEntryPath, spec.launch.entryPath],
               ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
               cwd: intent.cwd, environment: intent.baseEnv,
