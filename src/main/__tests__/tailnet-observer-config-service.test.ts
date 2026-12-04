@@ -56,6 +56,7 @@ function service(options: {
   choosePort?: (preferred: number) => Promise<number | null>;
   runServe?: (input: { cliPath: string; port: number }) => Promise<TailscaleServeOutcome>;
   ownDeviceAdmission?: boolean;
+  readOwnDeviceAdmission?: () => Promise<boolean>;
   writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 } = {}) {
   return createTailnetObserverConfigService({
@@ -74,7 +75,7 @@ function service(options: {
     probeEnvironment: options.probeEnvironment ?? (async () => options.environment ?? readyEnvironment()),
     restartListener: options.restartListener ?? (async () => undefined),
     // Injected for the same reason: the admission record is real host state, and reading it would make this matrix depend on the developer's own.
-    readOwnDeviceAdmission: async () => options.ownDeviceAdmission === true,
+    readOwnDeviceAdmission: options.readOwnDeviceAdmission ?? (async () => options.ownDeviceAdmission === true),
     writeOwnDeviceAdmission: options.writeOwnDeviceAdmission ?? (async () => undefined),
     choosePort: options.choosePort,
     ...(options.runServe === undefined ? {} : { runServe: options.runServe as never }),
@@ -552,7 +553,7 @@ it("projects an origin only when the live Web listener matches the verified priv
   expect((await service({ ...changed, environment }).snapshot()).verifiedWebOrigin).toBeNull();
 });
 
-it("discards forwarding evidence when the listener stops during the probe", async () => {
+it.each(["environment probe", "admission read"] as const)("discards forwarding evidence when the listener stops during the %s", async boundary => {
   const port = DEFAULT_TAILNET_OBSERVER_PORT;
   const dnsName = "desk.example-tailnet.ts.net";
   const live = {
@@ -565,8 +566,12 @@ it("discards forwarding evidence when the listener stops during the probe", asyn
       webOrigin: `https://${dnsName}`,
     },
     probeEnvironment: async () => {
-      live.listeningPort = null;
+      if (boundary === "environment probe") live.listeningPort = null;
       return readyEnvironment({ dnsName, privateServePort: port });
+    },
+    readOwnDeviceAdmission: async () => {
+      if (boundary === "admission read") live.listeningPort = null;
+      return false;
     },
   };
   expect(await service(live).snapshot()).toMatchObject({ listeningPort: null, verifiedWebOrigin: null });

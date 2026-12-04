@@ -147,6 +147,10 @@ function PairingStepRow({ step, number, title, reason, children }: {
   );
 }
 
+function formatPairingTime(time: number | null, unknown: string): string {
+  return time === null || Number.isNaN(new Date(time).getTime()) ? unknown : formatMediumDateTime(time);
+}
+
 /** Local-owner controls for the Tailnet pairing/share boundary. The renderer may choose a fixed-duration preset and opaque
  * pairing id only; main resolves the current conversation and inserts fresh keyboard intent at the preload edge. */
 export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentProps) {
@@ -158,7 +162,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   const [loading, setLoading] = useState(true);
   const [observer, setObserver] = useState<TailnetObserverSnapshot | null>();
   const observerRevision = useRef(0);
-  const [qrVerification, setQrVerification] = useState<{ origin: string; expiresAt: number } | null>(null);
+  const [qrVerification, setQrVerification] = useState<{ invitationId: string; origin: string; expiresAt: number } | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [admissionTarget, setAdmissionTarget] = useState<HTMLDivElement | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -227,12 +231,30 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     return () => window.clearInterval(timer);
   }, [issuedInvitation, snapshot]);
 
+  const issuedInvitationId = issuedInvitation?.id;
+  useEffect(() => {
+    if (issuedInvitationId === undefined) return;
+    let current = true;
+    const revision = observerRevision.current;
+    const expiresAt = Date.now() + QR_VERIFICATION_LIFETIME_MS;
+    void (async () => {
+      const verification = await api.tailnetObserver.snapshot().catch(() => null);
+      if (!current || revision !== observerRevision.current) return;
+      const next = verification?.ok ? verification.snapshot : null;
+      handleObserverSnapshot(next);
+      const origin = verifiedTailnetPhoneOrigin(next);
+      if (origin !== null) setQrVerification({ invitationId: issuedInvitationId, origin, expiresAt });
+    })();
+    return () => { current = false; };
+  }, [api, handleObserverSnapshot, issuedInvitationId]);
+
   const steps = projectTailnetPairingSteps({ observer, sharing: snapshot, loading, now });
   const activePairings = steps.active;
   const visibleInvitation = issuedInvitation !== null && issuedInvitation.expiresAt > now
     && snapshot?.invitations.some(entry => entry.id === issuedInvitation.id)
     ? issuedInvitation : null;
-  const qrOrigin = qrVerification !== null && qrVerification.expiresAt > now ? qrVerification.origin : null;
+  const qrOrigin = qrVerification !== null && qrVerification.invitationId === visibleInvitation?.id
+    && qrVerification.expiresAt > now ? qrVerification.origin : null;
 
   const runMutation = useCallback(async (
     key: string,
@@ -259,25 +281,14 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     setBusy("invitation");
     setFeedback(null);
     resetCopied();
-    setQrVerification(null);
     try {
       const result = await api.tailnetSharing.createInvitation(invitationDuration);
       if (!result.ok) {
         setFeedback({ tone: "error", text: errorText(result.error, t) });
         return;
       }
-      const revision = observerRevision.current;
-      const expiresAt = Date.now() + QR_VERIFICATION_LIFETIME_MS;
-      const verification = await api.tailnetObserver.snapshot().catch(() => null);
-      if (revision === observerRevision.current) {
-        const next = verification?.ok ? verification.snapshot : null;
-        handleObserverSnapshot(next);
-        const origin = verifiedTailnetPhoneOrigin(next);
-        if (origin !== null) setQrVerification({ origin, expiresAt });
-      }
       // This component state is the sole renderer home of the raw code. A snapshot/change event can never recreate it after
       // unmount.
-      setNow(Date.now());
       setIssuedInvitation(result.invitation);
       setFeedback({ tone: "success", text: t("tailnetAccessTab.operationSucceeded") });
       await refresh();
@@ -286,7 +297,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     } finally {
       setBusy(null);
     }
-  }, [api, handleObserverSnapshot, invitationDuration, refresh, resetCopied, t]);
+  }, [api, invitationDuration, refresh, t]);
 
   const copyInvitation = useCallback(() => {
     if (visibleInvitation && visibleInvitation.expiresAt > Date.now()) copyToClipboard(visibleInvitation.code);
@@ -433,7 +444,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                       <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
                       <code className="font-mono text-xs">Tailnet · {pairing.actorFingerprint}</code>
                       <p className="text-xs text-muted-foreground">
-                        {t("tailnetAccessTab.claimedAt", { time: pairing.claimedAt === null ? t("tailnetAccessTab.unknownTime") : formatMediumDateTime(pairing.claimedAt) })}
+                        {t("tailnetAccessTab.claimedAt", { time: formatPairingTime(pairing.claimedAt, t("tailnetAccessTab.unknownTime")) })}
                       </p>
                     </div>
                     <Button size="sm" disabled={busy !== null} onClick={() => void runMutation(`activate:${pairing.id}`, () => api.tailnetSharing.activatePairing(pairing.id))}>
@@ -573,7 +584,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                         {" · "}{t("tailnetAccessTab.shareCount", { count: steps.shares.filter(share => share.pairingId === pairing.id).length })}
                       </p>
                       <p className="text-xs text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
-                        time: pairing.lastSeenAt === null ? t("tailnetAccessTab.unknownTime") : formatMediumDateTime(pairing.lastSeenAt),
+                        time: formatPairingTime(pairing.lastSeenAt, t("tailnetAccessTab.unknownTime")),
                       })}</p>
                     </div>
                     {pairing.state === "active" ? <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void runMutation(`revoke-pairing:${pairing.id}`, () => api.tailnetSharing.revokePairing(pairing.id))}>

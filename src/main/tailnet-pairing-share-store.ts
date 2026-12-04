@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../lib/logger.js";
 import { TailnetOwnerIdentityError } from "./tailnet-owner-identity.js";
-import { isTailnetPairingDisplayMetadata, normalizeTailnetPairingDisplayTimes, sanitizeTailnetDeviceLabel, type TailnetOwnerIdentityErrorCode, type TailnetPairingDisplayMetadata, type TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
+import type { TailnetOwnerIdentityErrorCode } from "../shared/tailnet-sharing.js";
 // Pairing identifies an account without granting transcript or control access; an exact current conversation needs a separate bounded share. Never
 // persist raw logins, invite codes, or conversation IDs.
 import { randomBytes as nodeRandomBytes, randomUUID as nodeRandomUuid } from "node:crypto";
@@ -19,8 +19,7 @@ import { hasExactKeys, isRecord } from "../shared/is-record.js";
 import { isNonNegativeSafeInteger, isPositiveSafeInteger } from "../shared/safe-integer.js";
 
 const log = createLogger("tailnet-pairing-share-store");
-const STORE_VERSION = 2;
-const LAST_SEEN_WRITE_INTERVAL_MS = 60_000;
+const STORE_VERSION = 1;
 const DEFAULT_FILE_NAME = "pairing-share.json";
 const DEFAULT_INVITE_TTL_MS = 10 * 60 * 1_000;
 const DEFAULT_PENDING_TTL_MS = 10 * 60 * 1_000;
@@ -57,11 +56,19 @@ export interface TailnetPairingShareAuthority {
   readonly permission: TailnetSharePermission;
 }
 
+export interface TailnetOwnerPairingSummary {
+  readonly claimedAt: number;
+  readonly id: string;
+  // Opaque account fingerprint, not a raw Serve login.
+  readonly actorFingerprint: string;
+  readonly state: "pending" | "active";
+  readonly expiresAt: number | null;
+}
 
 interface TailnetOwnerShareSummary {
+  readonly isCurrentConversation: boolean;
   readonly id: string;
   readonly pairingId: string;
-  readonly isCurrentConversation: boolean;
   readonly actorFingerprint: string;
   readonly permission: TailnetSharePermission;
   readonly expiresAt: number;
@@ -70,7 +77,7 @@ interface TailnetOwnerShareSummary {
 export interface TailnetOwnerSharingSnapshot {
   readonly ownerIdentityError?: TailnetOwnerIdentityErrorCode;
   readonly invitations: readonly { readonly id: string; readonly expiresAt: number }[];
-  readonly pairings: readonly TailnetSharingPairingSummary[];
+  readonly pairings: readonly TailnetOwnerPairingSummary[];
   readonly shares: readonly TailnetOwnerShareSummary[];
 }
 
@@ -94,7 +101,7 @@ interface StoredInvitation {
   readonly pairingId: string | null;
 }
 
-interface StoredPairing extends TailnetPairingDisplayMetadata {
+interface StoredPairing {
   readonly id: string;
   readonly actorId: TailnetShareActorId;
   readonly invitationId: string;
@@ -161,28 +168,13 @@ function validInvitation(value: unknown): value is StoredInvitation {
       || (value.state === "claimed" && uuid(value.pairingId)));
 }
 
-const LEGACY_PAIRING_KEYS = [
-  "id", "actorId", "invitationId", "createdAt", "state", "epoch",
-  "expiresAt", "activatedAt", "terminalAt",
-] as const;
-
-const UNKNOWN_PAIRING_METADATA = Object.freeze({ label: null, lastSeenAt: null, claimedAt: null });
-
-function migrateStore(value: unknown): unknown {
-  if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.pairings)) return value;
-  if (value.pairings.length > MAX_PAIRINGS || !value.pairings.every(pairing => isRecord(pairing) && hasExactKeys(pairing, LEGACY_PAIRING_KEYS))) throw fail();
-  return {
-    ...value,
-    version: STORE_VERSION,
-    pairings: value.pairings.map(pairing => ({ ...pairing, ...UNKNOWN_PAIRING_METADATA })),
-  };
-}
-
 function validPairing(value: unknown): value is StoredPairing {
   if (
     !isRecord(value)
-    || !hasExactKeys(value, [...LEGACY_PAIRING_KEYS, "label", "lastSeenAt", "claimedAt"])
-    || !isTailnetPairingDisplayMetadata(value)
+    || !hasExactKeys(value, [
+      "id", "actorId", "invitationId", "createdAt", "state", "epoch",
+      "expiresAt", "activatedAt", "terminalAt",
+    ])
     || !uuid(value.id)
     || !isTailnetShareActorId(value.actorId)
     || !uuid(value.invitationId)
@@ -208,7 +200,6 @@ function validPairing(value: unknown): value is StoredPairing {
       && value.terminalAt === null;
   }
   return value.expiresAt === null
-    && value.label === null && value.lastSeenAt === null && value.claimedAt === null
     && value.activatedAt === null
     && isNonNegativeSafeInteger(value.terminalAt)
     && value.terminalAt >= value.createdAt;
@@ -379,7 +370,6 @@ function prune(state: StoreState, now: number): { readonly state: StoreState; re
     changed = true;
     return {
       ...entry,
-      ...UNKNOWN_PAIRING_METADATA,
       state: "expired",
       epoch: nextEpoch(entry.epoch),
       expiresAt: null,
@@ -457,7 +447,7 @@ function revokePairingIds(state: StoreState, ids: ReadonlySet<string>, now: numb
   return {
     ...state,
     pairings: state.pairings.map(pairing => ids.has(pairing.id) && (pairing.state === "active" || pairing.state === "pending")
-      ? { ...pairing, ...UNKNOWN_PAIRING_METADATA, state: "revoked", epoch: nextEpoch(pairing.epoch), expiresAt: null, activatedAt: null, terminalAt: now } : pairing),
+      ? { ...pairing, state: "revoked", epoch: nextEpoch(pairing.epoch), expiresAt: null, activatedAt: null, terminalAt: now } : pairing),
     shares: state.shares.map(share => ids.has(share.pairingId) && share.state === "active"
       ? { ...share, state: "revoked", epoch: nextEpoch(share.epoch), terminalAt: now } : share),
   };
@@ -467,10 +457,6 @@ function revokePairingIds(state: StoreState, ids: ReadonlySet<string>, now: numb
 export class TailnetPairingShareStore {
   private readonly namespace: FeatureNamespaceHandle;
   private readonly fileName: string;
-  private readonly activityFileName: string;
-  private activity: ReadonlyMap<string, number> = new Map();
-  private activityReadStarted = false;
-  private readonly activityWrites = new Set<"update" | "cleanup">();
   private readonly now: () => number;
   private readonly randomUuid: () => string;
   private readonly randomBytes: (size: number) => Buffer;
@@ -478,7 +464,6 @@ export class TailnetPairingShareStore {
   private readonly shareTtlMs: number;
   private readonly mutex = new AsyncMutex();
   private readonly ownerGuards = new AsyncLocalStorage<() => void>();
-  private readonly displayListeners = new Set<ChangeListener>();
   private readonly listeners = new Set<ChangeListener>();
   private state: StoreState | undefined;
   private readonly getOwnerActorId: () => TailnetShareActorId | null;
@@ -489,7 +474,6 @@ export class TailnetPairingShareStore {
     this.getOwnerActorId = options.getOwnerActorId ?? (() => null);
     this.namespace = options.namespace ?? openFeatureNamespace(TAILNET_SHARING_FEATURE, undefined, { role: "authority" });
     this.fileName = options.fileName ?? DEFAULT_FILE_NAME;
-    this.activityFileName = `${this.fileName}.activity.json`;
     this.now = options.now ?? Date.now;
     this.randomUuid = options.randomUuid ?? nodeRandomUuid;
     this.randomBytes = options.randomBytes ?? nodeRandomBytes;
@@ -523,13 +507,8 @@ export class TailnetPairingShareStore {
       } catch {
         throw fail();
       }
-      // Display metadata is normalized in memory and saved with the next authority write.
-      const migrated = migrateStore(parsed);
-      const normalized = isRecord(migrated) && Array.isArray(migrated.pairings) && migrated.pairings.length <= MAX_PAIRINGS
-        ? { ...migrated, pairings: migrated.pairings.map(normalizeTailnetPairingDisplayTimes) }
-        : migrated;
-      if (!validState(normalized)) throw fail();
-      const pruned = { ...prune(normalized, this.checkedNow()) };
+      if (!validState(parsed)) throw fail();
+      let pruned = { ...prune(parsed, this.checkedNow()) };
       const owner = this.ownerActorId();
       const invalid = owner === null ? [] : pruned.state.pairings.filter(pairing => (pairing.state === "pending" || pairing.state === "active") && pairing.actorId !== owner);
       if (invalid.length > 0) {
@@ -541,10 +520,6 @@ export class TailnetPairingShareStore {
       this.state = pruned.state;
       if (pruned.changed) await this.persist(pruned.state);
     });
-    if (!this.activityReadStarted) {
-      this.activityReadStarted = true;
-      void this.loadActivity();
-    }
   }
 
   withOwnerIdentityGuard<T>(guard: () => void, operation: () => Promise<T>): Promise<T> {
@@ -556,13 +531,9 @@ export class TailnetPairingShareStore {
     this.emitChange();
   }
 
-  subscribe(listener: ChangeListener, options?: { includeDisplay?: boolean }): () => void {
+  subscribe(listener: ChangeListener): () => void {
     this.listeners.add(listener);
-    if (options?.includeDisplay) this.displayListeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-      this.displayListeners.delete(listener);
-    };
+    return () => this.listeners.delete(listener);
   }
 
   async createInvitation(ttlMs = this.invitationTtlMs): Promise<TailnetPairingInvitation> {
@@ -594,7 +565,6 @@ export class TailnetPairingShareStore {
   async claimInvitation(
     code: string,
     claimedActorId: TailnetShareActorId,
-    deviceLabel?: string,
   ): Promise<TailnetPairingClaim | null> {
     if (!invitationCode(code) || !isTailnetShareActorId(claimedActorId)) return null;
     return await this.mutate((state, now) => {
@@ -627,9 +597,6 @@ export class TailnetPairingShareStore {
         invitationId: invitations[invitationIndex]!.id,
         createdAt: now,
         state: "pending",
-        label: sanitizeTailnetDeviceLabel(deviceLabel),
-        claimedAt: now,
-        lastSeenAt: now,
         epoch: 1,
         expiresAt,
         activatedAt: null,
@@ -644,7 +611,7 @@ export class TailnetPairingShareStore {
   }
 
   // Reuse existing pending or active pairing on reload so waiting pages cannot spend invitation budget repeatedly.
-  currentPairing(resolvedActorId: TailnetShareActorId): TailnetSharingPairingSummary | null {
+  currentPairing(resolvedActorId: TailnetShareActorId): TailnetOwnerPairingSummary | null {
     if (!isTailnetShareActorId(resolvedActorId)) return null;
     const state = this.requireState();
     const now = this.checkedNow();
@@ -662,85 +629,10 @@ export class TailnetPairingShareStore {
           actorFingerprint: fingerprint(pairing.actorId),
           state: pairing.state,
           expiresAt: pairing.expiresAt,
-          label: pairing.label,
-          claimedAt: pairing.claimedAt,
-          lastSeenAt: this.displayLastSeenAt(pairing),
+          claimedAt: pairing.createdAt,
         });
   }
 
-  enqueueAuthenticatedAccess(actorId: TailnetShareActorId, pairingId: string, assertIdentity: () => void): void {
-    try {
-      assertIdentity();
-      if (this.getOwnerActorId() !== actorId) return;
-      const now = this.checkedNow();
-      const pairing = this.state?.pairings.find(entry => entry.id === pairingId && entry.actorId === actorId
-        && this.canDisplayActivity(entry, now));
-      if (!pairing) return;
-      const lastSeenAt = this.displayLastSeenAt(pairing);
-      if (lastSeenAt !== null && now - lastSeenAt < LAST_SEEN_WRITE_INTERVAL_MS) return;
-      if (!isTailnetPairingDisplayMetadata({ ...UNKNOWN_PAIRING_METADATA, lastSeenAt: now })) return;
-      this.activity = new Map(this.activity).set(pairingId, now);
-      this.flushActivity("update");
-      queueMicrotask(() => this.notifyListeners(this.displayListeners));
-    } catch (error) {
-      if (!(error instanceof TailnetOwnerIdentityError)) log.warn("tailnet-last-seen-enqueue-failed");
-    }
-  }
-
-  private canDisplayActivity(pairing: StoredPairing, now: number): boolean {
-    return !this.invalidatedPairings.has(pairing.id) && (pairing.state === "active"
-      || (pairing.state === "pending" && pairing.expiresAt !== null && pairing.expiresAt > now));
-  }
-
-  private displayLastSeenAt(pairing: StoredPairing): number | null {
-    const lastSeenAt = this.activity.get(pairing.id);
-    return lastSeenAt === undefined ? pairing.lastSeenAt : Math.max(pairing.lastSeenAt ?? 0, lastSeenAt);
-  }
-
-  private liveActivity(entries: Iterable<readonly [string, unknown]>): ReadonlyMap<string, number> {
-    const now = this.checkedNow();
-    const live = new Map(this.state?.pairings
-      .filter(pairing => this.canDisplayActivity(pairing, now))
-      .map(pairing => [pairing.id, pairing.createdAt]));
-    const activity = new Map<string, number>();
-    for (const [id, lastSeenAt] of entries) {
-      const createdAt = live.get(id);
-      if (createdAt !== undefined && isNonNegativeSafeInteger(lastSeenAt)
-        && lastSeenAt >= createdAt && lastSeenAt <= now) activity.set(id, lastSeenAt);
-    }
-    return activity;
-  }
-
-  private async loadActivity(): Promise<void> {
-    try {
-      const saved = await this.namespace.readJson<unknown>(this.activityFileName, null);
-      if (saved === null) return;
-      const entries = isRecord(saved) ? Object.entries(saved) : [];
-      const live = this.liveActivity(entries);
-      if (live.size > 0) {
-        this.activity = new Map([...live, ...this.activity]);
-        this.notifyListeners(this.displayListeners);
-      }
-      if (!isRecord(saved) || live.size !== entries.length) this.flushActivity("cleanup");
-    } catch {
-      log.warn("tailnet-last-seen-read-failed");
-    }
-  }
-
-  // Cleanup can overtake a stalled update. Each lane has one write in flight
-  // and uses the latest snapshot when it needs to repair an older write.
-  private flushActivity(kind: "update" | "cleanup"): void {
-    if (this.activityWrites.has(kind)) return;
-    this.activityWrites.add(kind);
-    const activity = this.activity;
-    void Promise.resolve()
-      .then(() => this.namespace.writeJson(this.activityFileName, Object.fromEntries(this.liveActivity(activity))))
-      .catch(() => { log.warn("tailnet-last-seen-write-failed"); })
-      .finally(() => {
-        this.activityWrites.delete(kind);
-        if (this.activity !== activity) this.flushActivity(kind);
-      });
-  }
   async activatePairing(pairingId: string): Promise<boolean> {
     if (!uuid(pairingId)) return false;
     return await this.mutate((state, now) => {
@@ -858,7 +750,6 @@ export class TailnetPairingShareStore {
       const pairings = [...state.pairings];
       pairings[index] = {
         ...pairing,
-        ...UNKNOWN_PAIRING_METADATA,
         state: "revoked",
         epoch: nextEpoch(pairing.epoch),
         expiresAt: null,
@@ -924,8 +815,8 @@ export class TailnetPairingShareStore {
   }
 
   ownerSnapshot(currentConversationId: string | null = null): TailnetOwnerSharingSnapshot {
-    const stored = this.requireState();
     const currentDigest = currentConversationId === null ? null : conversationDigest(currentConversationId);
+    const stored = this.requireState();
     const owner = this.ownerActorId();
     const ownerIdentityError: TailnetOwnerIdentityErrorCode | undefined = owner === null ? "tailnet-owner-identity-unavailable" : stored.pairings.some(pairing => (pairing.state === "active" || pairing.state === "pending" && pairing.expiresAt !== null && pairing.expiresAt > this.checkedNow()) && pairing.actorId !== owner) ? "tailnet-owner-identity-mismatch" : undefined;
     const state = { ...stored, pairings: stored.pairings.filter(pairing => pairing.actorId === owner && !this.invalidatedPairings.has(pairing.id)), shares: stored.shares.filter(share => share.actorId === owner && !this.invalidatedPairings.has(share.pairingId)) };
@@ -945,9 +836,7 @@ export class TailnetPairingShareStore {
           actorFingerprint: fingerprint(entry.actorId),
           state: entry.state,
           expiresAt: entry.expiresAt,
-          label: entry.label,
-          claimedAt: entry.claimedAt,
-          lastSeenAt: this.displayLastSeenAt(entry),
+          claimedAt: entry.createdAt,
         })),
       shares: state.shares
         .filter((entry) => entry.state === "active" && entry.expiresAt > now)
@@ -1043,25 +932,11 @@ export class TailnetPairingShareStore {
   }
 
   private emitChange(): void {
-    queueMicrotask(() => {
-      try {
-        const live = this.liveActivity(this.activity);
-        if (live.size === this.activity.size) return;
-        this.activity = live;
-        this.flushActivity("cleanup");
-      } catch {
-        log.warn("tailnet-last-seen-cleanup-failed");
-      }
-    });
-    this.notifyListeners(this.listeners);
-  }
-
-  private notifyListeners(listeners: ReadonlySet<ChangeListener>): void {
-    for (const listener of [...listeners]) {
+    for (const listener of [...this.listeners]) {
       try {
         listener();
       } catch {
-        // Subscribers cannot interrupt store updates.
+        // A transport close/recheck must not corrupt already-persisted state.
       }
     }
   }

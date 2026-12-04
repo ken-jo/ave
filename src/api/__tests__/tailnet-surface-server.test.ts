@@ -1789,38 +1789,6 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(snapshot.status).toBe(401);
   });
 
-  it("records activity only for an authenticated web document or browser session", async () => {
-    const enqueueAuthenticatedAccess = vi.fn((_actor: string, _pairing: string, assertIdentity: () => void) => assertIdentity());
-    const sharing = pairedSharing({ observe: true, control: false });
-    const { server } = await fixture({
-      pairedSharing: sharing.authorizer,
-      pairing: { claimInvitation: vi.fn(async () => null), enqueueAuthenticatedAccess },
-      web: { origin: WEB_ORIGIN },
-    });
-    const snapshotUrl = url(server, "/tailnet/v2/web/snapshot");
-    const missingSession = await fetch(snapshotUrl, { headers: { ...observerHeaders(), Origin: WEB_ORIGIN, "Sec-Fetch-Site": "same-origin" } });
-    expect(missingSession.status).toBe(401);
-    const missingIdentity = await requestTailnetGet(server, "/", { ...NAVIGATION_HEADERS });
-    expect(missingIdentity.status).toBe(401);
-    expect(enqueueAuthenticatedAccess).not.toHaveBeenCalled();
-
-    const page = await requestTailnetGet(server, "/", { ...observerHeaders(), ...NAVIGATION_HEADERS });
-    expect(page.status).toBe(200);
-    expect(page.body).toContain('id="reconnect"');
-    expect(enqueueAuthenticatedAccess).toHaveBeenCalledOnce();
-    expect(enqueueAuthenticatedAccess).toHaveBeenCalledWith(PAIRED_ACTOR_ID, PAIRED_SHARE.pairingId, expect.any(Function));
-    const cookie = /__Host-ave-tailnet-v2=([A-Za-z0-9_-]{43})/.exec(responseHeader(page.headers["set-cookie"]))?.[1];
-    const csrf = /"csrfToken":"([A-Za-z0-9_-]{43})"/.exec(page.body)?.[1];
-    if (cookie === undefined || csrf === undefined) throw new Error("Missing browser session credentials");
-
-    const wrongCsrf = await fetch(snapshotUrl, { headers: webSessionHeaders(cookie, "invalid") });
-    expect(wrongCsrf.status).toBe(403);
-    expect(enqueueAuthenticatedAccess).toHaveBeenCalledOnce();
-    const accepted = await fetch(snapshotUrl, { headers: webSessionHeaders(cookie, csrf) });
-    expect(accepted.status).toBe(200);
-    expect(enqueueAuthenticatedAccess).toHaveBeenCalledTimes(2);
-  });
-
   it("tells an admitted own device what it is actually waiting for", async () => {
     const claimInvitation = vi.fn(async () => ({ expiresAt: 4_102_444_800_000 }));
     const deviceStatus = vi.fn(async () => ({ pairing: "active" as const, ownDevice: true }));

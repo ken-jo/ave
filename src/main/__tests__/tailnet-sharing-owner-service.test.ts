@@ -2,12 +2,14 @@ import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemorySecretStore } from "../../lib/protected-secret-store.js";
 import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
+import { getTailnetPairingDisplayStore } from "../tailnet-pairing-display-store.js";
+import { parseTailnetSharingSnapshot } from "../../shared/tailnet-sharing.js";
 import { createTailnetSharingOwnerService } from "../tailnet-sharing-owner-service.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
@@ -25,8 +27,9 @@ function namespace(directory: string): FeatureNamespaceHandle {
       return directory;
     },
     createFile: refuseNamespaceFileCreation,
-    async readJson<T>(_name: string, fallback: T): Promise<T> {
-      return fallback;
+    async readJson<T>(name: string, fallback: T): Promise<T> {
+      const path = join(directory, name);
+      return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as T : fallback;
     },
     async writeJson<T>(name: string, value: T): Promise<void> {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -55,6 +58,7 @@ async function fixture(getOwnerLogin: () => string | null | Promise<string | nul
       now: () => now.value,
     },
   });
+  getTailnetPairingDisplayStore(runtime.store, storage);
   return {
     secrets, now, storage,
     current,
@@ -67,35 +71,98 @@ async function fixture(getOwnerLogin: () => string | null | Promise<string | nul
 }
 
 describe("TailnetSharingOwnerService", () => {
-  it("starts with an existing v1 share when the store writer is unavailable", async () => {
-    const login = "remote-owner@example.test";
-    const f = await fixture(() => login);
-    const actor = f.runtime.authorizer.actorIdFor(login);
+  it("keeps authority summaries when display fields are malformed", async () => {
+    const f = await fixture();
+    const actor = f.runtime.authorizer.actorIdFor("remote-owner@example.test");
     assert(actor);
     const invitation = await f.owner.createInvitation();
-    const claim = await f.runtime.store.claimInvitation(invitation.code, actor);
-    assert(claim);
-    const pairingId = claim.pairingId;
-    expect(await f.owner.activatePairing(pairingId)).toBe(true);
-    expect(await f.owner.createCurrentConversationShare(pairingId, "observe")).toBe(true);
+    const pairing = await f.runtime.store.claimInvitation(invitation.code, actor);
+    assert(pairing);
+    expect(await f.owner.activatePairing(pairing.pairingId)).toBe(true);
+    expect(await f.owner.createCurrentConversationShare(pairing.pairingId, "observe")).toBe(true);
+    const baseline = await f.owner.snapshot();
+    const time = 8_640_000_000_000_001;
+    const file = "pairing-display.json";
+    await f.storage.writeJson(file, {
+      [pairing.pairingId]: { label: ["garbage"], lastSeenAt: time },
+      unknown: { label: "Unknown", lastSeenAt: "yesterday" },
+    });
 
-    const path = join(f.storage.dir, "pairing-share.json");
-    const saved = JSON.parse(readFileSync(path, "utf8"));
-    const { label: _label, lastSeenAt: _lastSeenAt, claimedAt: _claimedAt, ...legacyPairing } = saved.pairings[0];
-    const legacy = JSON.stringify({ ...saved, version: 1, pairings: [legacyPairing] });
-    writeFileSync(path, legacy);
-    const writeJson = vi.spyOn(f.storage, "writeJson").mockRejectedValue(new Error("Writer unavailable"));
-
-    const restored = await createTailnetPairedSharingRuntime({
-      getOwnerLogin: () => login,
-      getCurrentConversationId: () => f.current.id,
-      encryption: unavailableSecretEncryption,
-      secretStore: f.secrets,
+    const runtime = await createTailnetPairedSharingRuntime({
+      getOwnerLogin: () => "remote-owner@example.test", getCurrentConversationId: () => f.current.id,
+      encryption: unavailableSecretEncryption, secretStore: f.secrets,
       storeOptions: { namespace: f.storage, now: () => f.now.value },
     });
-    expect(restored.store.resolveActiveShare(actor, f.current.id, "observe")?.pairing.pairingId).toBe(pairingId);
-    expect(writeJson).not.toHaveBeenCalled();
-    expect(readFileSync(path, "utf8")).toBe(legacy);
+    getTailnetPairingDisplayStore(runtime.store, f.storage);
+    const owner = createTailnetSharingOwnerService({ runtime, getCurrentConversationId: () => f.current.id });
+    await vi.waitFor(async () => expect(await f.storage.readJson(file, null))
+      .toEqual({ [pairing.pairingId]: { label: null, lastSeenAt: time } }));
+    const snapshot = await owner.snapshot();
+    const authority = (value: typeof snapshot) => ({
+      ...value, pairings: value.pairings.map(({ label: _label, lastSeenAt: _lastSeenAt, ...entry }) => entry),
+    });
+    expect(authority(snapshot)).toEqual(authority(baseline));
+    expect(parseTailnetSharingSnapshot({
+      ...snapshot, pairings: snapshot.pairings.map(entry => ({ ...entry, label: {}, lastSeenAt: "bad", claimedAt: "bad" })),
+    })?.pairings).toEqual(baseline.pairings.map(entry => ({ ...entry, claimedAt: null })));
+  });
+
+  it.each(["next write", "startup"] as const)("prunes a revoked display entry on %s after cleanup fails", async retry => {
+    const f = await fixture();
+    const login = "remote-owner@example.test";
+    const actor = f.runtime.authorizer.actorIdFor(login);
+    assert(actor);
+    const claim = async () => {
+      const invitation = await f.owner.createInvitation();
+      const result = await f.runtime.store.claimInvitation(invitation.code, actor);
+      assert(result);
+      return result.pairingId;
+    };
+    const first = await claim();
+    const file = "pairing-display.json";
+    const devices = getTailnetPairingDisplayStore(f.runtime.store);
+    devices.setLabel(first, " C\u200dafé ");
+    await vi.waitFor(async () => expect(await f.storage.readJson(file, null)).toEqual({
+      [first]: { label: "Café", lastSeenAt: null },
+    }));
+
+    const write = f.storage.writeJson.bind(f.storage);
+    const rejectCleanup = vi.fn();
+    const spy = vi.spyOn(f.storage, "writeJson").mockImplementation(async (path, value) => {
+      if (path === file && rejectCleanup.mock.calls.length === 0) {
+        rejectCleanup();
+        throw new Error("Display cleanup unavailable");
+      }
+      await write(path, value);
+    });
+    const changed = vi.fn();
+    const unsubscribe = f.owner.subscribe(changed);
+    try {
+      expect(await f.owner.revokePairing(first)).toBe(true);
+      expect(changed).toHaveBeenCalled();
+      expect((await f.owner.snapshot()).pairings).toEqual([]);
+      await vi.waitFor(() => expect(rejectCleanup).toHaveBeenCalledTimes(1));
+      expect(await f.storage.readJson(file, null)).toHaveProperty(first);
+
+      if (retry === "next write") {
+        const second = await claim();
+        devices.touch(second, f.now.value);
+        await vi.waitFor(async () => expect(await f.storage.readJson(file, null)).toEqual({
+          [second]: { label: null, lastSeenAt: f.now.value },
+        }));
+      } else {
+        const runtime = await createTailnetPairedSharingRuntime({
+          getOwnerLogin: () => login, getCurrentConversationId: () => f.current.id,
+          encryption: unavailableSecretEncryption, secretStore: f.secrets,
+          storeOptions: { namespace: f.storage, now: () => f.now.value },
+        });
+        getTailnetPairingDisplayStore(runtime.store, f.storage);
+        await vi.waitFor(async () => expect(await f.storage.readJson(file, null)).toEqual({}));
+      }
+    } finally {
+      unsubscribe();
+      spy.mockRestore();
+    }
   });
 
   it("shows only a safe owner projection and creates a share for the live conversation", async () => {

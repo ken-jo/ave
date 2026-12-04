@@ -1,5 +1,6 @@
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
-import type { TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
+import { getTailnetPairingDisplayStore } from "./tailnet-pairing-display-store.js";
+import { createLogger } from "../lib/logger.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
 import { runTailscaleCommand, tailscaleCliPath, type TailscaleCommandRunner } from "./tailnet-cli.js";
@@ -45,6 +46,7 @@ import {
 } from "./tailnet-paired-sharing-runtime.js";
 import {
   isTailnetShareActorId,
+  type TailnetOwnerPairingSummary,
   type TailnetPairingShareStore,
   type TailnetShareActorId,
 } from "./tailnet-pairing-share-store.js";
@@ -99,6 +101,7 @@ export interface TailnetObserverConfigFile {
   readonly webOrigin?: string;
 }
 
+const log = createLogger("tailnet-surface-server");
 const TAILNET_FEATURE_NAMESPACE = "tailnet";
 const TAILNET_OBSERVER_CONFIG_FILE = "observer.json";
 const TAILNET_OWN_DEVICE_ADMISSION_FILE = "own-device-admission.json";
@@ -545,14 +548,12 @@ async function resolveTailnetDeviceStatus(input: {
       assertIdentity: input.assertIdentity,
     });
   }
-  const pairing = input.store.currentPairing(input.actorId);
-  if (pairing !== null) input.store.enqueueAuthenticatedAccess(input.actorId, pairing.id, input.assertIdentity);
-  return pairingDeviceStatus(pairing, true);
+  return pairingDeviceStatus(input.store.currentPairing(input.actorId), true);
 }
 
 // Project the store's pairing summary onto the listener's device vocabulary.
 function pairingDeviceStatus(
-  pairing: TailnetSharingPairingSummary | null,
+  pairing: TailnetOwnerPairingSummary | null,
   ownDevice: boolean,
 ): TailnetPairingDeviceStatus {
   return Object.freeze({
@@ -646,6 +647,14 @@ async function startForBoot(
     : undefined;
 
   const identityPolicy = pairedSharingRuntime?.authorizer ?? createTailnetOwnerIdentityPolicy();
+  const recordPairingDisplay = (record: (store: ReturnType<typeof getTailnetPairingDisplayStore>) => void) => {
+    if (pairedSharingRuntime === undefined) return;
+    try {
+      record(getTailnetPairingDisplayStore(pairedSharingRuntime.store));
+    } catch {
+      log.warn("tailnet-pairing-display-update-failed");
+    }
+  };
   const { webOrigin } = config;
   const server = await resolved.startServer({
     host: "127.0.0.1",
@@ -656,23 +665,39 @@ async function startForBoot(
     projectionStore: options.conversationSurfaceRuntime.sharedProjection,
     getCurrentConversationId: options.getCurrentConversationId,
     isConversationBusy: options.isConversationBusy,
-    ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: pairedSharingRuntime.authorizer }),
+    ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: {
+      ...pairedSharingRuntime.authorizer,
+      authorize: (...args) => {
+        const result = pairedSharingRuntime.authorizer.authorize(...args);
+        if (result !== null) recordPairingDisplay(store => store.touch(result.pairedShare.pairingId, Date.now()));
+        return result;
+      },
+    } }),
     ...(pairedSharingRuntime === undefined
       ? {}
       : {
           pairing: {
-            claimInvitation: (code, actorId, assertIdentity, label) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId, label)),
-            enqueueAuthenticatedAccess: (actorId, pairingId, assertIdentity) =>
-              pairedSharingRuntime.store.enqueueAuthenticatedAccess(actorId, pairingId, assertIdentity),
-            deviceStatus: (login: string, actorId: TailnetShareActorId, assertIdentity: () => void) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => resolveTailnetDeviceStatus({
-              store: pairedSharingRuntime.store,
-              namespace: resolved.openTailnetNamespace(),
-              audit: ownDeviceAdmissionAudit(),
-              assertIdentity,
-              getOwnerLogin: pairedSharingRuntime.authorizer.currentOwnerLogin,
-              login,
-              actorId,
-            })),
+            claimInvitation: async (code, actorId, assertIdentity, label) => {
+              const result = await pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId));
+              if (result !== null && label !== undefined) recordPairingDisplay(store => store.setLabel(result.pairingId, label));
+              return result;
+            },
+            deviceStatus: async (login, actorId, assertIdentity) => {
+              const result = await pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => resolveTailnetDeviceStatus({
+                store: pairedSharingRuntime.store,
+                namespace: resolved.openTailnetNamespace(),
+                audit: ownDeviceAdmissionAudit(),
+                assertIdentity,
+                getOwnerLogin: pairedSharingRuntime.authorizer.currentOwnerLogin,
+                login,
+                actorId,
+              }));
+              if (result.pairing !== "none") recordPairingDisplay(store => {
+                const pairing = pairedSharingRuntime.store.currentPairing(actorId);
+                if (pairing !== null) store.touch(pairing.id, Date.now());
+              });
+              return result;
+            },
           },
         }),
     ...(config.controllerEnabled

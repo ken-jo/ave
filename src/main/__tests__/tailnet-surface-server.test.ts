@@ -23,8 +23,8 @@ import { writeJsonAtomic, type FeatureNamespaceHandle } from "../storage/feature
 import { resolveTailnetObserverApply } from "../tailnet-observer-apply.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
 import { createTailnetPairingShareStore, type TailnetShareActorId } from "../tailnet-pairing-share-store.js";
-import { createTailnetSharingOwnerService } from "../tailnet-sharing-owner-service.js";
-import type { TailnetPairingDeviceStatus } from "../../api/tailnet-surface-server.js";
+import * as featureNamespace from "../storage/feature-namespace.js";
+import type { TailnetPairingOptions } from "../../api/tailnet-surface-server.js";
 import {
   IMPLICIT_TAILNET_OBSERVER_PORT,
   configureTailscaleServe,
@@ -365,7 +365,7 @@ describe("Tailnet observer lifecycle", () => {
       store: { claimInvitation, withOwnerIdentityGuard: runGuardedOwnerOperation },
       authorizer: {
         probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), currentOwnerLogin: () => "owner@example.test", ownerIdentityError: () => null, actorIdFor: vi.fn(),
-        authorize: vi.fn(),
+        authorize: vi.fn(() => null),
         subscribe: vi.fn(() => () => {}),
       },
     } as unknown as TailnetPairedSharingRuntime;
@@ -385,11 +385,15 @@ describe("Tailnet observer lifecycle", () => {
 
     expect(getTailnetPairedSharingRuntime()).toBe(pairedRuntime);
     const serverOptions = f.startServer.mock.calls[0]?.[0] as {
-      pairedSharing?: unknown;
+      pairedSharing?: TailnetPairedSharingRuntime["authorizer"];
       pairing?: { claimInvitation?: (code: string, actorId: `tailnet:${string}`, assertIdentity: () => void) => Promise<unknown> };
       web?: { origin?: string };
     };
-    expect(serverOptions.pairedSharing).toBe(pairedRuntime.authorizer);
+    const { authorize, ...policy } = pairedRuntime.authorizer;
+    expect(serverOptions.pairedSharing).toEqual({ ...policy, authorize: expect.any(Function) });
+    const evidence = await policy.probeOwnerIdentity();
+    serverOptions.pairedSharing?.authorize("owner@example.test", "main-session", "observe", evidence);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith("owner@example.test", "main-session", "observe", evidence);
     expect(serverOptions.pairing?.claimInvitation).toBeTypeOf("function");
     expect(serverOptions.web).toEqual({ origin: WEB_ORIGIN });
     await expect(serverOptions.pairing?.claimInvitation?.(
@@ -414,7 +418,7 @@ describe("Tailnet observer lifecycle", () => {
       return { pairingId: pairing.id, expiresAt: 123_456 };
     });
     const pairedRuntime = {
-      store: { createInvitation, claimInvitation, currentPairing: () => pairing, enqueueAuthenticatedAccess: vi.fn(), withOwnerIdentityGuard: async <T>(guard: () => void, operation: () => Promise<T>): Promise<T> => { guard(); const result = await operation(); guard(); return result; } },
+      store: { createInvitation, claimInvitation, currentPairing: () => pairing, ownerSnapshot: () => ({ pairings: pairing ? [pairing] : [] }), subscribe: () => () => {}, withOwnerIdentityGuard: async <T>(guard: () => void, operation: () => Promise<T>): Promise<T> => { guard(); const result = await operation(); guard(); return result; } },
       authorizer: { probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), currentOwnerLogin: () => "owner@example.test", ownerIdentityError: () => null, actorIdFor: vi.fn(), authorize: vi.fn(), subscribe: vi.fn(() => () => {}) },
     } as unknown as TailnetPairedSharingRuntime;
     const f = options({
@@ -1594,7 +1598,8 @@ function fakeStore(initial: readonly FakePairing[] = []) {
       pairings.push({ id, actorId, state: "pending" });
       return { pairingId: id, expiresAt: 123_456 };
     }),
-    enqueueAuthenticatedAccess: vi.fn(),
+    ownerSnapshot: () => ({ pairings: pairings.filter(entry => entry.state !== "revoked") }),
+    subscribe: () => () => {},
     currentPairing: vi.fn((actorId: TailnetShareActorId) => {
       const found = pairings.find((entry) => (
         entry.actorId === actorId && entry.state !== "revoked"
@@ -1635,7 +1640,7 @@ function fakeRuntime(store: ReturnType<typeof fakeStore>, logins: Record<string,
   } as unknown as TailnetPairedSharingRuntime;
 }
 
-async function deviceStatusFor(input: {
+async function pairingOptionsFor(input: {
   namespace: FeatureNamespaceHandle;
   runtime: TailnetPairedSharingRuntime;
   probeLogin: string | null;
@@ -1655,12 +1660,13 @@ async function deviceStatusFor(input: {
     },
     tailnetPairedSharingRuntime: input.runtime,
   });
-  const deviceStatus = (f.startServer.mock.calls[0]?.[0] as {
-    pairing?: {
-      deviceStatus?: (login: string, actorId: TailnetShareActorId, assertIdentity: () => void) => Promise<TailnetPairingDeviceStatus>;
-    };
-  }).pairing?.deviceStatus;
-  if (deviceStatus === undefined) throw new Error("device-status-missing");
+  const pairing = (f.startServer.mock.calls[0]?.[0] as { pairing?: TailnetPairingOptions }).pairing;
+  if (pairing?.deviceStatus === undefined) throw new Error("device-status-missing");
+  return { claim: pairing.claimInvitation, deviceStatus: pairing.deviceStatus };
+}
+
+async function deviceStatusFor(input: Parameters<typeof pairingOptionsFor>[0]) {
+  const { deviceStatus } = await pairingOptionsFor(input);
   return (login: string, actorId: TailnetShareActorId) => deviceStatus(login, actorId, () => {});
 }
 
@@ -1698,79 +1704,73 @@ describe("own-device admission", () => {
     }
   });
 
-  it.each(["release", "activate and share"] as const)("can %s while a visit's activity write is stalled", async action => {
-    const admitted = action === "release";
-    const namespace = memoryNamespace(admitted ? { [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } } : {});
-    const activityStarted = deferred<void>();
-    const finishActivity = deferred<void>();
+  it("preserves pairing authority while display writes stall or fail", async () => {
+    const baseRun = process.env.AVE_TEST_TAILNET_BASE === "1";
+    const now = () => 8_640_000_000_000_001;
+    const namespace = memoryNamespace({ [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } });
     const directory = makeTempDir();
-    const activityAttempts = vi.fn();
-    const writeActivity = vi.fn();
-    const pairingNamespace: FeatureNamespaceHandle = {
-      ...namespace,
-      dir: directory,
-      writeJson: async (name, value) => {
-        if (name.endsWith(".activity.json")) {
-          activityAttempts(value);
-          activityStarted.resolve();
-          if (activityAttempts.mock.calls.length === 1) await finishActivity.promise;
-          writeActivity(value);
-          return;
-        }
-        await writeFile(join(directory, name), JSON.stringify(value));
-      },
-    };
-    let now = 10_000;
-    const store = createTailnetPairingShareStore({ namespace: pairingNamespace, now: () => now, getOwnerActorId: () => OWN_ACTOR });
-    await store.open();
-    const invitation = await store.createInvitation();
-    const claim = await store.claimInvitation(invitation.code, OWN_ACTOR);
-    if (!claim) throw new Error("Expected a pairing");
-    if (admitted) await store.activatePairing(claim.pairingId);
-    const runtime = { ...fakeRuntime(fakeStore()), store };
-    const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
-    const owner = createTailnetSharingOwnerService({ runtime, getCurrentConversationId: () => "current-conversation" });
-
-    now += 60_000;
-    const visit = deviceStatus(OWNER_LOGIN, OWN_ACTOR);
-    const operations = async () => {
-      await activityStarted.promise;
-      expect(await visit).toEqual({ pairing: admitted ? "active" : "pending", ownDevice: true });
-      if (admitted) {
-        await setTailnetOwnDeviceAdmission(false, { runtime, namespace });
-        expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
-        expect(store.currentPairing(OWN_ACTOR)).toBeNull();
-        await vi.waitFor(() => expect(activityAttempts.mock.calls).toEqual([
-          [{ [claim.pairingId]: 70_000 }],
-          [{}],
-        ]));
-      } else {
-        await expect(owner.activatePairing(claim.pairingId)).resolves.toBe(true);
-        await expect(owner.createCurrentConversationShare(claim.pairingId, "observe")).resolves.toBe(true);
-        expect(store.resolveActiveShare(OWN_ACTOR, "current-conversation", "observe")).not.toBeNull();
-        await deviceStatus(OWNER_LOGIN, OWN_ACTOR);
-        expect(activityAttempts).toHaveBeenCalledTimes(1);
-        now += 60_000;
-        await deviceStatus(OWNER_LOGIN, OWN_ACTOR);
-        now += 60_000;
-        await deviceStatus(OWNER_LOGIN, OWN_ACTOR);
-      }
-      expect(writeActivity.mock.calls).toEqual(admitted ? [[{}]] : []);
-    };
-    const completed = vi.fn();
-    const operation = operations().then(completed, completed);
+    const writeAuthority = vi.fn(async (name: string, value: unknown) => {
+      await writeFile(join(directory, name), JSON.stringify(value));
+    });
+    const storage = { ...namespace, dir: directory, writeJson: writeAuthority };
+    const storeOptions = { namespace: storage, now, getOwnerActorId: () => OWN_ACTOR };
+    const store = createTailnetPairingShareStore(storeOptions);
+    const held = deferred<void>();
+    const writeDisplay = vi.fn()
+      .mockImplementationOnce(() => held.promise)
+      .mockRejectedValue(new Error("Display writer unavailable"));
+    const openNamespace = featureNamespace.openFeatureNamespace;
+    const open = vi.spyOn(featureNamespace, "openFeatureNamespace").mockImplementation((id, root, options) => {
+      const handle = openNamespace(id, root, options);
+      return id === "tailnet-sharing" && options.role === "ordinary"
+        ? { ...handle, readJson: memoryNamespace().readJson, writeJson: writeDisplay }
+        : handle;
+    });
     try {
-      await vi.waitFor(() => expect(completed).toHaveBeenCalledWith(undefined));
-      expect(activityAttempts).toHaveBeenCalledTimes(admitted ? 2 : 1);
+      await store.open();
+      const originalInvitation = await store.createInvitation();
+      const originalClaim = await store.claimInvitation(originalInvitation.code, OWN_ACTOR);
+      if (originalClaim === null) throw new Error("Expected a pairing");
+      await store.activatePairing(originalClaim.pairingId);
+      const runtime = { ...fakeRuntime(fakeStore()), store };
+      const { claim, deviceStatus } = await pairingOptionsFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+      const visit = () => deviceStatus(OWNER_LOGIN, OWN_ACTOR, () => {});
+
+      await expect(visit()).resolves.toEqual({ pairing: "active", ownDevice: true });
+      if (!baseRun) await vi.waitFor(() => expect(writeDisplay).toHaveBeenCalledTimes(1));
+
+      const original = await readFile(join(directory, "pairing-share.json"), "utf8");
+      expect(JSON.parse(original).version).toBe(1);
+      writeAuthority.mockClear();
+      const reopened = createTailnetPairingShareStore(storeOptions);
+      await reopened.open();
+      expect(reopened.currentPairing(OWN_ACTOR)?.state).toBe("active");
+      expect(writeAuthority).not.toHaveBeenCalled();
+
+      await setTailnetOwnDeviceAdmission(false, { runtime, namespace });
+      expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
+      expect(store.currentPairing(OWN_ACTOR)).toBeNull();
+
+      const invitation = await store.createInvitation();
+      await expect(claim(invitation.code, OWN_ACTOR, () => {}, "Phone")).resolves.toMatchObject({ expiresAt: expect.any(Number) });
+      const pending = store.currentPairing(OWN_ACTOR);
+      if (pending === null) throw new Error("Expected a pending pairing");
+      const saved = JSON.parse(await readFile(join(directory, "pairing-share.json"), "utf8"));
+      expect(saved.pairings).toContainEqual(expect.objectContaining({ state: "pending", createdAt: now() }));
+      await expect(visit()).resolves.toEqual({ pairing: "pending", ownDevice: true });
+      expect(writeDisplay).toHaveBeenCalledTimes(baseRun ? 0 : 1);
+      held.resolve();
+      if (!baseRun) {
+        await vi.waitFor(() => expect(writeDisplay).toHaveBeenCalledTimes(2));
+        expect(writeDisplay.mock.calls[1]?.[1]).toEqual({
+          [pending.id]: { label: "Phone", lastSeenAt: expect.any(Number) },
+        });
+      }
+      await expect(visit()).resolves.toEqual({ pairing: "pending", ownDevice: true });
     } finally {
-      finishActivity.resolve();
-      await visit;
-      if (completed.mock.calls.length > 0) await operation;
+      held.resolve();
+      open.mockRestore();
     }
-    await vi.waitFor(() => expect(writeActivity.mock.calls).toEqual(admitted
-      ? [[{}], [{ [claim.pairingId]: 70_000 }], [{}]]
-      : [[{ [claim.pairingId]: 70_000 }], [{ [claim.pairingId]: 190_000 }]]));
-    if (admitted) expect(store.currentPairing(OWN_ACTOR)).toBeNull();
   });
 
   it("admits a same-account device with no approval click while it is on", async () => {

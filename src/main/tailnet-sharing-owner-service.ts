@@ -13,6 +13,7 @@ import {
   type TailnetSharingCreatedInvitation,
   type TailnetSharingSnapshot,
 } from "../shared/tailnet-sharing.js";
+import { getTailnetPairingDisplayStore } from "./tailnet-pairing-display-store.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 
 const INVITATION_DURATION_MS: Readonly<Record<TailnetInvitationDurationPreset, number>> = Object.freeze({
@@ -74,12 +75,18 @@ export function createTailnetSharingOwnerService(
 
   const ownerGuard = async (): Promise<() => void> => (await probeTailnetOwnerIdentityGuard(options.runtime.authorizer)).assertCurrent;
 
+  const pairingDisplay = getTailnetPairingDisplayStore(options.runtime.store);
+
   return Object.freeze({
     async snapshot(): Promise<TailnetSharingSnapshot> {
       await options.runtime.authorizer.probeOwnerIdentity();
       const snapshot = parseTailnetSharingSnapshot(options.runtime.store.ownerSnapshot(currentConversationId()));
       if (snapshot === null) throw new Error("tailnet-sharing-owner-snapshot-invalid");
-      return snapshot;
+      const devices = pairingDisplay.view(snapshot.pairings.map(({ id }) => id));
+      return Object.freeze({
+        ...snapshot,
+        pairings: snapshot.pairings.map(pairing => Object.freeze({ ...pairing, ...devices.get(pairing.id) })),
+      });
     },
 
     async createInvitation(
@@ -144,7 +151,7 @@ export function createTailnetSharingOwnerService(
 
     subscribe(listener: () => void): () => void {
       if (typeof listener !== "function") throw new Error("tailnet-sharing-owner-listener-invalid");
-      return options.runtime.store.subscribe(listener, { includeDisplay: true });
+      return options.runtime.store.subscribe(listener);
     },
   });
 }

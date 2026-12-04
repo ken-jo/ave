@@ -33,22 +33,18 @@ interface TailnetSharingInvitationSummary {
   readonly expiresAt: number;
 }
 
-export interface TailnetSharingPairingSummary extends TailnetPairingDisplayMetadata {
+interface TailnetSharingPairingSummary {
   readonly id: string;
   /** Opaque, shortened local fingerprint; never a Tailnet login. */
   readonly actorFingerprint: string;
   readonly state: "pending" | "active";
   readonly expiresAt: number | null;
-}
-
-export interface TailnetPairingDisplayMetadata {
   readonly label: string | null;
   readonly lastSeenAt: number | null;
   readonly claimedAt: number | null;
 }
 
 export const TAILNET_DEVICE_LABEL_MAX_LENGTH = 64;
-const MAX_DATE_TIMESTAMP = 8_640_000_000_000_000;
 
 export function sanitizeTailnetDeviceLabel(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -58,26 +54,6 @@ export function sanitizeTailnetDeviceLabel(value: unknown): string | null {
     .trim()
     .normalize("NFC");
   return Array.from(cleaned).slice(0, TAILNET_DEVICE_LABEL_MAX_LENGTH).join("").trimEnd() || null;
-}
-
-function isDisplayTimestamp(value: unknown): value is number {
-  return isNonNegativeSafeInteger(value) && value <= MAX_DATE_TIMESTAMP;
-}
-
-export function normalizeTailnetPairingDisplayTimes(value: unknown): unknown {
-  if (!isRecord(value)) return value;
-  const { claimedAt, lastSeenAt } = value;
-  return {
-    ...value,
-    ...(typeof claimedAt === "number" && !isDisplayTimestamp(claimedAt) ? { claimedAt: null } : {}),
-    ...(typeof lastSeenAt === "number" && !isDisplayTimestamp(lastSeenAt) ? { lastSeenAt: null } : {}),
-  };
-}
-
-export function isTailnetPairingDisplayMetadata(value: Record<string, unknown>): value is Record<string, unknown> & TailnetPairingDisplayMetadata {
-  return (value.label === null || (typeof value.label === "string" && value.label === sanitizeTailnetDeviceLabel(value.label)))
-    && (value.lastSeenAt === null || isDisplayTimestamp(value.lastSeenAt))
-    && (value.claimedAt === null || isDisplayTimestamp(value.claimedAt));
 }
 
 interface TailnetSharingShareSummary {
@@ -231,9 +207,9 @@ function parseInvitationSummary(value: unknown): TailnetSharingInvitationSummary
 }
 
 function parsePairingSummary(input: unknown): TailnetSharingPairingSummary | null {
-  const value = normalizeTailnetPairingDisplayTimes(input);
-  if (!isRecord(value) || !hasExactKeys(value, ["actorFingerprint", "claimedAt", "expiresAt", "id", "label", "lastSeenAt", "state"])
-    || !isTailnetPairingDisplayMetadata(value)
+  if (!isRecord(input)) return null;
+  const { label, lastSeenAt, claimedAt, ...value } = input;
+  if (!hasExactKeys(value, ["actorFingerprint", "expiresAt", "id", "state"])
     || !isTailnetSharingId(value.id)
     || typeof value.actorFingerprint !== "string"
     || !ACTOR_FINGERPRINT.test(value.actorFingerprint)
@@ -245,9 +221,9 @@ function parsePairingSummary(input: unknown): TailnetSharingPairingSummary | nul
     id: value.id,
     actorFingerprint: value.actorFingerprint,
     state: value.state,
-    label: value.label,
-    lastSeenAt: value.lastSeenAt,
-    claimedAt: value.claimedAt,
+    label: typeof label === "string" && Array.from(label).length <= TAILNET_DEVICE_LABEL_MAX_LENGTH ? label : null,
+    lastSeenAt: isNonNegativeSafeInteger(lastSeenAt) ? lastSeenAt : null,
+    claimedAt: isNonNegativeSafeInteger(claimedAt) ? claimedAt : null,
     expiresAt: value.expiresAt,
   });
 }
