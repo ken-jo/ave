@@ -164,6 +164,7 @@ export async function inspectVerifiedReadInputs(cwd: string, targets: readonly V
       const children = await opendir(entry.physical);
       try {
         for (let child = await children.read(); child !== null; child = await children.read()) {
+          if (target.skipDotEntries && child.name.startsWith(".")) continue;
           if (child.name === ".git" && skipRootGitMetadata && depth === 0) continue;
           if (child.name.toLowerCase() === ".git" && skipRootGitMetadata) throw new Error("Verified status does not visit nested repositories");
           if (target.searchIgnores && child.name === ".git" && depth > 0) throw new Error("Verified search does not visit nested repositories");

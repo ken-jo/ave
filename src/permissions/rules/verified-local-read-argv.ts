@@ -12,6 +12,7 @@ export interface VerifiedReadTarget {
   readonly allowMissing?: boolean;
   readonly followLeaf?: boolean;
   readonly searchIgnores?: true;
+  readonly skipDotEntries?: true;
 }
 
 export interface LocalReadRecipe {
@@ -149,8 +150,11 @@ export function localReadArguments(argv: readonly string[]): LocalReadRecipe | u
       if (!parsed) return undefined;
       const paths = parsed.operands.length === 0 ? ["."] : parsed.operands;
       const depth = parsed.options.some(option => option.includes("d")) ? 0 : 1;
-      return { args: [...parsed.options, "--", ...parsed.operands],
-        targets: paths.map(path => ({ path, access: "metadata", depth, acceptFile: true })) };
+      const skipDotEntries = !parsed.options.some(option => /[aA]/u.test(option));
+      // The native listing otherwise enables hidden entries by default for root on macOS.
+      const visibility = skipDotEntries && process.platform === "darwin" ? ["-I"] : [];
+      return { args: [...visibility, ...parsed.options, "--", ...parsed.operands],
+        targets: paths.map(path => ({ path, access: "metadata", depth, acceptFile: true, ...(skipDotEntries && { skipDotEntries: true }) })) };
     }
     case "cat": return files(args, "nb");
     case "head": return files(args, "", { min: 1 });

@@ -510,6 +510,22 @@ describe("headless saved shell rules", () => {
 });
 
 describe.skipIf(process.platform !== "darwin")("verified local reads through the native host shell", () => {
+  it("verifies ordinary listings without inspecting hidden entries", async () => {
+    writeFileSync(join(dir, ".env"), "fixture\n");
+    writeFileSync(join(dir, "visible.txt"), "fixture\n");
+    const options = { substrate: "sandbox-off", rules: [], executionMode: "default", answer: "deny-once" } as const;
+    const ordinary = await run({ ...options, command: "ls" });
+    expect(ordinary.decision.reasonCode).toBe("verified-host-read");
+    expect(ordinary.result.content).toContain("visible.txt");
+    expect(ordinary.result.content).not.toContain(".env");
+    expect(ordinary.cards).toHaveLength(0);
+    for (const command of ["ls -a", "ls -A", "ls .env"]) {
+      const includesHidden = await run({ ...options, command });
+      expect(includesHidden.decision.reasonCode).not.toBe("verified-host-read");
+      expect(includesHidden.cards).toHaveLength(1);
+    }
+  });
+
   it.each([
     ["pwd -P", "ave-unsandboxed-rules"],
     ["echo literal", "literal"],
