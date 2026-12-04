@@ -18,13 +18,13 @@ import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.j
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
 import { t } from "../../i18n/index.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
-import { BashTool } from "../../tools/shell-tools.js";
+import { BashTool, backgroundShellManager, createBashKillTool, createBashOutputTool, endShellSession } from "../../tools/shell-tools.js";
 import { hostShellGrantAuthorizer } from "../../tools/host-shell-control-channel.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
-import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, setActiveSandboxCapability,
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability,
   setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import pins from "../mxc-launcher-pins.json" with { type: "json" };
 import { _runSeatbeltCanaryForTest, buildSeatbeltShellRequest, detectHostMxcMacShellSupport } from "../mxc-macos.js";
@@ -987,6 +987,41 @@ req.end();
       controller.abort();
       await pending;
       reapRecorded(pids);
+    }
+  }, 60_000);
+
+  it("BG1 BG2 BG3 keeps a native background Bash command alive after turn cancellation and stops it through its owner", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const invocationsBefore = liveEgressInvocationCount();
+    const controller = new AbortController();
+    const sessionId = "native-background";
+    const context = { cwd: project, extraAllowedDirectories: [], metadata: { sessionId, toolUseId: "native-background-bash" } };
+    try {
+      const result = await new BashTool().execute(
+        { command: "printf 'ready\\n'; sleep 30", run_in_background: true },
+        { ...context, abortSignal: controller.signal, hostShellExecutionPlan: getHostShellExecutionPlan() },
+      );
+      expect(result, result.output).toMatchObject({ isError: false, metadata: { sandboxed: true, backgrounded: true } });
+      const shellId: unknown = result.metadata?.shellId;
+      if (typeof shellId !== "string") throw new Error("Expected a background shell handle");
+      controller.abort();
+      let output = "";
+      await vi.waitFor(async () => {
+        const result = await createBashOutputTool().execute({ shellId }, context);
+        const read = JSON.parse(result.output);
+        output += read.output;
+        expect(read.status).toBe("running");
+        expect(output).toContain("ready");
+      });
+      expect(liveEgressInvocationCount()).toBe(invocationsBefore + 1);
+      const stopped = await createBashKillTool().execute({ shellId }, context);
+      expect(stopped.isError, stopped.output).toBe(false);
+      expect(JSON.parse(stopped.output)).toMatchObject({ shellId, status: "killed" });
+      expect(backgroundShellManager.read(sessionId, shellId)?.status).toBe("killed");
+      expect(liveEgressInvocationCount()).toBe(invocationsBefore);
+    } finally {
+      controller.abort();
+      await endShellSession(sessionId);
     }
   }, 60_000);
 

@@ -136,7 +136,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
 
   async function prepare(commandLine: string, options: {
     readonly allowRead?: readonly string[]; readonly allowWrite?: readonly string[]; readonly denyRead?: readonly string[];
-    readonly env?: Readonly<Record<string, string>>; readonly timeoutMs?: number;
+    readonly env?: Readonly<Record<string, string>>; readonly timeoutMs?: number; readonly backgroundable?: boolean;
   } = {}) {
     const lease = createContainedShellLifecycle();
     leases.push(lease);
@@ -147,6 +147,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
       commandLine, egressToken: invocation.token, cwd: work,
       allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [work, home],
       denyRead: options.denyRead ?? [], floorPierces: [], timeoutMs: options.timeoutMs ?? 12_000,
+      backgroundable: options.backgroundable,
       env: { HOME: home, TMPDIR: home, PATH: "/usr/local/bin:/usr/bin:/bin", ...options.env },
     }, lease);
     return { launch, lease };
@@ -676,6 +677,25 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
     const { launch } = await prepare("exit 255");
     expect(await run(launch)).toMatchObject({ code: 255, rejected: false });
   });
+
+  it("BG10 records the native launcher before Bash is ready and removes its marker after verified stop", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const { launch, lease } = await prepare("exec /bin/sleep 30", { timeoutMs: 0, backgroundable: true });
+    const { child, readiness, completion } = launch.start("test:linux-background", hostShellGrantAuthorizer(undefined));
+    child.stdout.resume();
+    child.stderr.resume();
+    const root = requireMxcContainerStartRoot();
+    const staging = readdirSync(root).find(entry => entry.startsWith("shell-") &&
+      existsSync(join(root, entry, "background-owner.json")));
+    if (staging === undefined) throw new Error("Expected a recorded launcher before command readiness");
+    const marker = join(root, staging, "background-owner.json");
+    expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ runner: { pid: child.pid } });
+    await expect(readiness).resolves.toBe(true);
+    lease.revoke();
+    await expect(completion).resolves.toMatchObject({ cancelled: true, cleanupUnverified: false });
+    await expect(lease.dispose()).resolves.toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
 
   it("quarantines Git controls after a command that forges the launcher's refusal on stderr", async () => {
     startEgressRelayService({ ask: async () => false });
