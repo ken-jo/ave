@@ -27,7 +27,7 @@ import type {
   PaneChatSurface,
 } from "../../shared/browser-surface.js";
 import type { AppBootstrapStatus } from "../../shared/bootstrap-status.js";
-import type { SessionListQuery, SessionListResult } from "../../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../../shared/session-lookup.js";
 import type { McpAuthErrorCode, McpAuthenticationResult, McpConfigMutationResult, McpResourceSummary, McpResourceTemplateSummary, McpServerConfig, McpServerConfigDto, McpServerState, McpUiResourceBundle, McpUiToolCallOutcome } from "../../mcp/types.js";
 import type { McpUiMessageOutcome } from "../../mcp/mcp-ui-message.js";
 import type { McpUiDownloadOutcome } from "../../mcp/mcp-app-download.js";
@@ -763,9 +763,8 @@ export type AvePreloadApi = {
     archived?: boolean;
     unread?: boolean;
   }) => Promise<{ ok: true } | { ok: false; error?: string }>;
-  chatSessionDelete: (
-    sessionId: string,
-  ) => Promise<{ ok: true; wasLoaded: boolean } | { ok: false; error?: string; canceled?: boolean }>;
+  chatSessionDelete: (sessionId: string) => Promise<ChatSessionDeleteResult>;
+  chatSessionDeleteMany: (sessionIds: string[]) => Promise<ChatSessionBulkDeleteResult>;
   /** Reverse of chatExport. Always creates a brand-new session (never overwrites). */
   chatImport: () => Promise<
     { ok: true; sessionId: string; messageCount: number } | { ok: false; error?: string; canceled?: boolean }

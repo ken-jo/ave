@@ -17,7 +17,7 @@ import type {
 } from "../shared/chat-origin.js";
 import type { SerializedHistoryMessage } from "../shared/chat-history.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
-import type { SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
 import type { AvePreloadApi } from "../ui/renderer/types.js";
 
@@ -165,9 +165,9 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       { ok: true } | { ok: false; error?: string }
     >,
   chatSessionDelete: async (sessionId: string) =>
-    ipcRenderer.invoke(CHANNELS.chat.sessionDelete, { sessionId }) as Promise<
-      { ok: true; wasLoaded: boolean } | { ok: false; error?: string }
-    >,
+    ipcRenderer.invoke(CHANNELS.chat.sessionDelete, { sessionId }) as Promise<ChatSessionDeleteResult>,
+  chatSessionDeleteMany: async (sessionIds: string[]) =>
+    ipcRenderer.invoke(CHANNELS.chat.sessionDelete, { sessionIds }) as Promise<ChatSessionBulkDeleteResult>,
   // Chat import remains internal even though export is on this surface.
   chatImport: async () =>
     ipcRenderer.invoke(CHANNELS.chat.import) as Promise<

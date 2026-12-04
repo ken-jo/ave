@@ -32,9 +32,19 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     fanOutToAllWindows(appWindows(), channel, payload);
   };
 
+  const chatExists = (id: string): boolean =>
+    memoryManager.sessions.hasSessionTranscript(id) && memoryManager.sessions.loadSessionMetadata(id) !== null;
+  const cleanUpDeletedChat = async (id: string): Promise<void> => {
+    try {
+      await routinesStore.handleChatDeleted(id);
+    } catch (err) {
+      log.warn("Deleted chat schedule cleanup failed: %s", errorMessage(err));
+    }
+  };
+
   const appendToChat = async (title: string, run: RoutineRun): Promise<void> => {
     const target = run.owningChatId;
-    if (!target) return;
+    if (!target || !chatExists(target)) return;
     const appended = await memoryManager.sessions.appendScheduleRunRecord(
       target, title, run,
     );
@@ -151,14 +161,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
       const firedAt = routine.lastFiredAt ?? new Date().toISOString();
       const title = routine.title ?? routine.notificationTitle ?? routine.id.slice(0, 8);
       const target = routine.targetSessionId;
-      // The chat was deleted without the delete reaching this item (its metadata or its transcript is gone; the chat list needs both):
-      // it becomes 대화 없음 and runs nowhere else, rather than being skipped as busy on every fire.
-      if (target !== undefined && (!memoryManager.sessions.loadSessionMetadata(target) || !memoryManager.sessions.hasSessionTranscript(target))) {
-        try {
-          await routinesStore.markOrphaned(target);
-        } catch (err) {
-          log.warn("routines connected chat orphan persist failed (%s): %s", routine.id, (err as Error).message);
-        }
+      if (target !== undefined && !chatExists(target)) {
+        await cleanUpDeletedChat(target);
         return;
       }
 
@@ -315,6 +319,9 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     })();
   });
   // Pending deliveries survive routine deletion. Also reconcile older stored outcomes without a delivery entry.
+  const deletedChats = new Set(routinesStore.list().flatMap(({ targetSessionId }) =>
+    targetSessionId && !chatExists(targetSessionId) ? [targetSessionId] : []));
+  for (const id of deletedChats) await cleanUpDeletedChat(id);
   const pending = routinesStore.listPendingChatDeliveries();
   const pendingKeys = new Set(pending.map(({ run }) => scheduleRunKey(run.routineId, run.firedAt)));
   for (const delivery of pending) await deliver(delivery, 1);

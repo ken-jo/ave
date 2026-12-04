@@ -480,6 +480,7 @@ describe("preload contextBridge world shape lock", () => {
           "chatRewindTo": "function",
           "chatSend": "function",
           "chatSessionDelete": "function",
+          "chatSessionDeleteMany": "function",
           "chatSessionHistory": "function",
           "chatSessionResume": "function",
           "chatSessionUpdate": "function",

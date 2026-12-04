@@ -33,7 +33,7 @@ import { parseStagedEnvelope, isMissingStagedEnvelopeErrorMessage } from "../../
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
-import type { SessionListQuery } from "../../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
@@ -1680,51 +1680,75 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.sessionDelete); return UNAUTHORIZED_FRAME; }
-    const sessionId = (payload as { sessionId?: unknown } | null)?.sessionId;
-    if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
-    // Confirm in main so callers cannot bypass a renderer-only dialog.
+  ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown): Promise<ChatSessionDeleteResult | ChatSessionBulkDeleteResult> => {
+    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.sessionDelete); return { ok: false, error: UNAUTHORIZED_FRAME.error }; }
+    const request = payload as { sessionId?: unknown; sessionIds?: unknown } | null;
+    const bulk = Array.isArray(request?.sessionIds);
+    const requestedIds: unknown[] = Array.isArray(request?.sessionIds) ? [...request.sessionIds] : [request?.sessionId];
+    const [firstId] = requestedIds;
+    if (!isValidSessionId(firstId) || !requestedIds.every(isValidSessionId)) return { ok: false, error: "invalid-session" };
+    const sessionIds = new Set(requestedIds);
+    const linked = deps.routinesStore?.list().filter(({ targetSessionId }) =>
+      targetSessionId !== undefined && sessionIds.has(targetSessionId)) ?? [];
+    // The choice comes from main's confirmation. Only the schedules covered by that confirmation can be removed.
     const win = mainWindowForContents(e.sender) ?? getMainWindow();
     const confirmOptions = {
       type: "warning" as const,
-      buttons: [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
+      buttons: linked.length > 0
+        ? [t("mainDialog.cancelButton"), t("mainDialog.deleteChatKeepSchedules"), t("mainDialog.deleteChatAndSchedules")]
+        : [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
       defaultId: 0,
       cancelId: 0,
-      message: t("mainDialog.deleteConversationMessage"),
-      detail: t("mainDialog.deleteConversationDetail"),
+      message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : t("mainDialog.deleteConversationMessage"),
+      detail: linked.length > 0
+        ? t("mainDialog.deleteChatSchedulesDetail", { count: linked.length })
+        : t("mainDialog.deleteConversationDetail"),
     };
     const confirmation = win
       ? await showNativeMessage(win, confirmOptions)
       : await showNativeMessage(confirmOptions);
-    if (confirmation?.response !== 1) return { ok: false, canceled: true };
+    const deleteSchedules = linked.length > 0 && confirmation?.response === 2;
+    if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
+    const deleteRoutineIds = new Set(deleteSchedules ? linked.map(({ id }) => id) : []);
 
-    // Guard deletion only against the loop holding that conversation; unrelated sessions need no turn lease.
-    const deleteConversation = async (wasLoaded: boolean) => {
+    // Guard each deletion against the loop holding that conversation. Unrelated sessions need no turn lease.
+    const deleteConversation = async (sessionId: string, wasLoaded: boolean) => {
       try {
         await endShellSession(sessionId, { forDeletion: true });
       } catch (error) {
         if (error instanceof ShellSessionCleanupError) return { ok: false as const, error: error.code };
         throw error;
       }
-      await memoryManager.sessions.deleteSession(sessionId);
-      // Schedules connected to it become 대화 없음: they never run until the user relinks, unlinks or deletes them. The chat is already
-      // deleted, so a failure here is not a delete failure; a fire still finds the chat gone and marks the item then.
-      try {
-        await deps.routinesStore?.markOrphaned(sessionId);
-      } catch (err) {
-        log.warn("chat delete: marking connected schedules 대화 없음 failed (%s): %s", sessionId, (err as Error).message);
-      }
+      await memoryManager.sessions.deleteSession(sessionId, async () => {
+        try {
+          await deps.routinesStore?.handleChatDeleted(sessionId, deleteRoutineIds);
+        } catch (err) {
+          log.warn("Deleted chat schedule cleanup failed: %s", (err as Error).message);
+        }
+      });
       // Its "This session" rules, approvals and network hosts end with it.
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
       if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
       return { ok: true as const, wasLoaded };
     };
-    const holder = groupHolding(sessionId);
-    if (!holder) return await deleteConversation(false);
-    const mutation = holder.turns.trackSessionMutation(() => deleteConversation(true));
-    return (await mutation) ?? { ok: false, error: STREAMING_ACTIVE };
+    const deleteOne = async (sessionId: string) => {
+      const holder = groupHolding(sessionId);
+      if (!holder) return await deleteConversation(sessionId, false);
+      const mutation = holder.turns.trackSessionMutation(() => deleteConversation(sessionId, true));
+      return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
+    };
+    if (!bulk) return await deleteOne(firstId);
+    const results: Array<{ sessionId: string } & ChatSessionDeleteResult> = [];
+    for (const sessionId of sessionIds) {
+      try {
+        results.push({ sessionId, ...await deleteOne(sessionId) });
+      } catch (err) {
+        log.warn("Bulk conversation delete failed: %s", errorMessage(err));
+        results.push({ sessionId, ok: false, error: "session-delete-failed" });
+      }
+    }
+    return { ok: true, results };
   });
 
   // Import is internal and always creates a fresh DLP-safe session id.

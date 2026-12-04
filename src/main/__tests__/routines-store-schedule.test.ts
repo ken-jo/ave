@@ -1,12 +1,16 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 // Schedule panel store contract: project scope, creator, user edits, pause and resume.
 import { withRoutinesStore } from "./support/routines-store.js";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RoutinesStore } from "../routines-store.js";
-import { RoutinesScheduler } from "../routines-scheduler.js";
+import { RoutinesScheduler, type LlmSessionHandler } from "../routines-scheduler.js";
 import { futureIso, pastIso } from "./routines-fixture.js";
+
+withSourceHostResources();
 
 const HOUR = 60 * 60 * 1000;
 
@@ -330,26 +334,41 @@ describe("RoutinesStore — 대화에 연결", () => {
     await expect(store.add(connected({ targetSessionId: "../escape" }))).rejects.toThrow(/targetSessionId/);
   }));
 
-  it("an item whose chat was deleted is 대화 없음: never due and never run, on any path", withRoutinesStore(async ({ store }) => {
-    const r = await store.add(connected({ schedule: { at: pastIso(-60_000) } }));
-    const other = await store.add(connected({ targetSessionId: "2c5f39cb-3fb2-42e3-994f-1127e4ddb538" }));
-    expect(await store.markOrphaned(SESSION)).toBe(1);
-    const orphan = store.list().find((x) => x.id === r.id)!;
-    expect(orphan.orphanedAt).toBeDefined();
-    expect(store.list().find((x) => x.id === other.id)!.orphanedAt).toBeUndefined();
+  it("keeps schedules running on headless delete and drops only deliveries owned by the deleted chat", withRoutinesStore(async ({ store, dir }) => {
+    const otherChat = "2c5f39cb-3fb2-42e3-994f-1127e4ddb538";
+    const routine = await store.add(connected());
+    const other = await store.add(connected({ targetSessionId: otherChat }));
+    const firedAt = new Date().toISOString();
+    await store.recordRunOutcome(routine.id, firedAt, { ok: true }, undefined, SESSION, SESSION, "Deleted chat");
+    await store.recordRunOutcome(other.id, firedAt, { ok: true }, undefined, otherChat, otherChat, "Other chat");
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      memory.sessions.setSessionDeletedHandler((id) => store.handleChatDeleted(id));
+      await memory.sessions.saveSession(SESSION, []);
+      await memory.sessions.deleteSession(SESSION);
+      expect(memory.sessions.hasSessionTranscript(SESSION)).toBe(false);
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
+    expect(store.listPendingChatDeliveries().map(({ run }) => run.owningChatId)).toEqual([otherChat]);
+    expect(store.list().find(({ id }) => id === routine.id)?.targetSessionId).toBeUndefined();
+    expect(store.list().find(({ id }) => id === other.id)?.targetSessionId).toBe(otherChat);
     const scheduler = new RoutinesScheduler(store, async () => []);
-    const runs: string[] = [];
-    scheduler.onLlmSession(({ routine }) => { runs.push(routine.id); });
-    await scheduler.checkAndFire();
-    expect(runs).toEqual([]);
-    expect(await scheduler.dispatchNow(r.id)).toBe("orphaned");
-    expect(await store.markFired(r.id)).toBeNull();
+    const fire = vi.fn<LlmSessionHandler>();
+    scheduler.onLlmSession(fire);
+    expect(await scheduler.dispatchNow(routine.id)).toBe(true);
+    expect(fire).toHaveBeenCalledExactlyOnceWith({ routine: expect.objectContaining({ id: routine.id }) });
+    expect(fire.mock.calls[0]?.[0].routine.targetSessionId).toBeUndefined();
   }));
 
-  it("relinking or unlinking clears 대화 없음 without replaying what it missed", withRoutinesStore(async ({ store }) => {
+  it("relinking or unlinking clears legacy orphan state without replaying missed runs", withRoutinesStore(async ({ store, dir }) => {
     const oneShot = await store.add(connected({ schedule: { at: pastIso(-60_000) } }));
     const daily = await store.add(connected({ schedule: { at: pastIso(-3 * HOUR), repeat: { kind: "daily" } } }));
-    await store.markOrphaned(SESSION);
+    const file = join(dir, "routines.json");
+    const persisted = JSON.parse(readFileSync(file, "utf8"));
+    for (const routine of persisted.routines) routine.orphanedAt = new Date().toISOString();
+    writeFileSync(file, JSON.stringify(persisted));
+    await store.load();
     const relinked = await store.edit(oneShot.id, { targetSessionId: "3d6a4adc-4ac3-43f4-a05a-2238f5eec649" });
     expect(relinked?.orphanedAt).toBeUndefined();
     expect(relinked?.targetSessionId).toBe("3d6a4adc-4ac3-43f4-a05a-2238f5eec649");
@@ -383,13 +402,13 @@ describe("RoutinesStore — 대화에 연결", () => {
     expect((await store.markFired(daily.id))?.lastSkippedReason).toBeUndefined();
   }));
 
-  it("keeps the chat link and 대화 없음 across a restart", withRoutinesStore(async ({ store, dir }) => {
-    const r = await store.add(connected());
-    await store.markOrphaned(SESSION);
-    const reloaded = new RoutinesStore(join(dir, "routines.json"));
-    await reloaded.load();
-    const back = reloaded.list().find((x) => x.id === r.id)!;
-    expect(back.targetSessionId).toBe(SESSION);
-    expect(back.orphanedAt).toBeDefined();
+  it("deletes confirmed schedules and durably unlinks items added after confirmation", withRoutinesStore(async ({ store, dir }) => {
+    const confirmed = await store.add(connected());
+    const addedLater = await store.add(connected());
+    await store.handleChatDeleted(SESSION, new Set([confirmed.id]));
+    const reopened = new RoutinesStore(join(dir, "routines.json"));
+    await reopened.load();
+    expect(reopened.list().map(({ id }) => id)).toEqual([addedLater.id]);
+    expect(reopened.list()[0]?.targetSessionId).toBeUndefined();
   }));
 });

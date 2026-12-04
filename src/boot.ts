@@ -539,6 +539,13 @@ export async function bootstrap(
     );
   });
   ctx.routinesStore = routinesStore;
+  memoryManager.sessions.setSessionDeletedHandler(async (sessionId) => {
+    try {
+      await routinesStore.handleChatDeleted(sessionId);
+    } catch (err) {
+      log.warn("Deleted chat schedule cleanup failed: %s", (err as Error).message);
+    }
+  });
   // Open every durable conversation namespace before reconciliation. The same
   // instances are wired into the live loops below, preserving root tombstones
   // against late writes in this process.

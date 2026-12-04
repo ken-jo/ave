@@ -70,6 +70,7 @@ export interface ConversationRowActions {
   onShare: (sessionId: string) => void | Promise<void>;
   onCopy: (sessionId: string) => void | Promise<void>;
   onDelete: (sessionId: string) => void | Promise<void>;
+  onDeleteMany?: (sessionIds: string[]) => Promise<void>;
   /** Import a conversation. Acts on the LIST, not on any row — see the Chats tab's own context menu. */
   onImport?: () => void | Promise<void>;
 }
@@ -153,6 +154,7 @@ function SessionRow({
   renaming,
   onCommitRename,
   onCancelRename,
+  deletionSelection,
   t,
 }: {
   /** The row's place in the tree's keyboard model (case 20). */
@@ -161,6 +163,7 @@ function SessionRow({
   onToggleExpanded?: () => void;
   session: SessionSummary;
   active: boolean;
+  deletionSelection?: { checked: boolean; toggle: () => void };
   onLoadSession?: (sessionId: string) => boolean | void | Promise<boolean | void>;
   /**
    * Which conversation family this row is. `main` is the ordinary chat row and
@@ -234,6 +237,15 @@ function SessionRow({
       style={treeIndentStyle(tree.level)}
     >
       <TreeIndentGuides guides={tree.guides} />
+      {deletionSelection && (
+        <input
+          type="checkbox"
+          className="ml-2 shrink-0"
+          aria-label={t("sidebar.selectConversationToDelete", { title: session.title })}
+          checked={deletionSelection.checked}
+          onChange={deletionSelection.toggle}
+        />
+      )}
       {/* Muted ink keeps archived rows distinct without reducing the scheme's text contrast. Guides retain their own ink. */}
       <div
         className="ave-sidebar-label flex min-w-0 flex-1 items-center"
@@ -549,6 +561,8 @@ export function ProjectTree({
   const attention = useTerminalAttention();
   const exitedTerminals = useExitedTerminals();
   const { pendingWarning, addProject, confirmAddProject, cancelPendingFolder } = addFlow;
+  const [selectedForDeletion, setSelectedForDeletion] = useState<string[] | null>(null);
+  const [deletingSelection, setDeletingSelection] = useState(false);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   // Archived rows are out of the way by default and one click from being back.
   const [showArchived, setShowArchived] = useState(false);
@@ -727,6 +741,9 @@ export function ProjectTree({
                     void rowActions.onSetArchived(session.id, !archived),
                 }),
             "conversation.delete": () => void rowActions.onDelete(session.id),
+            ...(rowActions.onDeleteMany ? {
+              "conversation.select-for-delete": () => setSelectedForDeletion([session.id]),
+            } : {}),
           }
         : {}),
       ...(onToggleSessionStar
@@ -821,6 +838,12 @@ export function ProjectTree({
         {...branch}
         tree={treeRow(key, level)}
         session={session}
+        deletionSelection={selectedForDeletion === null ? undefined : {
+          checked: selectedForDeletion.includes(session.id),
+          toggle: () => setSelectedForDeletion((current) => current?.includes(session.id)
+            ? current.filter((id) => id !== session.id)
+            : [...(current ?? []), session.id]),
+        }}
         pendingCount={suggestions ? suggestionsPendingCount : 0}
         active={conversationSurfaceVisible && session.id === currentSessionId}
         onLoadSession={onLoadSession}
@@ -1242,6 +1265,26 @@ export function ProjectTree({
           </div>
         </div>
       ) : null}
+      {selectedForDeletion && conversationActions?.onDeleteMany && (
+        <div className="flex flex-wrap gap-2 px-2 py-1">
+          <Button type="button" size="sm" variant="destructive"
+            disabled={deletingSelection || selectedForDeletion.length === 0}
+            onClick={async () => {
+              setDeletingSelection(true);
+              try {
+                await conversationActions.onDeleteMany?.(selectedForDeletion);
+              } finally {
+                setDeletingSelection(false);
+                setSelectedForDeletion(null);
+              }
+            }}>
+            {t("sidebar.deleteSelectedConversations", { count: selectedForDeletion.length })}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" disabled={deletingSelection} onClick={() => setSelectedForDeletion(null)}>
+            {t("common.cancel")}
+          </Button>
+        </div>
+      )}
       <div
         ref={treeRef}
         role="tree"

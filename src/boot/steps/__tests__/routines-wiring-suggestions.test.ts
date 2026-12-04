@@ -57,7 +57,7 @@ function wire(
       if (owningChatId && title !== undefined) pending.push({ title, run: { ...run, owningChatId } });
       return {};
     }),
-    markOrphaned: vi.fn(async () => 1),
+    handleChatDeleted: vi.fn(async () => 1),
     markChatBusy: vi.fn(async (id: string, firedAt: string, owningChatId: string | null, title?: string) => {
       if (owningChatId && title !== undefined) pending.push({
         title, run: { routineId: id, firedAt, owningChatId, status: "skipped", reason: { code: "chat-busy" } },
@@ -292,23 +292,23 @@ describe("a schedule connected to a chat", () => {
     expect(send).not.toHaveBeenCalledWith(ROUTINES.failed, expect.anything());
   });
 
-  it("marks the item 대화 없음, not busy, when the chat's metadata outlived its transcript", async () => {
+  it("unlinks an item when the chat's metadata outlived its transcript", async () => {
     setRoutineChatWaker(async () => ({ status: "not-open" }));
     const run = vi.fn(async () => ({ summary: "", skipped: "chat-busy" as const }));
     const { handlers, routinesStore } = wire(run, { [TARGET]: { noTranscript: true } });
     handlers.llm!({ routine: connected });
-    await vi.waitFor(() => expect(routinesStore.markOrphaned).toHaveBeenCalledWith(TARGET));
+    await vi.waitFor(() => expect(routinesStore.handleChatDeleted).toHaveBeenCalledWith(TARGET));
     expect(run).not.toHaveBeenCalled();
     expect(routinesStore.markChatBusy).not.toHaveBeenCalled();
   });
 
-  it("marks the item 대화 없음 and runs nothing when its chat no longer exists", async () => {
+  it("unlinks the item without redirecting a fire when its chat no longer exists", async () => {
     const waker = vi.fn(async () => ({ status: "ran" }) as RoutineChatWakeResult);
     setRoutineChatWaker(waker);
     const run = vi.fn(async () => ({ summary: "" }));
     const { handlers, routinesStore, routinesScheduler } = wire(run);
     handlers.llm!({ routine: connected });
-    await vi.waitFor(() => expect(routinesStore.markOrphaned).toHaveBeenCalledWith(TARGET));
+    await vi.waitFor(() => expect(routinesStore.handleChatDeleted).toHaveBeenCalledWith(TARGET));
     expect(waker).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
     expect(routinesScheduler.markRunning).not.toHaveBeenCalled();

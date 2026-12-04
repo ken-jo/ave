@@ -788,6 +788,7 @@ export class SessionRepository {
   private readonly projectRootGenerations = new Map<string, number>();
   // Retain terminal state and binding together so late writes cannot regress or reclassify detached wire tasks.
   protected readonly detachedWireTerminalTombstones = new Map<string, DetachedWireTerminalTombstone>();
+  private sessionDeleted: ((sessionId: string) => Promise<void>) | undefined;
   private paneSessions: Map<string, Set<string>> | null = null;
   protected get checkpointsDir(): string {
     return join(this.sessionsDir, ".checkpoints");
@@ -2010,12 +2011,21 @@ export class SessionRepository {
     return { ...metadata, summaryPreamble: truncated };
   }
 
-  // Delete session artifacts but retain the stable metadata lock target for waiting operations.
-  async deleteSession(sessionId: string): Promise<void> {
+  setSessionDeletedHandler(handler: (sessionId: string) => Promise<void>): void {
+    this.sessionDeleted = handler;
+  }
+
+  async deleteSession(sessionId: string, afterDelete = this.sessionDeleted): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       log.warn({ sessionId }, "unsafe caller-provided sessionId rejected in deleteSession");
       return;
     }
+    await this.deleteSessionArtifacts(sessionId);
+    await afterDelete?.(sessionId);
+  }
+
+  // Retain the stable metadata lock target for waiting operations.
+  protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       this.detachedProjectRootsBySession.delete(sessionId);
       await deleteCodeCheckpoints(sessionId);

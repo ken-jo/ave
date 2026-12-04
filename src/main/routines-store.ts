@@ -1026,22 +1026,21 @@ export class RoutinesStore {
     }, { skipDismissed: true });
   }
 
-  // The connected chat was deleted: every item that enters it becomes 대화 없음. Returns how many items changed.
-  async markOrphaned(sessionId: string): Promise<number> {
+  /** Unlink schedules and discard queued deliveries after chat deletion. Only explicitly confirmed items are removed. */
+  async handleChatDeleted(sessionId: string, deleteRoutineIds: ReadonlySet<string> = new Set()): Promise<void> {
     if (!this.loaded) await this.load();
-    return withInProcessFileQueue(this.filePath, async () => {
+    await withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
-      const now = new Date().toISOString();
-      let changed = 0;
-      for (const r of file.routines) {
-        if (r.targetSessionId !== sessionId || r.orphanedAt || r.dismissedAt) continue;
-        r.orphanedAt = now;
-        changed += 1;
+      const linked = file.routines.filter((routine) => routine.targetSessionId === sessionId);
+      const deliveries = file.pendingChatDeliveries.filter(({ run }) => run.owningChatId !== sessionId);
+      if (linked.length === 0 && deliveries.length === file.pendingChatDeliveries.length) return;
+      file.routines = file.routines.filter((routine) => routine.targetSessionId !== sessionId || !deleteRoutineIds.has(routine.id));
+      for (const routine of linked) {
+        delete routine.targetSessionId;
+        delete routine.orphanedAt;
       }
-      this.cache = file.routines;
-      this.invalidCache = file.invalid;
-      if (changed > 0) await this.persist(file);
-      return changed;
+      file.pendingChatDeliveries = deliveries;
+      await this.persist(file);
     });
   }
 

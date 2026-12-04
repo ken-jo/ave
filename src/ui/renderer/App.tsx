@@ -1810,6 +1810,28 @@ export function App() {
       }
       await refreshSessions();
     };
+    const handleDeletedSession = async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {
+      if (!result?.ok) {
+        if (result?.error === "terminal-cleanup-unproven") {
+          statusPushToast({ severity: "error", message: t("sidebar.deleteTerminalCleanupUnproven") });
+        } else if (result?.error === "shell-cleanup-unproven") {
+          statusPushToast({ severity: "error", message: t("sidebar.deleteShellCleanupUnproven") });
+        } else if (result?.error) {
+          console.warn("[ave] conversation delete failed:", result.error);
+        }
+        return;
+      }
+      if (!result.wasLoaded) return;
+      // Restart the deleted conversation’s idle holder under its current project.
+      const holder = tileHoldingSession(tileSessions, sessionId);
+      const tile = holder ? chatGroupSessions.read(holder.chatGroupId) : undefined;
+      if (!holder || !tile) return;
+      const { projectRoot, projectName } = tile.currentSessionProject;
+      const scoped = projectRoot ? { projectRoot, projectName } : undefined;
+      const started = await tile.startNewChat(scoped);
+      if (!started && scoped) await tile.startNewChat(undefined);
+      if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
+    };
     return {
       isArchived: (sessionId) => Boolean(findSession(sessionId)?.archivedAt),
       isUnread: (sessionId) => Boolean(findSession(sessionId)?.unreadSince),
@@ -1835,29 +1857,16 @@ export function App() {
       onImport: handleImportAndLoad,
       onDelete: async (sessionId) => {
         const result = await api.chatSessionDelete(sessionId);
+        await handleDeletedSession(sessionId, result);
+        if (result?.ok) await refreshSessions();
+      },
+      onDeleteMany: async (sessionIds) => {
+        const result = await api.chatSessionDeleteMany(sessionIds);
         if (!result?.ok) {
-          if (result?.error === "terminal-cleanup-unproven") {
-            statusPushToast({ severity: "error", message: t("sidebar.deleteTerminalCleanupUnproven") });
-          } else if (result?.error === "shell-cleanup-unproven") {
-            statusPushToast({ severity: "error", message: t("sidebar.deleteShellCleanupUnproven") });
-          } else if (!("canceled" in result && result.canceled)) {
-            console.warn("[ave] conversation delete failed:", result?.error);
-          }
+          if (result?.error) console.warn("[ave] bulk conversation delete failed:", result.error);
           return;
         }
-        // After deleting a loaded session, restart its idle holder under the same project, even if another tile is focused.
-        if (result.wasLoaded) {
-          const holder = tileHoldingSession(tileSessions, sessionId);
-          const tile = holder ? chatGroupSessions.read(holder.chatGroupId) : undefined;
-          if (holder && tile) {
-            const { projectRoot, projectName } = tile.currentSessionProject;
-            const scoped = projectRoot ? { projectRoot, projectName } : undefined;
-            const started = await tile.startNewChat(scoped);
-            // If the deleted session's project is no longer authorized, restart its holder under the default project.
-            if (!started && scoped) await tile.startNewChat(undefined);
-            if (holder.chatGroupId === chatGroupsRef.current.focusedId) setActiveView("home");
-          }
-        }
+        for (const entry of result.results) await handleDeletedSession(entry.sessionId, entry);
         await refreshSessions();
       },
     };

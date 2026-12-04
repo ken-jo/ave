@@ -813,11 +813,7 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  override async deleteSession(sessionId: string): Promise<void> {
-    if (!isValidSessionId(sessionId)) {
-      log.warn({ sessionId }, "unsafe caller-provided sessionId rejected in deleteSession");
-      return;
-    }
+  protected override async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       this.detachedProjectRootsBySession.delete(sessionId);
       await deleteCodeCheckpoints(sessionId);

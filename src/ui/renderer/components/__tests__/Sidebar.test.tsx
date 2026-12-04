@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { Sidebar } from "../Sidebar.js";
 import { CoveredConversationApprovalDock } from "../permissions/ApprovalDock.js";
@@ -1100,6 +1100,25 @@ describe("Sidebar conversation row actions", () => {
       ]),
     );
     restore();
+  });
+
+  it("sends selected chats together for deletion", async () => {
+    const onDeleteMany = vi.fn(async () => undefined);
+    const view = renderSidebar({
+      conversationActions: { ...asActions(rowState()), onDeleteMany },
+    });
+    try {
+      fireEvent.click(view.getByTestId("sidebar-session-menu-sess-1"));
+      expect(view.showNativeContextMenu.mock.calls[0]?.[0].commands).toContain("conversation.select-for-delete");
+      view.emitNativeContextCommand("conversation.select-for-delete");
+      const secondChat = view.getByTestId("sidebar-row-session-sess-2");
+      fireEvent.click(await within(secondChat).findByRole("checkbox"));
+      fireEvent.click(view.getByRole("button", { name: "선택한 대화 삭제 (2)" }));
+      expect(onDeleteMany).toHaveBeenCalledExactlyOnceWith(["sess-1", "sess-2"]);
+      await waitFor(() => expect(view.queryAllByRole("checkbox")).toHaveLength(0));
+    } finally {
+      view.restore();
+    }
   });
 
   it("offers unarchive and mark-read once the row is in those states", () => {
