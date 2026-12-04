@@ -836,8 +836,11 @@ export function ToolApprovalContent({
     }
     if (!decisionModel.options[choice].offered) return;
     switch (decisionModel.variant) {
+      case "git-bash":
       case "shell": {
-        const rule = ruleSaveFor(choice, editedRule);
+        const rule = decisionModel.variant === "git-bash"
+          ? ruleSaveFor("allow-project", choice === "allow-everywhere" ? editedRule ?? decisionModel.options[choice].rule ?? undefined : undefined)
+          : ruleSaveFor(choice, editedRule);
         void recordThenRespond(
           { decision: rule.action, scope: rule.scope === "session" || rule.scope === "run" ? rule.scope : "persistent", rule },
           () => (rule.action === "deny" ? onDecide("deny-once") : onDecide("allow-once", undefined)),
@@ -1440,7 +1443,7 @@ export function ToolApprovalContent({
 
         </section>
           <footer className="min-w-0 shrink-0 space-y-1.5 border-t bg-card px-3 py-2 sm:px-4">
-            {shellRule ? (
+            {shellRule && (shellRule.gitBashPrefixRule === undefined || shellRule.persistentAllowed) ? (
               <div className="space-y-1" data-testid="approval-shell-rule-context">
                 {/* Only unconfined runs display the outside-sandbox warning. */}
                 {showsHostExecution ? (

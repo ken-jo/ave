@@ -4192,9 +4192,10 @@ in its directory.
 - **Shells.** PowerShell runs as System32 Windows PowerShell 5.1 with
   `-EncodedCommand`. Git Bash cannot start in a container: MSYS2 is denied the
   named-object directory it creates at startup (`0xC0000022`, in every
-  session), so a sandboxed Bash command is refused with guidance to use the
-  PowerShell tool or an approved host run, and the shell-environment prompt
-  tells the model the same. Inside a container `cmd.exe` answers "Access is
+  session). Planning sends recognized Git Bash agent requests to the existing
+  local-desktop host approval path. A command runs outside the sandbox with
+  one-time consent or an eligible exact or token-prefix project rule. The
+  permission decision tree defines the attendance and rule checks. Inside a container `cmd.exe` answers "Access is
   denied" for an unquoted absolute program path (`C:\Windows\System32\whoami.exe`,
   any casing) while the quoted path and a bare name found on `PATH` run
   (measured); the PowerShell launch quotes its path and is started by the
