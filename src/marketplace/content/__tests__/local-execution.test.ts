@@ -442,7 +442,9 @@ it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", asyn
     expect(calls.disconnect).toHaveBeenCalledOnce();
     if (action === "cancel") {
       expect(runtime.approvedComponents("source")).toEqual([]);
+      const staged = await readdir(generationRoot());
       await runtime.replace(candidate("fixture"), reloadSignal);
+      expect(await readdir(generationRoot())).toEqual(staged);
       expect(runtime.reviews("source")).toEqual([]);
       expect(runtime.approvedComponents("source").map(({ kind }) => kind)).toEqual(["hook", "mcpServer"]);
     }

@@ -174,7 +174,7 @@ export class AgentPluginHookRuntime {
     });
   }
 
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<HookActivation> {
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit, restoreApprovals = false): Promise<HookActivation> {
     const old = this.active.get(item.name);
     const selected = new Set<number>();
     for (const consent of consents) {
@@ -192,7 +192,7 @@ export class AgentPluginHookRuntime {
       this.active.delete(item.name);
       return { rollback: async () => { await this.restore(old); }, retired: this.waitForDrain(old) };
     }
-    if (old && old.item.version === item.version && old.item.generationId === item.generationId
+    if (!restoreApprovals && old && old.item.version === item.version && old.item.generationId === item.generationId
       && old.item.dir === item.dir && selected.size === 0) {
       await commit?.();
       return { rollback: async () => undefined, retired: Promise.resolve() };
@@ -243,8 +243,8 @@ export class AgentPluginHookRuntime {
   }
 
   /** Transactional rollback undoes activation; retirement resolves after replaced hooks drain. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<HookActivation> {
-    return this.serialize(() => this.publishOne(item, consents, commit));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit, restoreApprovals = false): Promise<HookActivation> {
+    return this.serialize(() => this.publishOne(item, consents, commit, restoreApprovals));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<HookActivation> {

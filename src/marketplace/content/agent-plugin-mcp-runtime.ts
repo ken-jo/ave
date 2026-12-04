@@ -357,9 +357,9 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publish inside the store transaction so refusal rolls back the ledger; retirement waits for draining. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections?: boolean; signal?: AbortSignal }): Promise<{ retired: Promise<void> }> {
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections?: boolean; signal?: AbortSignal; restoreApprovals?: boolean }): Promise<{ retired: Promise<void> }> {
     const stageCredentials = commit === undefined || item.localExecution !== undefined;
-    return this.serialize(() => this.publishOne(item, consents, false, commit, stageCredentials, options));
+    return this.serialize(() => this.publishOne(item, consents, options?.restoreApprovals, commit, stageCredentials, options));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {

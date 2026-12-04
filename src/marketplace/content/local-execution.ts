@@ -45,6 +45,7 @@ interface LocalActivation {
   retirements: Promise<void>[];
   approvedComponents: LocalApprovedComponent[];
   review?: LocalExecutionReview;
+  approvalInterrupted?: boolean;
 }
 
 // A failed capture leaves that package unobserved. An observed absence removes its receipts.
@@ -134,7 +135,11 @@ export class LocalExecution {
         signal.throwIfAborted();
       }
       if (!active.revoked.signal.aborted) {
-        await this.retryDisconnectedMcp(active, signal);
+        if (active.approvalInterrupted) {
+          active.retirements.push(...await this.publish(active, signal, [], [], () => { active.approvalInterrupted = false; }, true));
+        } else {
+          await this.retryDisconnectedMcp(active, signal);
+        }
         await this.updateReview(active);
         return;
       }
@@ -237,7 +242,11 @@ export class LocalExecution {
       }
     }
     try {
-      active.retirements.push(...await this.publish(active, signal, mcp, hooks, () => {}));
+      active.retirements.push(...await this.publish(active, signal, mcp, hooks, () => { active.approvalInterrupted = false; }));
+    } catch (error) {
+      // A failed preparation rolls back live projections while retaining explicit consent.
+      active.approvalInterrupted = true;
+      throw error;
     } finally {
       if (!signal.aborted) await this.updateReview(active);
     }
@@ -281,6 +290,7 @@ export class LocalExecution {
 
   private async publish(
     active: LocalActivation, signal: AbortSignal, mcp: readonly McpComponentConsent[], hooks: readonly HookComponentConsent[], onPublished: () => void,
+    restoreApprovals = false,
   ): Promise<Promise<void>[]> {
     const retired: Promise<void>[] = [];
     const base = active.item.localExecution;
@@ -303,8 +313,8 @@ export class LocalExecution {
       await commit(publication);
     };
     await commitContentProjections([
-      async (commit) => { retired.push((await this.hooks.activate(item, hooks, prepare(commit))).retired); },
-      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit), { signal: preparationSignal })).retired); },
+      async (commit) => { retired.push((await this.hooks.activate(item, hooks, prepare(commit), restoreApprovals)).retired); },
+      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit), { signal: preparationSignal, restoreApprovals })).retired); },
     ], async (publication) => {
       await this.atIdle(preparationSignal, () => {
         localExecution.assertStart();
