@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +67,8 @@ vi.mock("../../lib/with-file-lock.js", async (importOriginal) => ({
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
+withSourceHostResources();
+
 const SESSION_ID = "924235bd-7564-4e89-8640-8a88a44b6697";
 const ROOT = "C:\\Work\\Alpha";
 const ORIGIN_SESSION_ID = "16f18812-da82-4e6a-8d83-f594d7fc13aa";
@@ -99,17 +102,19 @@ describe("MemoryManager workspace project detach ABA ordering", () => {
 
     const detaching = memory.sessions.detachSessionsFromProject(ROOT);
     await lockControl.firstLockBlocked;
-    const deleting = memory.sessions.deleteSession(SESSION_ID);
-    await deleting;
-
-    expect(lockControl.targets).toHaveLength(2);
-    expect(lockControl.targets[0]).toBe(lockControl.targets[1]);
-    expect(lockControl.targets[0]).toContain(".metadata-locks");
-    expect(existsSync(metadataPath)).toBe(false);
-    expect(existsSync(jsonlPath)).toBe(false);
-
-    lockControl.releaseFirstLock();
-    await expect(detaching).resolves.toBe(0);
+    try {
+      await memory.sessions.deleteSession(SESSION_ID);
+      const [detachLock, transcriptLock, deleteMetadataLock] = lockControl.targets;
+      expect(lockControl.targets).toHaveLength(3);
+      expect(transcriptLock).toBe(jsonlPath);
+      expect(detachLock).toBe(deleteMetadataLock);
+      expect(deleteMetadataLock).toContain(".metadata-locks");
+      expect(existsSync(metadataPath)).toBe(false);
+      expect(existsSync(jsonlPath)).toBe(false);
+    } finally {
+      lockControl.releaseFirstLock();
+      await expect(detaching).resolves.toBe(0);
+    }
     expect(existsSync(metadataPath)).toBe(false);
     expect(existsSync(jsonlPath)).toBe(false);
   });

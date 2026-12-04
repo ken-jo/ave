@@ -434,7 +434,7 @@ it("returns persisted metrics once per fire, preserving older connected turns an
 });
 
 describe("stored routine conversation links", () => {
-  it.each(["orphaned", "metadata-deleted", "transcript-deleted"])("omits an unopenable stored session while preserving metrics: %s", async (kind) => {
+  it.each(["orphaned", "transcript-deleted"])("omits an unopenable stored session while preserving metrics: %s", async (kind) => {
     const deps = await setup([]);
     const firedAt = "2026-11-03T00:00:00.000Z";
     const metrics = { startedAt: firedAt, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } };
@@ -442,7 +442,6 @@ describe("stored routine conversation links", () => {
       ...(kind === "orphaned" ? { orphanedAt: firedAt } : {}),
       runs: [{ routineId: "routine-a", firedAt, status: "done", sessionId: "deleted-chat", metrics }],
     }] as never);
-    if (kind === "metadata-deleted") deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue(null);
     if (kind === "transcript-deleted") deps.memoryManager.sessions.hasSessionTranscript.mockReturnValue(false);
     const result = await invoke(ROUTINES.listOccurrences, { from: "2026-11-02T00:00:00.000Z", to: "2026-11-09T00:00:00.000Z" });
     expect(result).toMatchObject({ ok: true, runs: [{ routineId: "routine-a", firedAt, metrics }] });
@@ -466,14 +465,12 @@ describe("routine occurrence session checks", () => {
     const result = await invoke(ROUTINES.listOccurrences, query) as { ok: boolean; runs: Array<{ sessionId?: string; owningChatId?: string }> };
     expect(result.ok).toBe(true);
     expect(result.runs).toHaveLength(500);
-    const expectedSession = availability === "available" ? "shared-chat" : undefined;
+    const expectedSession = availability === "transcript-deleted" ? undefined : "shared-chat";
     expect(result.runs.every((run) => run.sessionId === expectedSession && run.owningChatId === expectedSession)).toBe(true);
-    expect(deps.memoryManager.sessions.loadSessionMetadata).toHaveBeenCalledTimes(1);
-    expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(availability === "metadata-deleted" ? 0 : 1);
+    expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(1);
     // A later request must check again; a prior positive or negative result is not durable.
     await invoke(ROUTINES.listOccurrences, query);
-    expect(deps.memoryManager.sessions.loadSessionMetadata).toHaveBeenCalledTimes(2);
-    expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(availability === "metadata-deleted" ? 0 : 2);
+    expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(2);
   });
 
   it("keeps orphan state local to each routine when its target is shared", async () => {
@@ -487,7 +484,6 @@ describe("routine occurrence session checks", () => {
     const result = await invoke(ROUTINES.listOccurrences, { from: "2026-11-02T00:00:00.000Z", to: "2026-11-09T00:00:00.000Z" }) as { runs: Array<{ routineId: string; sessionId?: string }> };
     expect(result.runs.find((run) => run.routineId === "orphaned")!.sessionId).toBeUndefined();
     expect(result.runs.find((run) => run.routineId === "linked")!.sessionId).toBe("shared-chat");
-    expect(deps.memoryManager.sessions.loadSessionMetadata).toHaveBeenCalledTimes(1);
     expect(deps.memoryManager.sessions.hasSessionTranscript).toHaveBeenCalledTimes(1);
   });
 });

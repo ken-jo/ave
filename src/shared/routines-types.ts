@@ -83,6 +83,8 @@ export interface RoutineRecord {
   attachmentId?: string;
   /** Projected schedule-list state, independent of the last fire. */
   templateAttention?: "attachment-missing" | "attachment-unavailable" | "scope-changed" | "needs-new-version";
+  /** Projected from an unfinished chat deletion, independent of the last run. */
+  chatDeletionStatus?: "finalizing" | "failed";
   /** Latest scheduled-template skip, persisted with its reason. */
   lastTemplateSkip?: TemplateRoutineSkip;
   /** System prompt injected when execution === "llm-session". */
@@ -261,3 +263,8 @@ export interface RoutineListResult {
 export type ScheduleChatRecordsResult =
   | { ok: true; records: ScheduleRunRecord[]; runnableRoutineIds: string[] }
   | { ok: false; error: string };
+
+/** Whether a schedule add requests the host-resolved calling chat. */
+export function requestsScheduleChatLink(execution: unknown, connectToThisChat: unknown): boolean {
+  return execution === "llm-session" && (connectToThisChat === undefined || connectToThisChat === true);
+}

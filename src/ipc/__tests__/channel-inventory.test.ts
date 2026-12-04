@@ -386,6 +386,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:chat:retry-effort",
         "ave:chat:rewind-to",
         "ave:chat:send",
+        "ave:chat:send-routine-request",
         "ave:chat:session-delete",
         "ave:chat:session-history",
         "ave:chat:session-resume",

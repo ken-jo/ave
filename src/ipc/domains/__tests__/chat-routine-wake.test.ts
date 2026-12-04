@@ -49,7 +49,7 @@ async function setup(activeTurn = false) {
   return wakeRoutineChat;
 }
 
-const turn = { input: "check the build", displayText: "Scheduled prompt · Build" };
+const turn = { input: "check the build", displayText: "Scheduled prompt · Build", scope: { pluginIds: { mode: "deny-all" as const }, forcedPluginIds: [], directories: [] } };
 
 afterEach(async () => {
   (await import("../../../main/app-state.js")).setRoutineChatWaker(null);
@@ -63,7 +63,7 @@ describe("waking a chat for a connected schedule", () => {
     expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "ran" });
     expect(streamed).toEqual([{
       input: "check the build",
-      options: { inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true },
+      options: { inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope },
       withheld: true,
     }]);
   });

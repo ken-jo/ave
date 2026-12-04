@@ -37,7 +37,7 @@ export function ChatLinkField({ value, onChange, chats, disabled, missing }: {
   onChange: (sessionId: string) => void;
   chats: readonly ChatChoice[];
   disabled?: boolean;
-  /** The host marked `value` 대화 없음: it reads so even while the list still names that chat. */
+  /** The schedule's chat is unavailable or its removal is still being finalized. */
   missing?: boolean;
 }) {
   const listed = value === "" || (!missing && chats.some((chat) => chat.id === value));
@@ -45,7 +45,7 @@ export function ChatLinkField({ value, onChange, chats, disabled, missing }: {
     <label className="block space-y-1">
       <span className="text-xs font-medium text-muted-foreground">{t("schedulePanel.chatLinkLabel")}</span>
       <NativeSelect className="w-full" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="schedule-chat-link">
-        <NativeSelectOption value="">{t("schedulePanel.chatLinkNone")}</NativeSelectOption>
+        <NativeSelectOption value="">{t(missing && value === "" ? "schedulePanel.chatLinkMissing" : "schedulePanel.chatLinkNone")}</NativeSelectOption>
         {!listed && <NativeSelectOption value={value}>{t("schedulePanel.chatLinkMissing")}</NativeSelectOption>}
         {chats.filter((chat) => listed || chat.id !== value).map((chat) => <NativeSelectOption key={chat.id} value={chat.id}>{chat.title}</NativeSelectOption>)}
       </NativeSelect>

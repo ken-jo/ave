@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,8 @@ import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFileSync, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+
+withSourceHostResources();
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -61,6 +64,11 @@ describe("SessionRepository", () => {
     await repository.verifyOrRebuildSearchIndex();
     await repository.saveSession(laterId, [{ role: "user", content: "during pause" }]);
     await repository.deleteSession(sessionId);
+    await expect(repository.saveSession(sessionId, [])).rejects.toThrow("Conversation was deleted");
+    await expect(repository.appendSessionProgress(sessionId, [])).rejects.toThrow("Conversation was deleted");
+    await expect(repository.saveSessionMetadata(sessionId, { sessionKind: "main" })).rejects.toThrow("Conversation was deleted");
+    expect(repository.hasSessionTranscript(sessionId)).toBe(false);
+    expect(repository.hasSessionMetadataFile(sessionId)).toBe(false);
     expect(repository.searchSessions("during pause")).toEqual([]);
     expect(existsSync(index)).toBe(false);
     expect(repository.loadSession(laterId)).toHaveLength(1);

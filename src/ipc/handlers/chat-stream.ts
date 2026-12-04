@@ -87,6 +87,7 @@ export async function runStreamedTurn(
     remoteControllerAuthority?: RemoteControllerAuthority;
     /** Host-issued unattended lane for a windowless one-shot turn; never from chat input. */
     unattendedAuthority?: UnattendedTurnAuthority;
+    routineScope?: RunTurnOptions["routineScope"];
     displayText?: string;
     resumesInterruptedTurn?: true;
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
@@ -313,6 +314,7 @@ export async function runStreamedTurn(
         ? { requestAnchorRawIntent: options.requestAnchorRawIntent }
         : {}),
       ...(options.rolePrompt ? { rolePrompt: options.rolePrompt } : {}),
+      ...(options.routineScope ? { routineScope: options.routineScope } : {}),
       ...(options.turnScopedPluginIds ? { turnScopedPluginIds: options.turnScopedPluginIds } : {}),
       ...(options.initialGuidance ? { initialGuidance: options.initialGuidance } : {}),
       ...(options.initialGuidanceDisplayText !== undefined ? { initialGuidanceDisplayText: options.initialGuidanceDisplayText } : {}),

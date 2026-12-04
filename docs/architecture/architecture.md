@@ -2588,7 +2588,29 @@ pane chat), then its saved metadata (a conversation outside any named project be
 workspace), and records the agent. It never uses the tool working directory,
 which can fall back to the process directory; with no session project it
 refuses. Only records stored before projects existed
-have no project; they show in every project. The project filter is for display
+have no project; they show in every project. Scheduled LLM turns link to the
+calling chat by default. An unlinked schedule creates and links a regular chat
+on its first run. Fires admitted during that setup reuse the same chat and
+wait for its initial turn to finish. The chat records each run under its
+fire-time owner. When deleting one or more chats, the user can delete their
+linked schedules or keep them running. Direct deletion keeps schedules.
+The confirmation includes schedules whose first run reserved the chat.
+The store records the choice before removing chat artifacts and changes the
+schedules only after removal. The pending record blocks new fires for attached
+schedules and defers queued deliveries to the chat. Artifact removal and
+settlement backoff release the schedule queue. The transcript is removed last,
+and a removed chat is shown as disconnected while settlement is pending.
+Boot clears the intent and preserves the links when the transcript survives.
+If the transcript is gone, boot applies the recorded choice. Boot records up
+to three recovery attempts per deletion across launches. After three failed
+attempts, the record stays for diagnosis and the schedule shows the failure.
+Other records continue recovering. A durable deletion marker prevents reuse of the deleted
+chat ID while a schedule link or reservation, pending delivery, or unfinished
+deletion references it. Boot prunes old markers, and deletion prunes the
+settled chat's marker when its references are gone. Kept schedules
+lose their link or reservation and create a chat on their next run. Pending
+deliveries to the deleted chat are discarded. Notification schedules have no
+chat link. The project filter is for display
 only. It is not an authorization boundary, and nothing may rely on it to keep
 one project's items from another. A user edit (`ROUTINES.update`) changes the
 title, prompt, notification text or schedule and passes the same validation as

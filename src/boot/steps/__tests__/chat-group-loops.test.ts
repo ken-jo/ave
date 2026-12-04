@@ -1,6 +1,9 @@
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { describe, expect, it } from "vitest";
 import type { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { sessionHeldByOtherLoop } from "../conversation-wiring.js";
+
+withSourceHostResources();
 
 function loopOn(sessionId: string): ConversationLoop {
   return { getSessionId: () => sessionId } as unknown as ConversationLoop;
@@ -19,6 +22,9 @@ describe("sessionHeldByOtherLoop", () => {
     groups.set("group-2", tile);
     expect(primaryHeld("session-tile")).toBe(true);
     expect(primaryHeld("session-primary")).toBe(false);
+    Object.assign(primary, { getSessionLoadTarget: () => "session-loading" });
+    expect(primaryHeld("session-loading")).toBe(false);
+    expect(primaryHeld("session-loading", true)).toBe(true);
 
     const tileHeld = sessionHeldByOtherLoop(loops, () => tile);
     expect(tileHeld("session-primary")).toBe(true);

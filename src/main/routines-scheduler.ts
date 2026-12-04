@@ -123,7 +123,7 @@ onNotification(handler: NotificationHandler): () => void {
 
   private isDue(routine: RoutineRecord, now: Date): boolean {
     if (routine.trigger !== "schedule") return false;
-    if (routine.pausedAt || routine.orphanedAt) return false;
+    if (routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus) return false;
     const schedule = routine.schedule;
     if (!schedule) return false;
 
@@ -150,6 +150,7 @@ onNotification(handler: NotificationHandler): () => void {
   async dispatchNow(routineId: string, expectedChatId?: string): Promise<boolean | "plugins-missing" | "paused" | "orphaned"> {
     const routine = this.store.list().find((r) => r.id === routineId && (!r.dismissedAt || r.targetSessionId));
     if (!routine || (expectedChatId !== undefined && expectedChatId !== routine.targetSessionId)) return false;
+    if (routine.chatDeletionStatus) return false;
     // A paused item runs only after the user resumes it.
     if (routine.pausedAt) return "paused";
     // A 대화 없음 item runs only after the user relinks or unlinks it.
