@@ -1,8 +1,8 @@
 import { win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
+import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import { parseMxcHolderCommand } from "./mxc-holder-command.js";
-import { isWindowsPathAtOrUnder } from "./mxc-windows.js";
 
 type RequestFilesystem = NonNullable<ContainerRequest["filesystem"]>;
 type ValidatedMxcExtensionRequest = ContainerRequest & {

@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { contentHash } from "../../__tests__/support/content-hash.js";
+import { buildMainBoundaryBundle } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { assertMxcSdkInventory, MxcIntegrityError, verifyMxcSdk, verifyMxcSdkSource } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import type { MxcSdkPins } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
@@ -404,6 +405,29 @@ describe("installed SDK import graph", () => {
     writeFileSync(path.join(modules, pins.sdk.packages.semver, "index.js"), "tampered isolated entry");
     expect(() => verifyMxcSdk(modules, "x64", pins, {})).toThrow(/hash mismatch/);
     expect(contentHash(readFileSync(path.join(installed, pins.sdk.packages.semver, "index.js")))).toBe(pins.sdk.files["@microsoft/mxc-sdk/node_modules/semver/index.js"]);
+  });
+
+  it("keeps the supervisor bundle within the standalone fixture dependencies", async () => {
+    const graph = await buildMainBoundaryBundle({
+      entryPoints: { "mxc-extension-supervisor": "src/permissions/mxc-extension-supervisor.ts" },
+      outdir: tmpdir(),
+      splitting: false,
+      write: false,
+    });
+    const unpinnedImports = Object.values(graph.outputs).flatMap((output) => output.imports)
+      .map(({ path: specifier }) => specifier)
+      .filter((specifier) => {
+        if (specifier.startsWith("node:") && isBuiltin(specifier)) return false;
+        const packageName = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+        return !Object.hasOwn(PINS.sdk.files, `${packageName}/package.json`);
+      });
+    expect([...new Set(unpinnedImports)].sort()).toEqual([]);
+
+    const unpinnedInputs = Object.keys(graph.inputs)
+      .filter((file) => file.startsWith("node_modules/"))
+      .map((file) => file.slice("node_modules/".length))
+      .filter((file) => !Object.hasOwn(PINS.sdk.files, file));
+    expect(unpinnedInputs.sort()).toEqual([]);
   });
 
   it("records the actual spawn and probe import-condition graph without executing native code", async () => {
