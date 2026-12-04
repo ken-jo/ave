@@ -8,6 +8,7 @@ import { approvalDigest } from "../../../plugins/contribution-approval-digest.js
 import { boundBundledCredential, bundledCredentialDeclaration, readBoundBundledCredential } from "../../../mcp/bundled-credential.js";
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
+import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -296,6 +297,39 @@ describe("installed agent plugin MCP publication", () => {
     expect(trust.record(carried)).toMatchObject({
       approvalDigest: current.approvalDigest, carriedFrom: item.generationId,
     });
+  });
+
+  it("requires fresh HTTP consent when the endpoint changes", async () => {
+    const { item, dataDir } = packageFixture();
+    const { runtime, prepared } = leased({ dataDir });
+    const withEndpoint = (url: string, generationId: string): InstalledAgentPluginRuntime => {
+      const files = [
+        { path: "plugin.json", data: Buffer.from(JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: item.name, version: item.version,
+        })) },
+        { path: "mcp.json", data: Buffer.from(JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+          mcpServers: { notes: { type: "streamable-http", url, headers: { "X-Client": "sample" } } },
+        })) },
+      ];
+      return { ...item, generationId, content: { ...item.content, files, components: deriveAgentPluginComponents(files) } };
+    };
+    const before = withEndpoint("https://mcp.example.test/first", item.generationId);
+    const after = withEndpoint("https://mcp.example.test/second", "c".repeat(64));
+    const consentFor = (plugin: InstalledAgentPluginRuntime) => {
+      const server = plugin.content.components.mcpServers.notes;
+      if (!server) throw new Error("Missing HTTP declaration");
+      return [{ name: "notes", digest: server.digest }];
+    };
+
+    await runtime.activate(before, consentFor(before));
+    expect(prepared[0]?.admitted).toEqual([true]);
+    await expect(runtime.activate(after, consentFor(before))).rejects.toThrow(/does not match/u);
+    expect(prepared).toHaveLength(1);
+    await runtime.activate(after);
+    expect(prepared[1]?.admitted).toEqual([false]);
+    await runtime.activate(after, consentFor(after));
+    expect(prepared[2]?.admitted).toEqual([true]);
   });
 
   it("does not undo a revocation made while an update is prepared", async () => {

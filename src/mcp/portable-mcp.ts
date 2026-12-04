@@ -41,6 +41,7 @@ export type StaticBundledMcpServer =
   | { transport: "http"; url: string; headers?: Record<string, string>; auth?: "api-key"; apiKeyHeader?: string };
 
 export type StaticBundledMcp = Record<string, StaticBundledMcpServer>;
+type StaticBundledHttpServer = Extract<StaticBundledMcpServer, { transport: "http" }>;
 
 const Ajv2020 = ((Ajv2020Module as unknown as { default?: unknown }).default ?? Ajv2020Module) as AjvCtor;
 const ajv = new Ajv2020({ strict: true, allErrors: true });
@@ -181,6 +182,25 @@ export function parsePortableMcp(bytes: Buffer | string): PortableMcpDocument {
   return { $schema: SCHEMA, mcpServers: accepted };
 }
 
+function isAllowedHttpCredentialHeader(header: string): boolean {
+  return header.length <= MAX_NAME_LEN && HTTP_HEADER_NAME_RE.test(header)
+    && !RESERVED_HEADERS.has(header.toLowerCase()) && !isHostMcpHttpHeader(header);
+}
+
+/** Recheck declaration rules after a retained projection has passed its receipt schema. */
+export function retainedPortableHttpFailure(name: string, server: StaticBundledHttpServer): "invalid-server" | "invalid-auth" | undefined {
+  try {
+    validateServer(name, { type: "streamable-http", url: server.url, headers: server.headers });
+  } catch {
+    return "invalid-server";
+  }
+  if (server.auth === "api-key" ? !server.apiKeyHeader || !isAllowedHttpCredentialHeader(server.apiKeyHeader)
+    : server.apiKeyHeader !== undefined) {
+    return "invalid-auth";
+  }
+  return undefined;
+}
+
 function projectServer(name: string, server: PortableMcpServer, declaration: BundledMcpAuth[string] | undefined): StaticBundledMcpServer {
   if (declaration) {
     const extra = Object.keys(declaration).filter((key) => !["auth", "apiKeyEnv", "apiKeyHeader"].includes(key));
@@ -190,8 +210,7 @@ function projectServer(name: string, server: PortableMcpServer, declaration: Bun
       throw new Error(`mcpAuth.${name} needs one allowed apiKeyEnv`);
     }
     if (server.type === "streamable-http" && (!declaration.apiKeyHeader || declaration.apiKeyEnv
-      || declaration.apiKeyHeader.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(declaration.apiKeyHeader)
-      || RESERVED_HEADERS.has(declaration.apiKeyHeader.toLowerCase()) || isHostMcpHttpHeader(declaration.apiKeyHeader))) {
+      || !isAllowedHttpCredentialHeader(declaration.apiKeyHeader))) {
       throw new Error(`mcpAuth.${name} needs one allowed apiKeyHeader`);
     }
   }
