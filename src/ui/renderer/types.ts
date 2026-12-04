@@ -1,3 +1,4 @@
+import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
 import type { OpenJoinIpcResult } from "../../shared/work-board-types.js";
 import type { MemoryMapApi } from '../../shared/memory-map.js';
 import type { SkillMemoryApi } from "../../shared/skill-memory-types.js";
@@ -1470,6 +1471,9 @@ export type PermissionReviewerDispatchResult =
   | { ok: false; error: string };
 
 export type AvePermissionApi = {
+  getConversationShellRoute: (sessionId: string) => Promise<ConversationShellRouteResult>;
+  setConversationShellRoute: (sessionId: string, route: ConversationShellRoute) => Promise<ConversationShellRouteResult>;
+  onConversationShellRouteChanged: (cb: (status: ConversationShellRouteStatus) => void) => () => void;
   getMode: () => Promise<{ mode: string }>;
   setMode: (mode: string) => Promise<
     // `notice`: the mode applies for this session only because the home's permission store refuses writes while boot refuses the folder.

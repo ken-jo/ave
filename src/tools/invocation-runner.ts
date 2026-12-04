@@ -28,6 +28,8 @@ import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js"
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
+import type { ConversationShellRouteSelection } from "../permissions/conversation-shell-route-store.js";
+import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { withHostCdFaults } from "../shared/shell-execution.js";
@@ -397,7 +399,8 @@ export async function runToolInvocation(
   const startedAt = Date.now();
   return runWithToolExecutionCwd(opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd(), () => hookInfluenceContext.run({ context }, async () => {
     let current = toolUse;
-    for (let mutations = 0; ; mutations += 1) {
+    let mutations = 0;
+    while (true) {
       try {
         const result = await runToolInvocationAttempt(services, current, groupId, displayOrder,
           { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
@@ -415,6 +418,7 @@ export async function runToolInvocation(
         }
         return result;
       } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) continue;
         if (!(error instanceof HookInputMutationRequest)) throw error;
         const denied = mutations >= 3 || rationaleResumeContext !== undefined || opts.pluginAuthLifecycle !== undefined ||
           hostTerminalReapproval !== undefined;
@@ -437,6 +441,7 @@ export async function runToolInvocation(
           opts.callbacks?.onToolEnd?.(toolUse.name, result.content, true, { groupId, toolUseId: toolUse.id, displayOrder }, undefined, result.durationMs);
           return result;
         }
+        mutations += 1;
         current = { ...toolUse, input: structuredClone(error.input) };
       }
     }
@@ -483,6 +488,7 @@ async function runToolInvocationAttempt(
     let permissionResult: PermissionCheckResult | undefined;
     let source: ToolSource = "builtin";
     let trust: TrustLevel = "high";
+    let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
@@ -1180,9 +1186,15 @@ async function runToolInvocationAttempt(
     const hostShellInput = hostShellToolName === undefined
       ? undefined
       : parseHostShellExecutionInput(finalInput);
+    if (hostShellInput !== undefined && sessionId !== undefined &&
+      (process.platform === "darwin" || process.platform === "linux")) {
+      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
+    }
     const hostShellExecutionPlan =
       hostShellInput !== undefined
-        ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell")
+        ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell", {
+            conversationRoute: conversationRouteSelection,
+          })
         : undefined;
     const shellPlanProjection = hostShellExecutionPlan === undefined
       ? undefined
@@ -1219,7 +1231,7 @@ async function runToolInvocationAttempt(
       // Shell calls load them on first use; both remain cached after that.
       const router = await import("../permissions/execution-router.js");
       const brokeredWorkloadCapability = await acquireConfiguredBrokerCapability();
-      const operatorAcquisition = brokeredWorkloadCapability === null
+      const operatorAcquisition = brokeredWorkloadCapability === null && hostShellExecutionPlan.fallbackReason !== "disabled-for-conversation"
         ? await (await import("../permissions/operator-container-attestation.js"))
             .acquirePublishedOperatorContainerCapabilityForGrant()
         : null;
@@ -1953,6 +1965,7 @@ async function runToolInvocationAttempt(
           id: directoryRequestId,
           invocationToolUseId: toolUse.id,
           ...(behavior === undefined ? {} : { onSettled: (answer: ApprovalDecision) => {
+            assertIssuedConversationShellRoute(hostShellExecutionPlan);
             admitApprovalAnswer(answer, { requestId: directoryRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
             services.invocationTerminal.selectRationaleDenial(answer, dirLayerResult.reason);
           } }),
@@ -2057,6 +2070,7 @@ async function runToolInvocationAttempt(
             hostFailure?.permission ?? { ...dirLayerResult, decision: "deny" }, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
           return { allowed: false as const, approvalDecision: decision, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs }) };
         };
+        assertIssuedConversationShellRoute(hostShellExecutionPlan);
         let decision;
         try {
           await auditCurrentPermissionAsk(
@@ -2071,6 +2085,7 @@ async function runToolInvocationAttempt(
           );
           decision = await services.approvalGate.requestAndWait(bindPendingAnswerRequest({
             ...approvalRequest,
+            ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
             // A directory confirm parks the turn exactly like a tool ask does.
             ...(directorySignal === undefined ? {} : { abortSignal: directorySignal }),
           }, directoryCard));
@@ -2085,6 +2100,7 @@ async function runToolInvocationAttempt(
           await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, dirLayerResult, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
           return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, durationMs }) };
         }
+        if (!directorySignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
         admitApprovalAnswer(decision, { requestId: approvalRequest.id, toolName: toolUse.name, toolUseId: toolUse.id });
 
         // Keep a settled refusal even if Stop overtakes the runner's continuation.
@@ -2369,6 +2385,8 @@ async function runToolInvocationAttempt(
         cwd: resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined) }, hostShellExecutionPlan, abortSignal, hostRead);
       if (abortSignal?.aborted) return withHostShellExecutionPlan(await returnUserAbort(abortDeps(finalInput)));
     }
+
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
 
     // A broker capability names a Linux guest namespace. Host shell discovery,
     // environment snapshots, and temporary-home preparation describe the
@@ -2983,6 +3001,7 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
@@ -3270,6 +3289,7 @@ async function runToolInvocationAttempt(
         ? await generationAccess.runWithLease(generationLease, executeAdmitted)
         : await executeAdmitted();
     } finally {
+      conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);
       generationLease?.release();

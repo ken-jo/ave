@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { requiredValue } from "../../__tests__/support/required-value.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { decidePermission, type PermissionDecisionRequest } from "../decision-pipeline.js";
@@ -10,6 +12,8 @@ import { endRunSession, registerRunSession } from "../run-grants.js";
 import type { ToolEffectEvidence } from "../tool-effect-evidence.js";
 import { endUnattendedStage, onUnattendedDenied, registerUnattendedStage, type UnattendedStageEntry } from "../unattended-lane-registry.js";
 import { decideUnattended, type UnattendedDenyCode, UNATTENDED_DENY_MESSAGE } from "../unattended-lane.js";
+
+withSourceHostResources();
 
 const root = realpathSync.native(mkdtempSync(resolve(tmpdir(), "ave-unattended-")));
 const workspaceRoot = resolve(root, "stage-workspace");
@@ -72,6 +76,17 @@ const network: PermissionDecisionRequest = {
 };
 
 describe("unattended permission decisions", () => {
+  it("denies a conversation host plan even when the scheduled envelope names the command", () => {
+    const plan = buildHostShellExecutionPlan({
+      platform: "darwin", requestedSandbox: true, conversationRoute: "host",
+      activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "Fixture confinement",
+        confines: { filesystem: true, process: true, network: true } },
+    });
+    expect(plan.fallbackReason).toBe("disabled-for-conversation");
+    expect(decidePermission({ ...shell, shell: { ...requiredValue(shell.shell), sandboxed: plan.sandboxed } }))
+      .toEqual({ outcome: "deny", reasonCode: "forbidden-unattended", reason: UNATTENDED_DENY_MESSAGE });
+  });
+
   const denies = {
     "forbidden-unattended": { floor: { code: "protected-path", reason: "protected" } },
     "isolation-unproven": { unattended: { ...entry, isolation: { proven: false } } },

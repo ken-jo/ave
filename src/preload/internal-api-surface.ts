@@ -11,6 +11,7 @@ import { ipcRenderer } from "electron";
 import { appearanceApiSurface } from "./appearance-api-surface.js";
 import { hasActiveUserGesture } from "./user-activation.js";
 import { workBoardApiSurface } from "./work-board-api-surface.js";
+import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../shared/conversation-shell-route.js";
 import { consumeUserKeyboardIntent } from "./gesture-intent.js";
 import type { UserKeyboardIntentSnapshot } from "../shared/chat-origin.js";
 import type { SideChatOperationFailure } from "../shared/side-chat-operation.js";
@@ -661,6 +662,15 @@ export function buildInternalApiSurface() {
       ipcRenderer.on(PERMISSIONS.configChanged, listener);
       return () =>
         ipcRenderer.removeListener(PERMISSIONS.configChanged, listener);
+    },
+    getConversationShellRoute: (sessionId: string): Promise<ConversationShellRouteResult> =>
+      ipcRenderer.invoke(PERMISSIONS.getConversationShellRoute, sessionId),
+    setConversationShellRoute: (sessionId: string, route: ConversationShellRoute): Promise<ConversationShellRouteResult> =>
+      ipcRenderer.invoke(PERMISSIONS.setConversationShellRoute, { sessionId, route, intent: ipcUserKeyboardIntent() }),
+    onConversationShellRouteChanged: (cb: (status: ConversationShellRouteStatus) => void) => {
+      const listener = (_event: unknown, status: ConversationShellRouteStatus) => cb(status);
+      ipcRenderer.on(PERMISSIONS.conversationShellRouteChanged, listener);
+      return () => ipcRenderer.removeListener(PERMISSIONS.conversationShellRouteChanged, listener);
     },
     /** Read-only: honest OS sandbox capability for the current platform. */
     sandboxCapability: async () => ipcRenderer.invoke(PERMISSIONS.sandboxCapability),

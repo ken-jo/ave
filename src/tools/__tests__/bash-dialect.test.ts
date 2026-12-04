@@ -1,5 +1,6 @@
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
@@ -13,8 +14,6 @@ vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
 }));
 
 import * as shellResolver from "../../lib/shell-resolver.js";
-import { configureHostResources } from "../../main/host-resources.js";
-import { projectRoot } from "../../main/main-paths.js";
 import * as windowsJobLauncher from "../../main/windows-job-launcher.js";
 import { wrapToolCommand } from "../../permissions/asrt-sandbox.js";
 import { BashTool, backgroundShellManager, spawnWithSandbox } from "../shell-tools.js";
@@ -22,26 +21,24 @@ import { prepareSandboxFixture } from "./support/prepared-shell.js";
 import { preparedSandboxBootstrap } from "../prepared-shell-invocation.js";
 
 const COMMAND = 'values=(alpha beta); read -r value <<< "${values[1]}"; printf "%s" "$value"';
-const context = { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "bash-dialect" } };
-
-beforeEach(() => {
-  configureHostResources({ resourcePath: join(projectRoot, "resources"), isPackaged: false });
-});
+const context = () => ({ hostShellExecutionPlan: getHostShellExecutionPlan(), cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "bash-dialect" } });
 
 afterEach(() => {
   backgroundShellManager.disposeSession("bash-dialect");
   vi.restoreAllMocks();
 });
 
+withSourceHostResources();
+
 describe("Bash dialect across execution paths", () => {
   it("executes arrays and here-strings in the foreground", async () => {
-    const result = await new BashTool().execute({ command: COMMAND }, context);
+    const result = await new BashTool().execute({ command: COMMAND }, context());
     expect(result.isError).toBe(false);
     expect(result.output).toBe("beta");
   });
 
   it("executes arrays and here-strings in the background", async () => {
-    const result = await new BashTool().execute({ command: COMMAND, run_in_background: true }, context);
+    const result = await new BashTool().execute({ command: COMMAND, run_in_background: true }, context());
     expect(result.isError).toBe(false);
     const { shellId } = JSON.parse(result.output) as { shellId: string };
     let output = "";
@@ -59,7 +56,7 @@ describe("Bash dialect across execution paths", () => {
       throw new shellResolver.ShellMismatchError("The bash tool requires Bash.");
     });
     vi.mocked(wrapToolCommand).mockClear();
-    const result = await new BashTool().execute({ command: COMMAND }, context);
+    const result = await new BashTool().execute({ command: COMMAND }, context());
     expect(result.isError).toBe(true);
     expect(result.output).toContain("requires Bash");
     expect(wrapToolCommand).not.toHaveBeenCalled();
@@ -76,7 +73,7 @@ describe("Bash dialect across execution paths", () => {
     vi.spyOn(shellResolver, "getBashCapabilities").mockReturnValue({
       unicodeEscapes: false, prefixAssignmentRhs: "incoming",
     });
-    const result = await new BashTool().execute({ command: "printf unexpected", run_in_background: true }, context);
+    const result = await new BashTool().execute({ command: "printf unexpected", run_in_background: true }, context());
     expect(result.isError).toBe(true);
     expect(result.metadata?.backgroundUnavailable).toBe(true);
     expect(result.metadata?.backgrounded).toBeUndefined();
@@ -85,9 +82,9 @@ describe("Bash dialect across execution paths", () => {
   });
 
   it.skipIf(process.platform === "win32")("passes the same Bash interpreter into the sandbox wrapper", async () => {
-    const prepared = prepareSandboxFixture(COMMAND, context.cwd);
+    const prepared = prepareSandboxFixture(COMMAND, context().cwd);
     const bootstrap = preparedSandboxBootstrap(prepared);
-    const result = await spawnWithSandbox(COMMAND, context.cwd, [context.cwd], 15, prepared);
+    const result = await spawnWithSandbox(COMMAND, context().cwd, [context().cwd], 15, prepared);
     expect(wrapToolCommand).toHaveBeenLastCalledWith(bootstrap,
       expect.objectContaining({ binShell: shellResolver.resolveShell("bash").cmd }));
     expect(result.isError).toBe(false);

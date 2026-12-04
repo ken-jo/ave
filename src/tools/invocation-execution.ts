@@ -42,6 +42,7 @@ import { runWithEffectGateContext, type EffectApprovalRefusal } from "../permiss
 import { CHOKEPOINT_EFFECT } from "../permissions/effect-kind.js";
 import type { HostShellExecutionPermitBinding } from "../permissions/host-shell-execution-permit.js";
 import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../permissions/host-shell-execution-permit.js";
+import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
@@ -372,6 +373,7 @@ export async function executeAuthorizedToolInvocation(
     });
   };
   let permissionRecheckResult = context.permissionRecheckResult;
+  assertIssuedConversationShellRoute(hostShellExecutionPlan);
 
 
   // ── Step 5: Rate Limit (trust별) ────────────────
@@ -1172,6 +1174,7 @@ export async function executeAuthorizedToolInvocation(
   const requestLateApproval = async (request: ApprovalRequestInput): Promise<void> => {
     lateApprovalDecision = undefined;
     abortSignal?.throwIfAborted();
+    assertIssuedConversationShellRoute(hostShellExecutionPlan);
     if (permissionResult?.decision !== "ask" || !(permissionResult.pipelineRequest?.automationPause ||
         permissionResult.forceModal && permissionResult.pipelineRequest?.floor)) {
       throw new Error("Late approval requires an issued human approval decision");
@@ -1183,6 +1186,7 @@ export async function executeAuthorizedToolInvocation(
     }
     // The surface facts, the code of the decision that asked included, are the recheck's own: a card that is no longer a surface card carries none.
     const liveRequest: ApprovalRequestInput = { ...request, invocationToolUseId: toolUse.id,
+      ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
@@ -1206,6 +1210,7 @@ export async function executeAuthorizedToolInvocation(
       () => context.checkCurrentPermission?.() ?? refusal(policyChanged, RULE_PROVENANCE), "stale-reasked",
       { gate: services.approvalGate!, requestId: liveRequest.id, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
     let decision = await services.approvalGate!.requestAndWait(bindPendingAnswerRequest(liveRequest, card));
+    if (!abortSignal?.aborted) assertIssuedConversationShellRoute(hostShellExecutionPlan);
     admitApprovalAnswer(decision, { requestId: liveRequest.id, toolName: toolUse.name, toolUseId: toolUse.id });
     lateApprovalDecision = decision;
     if (abortSupersedesApprovalDecision(abortSignal, decision)) abortSignal?.throwIfAborted();
@@ -1237,6 +1242,7 @@ export async function executeAuthorizedToolInvocation(
       const invalidationReason = verdict.kind === "policy-changed" ? policyChanged : verdict.kind === "denied" ? verdict.fresh.reason : undefined;
       // The allow the person asked this card to remember is written only now that its answer stands; the policy it moved is the approved one.
       const save = invalidationReason === undefined ? await saveStandingAnswerRule(card, decision) : undefined;
+      if (abortSupersedesApprovalDecision(abortSignal, decision)) abortSignal?.throwIfAborted();
       if (save?.saved) currentEpoch = manager.getPolicyEpoch();
       const refusalReason = invalidationReason ?? save?.refusal;
       if (refusalReason !== undefined) {
@@ -1285,7 +1291,6 @@ export async function executeAuthorizedToolInvocation(
   const attemptHandler = async (signal: AbortSignal): Promise<Awaited<ReturnType<Tool["execute"]>>> => {
     terminalWriteRefused = false;
     terminalReapproval = undefined;
-    // Renew route admission after every asynchronous wait, including a card.
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
@@ -1320,6 +1325,7 @@ export async function executeAuthorizedToolInvocation(
               ...(sessionId === undefined ? {} : { sessionId }),
             },
             () => {
+              signal.throwIfAborted();
               assertShellAttendance();
               assertHandlerAdmission(signal);
               if (context.replayRootBinding) {
@@ -1391,6 +1397,7 @@ export async function executeAuthorizedToolInvocation(
       try {
         await requestLateApproval(attempt.error.request);
       } catch (error) {
+        if (error instanceof ConversationShellRouteChangedError) throw error;
         const userAbort = abortSupersedesApprovalDecision(abortSignal, lateApprovalDecision);
         const cancelled = userAbort || lateApprovalDecision !== undefined && isHostApprovalCancelledDecision(lateApprovalDecision);
         // A late approval that failed without a refusal of its own ends as the host's.
@@ -1404,10 +1411,8 @@ export async function executeAuthorizedToolInvocation(
       }
     }
   };
-  const outcome = await executeAdmittedHandler();
-  // A tool that never closed its stream (an error path) still releases what
-  // the relay held, masked, before the call's completion is reported.
-  liveOutputRelay?.end();
+  const outcome = await executeAdmittedHandler().finally(() => liveOutputRelay?.end());
+  if (!outcome.ok && outcome.reason === "error" && outcome.error instanceof ConversationShellRouteChangedError) throw outcome.error;
   const cancellationSettlement =
     !outcome.ok &&
     (outcome.reason === "ceiling" || outcome.reason === "user-abort") &&
@@ -1512,6 +1517,7 @@ export async function executeAuthorizedToolInvocation(
     if (isError) terminationReason = "error";
   } else {
     if (requireSavedHeadlessRule && outcome.reason === "error" && outcome.error instanceof HeadlessHostRuleRequiredError) {
+      assertIssuedConversationShellRoute(hostShellExecutionPlan);
       permissionResult = headlessHostRuleRefusal(outcome.error);
       meta.hostDenial = outcome.error.reasonCode;
     }

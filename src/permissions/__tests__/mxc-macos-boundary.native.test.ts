@@ -8,7 +8,7 @@ import { release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
+import { authorizeNativeFixtureGrant, buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses,
   trackManagedChildProcess } from "../../main/managed-child-processes.js";
@@ -19,7 +19,6 @@ import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js"
 import { t } from "../../i18n/index.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import { BashTool } from "../../tools/shell-tools.js";
-import { hostShellGrantAuthorizer } from "../../tools/host-shell-control-channel.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
@@ -508,7 +507,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
   }
 
   function run(launch: Awaited<ReturnType<typeof prepare>>) {
-    return collectShell(launch.start("test:native-posix-shell", hostShellGrantAuthorizer(undefined)));
+    return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant));
   }
 
   it("suppresses system Git config outside the standard install paths only for scheduled shells", async () => {
@@ -795,7 +794,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     };
     startEgressRelayService(relay);
     const other = await prepare("sleep 10");
-    const otherRun = other.start("test:second-proxy", hostShellGrantAuthorizer(undefined));
+    const otherRun = other.start("test:second-proxy", authorizeNativeFixtureGrant);
     otherRun.child.stdout.resume();
     otherRun.child.stderr.resume();
     const nodeScript = join(project, "tls-client.cjs");
@@ -943,7 +942,7 @@ req.end();
       await vi.waitFor(() => expect(() => process.kill(shellBackground, 0)).toThrow(), { timeout: 10_000, interval: 50 });
       for (const pid of [...holders.map(started => started.process.id), ...holderChildren]) expect(() => process.kill(pid, 0)).not.toThrow();
       // A running shell command survives a holder's stop and its label sweep.
-      const long = (await prepare("echo sh:$$; exec /bin/sleep 57")).start("test:n14-shell", hostShellGrantAuthorizer(undefined));
+      const long = (await prepare("echo sh:$$; exec /bin/sleep 57")).start("test:n14-shell", authorizeNativeFixtureGrant);
       const shellPid = Number((await firstLine(long.child.stdout)).replace("sh:", ""));
       const [first, second] = holders;
       const [firstChild, secondChild] = holderChildren;
@@ -1109,7 +1108,7 @@ req.end();
 
   it("reports cleanup unverified when the supervisor is killed mid-run and signals nothing else", async () => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-killed", hostShellGrantAuthorizer(undefined));
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-killed", authorizeNativeFixtureGrant);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     const signals = vi.spyOn(process, "kill");
@@ -1128,7 +1127,7 @@ req.end();
 
   it("reaps everything and exits cleanly when its owner pipe closes", async () => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:owner-lost", hostShellGrantAuthorizer(undefined));
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:owner-lost", authorizeNativeFixtureGrant);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     try {
@@ -1143,7 +1142,7 @@ req.end();
 
   it("reaps everything and exits when the supervisor receives SIGTERM", async () => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-term", hostShellGrantAuthorizer(undefined));
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-term", authorizeNativeFixtureGrant);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     try {
@@ -1211,7 +1210,7 @@ req.end();
     ["draining", () => forceKillAndDrainManagedChildProcesses("test quit", TOOL_TIMEOUT_POLICY.mxcMacShellStopMs)],
   ] as const)("stops a live command cooperatively in the %s quit sweep and still force-kills other children", async (_name, sweep) => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:quit-sweep", hostShellGrantAuthorizer(undefined));
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:quit-sweep", authorizeNativeFixtureGrant);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     const other = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
@@ -1235,7 +1234,7 @@ req.end();
     startEgressRelayService({ ask: async () => false });
     expect((await run(await prepare("/usr/bin/true"))).code).toBe(0);
     const standby = await vi.waitFor(standbyPid);
-    const warm = (await prepare("printf warm")).start("test:warm-standby", hostShellGrantAuthorizer(undefined));
+    const warm = (await prepare("printf warm")).start("test:warm-standby", authorizeNativeFixtureGrant);
     expect(warm.child.pid).toBe(standby);
     expect(await collectShell(warm)).toMatchObject({ code: 0, stdout: "warm" });
 

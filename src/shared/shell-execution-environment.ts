@@ -24,6 +24,7 @@ export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
   };
   if (projection.executionRequest === "host") return { kind: "host", reason: "explicit-host" };
   switch (projection.fallbackReason) {
+    case "disabled-for-conversation": return { kind: "host", reason: "conversation-off" };
     case "disabled-by-setting": return { kind: "host", reason: "sandbox-off" };
     case "platform-unsupported": return { kind: "host", reason: "platform-unsupported" };
     case "active-sandbox-not-shell-contained":
@@ -78,10 +79,11 @@ export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, optio
         ...(plan.installHints?.length
           ? [t("shellExecution.sandboxInstallHint", { packages: plan.installHints.map((hint) => INSTALL_HINT_NAMES[hint]).join(", ") })] : [])]
       // A shell-scope-off plan requires approval only while boot cannot establish Ave home privacy (any category but helper-unavailable, whose plan is blocked).
-      : plan.requiresExplicitUserApproval && (plan.fallbackReason === "disabled-by-setting" || plan.fallbackReason === "platform-unsupported")
+      : plan.requiresExplicitUserApproval && (plan.fallbackReason === "disabled-by-setting" || plan.fallbackReason === "disabled-for-conversation" || plan.fallbackReason === "platform-unsupported")
         ? [t(options?.sessionOffered === false ? "shellExecution.boundaryUnverifiedOneTime" : "shellExecution.boundaryUnverifiedAsk")]
         : plan.fallbackReason === "active-sandbox-not-shell-contained" || plan.fallbackReason === "windows-partial-shell-acl-unsafe"
           ? [t(options?.sessionOffered === false ? "shellExecution.shellNotContainedOneTime" : "shellExecution.shellNotContainedAsk")] : []),
+    ...(plan.fallbackReason === "disabled-for-conversation" ? [t("shellExecution.conversationHostEgress")] : []),
     t("shellExecution.location", { platform: plan.platform }),
     plan.mode === "asrt" ? t("shellExecution.temporaryHome") : t("shellExecution.hostHome"),
     plan.mode === "asrt" ? t("shellExecution.isolatedAuthentication") : t("shellExecution.hostAuthentication"),

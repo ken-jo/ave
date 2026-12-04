@@ -154,6 +154,7 @@ export interface ShellSandboxStatusInput {
   readonly shellPlanFallback:
     | "none"
     | "disabled-by-setting"
+    | "disabled-for-conversation"
     | "platform-unsupported"
     | "windows-partial-shell-acl-unsafe"
     | "git-bash-host"

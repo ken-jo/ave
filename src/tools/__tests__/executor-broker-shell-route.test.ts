@@ -131,6 +131,12 @@ describe("executor broker shell route", () => {
   it.each(["allow-once", "deny-once"] as const)("uses the guest card selection for the block after %s", async (choice) => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("default");
+    const sessionId = "guest-card";
+    broker.active = false;
+    manager.setConversationShellRoute(sessionId, "host");
+    broker.active = true;
+    expect(() => manager.setConversationShellRoute(sessionId, "host")).toThrow("The workload broker requires isolated commands");
+    expect(manager.conversationShellRoute(sessionId)).toBe("contained");
     const registry = new ToolRegistry();
     registry.register(new BashTool());
     const requestAndWait = answeringRequestAndWait<ApprovalRequestInput>(() => ({ choice }));
@@ -141,7 +147,7 @@ describe("executor broker shell route", () => {
     }));
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     broker.execute.mockResolvedValueOnce(successfulBrokerResponse("guest completed"));
-    const owner = { sessionId: "guest-card", turnId: "guest-turn" };
+    const owner = { sessionId, turnId: "guest-turn" };
     const [result] = await runWithAgentObservationTurn(owner, () => executor.executeAll([
       { id: "guest-command", name: "bash", input: { command: "rm -rf ./build" } },
     ], { sessionId: owner.sessionId, executionCwd: root,
@@ -153,6 +159,8 @@ describe("executor broker shell route", () => {
     expect(start).toHaveBeenCalledOnce();
     expect(start.mock.calls[0][1].route).toBe(cardRoute);
     expect(start.mock.calls[0][1].cwd).toBe("/app");
+    expect(result?.executionPlan?.fallbackReason).not.toBe("disabled-for-conversation");
+    expect(localSpawn).not.toHaveBeenCalled();
     if (choice === "allow-once") {
       expect(result?.is_error).toBeUndefined();
       expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", status: "completed", exitCode: 0 });

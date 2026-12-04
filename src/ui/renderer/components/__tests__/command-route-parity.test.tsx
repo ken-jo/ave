@@ -76,6 +76,7 @@ afterEach(() => {
 it.each([
   { name: "contained", route: { kind: "contained", backend: "seatbelt" } },
   { name: "explicit host", route: EXPLICIT_HOST },
+  { name: "conversation host", route: { kind: "host", reason: "conversation-off" } },
   { name: "sandbox off", route: { kind: "host", reason: "sandbox-off" } },
   { name: "disposable guest", route: { kind: "disposable", authority: "workload-broker" } },
   { name: "card deny", route: EXPLICIT_HOST, refusal: "denied" },
@@ -98,6 +99,7 @@ it.each([
   const command = "printf parity";
   const toolUseId = "shell";
   const manager = new PermissionManager(join(cwd, "permissions.json"));
+  if (name === "conversation host") manager.setConversationShellRoute(identity.sessionId, "host");
   vi.spyOn(manager, "checkDetailed").mockReturnValue({ decision: "ask", provenance: RULE_PROVENANCE, reason: "Review command" });
   const approval = cardGate(refusal === "denied" ? "deny-once" : "allow-once", () => {
     if (refusal === "cancelled-before-start") {
@@ -149,6 +151,10 @@ it.each([
   expect(cardLabel).toBeVisible();
   expect(blockLabel).toBeVisible();
   expect(cardLabel.textContent).toBe(commandRouteLabel(route, t));
+  if (name === "conversation host") {
+    expect(result?.executionPlan?.route).toEqual(cardRoute);
+    expect(within(cardView.container).getByText(t("shellExecution.conversationHostEgress"))).toBeVisible();
+  }
   const refusalLabel = refusal === undefined ? "" : ` / ${t("commandRoute.not-run")} · ${t(`commandRoute.reason.${refusal}`)}`;
   expect(blockLabel.textContent).toBe(`${cardLabel.textContent}${refusalLabel}`);
 });

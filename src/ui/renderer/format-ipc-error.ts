@@ -26,6 +26,12 @@ function invokeErrorMessage(error: unknown): string | undefined {
 }
 
 export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  "conversation-shell-route-unavailable": "inputActionBar.conversationIsolationUpdateFailed",
+  "invalid-conversation-shell-route": "formatIpcError.invalidRequest",
+  "workload-broker-active": "inputActionBar.conversationIsolationWorkloadBroker",
+  "environment-forced": "inputActionBar.conversationIsolationEnvironmentForced",
+  "home-trust-pending": "inputActionBar.conversationIsolationHomeTrustPending",
+  "session-authority-withheld": "inputActionBar.conversationIsolationWithheld",
   "invalid-shell-action": "formatIpcError.invalidRequest",
   "session-changed": "shellTasks.sessionChanged",
   "shell-not-found": "shellTasks.unavailable",

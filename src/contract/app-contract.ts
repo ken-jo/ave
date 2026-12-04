@@ -930,6 +930,7 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.usage.range]: "none",
   // ── mutating gesture-gated (permission / policy / sandbox-install) ──
   [PERMISSIONS.setMode]: "required",
+  [PERMISSIONS.setConversationShellRoute]: "required",
   [PERMISSIONS.addRule]: "required",
   [PERMISSIONS.removeRule]: "required",
   [PERMISSIONS.removeScopedRule]: "required",
