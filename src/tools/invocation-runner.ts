@@ -1741,7 +1741,8 @@ async function runToolInvocationAttempt(
             shellExecution: { runsSandboxed: hostShellExecutionPlan !== undefined && isConfinedHostShellExecution(hostShellExecutionPlan, disposableSubstrate),
               ...(isCanonicalBashTool(tool) && preparedShellInvocation !== undefined && !isWindowsContainerShell(hostShellExecutionPlan)
                 && invocationPermissionContext.disposableSubstrate === undefined && !brokeredHostShellRouteSelected()
-                ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment } : {}),
+                ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment,
+                    allowedDirectories: invocationRuntimeAllowedDirectories } : {}),
             } } : {
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
             fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },

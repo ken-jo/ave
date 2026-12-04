@@ -277,7 +277,7 @@ export interface PermissionCheckContext {
   // project whose per-project rule file applies. The caller must have awaited PermissionManager.ensureProjectRulesLoaded for it.
   projectRulesCwd?: string;
   // Host-only per-invocation route; a missing shell route is plain (no sandbox). pathPolicyRelaxations comes from the selected execution plan (executionPlanPathPolicyRelaxations); missing means none.
-  shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>> };
+  shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>>; allowedDirectories?: readonly string[] };
   // Conversation the invocation belongs to: selects its "This session" shell rules (`addSessionRule`).
   sessionId?: string;
   // Host-detected approval-store corruption is an admission failure, naming the file.
@@ -1137,7 +1137,7 @@ export class PermissionManager {
     if (scope.kind === "user" && spec.kind === "bash" && spec.gitBash !== undefined) {
       throw new Error("These shell rules require project scope.");
     }
-    if (spec.kind === "bash" && spec.gitBash !== undefined && validated.gitBashExecutable === undefined) {
+    if (spec.kind === "bash" && spec.gitBash !== undefined && validated.gitBashExecutable?.sha256 === undefined) {
       throw new Error("These shell rules require a verified executable.");
     }
     if (scope.kind === "project") {
@@ -2118,9 +2118,10 @@ export class PermissionManager {
         const exact = exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan);
         const gitBashExecutable = gitBashHost && exact !== null && !shellSignals?.sensitive &&
           projectRuleState?.ok === true && projectRules.some(rule => rule.gitBashExecutable !== undefined) &&
-          shellExecution.environmentSnapshot !== undefined
+          shellExecution.environmentSnapshot !== undefined && shellExecution.allowedDirectories !== undefined
           ? resolveGitBashExecutable({ command, cwd: exactRuleCwdIdentity.realpath, projectRoot: projectRuleState.projectRoot,
-            environment: shellExecution.environmentSnapshot, verifiedCommand: context.verifiedShellCommand })
+            environment: shellExecution.environmentSnapshot, allowedDirectories: shellExecution.allowedDirectories,
+            sessionId: context.sessionId, verifiedCommand: context.verifiedShellCommand })
           : undefined;
         const eligibleScopes = !gitBashHost ? savedRuleScopes : [gitBashExecutable === undefined ? [] :
           projectRules.filter(rule => rule.action === "allow" && sameShellExecutable(rule.gitBashExecutable, gitBashExecutable.executable))];

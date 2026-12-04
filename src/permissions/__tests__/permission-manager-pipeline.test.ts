@@ -93,21 +93,25 @@ describe("permission manager pipeline integration", () => {
       });
       const command = "sort -r";
       const environment = Object.freeze({ PATH: trusted });
-      const proof = resolveGitBashExecutable({ command, cwd: first, projectRoot, environment });
+      const lookup = { command, cwd: first, projectRoot, environment, allowedDirectories: [] };
+      const proof = resolveGitBashExecutable(lookup);
       ok(proof, "Expected a shell executable proof");
-      expect(proof.executable).toMatchObject({ path: join(trusted, "sort.exe"), identity: expect.stringMatching(/^file:/) });
+      expect(proof.executable).toMatchObject({ path: join(trusted, "sort.exe"), identity: expect.stringMatching(/^file:/),
+        sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      expect(resolveGitBashExecutable({ ...lookup, allowedDirectories: [trusted] })).toBeUndefined();
       await manager.addRulePersist({ pattern, action: "allow", gitBashExecutable: proof.executable }, { kind: "project", projectCwd: first });
       await manager.ensureProjectRulesLoaded(second);
-      const check = (cwd: string, environmentSnapshot: Readonly<Record<string, string>>) =>
+      const check = (cwd: string, environmentSnapshot: Readonly<Record<string, string>>, allowedDirectories: string[] = []) =>
         manager.checkDetailed("bash", "builtin", "shell", undefined, {
           projectRulesCwd: cwd, hostShellExecutionPlan: plan,
           ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
-          shellExecution: { runsSandboxed: false, environmentSnapshot },
+          shellExecution: { runsSandboxed: false, environmentSnapshot, allowedDirectories },
         });
       expect(check(second, { PATH: other }).decision).toBe("ask");
       expect(check(second, { PATH: local }).decision).toBe("ask");
       expect(check(second, { PATH: `bin;${trusted}` }).decision).toBe("ask");
       expect(check(second, { PATH: trusted, BASH_ENV: "startup" }).decision).toBe("ask");
+      expect(check(second, environment, [trusted]).decision).toBe("ask");
       const decision = check(second, environment);
       expect(decision).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
       const binding = buildHostShellExecutionPermitBinding({
@@ -118,9 +122,14 @@ describe("permission manager pipeline integration", () => {
         plan, answer: undefined, allowRuleDecision: decision, permissionManager: manager, binding,
       });
       expect(permit).toBeDefined();
+      writeFileSync(join(trusted, "sort.exe"), "changed");
+      const changed = resolveGitBashExecutable(lookup);
+      expect(changed?.executable.identity).toBe(proof.executable.identity);
+      expect(changed?.executable.sha256).not.toBe(proof.executable.sha256);
+      expect(check(second, environment).decision).toBe("ask");
+      expect(consumeHostShellExecutionPermitForSpawn({ ...binding, permit, shellEnvironment: environment })).toBeUndefined();
       renameSync(join(trusted, "sort.exe"), join(trusted, "previous.exe"));
       writeFileSync(join(trusted, "sort.exe"), "fixture");
-      expect(consumeHostShellExecutionPermitForSpawn({ ...binding, permit, shellEnvironment: environment })).toBeUndefined();
       expect(check(second, environment).decision).toBe("ask");
     },
   );

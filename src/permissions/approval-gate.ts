@@ -1820,9 +1820,10 @@ export class ApprovalGate {
       } : undefined;
       const floorRuleContext = builtShellRule ?? terminalFloorContext;
       const gitBashExecutable = gitBashHost && builtShellRule?.persistentAllowed && gitBashRuleEnvironment !== undefined &&
-          boundShellCwd !== undefined && typeof rawShellArgs?.command === "string"
+          boundShellCwd !== undefined && oneShotPermitBinding !== undefined && typeof rawShellArgs?.command === "string"
         ? resolveGitBashExecutable({ command: rawShellArgs.command, cwd: boundShellCwd, projectRoot: builtShellRule.projectRoot,
-          environment: gitBashRuleEnvironment, verifiedCommand: verifiedShellCommand })
+          environment: gitBashRuleEnvironment, allowedDirectories: oneShotPermitBinding.allowedDirectories,
+          sessionId: req.sessionId, verifiedCommand: verifiedShellCommand })
         : undefined;
       const shellRule: ShellRuleApproval | undefined = floorRuleContext !== undefined && floorSessionGrant !== undefined
         ? { ...floorRuleContext, exactRule: null, sessionAllowed: true, persistentAllowed: false, floorSessionOnly: true }
