@@ -1,5 +1,6 @@
-import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
+import { isIP } from "node:net";
 import { mcpDiagnosticSubject, requireMcpSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
+import { isLoopbackUrlHostname } from "../shared/loopback-url.js";
 import packageSchema from "../../schemas/marketplace/package.schema.json" with { type: "json" };
 import { isRecord } from "../shared/is-record.js";
 import * as Ajv2020Module from "ajv/dist/2020.js";
@@ -8,6 +9,7 @@ import { isSafeMcpEnvironmentName, HTTP_HEADER_NAME_RE, MAX_NAME_LEN, RESERVED_H
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import type { AjvCtor } from "../plugins/config-schema.js";
 import { portableLauncherLiteralIndexes } from "./portable-launcher.js";
+import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
 
 interface PortableStdioServer {
   type: "stdio";
@@ -101,6 +103,18 @@ function readEntries(servers: Record<string, unknown>) {
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const SERVER_NAME = /^[^\u0000-\u001f\u007f]{1,128}$/u;
 const BARE_COMMAND = /^[A-Za-z][A-Za-z0-9._-]*$/u;
+const HTTP_AUTHORITY = /^https?:\/\/([^/?#\\]+)/iu;
+const NON_HTTP_HEADER_BYTE = /[\u0100-\uffff]/u;
+
+function validatePortableHttpUrl(rawUrl: string, url: URL, label: string): void {
+  const authority = HTTP_AUTHORITY.exec(rawUrl)?.[1];
+  const invalid = () => new Error(`${label}.url must be an absolute HTTPS or loopback HTTP URL without user information or a fragment`);
+  if (!authority || authority.includes("@") || /[\\#\s]/u.test(rawUrl)) throw invalid();
+  if (url.protocol === "https:") return;
+  // Use the supplied host to distinguish IP literals from parser-normalized aliases.
+  const host = authority.replace(/:\d*$/u, "").replace(/^\[|\]$/gu, "");
+  if (host.toLowerCase() !== "localhost" && !(isIP(host) && isLoopbackUrlHostname(url.hostname))) throw invalid();
+}
 
 function relativePath(path: string, label: string): void {
   if (!path || path.includes("\\") || path.includes("${") || CONTROL.test(path) || path.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
@@ -139,11 +153,19 @@ function validateServer(name: string, server: PortableMcpDeclaration): void {
     if (server.cwd !== undefined) validateCwd(server.cwd, label);
   } else {
     const url = parseBundledMcpUrl(server.url, `${label}.url`);
-    if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error(`${label}.url must be an HTTPS URL without credentials`);
+    const streamable = server.type === "streamable-http";
+    if (streamable) validatePortableHttpUrl(server.url, url, label);
+    else if (url.protocol !== "https:" || !url.hostname || url.username || url.password) {
+      throw new Error(`${label}.url must be an HTTPS URL without credentials`);
+    }
+    const names = new Set<string>();
     for (const [key, value] of Object.entries(server.headers ?? {})) {
-      if (key.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(key) || RESERVED_HEADERS.has(key.toLowerCase()) || CONTROL.test(value)) {
+      const name = key.toLowerCase();
+      if (key.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(key) || RESERVED_HEADERS.has(name) || CONTROL.test(value)
+        || (streamable && (names.has(name) || NON_HTTP_HEADER_BYTE.test(value)))) {
         throw new Error(`${label}.headers.${key} is not allowed`);
       }
+      names.add(name);
     }
   }
 }
