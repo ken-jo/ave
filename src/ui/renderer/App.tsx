@@ -1,5 +1,6 @@
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { conversationDeleteError } from "./utils/conversation-delete-error.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
@@ -1811,14 +1812,8 @@ export function App() {
       await refreshSessions();
     };
     const handleDeletedSession = async (sessionId: string, result: Awaited<ReturnType<typeof api.chatSessionDelete>>) => {
-      if (!result?.ok) {
-        if (result?.error === "terminal-cleanup-unproven") {
-          statusPushToast({ severity: "error", message: t("sidebar.deleteTerminalCleanupUnproven") });
-        } else if (result?.error === "shell-cleanup-unproven") {
-          statusPushToast({ severity: "error", message: t("sidebar.deleteShellCleanupUnproven") });
-        } else if (result?.error) {
-          console.warn("[ave] conversation delete failed:", result.error);
-        }
+      if (!result.ok) {
+        if (!result.canceled) statusPushToast({ severity: "error", message: conversationDeleteError(result.error, t) });
         return;
       }
       if (!result.wasLoaded) return;
@@ -1862,12 +1857,15 @@ export function App() {
       },
       onDeleteMany: async (sessionIds) => {
         const result = await api.chatSessionDeleteMany(sessionIds);
-        if (!result?.ok) {
-          if (result?.error) console.warn("[ave] bulk conversation delete failed:", result.error);
-          return;
+        if (result.ok) {
+          for (const entry of result.results) {
+            if (entry.ok) await handleDeletedSession(entry.sessionId, entry).catch((error: unknown) => {
+              console.warn("[ave] deleted conversation could not be closed:", error);
+            });
+          }
+          await refreshSessions().catch((error: unknown) => console.warn("[ave] conversation list refresh failed:", error));
         }
-        for (const entry of result.results) await handleDeletedSession(entry.sessionId, entry);
-        await refreshSessions();
+        return result;
       },
     };
   }, [api, sessions, tileSessions, workingSessions, chatGroupSessions, refreshSessions, handleExport, handleImportAndLoad, setActiveView, statusPushToast, t]);

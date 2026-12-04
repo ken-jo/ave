@@ -7,7 +7,7 @@ import {
   projectRootEquals,
   type ProjectIdentity,
 } from "../../../../shared/project-identity.js";
-import type { SessionFamily, SessionListQuery } from "../../../../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, SessionFamily, SessionListQuery } from "../../../../shared/session-lookup.js";
 import { isSuggestionsSession } from "../../../../shared/suggestions-session.js";
 import { resolveConversationTitle } from "../../../../shared/conversation-title.js";
 import type { useAddProjectFolder } from "../../hooks/use-add-project-folder.js";
@@ -17,6 +17,7 @@ import {
   type NativeContextMenuHandlers,
   type NativeMenuRow,
 } from "../../hooks/use-native-context-menu.js";
+import { conversationDeleteError } from "../../utils/conversation-delete-error.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
 import type { SidebarSurface } from "../../hooks/use-sidebar-items.js";
 import { useActiveSurface, surfaceUsedAt } from "../../preview/active-surface.js";
@@ -70,7 +71,7 @@ export interface ConversationRowActions {
   onShare: (sessionId: string) => void | Promise<void>;
   onCopy: (sessionId: string) => void | Promise<void>;
   onDelete: (sessionId: string) => void | Promise<void>;
-  onDeleteMany?: (sessionIds: string[]) => Promise<void>;
+  onDeleteMany?: (sessionIds: string[]) => Promise<ChatSessionBulkDeleteResult>;
   /** Import a conversation. Acts on the LIST, not on any row — see the Chats tab's own context menu. */
   onImport?: () => void | Promise<void>;
 }
@@ -163,7 +164,7 @@ function SessionRow({
   onToggleExpanded?: () => void;
   session: SessionSummary;
   active: boolean;
-  deletionSelection?: { checked: boolean; toggle: () => void };
+  deletionSelection?: { checked: boolean; disabled: boolean; toggle: () => void };
   onLoadSession?: (sessionId: string) => boolean | void | Promise<boolean | void>;
   /**
    * Which conversation family this row is. `main` is the ordinary chat row and
@@ -243,6 +244,7 @@ function SessionRow({
           className="ml-2 shrink-0"
           aria-label={t("sidebar.selectConversationToDelete", { title: session.title })}
           checked={deletionSelection.checked}
+          disabled={deletionSelection.disabled}
           onChange={deletionSelection.toggle}
         />
       )}
@@ -562,6 +564,7 @@ export function ProjectTree({
   const exitedTerminals = useExitedTerminals();
   const { pendingWarning, addProject, confirmAddProject, cancelPendingFolder } = addFlow;
   const [selectedForDeletion, setSelectedForDeletion] = useState<string[] | null>(null);
+  const [deletionFailures, setDeletionFailures] = useState<Array<{ sessionId: string; title: string; error?: string }>>([]);
   const [deletingSelection, setDeletingSelection] = useState(false);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   // Archived rows are out of the way by default and one click from being back.
@@ -742,7 +745,11 @@ export function ProjectTree({
                 }),
             "conversation.delete": () => void rowActions.onDelete(session.id),
             ...(rowActions.onDeleteMany ? {
-              "conversation.select-for-delete": () => setSelectedForDeletion([session.id]),
+              "conversation.select-for-delete": () => {
+                if (deletingSelection) return;
+                setDeletionFailures([]);
+                setSelectedForDeletion([session.id]);
+              },
             } : {}),
           }
         : {}),
@@ -840,6 +847,7 @@ export function ProjectTree({
         session={session}
         deletionSelection={selectedForDeletion === null ? undefined : {
           checked: selectedForDeletion.includes(session.id),
+          disabled: deletingSelection,
           toggle: () => setSelectedForDeletion((current) => current?.includes(session.id)
             ? current.filter((id) => id !== session.id)
             : [...(current ?? []), session.id]),
@@ -1241,6 +1249,35 @@ export function ProjectTree({
   };
   const label = selectedProject ? projectName(selectedProject) : t("sidebar.allProjects");
 
+  const deleteSelected = async (): Promise<void> => {
+    if (!selectedForDeletion?.length || !conversationActions?.onDeleteMany) return;
+    const ids = selectedForDeletion;
+    const titleFor = (sessionId: string) => resolveConversationTitle({
+      sessionId,
+      title: sessions.find((session) => session.id === sessionId)?.title,
+    }, t);
+    setDeletingSelection(true);
+    setDeletionFailures([]);
+    try {
+      const result = await conversationActions.onDeleteMany(ids);
+      if (!result.ok) {
+        if (!result.canceled) setDeletionFailures(ids.map((sessionId) => ({
+          sessionId, title: titleFor(sessionId), error: result.error,
+        })));
+        return;
+      }
+      const failed = result.results.flatMap((entry) => entry.ok ? [] : [{
+        sessionId: entry.sessionId, title: titleFor(entry.sessionId), error: entry.error,
+      }]);
+      setDeletionFailures(failed);
+      setSelectedForDeletion(failed.length > 0 ? failed.map(({ sessionId }) => sessionId) : null);
+    } catch {
+      setDeletionFailures(ids.map((sessionId) => ({ sessionId, title: titleFor(sessionId) })));
+    } finally {
+      setDeletingSelection(false);
+    }
+  };
+
   return (
     <div className="min-h-24 min-w-0 pb-1" data-testid="sidebar-sections" onContextMenu={listMenu}>
       {pendingWarning ? (
@@ -1269,20 +1306,24 @@ export function ProjectTree({
         <div className="flex flex-wrap gap-2 px-2 py-1">
           <Button type="button" size="sm" variant="destructive"
             disabled={deletingSelection || selectedForDeletion.length === 0}
-            onClick={async () => {
-              setDeletingSelection(true);
-              try {
-                await conversationActions.onDeleteMany?.(selectedForDeletion);
-              } finally {
-                setDeletingSelection(false);
-                setSelectedForDeletion(null);
-              }
-            }}>
+            onClick={() => void deleteSelected()}>
             {t("sidebar.deleteSelectedConversations", { count: selectedForDeletion.length })}
           </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={deletingSelection} onClick={() => setSelectedForDeletion(null)}>
+          <Button type="button" size="sm" variant="ghost" disabled={deletingSelection} onClick={() => { setSelectedForDeletion(null); setDeletionFailures([]); }}>
             {t("common.cancel")}
           </Button>
+        </div>
+      )}
+      {deletionFailures.length > 0 && (
+        <div role="alert" className="px-2 py-1 text-dense text-destructive">
+          <ul className="space-y-1">
+            {deletionFailures.map(({ sessionId, title, error }) => (
+              <li key={sessionId}>
+                <div className="font-medium">{title}</div>
+                <div>{conversationDeleteError(error, t)}</div>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       <div

@@ -5730,6 +5730,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sidebar.selectConversationsToDelete": "삭제할 대화 선택",
   "sidebar.selectConversationToDelete": "{title} 대화 삭제 대상으로 선택",
   "sidebar.deleteSelectedConversations": "선택한 대화 삭제 ({count})",
+  "sidebar.deleteConversationBusy": "이 대화에서 작업이 진행 중입니다. 완료된 뒤 다시 시도해 주세요.",
+  "sidebar.deleteConversationFailed": "대화를 삭제하지 못했습니다. 다시 시도해 주세요.",
   "sidebar.deleteTerminalCleanupUnproven": "이 대화의 터미널이 종료되지 않았습니다. 대화 삭제를 다시 시도해 주세요.",
   "sidebar.deleteShellCleanupUnproven": "이 대화의 셸이 종료되지 않았습니다. 대화 삭제를 다시 시도해 주세요.",
   "sidebar.projectMenu": "프로젝트 작업",

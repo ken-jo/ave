@@ -5728,6 +5728,8 @@ export const en = {
   "sidebar.selectConversationsToDelete": "Select conversations to delete",
   "sidebar.selectConversationToDelete": "Select {title} for deletion",
   "sidebar.deleteSelectedConversations": "Delete selected ({count})",
+  "sidebar.deleteConversationBusy": "This conversation is still running. Try again when it finishes.",
+  "sidebar.deleteConversationFailed": "Could not delete this conversation. Try again.",
   "sidebar.deleteTerminalCleanupUnproven": "A terminal in this conversation did not stop. Try deleting the conversation again.",
   "sidebar.deleteShellCleanupUnproven": "A shell in this conversation did not stop. Try deleting the conversation again.",
   "sidebar.projectMenu": "Project actions",
