@@ -529,6 +529,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:permissions:user-approval-revoke",
         "ave:permissions:watched-quarantine-list",
         "ave:permissions:watched-quarantine-restore",
+        "ave:permissions:windows-extension-trust-revoke",
         "ave:plugin-studio:checkout:write",
         "ave:plugin-studio:connector-copy:confirm",
         "ave:plugin-studio:connector-copy:preview",
