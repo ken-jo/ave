@@ -8,7 +8,7 @@ import {
   getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/asrt-sandbox.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
-import { recordMxcBackgroundShell } from "../permissions/mxc-background-shell-marker.js";
+import { recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
@@ -135,6 +135,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     proxyPort: listener.port,
     narrowedWriteRoots: mandatory.narrowedWriteRoots,
     holdsHostGit: cleanupGit !== undefined && writeRoots.length > 0,
+    retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging) : Promise.resolve(verifiedExit),
     checkBackend() {
       assertAdmission();
       programs?.validate();

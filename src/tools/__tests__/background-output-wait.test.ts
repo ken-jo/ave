@@ -180,6 +180,30 @@ describe("background output bounded waiting", () => {
     expect(JSON.parse((await pending).output)).toMatchObject({ output: "new output", truncated: true, status: "running" });
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("charges uncertain exits to both capacity limits until a stop retry confirms exit", async () => {
+    const retryStop = vi.fn(async () => false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const ids = Array.from({ length: 12 }, (_, index) => manager.registerContained({
+      sessionId: `owner-${Math.floor(index / 4)}`, command: "work", cwd: process.cwd(), startedAt: "t",
+      initialOutput: "", outputStart: 0, stop: vi.fn(), retryStop,
+      completion: Promise.resolve({ status: "failed", exitCode: null, cleanupUnverified: true }),
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const [id] = ids;
+    if (!id) throw new Error("Missing first shell");
+    expect(manager.list("owner-0")[0]).toMatchObject({ status: "failed", canStop: true });
+    expect(manager.capacityRefusal("owner-0", false)).toContain(id);
+    expect(manager.capacityRefusal("new-owner", true)).toContain(id);
+    await manager.kill("owner-0", id)?.final;
+    expect(manager.capacityRefusal("new-owner", true)).toContain(id);
+    await manager.kill("owner-0", id)?.final;
+    expect(retryStop).toHaveBeenCalledTimes(2);
+    expect(manager.capacityRefusal("owner-0", false)).toBeUndefined();
+    expect(manager.capacityRefusal("new-owner", true)).toBeUndefined();
+    expect(manager.list("owner-0")[0]).toMatchObject({ status: "failed", canStop: false });
+    expect(await manager.stopSessionContainedShells("owner-0")).toBe(false);
+    expect(manager.list("owner-0").some((entry) => entry.shellId === id)).toBe(false);
+  });
+
   it("BG12 pages the owned spill within the tool result preview budget", async () => {
     const text = `${"x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1)}😀 tail`;
     const capturedBytes = Buffer.byteLength(text);

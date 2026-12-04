@@ -75,6 +75,7 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
     if (release) lifecycle.defer(release);
     return {
       proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
+      retryStop: async () => false,
       spendsPermitAtGrant: changedAtRelease === "grant", checkBackend: () => {},
       start: (_label, authorize, authorizeEnvironmentRelease) => {
         lifecycle.jobStarted(completion.promise);

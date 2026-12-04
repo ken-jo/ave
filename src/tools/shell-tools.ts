@@ -645,6 +645,7 @@ interface BackgroundShellEntry {
   sessionId: string;
   command: string;
   contained?: ContainedBackgroundShell;
+  nativeExitVerified?: boolean;
   terminal?: ContainedBackgroundExit;
   endedBy?: ShellTaskEndReason;
   status: BackgroundShellStatus;
@@ -654,6 +655,7 @@ interface BackgroundShellEntry {
   outputStart: number;
   spill?: { capture: ToolOutputCapture; artifact: ToolOutputArtifactInfo };
   abandonSpill?: () => void;
+  cleanupVerified?: boolean;
   writeSpill?: (text: string) => void;
   outputTruncated: boolean;
   readCursor: number;
@@ -676,6 +678,7 @@ interface ContainedBackgroundExit {
   status: Exclude<BackgroundShellStatus, "running">;
   exitCode: number | null;
   cleanupUnverified: boolean;
+  nativeExitVerified?: boolean;
   routeChanged?: boolean;
   endedBy?: ShellTaskEndReason;
   completion?: string;
@@ -690,6 +693,7 @@ interface ContainedBackgroundShell {
   startedAt: string;
   completion: Promise<ContainedBackgroundExit>;
   stop: () => void;
+  retryStop?: () => Promise<boolean>;
   checkBackend?: () => void;
   outputCapture?: () => ToolOutputCapture | undefined;
   initialOutput: string;
@@ -1266,6 +1270,9 @@ function createManager(): BackgroundShellManager {
     return entry?.sessionId === sessionId ? entry : undefined;
   };
 
+  const holdsCapacity = (entry: BackgroundShellEntry): boolean => entry.contained === undefined
+    ? entry.status === "running" : entry.nativeExitVerified !== true;
+
   const stopOwned = (sessionId: string, shellId: string, reason: ShellTaskEndReason): BackgroundShellEntry | undefined => {
     const entry = owned(sessionId, shellId);
     if (!entry) return undefined;
@@ -1478,9 +1485,25 @@ function createManager(): BackgroundShellManager {
         stopTracking: undefined,
         stopRequested: false,
         terminate: () => {
-          if (entry.stopRequested || entry.status !== "running") return;
+          if (entry.stopRequested || !holdsCapacity(entry)) return;
           entry.stopRequested = true;
-          input.stop();
+          if (entry.terminal === undefined) {
+            input.stop();
+          } else if (input.retryStop) {
+            entry.settled = input.retryStop().then((verified) => {
+              if (verified) {
+                entry.nativeExitVerified = true;
+                entry.cleanupVerified = true;
+              }
+            }).catch((err: unknown) => {
+              shellTaskLog.warn({ err }, "contained shell stop retry failed");
+            }).finally(() => {
+              entry.stopRequested = false;
+              notify(entry);
+            });
+          } else {
+            entry.stopRequested = false;
+          }
         },
         waiters: new Set(),
         abandonSpill: () => input.outputCapture?.()?.abandon?.(),
@@ -1501,6 +1524,8 @@ function createManager(): BackgroundShellManager {
           return;
         }
         entry.terminal = exit;
+        entry.nativeExitVerified = exit.nativeExitVerified ?? !exit.cleanupUnverified;
+        entry.stopRequested = false;
         const capture = input.outputCapture?.();
         const artifact = normalizeToolOutputArtifactInfo(exit.metadata?.outputArtifact);
         if (capture && artifact && artifact.status !== "unavailable") entry.spill = { capture, artifact };
@@ -1511,15 +1536,16 @@ function createManager(): BackgroundShellManager {
         notify(entry);
       });
       return shellId;
+        entry.cleanupVerified = !exit.cleanupUnverified;
     },
 
     capacityRefusal(sessionId, isContained) {
-      const running = [...shells.values()].filter((entry) => entry.status === "running");
+      const running = [...shells.values()].filter(holdsCapacity);
       const brokers = [...brokerShells.values()].filter((entry) => entry.status === "running");
       const local = [...running, ...brokers].filter((entry) => entry.sessionId === sessionId);
       const contained = running.filter((entry) => entry.contained !== undefined);
       const blocked = local.length >= 4 ? local : isContained && contained.length >= 12 ? contained : undefined;
-      if (blocked) return "Background command limit reached. Stop a running command first: " +
+      if (blocked) return "Background command limit reached. Stop a background command first: " +
         blocked.map((entry) => entry.shellId).join(", ") + ".";
     },
 
@@ -1528,10 +1554,12 @@ function createManager(): BackgroundShellManager {
       for (const entry of entries) stopOwned(sessionId, entry.shellId, "conversation-closed");
       await Promise.all(entries.map((entry) => entry.settled));
       for (const entry of entries) {
-        entry.abandonSpill?.();
-        if (entry.terminal?.cleanupUnverified === false) shells.delete(entry.shellId);
+        if (entry.cleanupVerified) {
+          entry.abandonSpill?.();
+          shells.delete(entry.shellId);
+        }
       }
-      return entries.every((entry) => entry.terminal?.cleanupUnverified === false);
+      return entries.every((entry) => entry.cleanupVerified === true);
     },
 
     async stopAllContainedBackground(signal) {
@@ -1541,7 +1569,7 @@ function createManager(): BackgroundShellManager {
         await raceWithAbort(Promise.all(entries.map((entry) => entry.settled)), signal);
       } finally {
         for (const entry of entries) {
-          if (entry.terminal?.cleanupUnverified !== false) {
+          if (!entry.cleanupVerified) {
             shellTaskLog.warn({ shellId: entry.shellId }, "contained shell exit was not confirmed");
           }
         }
@@ -1692,7 +1720,7 @@ function createManager(): BackgroundShellManager {
           shellId: entry.shellId, command: entry.command, startedAt: entry.startedAt, sessionId: entry.sessionId,
           cwd: entry.contained?.cwd, route: entry.contained?.route,
           endedBy: entry.status === "running" ? undefined : entry.endedBy,
-          status: entry.status, backgrounded: true, canBackground: false, canStop: entry.status === "running",
+          status: entry.status, backgrounded: true, canBackground: false, canStop: holdsCapacity(entry),
           ...shellTaskOutputPreview(completion === undefined ? entry.output : `${entry.output}\n${completion}`, entry.outputTruncated),
         };
       });
@@ -1745,7 +1773,7 @@ function createManager(): BackgroundShellManager {
       if (!entry) return undefined;
       const result = snapshot(entry);
       // The stopped entry itself answers, so the verdict reaches this caller whatever happens to the registry meanwhile.
-      return result.status === "running" ? { ...result, final: entry.settled.then(() => snapshot(entry)) } : result;
+      return (result.status === "running" || entry.contained !== undefined && entry.stopRequested) ? { ...result, final: entry.settled.then(() => snapshot(entry)) } : result;
     },
 
     stop(sessionId, shellId): boolean { return stopOwned(sessionId, shellId, "stopped-by-user") !== undefined; },
@@ -3269,13 +3297,14 @@ async function runPosixContainerShell(input: {
           shellId = backgroundShellManager.registerContained({
             sessionId, command: input.command, cwd: input.cwd, startedAt, route,
             stop: () => lifecycle.revoke(),
+            retryStop: launch.retryStop,
             checkBackend: () => { if (!nativeSettled) launch.checkBackend(); },
             outputCapture: outputCollector.outputCapture,
             initialOutput: initial.output, outputStart: initial.outputStart,
             completion: settled.then((final) => {
               if (nativeExit === undefined) throw new Error("Contained shell completed without an exit verdict");
               if (final.metadata.sandboxCleanupFailed === true) {
-                return { ...nativeExit, status: "failed", cleanupUnverified: true,
+                return { ...nativeExit, status: "failed", cleanupUnverified: true, nativeExitVerified: !nativeExit.cleanupUnverified,
                   completion: t("sandboxPolicy.containerShellCleanupUnverified"), metadata: final.metadata };
               }
               return { ...nativeExit, metadata: final.metadata };

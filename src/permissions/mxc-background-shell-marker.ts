@@ -49,6 +49,50 @@ function linuxGroupMayStillBeLive(pid: number): boolean {
   }
 }
 
+async function verifyLinuxShellExit(
+  staging: string, runner: z.infer<typeof ProcessIdentity>, executable: string, host: MxcRuntimeHost,
+): Promise<void> {
+  if (mayStillBeLive(runner, host)) {
+    const proved = host.processStart(runner.pid) === runner.start &&
+      readlinkSync(`/proc/${runner.pid}/exe`) === executable;
+    if (!proved) throw new Error("Linux background launcher identity could not be confirmed");
+    try { process.kill(-runner.pid, "SIGKILL"); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+    const deadline = Date.now() + TOOL_TIMEOUT_POLICY.processTreeKillMs;
+    while (linuxGroupMayStillBeLive(runner.pid) && Date.now() < deadline) await sleep(ORPHAN_POLL_MS);
+  }
+  if (mayStillBeLive(runner, host) || linuxGroupMayStillBeLive(runner.pid)) {
+    throw new Error("Linux background launcher group exit could not be confirmed");
+  }
+  const temporary = join(staging, "launcher-tmp");
+  const names = await readdir(temporary).catch((error: unknown) => {
+    if (isMissingPathError(error)) return [];
+    throw error;
+  });
+  if (names.length > 0 && !privateOwned(temporary, "directory", host)) throw new Error("Container launcher state could not be proved");
+  for (const child of names) await removeLinuxLauncherStateDir(join(temporary, child), temporary);
+}
+
+/** Retry only this host's recorded launch. A missing supervisor gives no proof of macOS workload exit. */
+export async function retryMxcBackgroundShellStop(staging: string): Promise<boolean> {
+  const host = currentMxcRuntimeHost();
+  if (host.platform !== "linux") return false;
+  const path = join(staging, MARKER_NAME);
+  try {
+    if (dirname(staging) !== requireMxcContainerStartRoot(host) || !STAGING_NAME.test(basename(staging)) ||
+      !privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) return false;
+    const { owner, runner, executable } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (owner.pid !== host.pid || owner.start !== host.processStart(host.pid)) return false;
+    await verifyLinuxShellExit(staging, runner, executable, host);
+    await rm(staging, { recursive: true });
+    return true;
+  } catch (error) {
+    log.warn({ err: error }, "Background shell stop could not be confirmed");
+    return false;
+  }
+}
+
 /** Recover only shell staging with a recorded owner. An absent macOS supervisor cannot prove native workload exit. */
 export async function sweepMxcBackgroundShells(host = currentMxcRuntimeHost()): Promise<void> {
   if (host.platform !== "darwin" && host.platform !== "linux") return;
@@ -68,26 +112,7 @@ export async function sweepMxcBackgroundShells(host = currentMxcRuntimeHost()): 
         log.warn({ staging: name }, "macOS background shell exit could not be confirmed after host exit");
         continue;
       }
-      if (mayStillBeLive(runner, host)) {
-        const proved = host.processStart(runner.pid) === runner.start &&
-          readlinkSync(`/proc/${runner.pid}/exe`) === executable;
-        if (!proved) throw new Error("Linux background launcher identity could not be confirmed");
-        try { process.kill(-runner.pid, "SIGKILL"); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-        }
-        const deadline = Date.now() + TOOL_TIMEOUT_POLICY.processTreeKillMs;
-        while (linuxGroupMayStillBeLive(runner.pid) && Date.now() < deadline) await sleep(ORPHAN_POLL_MS);
-      }
-      if (mayStillBeLive(runner, host) || linuxGroupMayStillBeLive(runner.pid)) {
-        throw new Error("Linux background launcher group exit could not be confirmed");
-      }
-      const temporary = join(staging, "launcher-tmp");
-      const names = await readdir(temporary).catch((error: unknown) => {
-        if (isMissingPathError(error)) return [];
-        throw error;
-      });
-      if (names.length > 0 && !privateOwned(temporary, "directory", host)) throw new Error("Container launcher state could not be proved");
-      for (const child of names) await removeLinuxLauncherStateDir(join(temporary, child), temporary);
+      await verifyLinuxShellExit(staging, runner, executable, host);
       await rm(staging, { recursive: true });
     } catch (error) {
       if (!isMissingPathError(error) || lstatSync(path, { throwIfNoEntry: false })) {
