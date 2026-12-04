@@ -220,7 +220,7 @@ describe("plugin hook under a selected container backend", () => {
       allowRead: [GEN], allowWrite: [DATA], ownedReadRoots: [GEN], workspaceRoots: [],
       egressOwner: { kind: "worker", role: "hook", pluginId: "sample" } });
     expect(JSON.parse(fake.input())).toMatchObject({ tool_name: "fs_write" });
-    expect(fake.holder.release).toHaveBeenCalled();
+    expect(fake.holder.release).toHaveBeenCalledOnce();
     // The legacy guard and srt-win route are not consulted for a contained holder.
     expect(state.startAllowed).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
@@ -240,6 +240,7 @@ describe("plugin hook under a selected container backend", () => {
     expect(state.startTrusted).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ kind: "plugin-hook", cwd: configDir, project: { id: projectDir, root: projectDir } }), expect.any(Function));
     expect(JSON.parse(fake.input())).toMatchObject({ tool_name: "fs_write" });
+    expect(fake.holder.release).toHaveBeenCalledOnce();
     expect(state.holderSpawn).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
     expect(state.plainSpawn).not.toHaveBeenCalled();
