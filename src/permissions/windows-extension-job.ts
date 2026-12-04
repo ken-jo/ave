@@ -6,7 +6,8 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
+import { MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError } from "./mxc-extension-errors.js";
 
 function readVerdictBytes(stream: Readable, size: number, signal: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -70,6 +71,7 @@ interface WindowsExtensionJobStart {
   readonly lifetimeSignal?: AbortSignal;
   readonly beforeCreate?: () => Promise<void>;
   readonly assertCreate: () => void;
+  readonly attempt?: WindowsExtensionAttempt;
 }
 
 const LABEL = "windows:extension-job";
@@ -99,6 +101,8 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
 
   let ready = false;
   let instructed = false;
+  let reportExit!: (outcome: WindowsExtensionJobOutcome) => void;
+  const exitEvidence = new Promise<WindowsExtensionJobOutcome>(resolve => { reportExit = resolve; });
   let pid = 0;
   let empty: number | undefined;
   const read = async (signal: AbortSignal): Promise<void> => {
@@ -144,10 +148,17 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
     commitUnderAdmission(() => {
       deadline.throwIfAborted();
       if (!owner.writable || owner.destroyed) throw refused();
-      input.assertCreate();
     }, () => {
-      owner.write("AVJC");
-      instructed = true;
+      const create = () => { instructed = true; owner.write("AVJC"); };
+      if (input.attempt) {
+        input.attempt.commitCreate({
+          route: "host", create, authorize: input.assertCreate,
+          bindExit: () => exitEvidence.then(outcome => outcome.kind === "verified" ? "verified" : "unconfirmed"),
+        });
+      } else {
+        input.assertCreate();
+        create();
+      }
     });
     await read(deadline);
     if (pid === 0) throw refused();
@@ -162,9 +173,13 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
       } catch { /* A stop still requires the private terminal record. */ }
       return stopAndReap();
     })();
-    return { pid, stdin, stdout, stderr, exit, stop: () => { stop(); return exit; } };
+    void exit.then(reportExit, () => reportExit(UNCONFIRMED));
+    const stopJob = () => { stop(); return exit; };
+    return { pid, stdin, stdout, stderr, exit, stop: () => input.attempt ? input.attempt.stop(stopJob) : stopJob() };
   } catch (cause) {
     const outcome = await stopAndReap();
+    reportExit(outcome);
+    if (!instructed && cause instanceof WindowsExtensionDefinitionChangedError) throw cause;
     if (outcome.kind === "unconfirmed") throw new MxcProcessCleanupError("Windows extension job cleanup was not confirmed", { cause });
     throw new MxcProcessContractError("Managed Windows extension launch was refused", { cause });
   }

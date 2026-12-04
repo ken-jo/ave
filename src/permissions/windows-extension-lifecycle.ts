@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 
@@ -8,32 +9,24 @@ type Route = "host" | "mxc" | "account" | "legacy";
 type Settlement = "verified" | "not-created" | "unconfirmed";
 type Retire = () => Promise<void>;
 
-export interface WindowsExtensionCredentialBinding {
-  readonly key: string;
-  readonly revision: number;
-}
-
-interface HostBindings {
-  readonly policyEpoch: () => string;
-  readonly backendPlan: () => object | undefined;
-  readonly sandboxGeneration: () => string | number;
-  readonly capabilityGeneration: () => string | number;
-  readonly backendLossEpoch: () => number;
-  readonly limitationBackendLossEpoch?: number;
-  readonly probeCurrent: (releasedPredecessor: boolean) => boolean;
+interface WindowsExtensionCreate<T> {
+  readonly route: Route;
+  readonly create: () => T;
+  readonly authorize?: () => void;
+  readonly bindExit?: (resource: T) => Promise<Settlement>;
+  readonly relay?: boolean;
 }
 
 export interface WindowsExtensionAttempt {
-  enterHost(bindings: HostBindings): void;
-  isHostCurrent(): boolean;
-  isHostAuthorityCurrent(): boolean;
+  enterHost(): void;
+  restart(): void;
   assertPrepare(route: Route, canHandoff?: boolean): void;
   needsHandoff(route: Route): boolean;
   handoff(route: Route): Promise<void>;
-  assertCreate(route: Route, assertPreflightCurrent?: () => void): void;
-  live(retire?: Retire): void;
-  closing(): void;
-  settle(outcome: Settlement): void;
+  commitCreate<T>(crossing: WindowsExtensionCreate<T>): T;
+  createChild(route: "account" | "legacy", create: () => ChildProcess, relay?: boolean): ChildProcess;
+  writeRelay(write: () => void, signal?: AbortSignal): void;
+  stop<T>(operation: () => T): T;
   abandon(): void;
 }
 
@@ -52,18 +45,16 @@ interface Lifecycle {
 }
 
 const lifecycles = new Map<WindowsExtensionKey, Lifecycle>();
-const credentials = new Map<string, { revision: number; writers: number }>();
 const NOOP_ATTEMPT: WindowsExtensionAttempt = Object.freeze({
   enterHost() {},
-  isHostCurrent: () => true,
-  isHostAuthorityCurrent: () => true,
+  restart() {},
   assertPrepare() {},
   needsHandoff: () => false,
   async handoff() {},
-  assertCreate() {},
-  live() {},
-  closing() {},
-  settle() {},
+  commitCreate: <T>({ create, authorize }: WindowsExtensionCreate<T>) => { authorize?.(); return create(); },
+  createChild: (_route: "account" | "legacy", create: () => ChildProcess) => create(),
+  writeRelay: (write: () => void, signal?: AbortSignal) => { signal?.throwIfAborted(); write(); },
+  stop: <T>(operation: () => T) => operation(),
   abandon() {},
 });
 
@@ -73,19 +64,6 @@ function refusal(): MxcProcessContractError {
 
 export function windowsExtensionKey(kind: ComponentKind, owner: string | null, component: string): WindowsExtensionKey {
   return JSON.stringify([kind, owner, component]) as WindowsExtensionKey;
-}
-
-export function windowsExtensionCredentialRevision(secretKey: string): number {
-  const credential = process.platform === "win32" ? credentials.get(secretKey) : undefined;
-  return credential?.writers ? -1 : credential?.revision ?? 0;
-}
-
-export function noteWindowsExtensionCredentialWrite(secretKey: string, phase: "begin" | "end"): void {
-  if (process.platform !== "win32") return;
-  const credential = credentials.get(secretKey) ?? { revision: 0, writers: 0 };
-  credential.revision += 1;
-  credential.writers += phase === "begin" ? 1 : -1;
-  credentials.set(secretKey, credential);
 }
 
 export function isWindowsExtensionQuarantined(key: WindowsExtensionKey): boolean {
@@ -99,7 +77,7 @@ function isCommitted(entry: Incarnation): boolean {
 
 export function openWindowsExtensionAttempt(
   key: WindowsExtensionKey,
-  opts?: { credential?: WindowsExtensionCredentialBinding },
+  opts?: { retire?: Retire },
 ): WindowsExtensionAttempt {
   if (process.platform !== "win32") return NOOP_ATTEMPT;
   const lifecycle = lifecycles.get(key) ?? { seq: 0, incarnations: new Map<number, Incarnation>() };
@@ -110,11 +88,8 @@ export function openWindowsExtensionAttempt(
   const settled = new Promise<void>(resolve => { signalSettled = resolve; });
   const entry: Incarnation = { state: "reserved", settled, signalSettled };
   lifecycle.incarnations.set(seq, entry);
-  const credential = opts?.credential;
-  let tokenCurrent: (() => boolean) | undefined;
-  let authorityCurrent: (() => boolean) | undefined;
-  let releasedPredecessor = false;
   let gatedRoute: Route | undefined;
+  let relayPending = false;
 
   const predecessors = () => [...lifecycle.incarnations.values()].filter(other => other !== entry && isCommitted(other));
   const strict = (route: Route, others: Incarnation[]) => route === "host" || others.some(other => other.route === "host");
@@ -125,29 +100,53 @@ export function openWindowsExtensionAttempt(
     if (!lifecycle.incarnations.has(seq) || isWindowsExtensionQuarantined(key)
       || (lifecycle.hostPending !== undefined && lifecycle.hostPending !== seq)) throw refusal();
   };
-  const isCredentialCurrent = () => !credential
-    || (credential.revision >= 0 && windowsExtensionCredentialRevision(credential.key) === credential.revision);
-  const isHostCurrent = () => tokenCurrent?.() === true;
+  const settle = (outcome: Settlement): void => {
+    if (!lifecycle.incarnations.has(seq) || !isCommitted(entry) || entry.state === "quarantined") return;
+    if (outcome === "unconfirmed") entry.state = "quarantined";
+    else lifecycle.incarnations.delete(seq);
+    if (!lifecycle.incarnations.size) lifecycles.delete(key);
+    entry.signalSettled();
+  };
+  const commitCreate = <T>({ route, create, authorize, bindExit, relay }: WindowsExtensionCreate<T>): T => {
+    assertAvailable();
+    if (isCommitted(entry) || (gatedRoute !== undefined && gatedRoute !== route)) throw refusal();
+    if (route === "host" && lifecycle.hostPending !== seq) throw refusal();
+    const others = predecessors();
+    if (others.length && strict(route, others)) throw refusal();
+    entry.route = route;
+    entry.state = "creating";
+    try {
+      authorize?.();
+    } catch (error) {
+      delete entry.route;
+      entry.state = gatedRoute ? "gated" : "reserved";
+      throw error;
+    }
+    clearPending();
+    try {
+      const resource = create();
+      entry.state = "live";
+      if (opts?.retire) entry.retire = opts.retire;
+      relayPending = relay === true;
+      if (bindExit) void bindExit(resource).then(settle, () => settle("unconfirmed"));
+      return resource;
+    } catch (error) {
+      settle(route === "host" ? "unconfirmed" : "not-created");
+      throw error;
+    }
+  };
   return {
-    enterHost(bindings) {
+    enterHost() {
       assertAvailable();
-      if (tokenCurrent || isCommitted(entry)) throw refusal();
+      if (isCommitted(entry)) throw refusal();
       lifecycle.hostPending = seq;
-      const epoch = bindings.policyEpoch();
-      const plan = bindings.backendPlan();
-      const generation = bindings.sandboxGeneration();
-      const capabilityGeneration = bindings.capabilityGeneration();
-      const backendLossEpoch = bindings.backendLossEpoch();
-      authorityCurrent = () => bindings.policyEpoch() === epoch
-        && bindings.backendLossEpoch() === backendLossEpoch
-        && (bindings.limitationBackendLossEpoch === undefined || bindings.limitationBackendLossEpoch === backendLossEpoch)
-        && isCredentialCurrent();
-      tokenCurrent = () => authorityCurrent?.() === true && bindings.backendPlan() === plan
-        && (releasedPredecessor ? bindings.capabilityGeneration() === capabilityGeneration : bindings.sandboxGeneration() === generation)
-        && bindings.probeCurrent(releasedPredecessor);
     },
-    isHostCurrent,
-    isHostAuthorityCurrent: () => authorityCurrent?.() === true,
+    restart() {
+      assertAvailable();
+      if (isCommitted(entry)) throw refusal();
+      entry.state = "reserved";
+      gatedRoute = undefined;
+    },
     assertPrepare(route, canHandoff = false) {
       assertAvailable();
       const others = predecessors();
@@ -161,7 +160,6 @@ export function openWindowsExtensionAttempt(
     async handoff(route) {
       assertAvailable();
       if (entry.state !== "reserved" && (entry.state !== "gated" || gatedRoute !== route)) throw refusal();
-      if (route === "host" && !isHostCurrent()) throw refusal();
       const others = predecessors();
       if (others.length && strict(route, others)) {
         if (others.some(other => other.state === "quarantined" || (other.state !== "closing" && !other.retire))) throw refusal();
@@ -191,45 +189,37 @@ export function openWindowsExtensionAttempt(
         } finally {
           clearTimeout(deadline);
         }
-        releasedPredecessor = true;
         if (predecessors().length) throw refusal();
       }
       entry.state = "gated";
       gatedRoute = route;
     },
-    assertCreate(route, assertPreflightCurrent) {
-      assertAvailable();
-      if (entry.state === "closing" || entry.state === "quarantined") throw refusal();
-      if (entry.route !== undefined && entry.route !== route) throw refusal();
-      if (route === "host" && !isHostCurrent()) throw refusal();
-      // An MXC fallback from a host offer still uses the credential captured for that offer.
-      if (route === "mxc" && tokenCurrent && !isCredentialCurrent()) throw refusal();
-      const others = predecessors();
-      if (others.length && strict(route, others)) throw refusal();
-      if (route === "host") assertPreflightCurrent?.();
-      entry.route = route;
-      if (!isCommitted(entry)) entry.state = "creating";
-      clearPending();
+    commitCreate,
+    createChild(route, create, relay) {
+      return commitCreate({
+        route, create, ...(relay ? { relay } : {}),
+        bindExit: child => new Promise<Settlement>(resolve => {
+          child.once("close", () => resolve("verified"));
+          child.once("error", () => { if (child.pid === undefined) resolve("not-created"); });
+        }),
+      });
     },
-    live(retire) {
-      if (entry.state !== "creating" || !lifecycle.incarnations.has(seq)) return;
-      entry.state = "live";
-      if (retire) entry.retire = retire;
+    writeRelay(write, signal) {
+      signal?.throwIfAborted();
+      if (!relayPending || !lifecycle.incarnations.has(seq) || entry.state !== "live") throw refusal();
+      relayPending = false;
+      write();
     },
-    closing() {
-      if (entry.state === "live" || entry.state === "creating") entry.state = "closing";
-    },
-    settle(outcome) {
-      if (!lifecycle.incarnations.has(seq) || !isCommitted(entry) || entry.state === "quarantined") return;
-      clearPending();
-      if (outcome === "unconfirmed") entry.state = "quarantined";
-      else lifecycle.incarnations.delete(seq);
-      entry.signalSettled();
+    stop(operation) {
+      relayPending = false;
+      if (entry.state === "creating" || entry.state === "live") entry.state = "closing";
+      return operation();
     },
     abandon() {
       if (isCommitted(entry)) return;
       clearPending();
       lifecycle.incarnations.delete(seq);
+      if (!lifecycle.incarnations.size) lifecycles.delete(key);
     },
   };
 }

@@ -462,7 +462,7 @@ export function relayStdioOverLoopback(opts: {
   readonly exited: Promise<string>;
   readonly request: RelayRequest;
   readonly timeoutMs: number;
-  readonly assertCreate?: () => void;
+  readonly writeRequest?: (write: () => void) => void;
   readonly onFailure: (error: Error) => void;
 }): { readonly stdin: Writable; readonly stdout: Readable } {
   const requestLine = encodeRelayRequest(opts.request);
@@ -483,8 +483,9 @@ export function relayStdioOverLoopback(opts: {
         stdin.resume();
       });
       try {
-        opts.assertCreate?.();
-        socket.write(requestLine);
+        const write = () => { socket.write(requestLine); };
+        if (opts.writeRequest) opts.writeRequest(write);
+        else write();
       } catch (error) {
         opts.stdout.unpipe(stdout);
         socket.destroy();
