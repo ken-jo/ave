@@ -426,7 +426,7 @@ describe("native confined holder admission", () => {
   it.each(["desktop", "headless", "line break"] as const)("orders the system node.exe image refusal for %s", async mode => {
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const resources = getConfiguredHostResources();
-    configureHostResources({ resourcePath: "C:\\Ave\\resources", isPackaged: true });
+    configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
     const command = "C:\\Program Files\\nodejs\\node.exe";
     const allowRead = [win32.dirname(command), "C:\\Windows"];
     state.admit.mockReturnValue({ model: mxcPolicyModel({
@@ -847,7 +847,7 @@ describe("native confined holder admission", () => {
     const { assertMxcExtensionSupervisorPreflight } = await vi.importActual<typeof import("../mxc-extension-process.js")>("../mxc-extension-process.js");
     const { getConfiguredHostResources } = await import("../../main/host-resources.js");
     const previousResources = getConfiguredHostResources();
-    configureHostResources({ resourcePath: win32.join(process.cwd(), "absent-supervisor-fixture"), isPackaged: true });
+    configureHostResources({ resourcePath: join(process.cwd(), "absent-supervisor-fixture"), isPackaged: true });
     state.resolveSupervisor.mockImplementationOnce(assertMxcExtensionSupervisorPreflight);
     state.spawnBundledHolder.mockImplementationOnce((holder: Parameters<typeof spawnMxcBundledHolder>[0]) =>
       spawnMxcConfinedChild({
@@ -917,7 +917,7 @@ describe("native confined holder admission", () => {
       const { assertMxcExtensionSupervisorPreflight } = await vi.importActual<typeof import("../mxc-extension-process.js")>("../mxc-extension-process.js");
       const { getConfiguredHostResources } = await import("../../main/host-resources.js");
       const previousResources = getConfiguredHostResources();
-      configureHostResources({ resourcePath: win32.join(process.cwd(), "absent-supervisor-fixture"), isPackaged: true });
+      configureHostResources({ resourcePath: join(process.cwd(), "absent-supervisor-fixture"), isPackaged: true });
       state.resolveSupervisor.mockImplementationOnce(assertMxcExtensionSupervisorPreflight);
       state.spawnBundledHolder.mockImplementationOnce((holder: Parameters<typeof spawnMxcBundledHolder>[0]) =>
         spawnMxcConfinedChild({
