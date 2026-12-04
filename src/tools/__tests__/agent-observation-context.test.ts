@@ -25,9 +25,14 @@ import {
 import { MoveFileTool, WriteFileTool } from "../file-tools.js";
 
 const TURN = { sessionId: "document-session", turnId: "document-turn" };
-const INVOCATION = { sessionId: "document-session", toolUseId: "document-tool" };
+const INVOCATION = { sessionId: "document-session", toolUseId: "document-tool", commandRoute: undefined };
 const IDENTITY = { ...TURN, toolUseId: "document-tool" };
 const admitted = agentObservationFixture(IDENTITY);
+
+void (() => {
+  // @ts-expect-error Admission must supply the issued route or explicitly pass undefined.
+  void runWithAgentObservationInvocation({ sessionId: TURN.sessionId, toolUseId: INVOCATION.toolUseId }, async () => {});
+});
 
 let directory: string;
 let sink: AgentObservationSink;
@@ -138,7 +143,7 @@ describe("agent document observation context", () => {
 
   it("does not carry an outer identity across a mismatched session", async () => {
     await admitted(async () => {
-      await runWithAgentObservationInvocation({ sessionId: "other-session", toolUseId: "other-tool" }, async () => {
+      await runWithAgentObservationInvocation({ sessionId: "other-session", toolUseId: "other-tool", commandRoute: undefined }, async () => {
         expect(currentAgentObservationIdentity()).toBeUndefined();
         await observeAgentDocumentMutation([{ path: join(directory, "book.xlsx"), content: "other" }], async () => {});
       });
@@ -160,7 +165,7 @@ describe("agent document observation context", () => {
 
   it("restores the parent identity after a matching nested invocation", async () => {
     await admitted(async () => {
-      await runWithAgentObservationInvocation({ sessionId: "document-session", toolUseId: "nested-tool" }, async () => {
+      await runWithAgentObservationInvocation({ sessionId: "document-session", toolUseId: "nested-tool", commandRoute: undefined }, async () => {
         expect(currentAgentObservationIdentity()).toEqual({
           sessionId: "document-session", turnId: "document-turn", toolUseId: "nested-tool",
         });

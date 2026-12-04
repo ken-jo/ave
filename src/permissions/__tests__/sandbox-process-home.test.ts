@@ -104,7 +104,7 @@ describe("createSandboxProcessHome", () => {
     try {
       expect(sink.openJournal).not.toHaveBeenCalled();
       await runWithAgentObservationTurn({ sessionId: "home-session", turnId: "home-turn" }, () =>
-        runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool" }, async () => {
+        runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool", commandRoute: undefined }, async () => {
           expect(sink.openJournal).toHaveBeenCalledExactlyOnceWith({
             sessionId: "home-session", turnId: "home-turn", toolUseId: "home-tool",
           }, home.path);
@@ -136,7 +136,7 @@ describe("createSandboxProcessHome", () => {
     };
     setAgentObservationSink(sink);
     await runWithAgentObservationTurn({ sessionId: "home-session", turnId: "home-turn" }, () =>
-      runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool" }, async () => {
+      runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool", commandRoute: undefined }, async () => {
         const home = createSandboxProcessHome(process.platform, (path, options) => {
           order.push("remove");
           rmSync(path, options);
@@ -172,7 +172,7 @@ describe("createSandboxProcessHome", () => {
     let homePath = "";
     let cleanupThrew: unknown;
     const invocation = runWithAgentObservationTurn({ sessionId: "home-session", turnId: "home-turn" }, () =>
-      runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool" }, async () => {
+      runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool", commandRoute: undefined }, async () => {
         const home = createSandboxProcessHome(process.platform, (path, options) => {
           order.push("remove");
           rmSync(path, options);
@@ -200,7 +200,7 @@ describe("createSandboxProcessHome", () => {
     };
     setAgentObservationSink(sink);
     await runWithAgentObservationTurn({ sessionId: "home-session", turnId: "home-turn" }, () =>
-      runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool" }, async () => {
+      runWithAgentObservationInvocation({ sessionId: "home-session", toolUseId: "home-tool", commandRoute: undefined }, async () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           expect(() => createSandboxProcessHome()).toThrow(failure);
         }

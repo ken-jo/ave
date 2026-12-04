@@ -200,7 +200,7 @@ describe("BrowserTabRegistry", () => {
     const guest = tab.guest;
     if (!guest) throw new Error("Missing owned guest");
     const lease = await runWithAgentObservationTurn({ sessionId: ACTOR.sessionId, turnId: "popup-turn" }, () =>
-      runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "popup-action" }, async () => registry.acquireControl(tab, ACTOR)));
+      runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "popup-action", commandRoute: undefined }, async () => registry.acquireControl(tab, ACTOR)));
     const popup = deferred<void>();
     setBrowserPopupNavigation({ tab, signal: tab.actions.signal, leaseId: lease.id, authorizeSite: async () => {}, openSitePopup: () => popup.promise } satisfies BrowserActionTab<FakeGuest>);
     handleAgentBrowserPopup(guest, "https://other.example/", false);
@@ -331,7 +331,7 @@ describe("BrowserTabRegistry", () => {
       registry.releaseControl(owned.handle, next.id);
     };
     if (kind === "model") await runWithAgentObservationTurn({ sessionId: ACTOR.sessionId, turnId: "newer-turn" }, () =>
-      runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "newer-action" }, check));
+      runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "newer-action", commandRoute: undefined }, check));
     else await check();
   });
   it("retires a finished turn's held lease without reactivating after delayed settlement", async () => {
@@ -347,7 +347,7 @@ describe("BrowserTabRegistry", () => {
     let actionSignal: AbortSignal | undefined;
     try {
       await runWithAgentObservationTurn({ sessionId: ACTOR.sessionId, turnId: "finished-turn" }, async () => {
-        pending = runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "slow-browser-action" }, async () => {
+        pending = runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "slow-browser-action", commandRoute: undefined }, async () => {
           const lease = registry.acquireControl(owned, ACTOR);
           actionSignal = owned.actions.signal;
           try { await settlement.promise; }
@@ -379,7 +379,7 @@ describe("BrowserTabRegistry", () => {
     if (!owned) throw new Error("Missing live tab");
     let previousId = "";
     await runWithAgentObservationTurn({ sessionId: ACTOR.sessionId, turnId: "retired-turn" }, () =>
-      runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "retired-action" }, async () => {
+      runWithAgentObservationInvocation({ sessionId: ACTOR.sessionId, toolUseId: "retired-action", commandRoute: undefined }, async () => {
         previousId = registry.acquireControl(owned, ACTOR).id;
       }));
     registry.endTurnControl(ACTOR.sessionId, "retired-turn");

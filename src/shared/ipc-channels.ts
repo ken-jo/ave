@@ -158,6 +158,7 @@ export const PERMISSIONS = {
   // Read-only (sender-frame-guarded): the shell egress grants that outlive a conversation ("This workspace" and "Always"). Drives Settings → Permissions → Network "Allowed hosts".
   egressGrantsList: "ave:permissions:egress-grants-list",
   // MUTATING (sender-frame-guarded + user-keyboard intent): revoke one of those grants.
+  windowsExtensionTrustRevoke: "ave:permissions:windows-extension-trust-revoke",
   egressGrantRevoke: "ave:permissions:egress-grant-revoke",
   // Read-only (sender-frame-guarded): protected paths a contained process created that Ave moved to quarantine.
   watchedQuarantineList: "ave:permissions:watched-quarantine-list",

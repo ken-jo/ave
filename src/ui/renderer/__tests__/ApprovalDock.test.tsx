@@ -830,7 +830,7 @@ describe("ApprovalDock", () => {
       expect(row).toBeTruthy();
       // Round-5 UX MAJOR; strong sandbox renders "OS 격리 활성".
       expect(row!.textContent).toContain("OS 격리 활성");
-      expect(row!.textContent).toContain("asrt");
+      expect(row!.textContent).not.toContain("asrt");
       expect(row!.textContent).not.toContain("⚠");
     });
   });
@@ -882,7 +882,7 @@ describe("ApprovalDock", () => {
       // MAJOR-2.1 fix: fs-only now shows Korean label instead of raw "OS 격리 활성 (fs-only)"
       expect(row!.textContent).not.toContain("⚠");
       expect(row!.textContent).toContain("파일시스템만 격리");
-      expect(row!.textContent).toContain("landlock");
+      expect(row!.textContent).not.toContain("landlock");
     });
   });
 

@@ -222,7 +222,10 @@ describe("detectMxcSupport", () => {
       state: "unavailable", reason: "container-unavailable", windowsBuild: "10.0.26300",
       detail: `${apiPresent ? "required path support is unavailable" : HOST_CONTAINER_ABSENCE_PROBE.error} (container API ${String(apiPresent)})`,
       baseContainerApiPresent: apiPresent,
-      ...((code === 0 || code === 1) && !apiPresent ? { containerBackendAbsent: true } : {}),
+      ...((code === 0 || code === 1) && !apiPresent ? {
+        containerBackendAbsent: true,
+        platformIncompatibility: "mxc-base-container-unavailable",
+      } : {}),
     });
     expect(d.calls.map((c) => c[0])).toEqual(["--probe"]);
   });

@@ -693,7 +693,7 @@ describe("read-only observation sender boundary", () => {
       expect(stale.observation).toBeUndefined();
       expect(await ack(event, latest.observation!.targetId)).toEqual({ ok: true });
       const identity = { sessionId: "session-one", turnId: "text-turn", toolUseId: "text-write" };
-      await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, () =>
+      await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
         observeAgentDocumentMutation([{ path, content: "const value = 42;\n" }], async () => { writeFileSync(path, "const value = 42;\n"); })));
       const events = (): DocumentObservationEvent[] => event.sender.send.mock.calls
         .filter(([channel]) => channel === CHANNELS.preview.observationEvents).flatMap(([, batch]) => batch as DocumentObservationEvent[]);

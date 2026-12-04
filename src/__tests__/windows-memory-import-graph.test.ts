@@ -35,6 +35,9 @@ const EXISTING_EDGES = new Set([
   "src/plugins/isolation/child-loopback-link.ts -> src/shared/admission-commit",
   "src/tools/mxc-shell-launch.ts -> src/permissions/windows-confinement-evidence",
   "src/tools/shell-tools.ts -> src/permissions/windows-confinement-evidence",
+  // The extension dispatcher and job use these boundaries only on the Windows route.
+  "src/permissions/windows-extension-job.ts -> src/shared/admission-commit",
+  "src/permissions/windows-extension-launch.ts -> src/permissions/windows-confinement-evidence",
 ]);
 
 const portable = (path: string) => path.replaceAll("\\", "/");

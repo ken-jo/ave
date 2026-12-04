@@ -243,13 +243,14 @@ const grant = readRepoFile("src/sandbox/wrap-bundled-command.ts");
 const managed = readRepoFile("src/main/managed-child-processes.ts");
 const engine = readRepoFile("src/observation/libreoffice-process.ts");
 
+const hookStop = section(hook, "const stopHookChild =", "const hookInvocation =");
 const hookRefresh = section(hook, "let refreshError: unknown", "const startHook =");
 const windowsHook = section(hook, "return await new Promise<ScriptHookInvocationResult>", "function stopPreparedHolder");
 const posixHook = section(hook, "async function runPosixHook", "async function runContainedHook");
 const windowsGrant = section(grant, "export async function spawnWindowsBundledProcess", "export function hostRuntimeReads");
 const managedExit = section(managed, "async function waitForManagedProcessGroupExit", "export function observeManagedProcessGroup");
 const managedEngineStop = "const proof = await running.exit.confirmExit(reason);";
-const earlyWindowsRelease = 'if (windowsSpawn) await forceKillManagedChildProcess(windowsSpawn.child, "hook caller aborted");';
+const earlyWindowsRelease = 'if (windowsSpawn) await stopHookChild(windowsSpawn.child, "hook caller aborted");';
 
 function hookStopsAfterAuthorityRefresh(source: string): boolean {
   const flow = section(source, "let refreshError: unknown", "if (contained)");
@@ -257,9 +258,9 @@ function hookStopsAfterAuthorityRefresh(source: string): boolean {
     && appearsInOrder(flow, "await refreshCommandAllowed?.();", "if (abortSignal?.aborted)", earlyWindowsRelease,
       'settlePreparedResources();', 'return deny("Hook execution cancelled");',
       "if (admittedPlan && !isHookShellPlanCurrent(admittedPlan))",
-      'if (windowsSpawn) forceKillManagedChildProcess(windowsSpawn.child, "hook shell policy changed");',
+      'if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook shell policy changed");',
       "settlePreparedResources();", "if (refreshError !== undefined) throw refreshError;", "assertHookStillAdmitted();",
-      'if (windowsSpawn) forceKillManagedChildProcess(windowsSpawn.child, "hook command permission changed");',
+      'if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook command permission changed");',
       "settlePreparedResources();");
 }
 
@@ -272,17 +273,17 @@ function directHookStopsAndSettles(source: string): boolean {
   const error = section(source, 'child.on("error"', "hookStdin?.write(stdinJson)");
   const write = source.slice(source.indexOf("hookStdin?.write(stdinJson)"));
   return appearsInOrder(abort, "cancelled = true", "clearTimeout(timeoutFallback)",
-    'forceKillManagedChildProcess(child, "hook caller aborted")')
+    'void stopHookChild(child, "hook caller aborted")')
     && source.includes('abortSignal?.addEventListener("abort", onAbort')
     && appearsInOrder(output, 'stdout.once("end", done)', 'stdout.once("close", done)', "setTimeout(done, 1_000).unref()")
     && appearsInOrder(finish, "if (settled) return", "settlePreparedResources();", "resolve(hookOutcome(")
     && statements(timeout) === statements(
-      'timer = setTimeout(() => { timedOut = true; forceKillManagedChildProcess(child, "hook timeout"); '
-      + "timeoutFallback = setTimeout(() => finish(child.exitCode), 1000); }, timeoutMs);",
+      'timer = setTimeout(() => { timedOut = true; void stopHookChild(child, "hook timeout"); '
+      + "timeoutFallback = setTimeout(() => { finish(child.exitCode); }, 1000); }, timeoutMs);",
     )
     && close.includes("void outputDrained.then(() => finish(code, signal))")
     && appearsInOrder(error, "if (settled) return", "settlePreparedResources();", "resolve({")
-    && appearsInOrder(write, 'forceKillManagedChildProcess(child, "hook stdin write failed")', "settlePreparedResources();", "resolve({");
+    && appearsInOrder(write, 'void stopHookChild(child, "hook stdin write failed")', "settlePreparedResources();", "resolve({");
 }
 
 function containedHookAwaitsRelease(source: string): boolean {
@@ -290,13 +291,16 @@ function containedHookAwaitsRelease(source: string): boolean {
     "timedOut = true; stop();", "cancelled = true; stop();", 'input.abortSignal?.addEventListener("abort", onAbort',
     "if (input.abortSignal?.aborted) onAbort()", "writeError = error as Error;\n    stop();",
     "input.timeoutMs + containerHolderStopMs()", "settleTimer = setTimeout(",
-    "await Promise.race([owned.completion, unsettled])", 'if (result === "unsettled") {\n      stop();',
+    "await Promise.race([owned.completion, unsettled])", 'if (result === "unsettled")', 'stop();',
     'return deny(t("be_scriptHookRunner.containedSettleDeadline"', "await Promise.race([stdoutEnded,",
     "await holder.release();", 'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
 }
 
 function relayWatchesExitAndStopsOnFailure(source: string): boolean {
-  return appearsInOrder(source, "spec.onSpawn?.(running);", "assertStillValid();", "child = spawn(program, args, options);",
+  const noteSpawn = section(source, "const noteSpawn =", "if (spec.refreshStillValid)");
+  return noteSpawn.includes("spec.onSpawn?.(running);")
+    && appearsInOrder(source, 'assertStillValid(process.platform === "win32" ? "create" : undefined);',
+      "const create = () => spawn(program, args, options);", "spec.windowsAttempt?.createChild(",
     "noteSpawn(child)", "trackManagedChildProcess(child", "const exited = new Promise", 'child.once("exit", (code, signal) => resolve(',
     'child.once("error", (error) => resolve(error.message))', "relayStdioOverLoopback(", "    exited,",
     "timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS", "onFailure: (error)", "child.kill();", "stdin: relayed.stdin");
@@ -351,7 +355,10 @@ const WINDOWS_RELEASE_PATHS = [
   ["Windows relay handshake", section(confined, "export async function spawnConfinedChild", "function assertRelayableSpec"),
     relayWatchesExitAndStopsOnFailure, "child.kill();"],
   ["Windows hook authority refresh", hookRefresh, hookStopsAfterAuthorityRefresh,
-    'await forceKillManagedChildProcess(windowsSpawn.child, "hook caller aborted")'],
+    earlyWindowsRelease],
+  ["Windows hook stop delegation", hookStop,
+    (source: string) => appearsInOrder(source, "const stop = () => forceKillManagedChildProcess(child, reason);",
+      "return attempt ? attempt.stop(stop) : stop();"), "attempt.stop(stop)"],
   ["direct Windows hook settlement", windowsHook, directHookStopsAndSettles, "void outputDrained.then(() => finish(code, signal));"],
   ["contained Windows hook settlement", section(hook, "async function runContainedHook", "function normalizeRunnable"),
     containedHookAwaitsRelease, "await holder.release();"],

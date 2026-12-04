@@ -130,6 +130,7 @@ function notifySandboxStatusChanged(): void {
 export function getSandboxGeneration(): string {
   return String(_sandboxGeneration);
 }
+
 const recordIssuedHostShellExecutionPlan = claimHostShellExecutionPlanIssuer(getSandboxGeneration);
 
 // Issue a fixture plan under the live generation, or a given one. @internal — tests only.

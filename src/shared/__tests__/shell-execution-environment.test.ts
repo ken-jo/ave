@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getLocale, setLocale, t } from "../../i18n/runtime.js";
-import { buildHostShellExecutionPlan, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../../permissions/host-shell-execution-plan.js";
-import { shellExecutionEnvironmentLines, shellExecutionEnvironmentPrompt } from "../shell-execution-environment.js";
+import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../../permissions/host-shell-execution-plan.js";
+import { commandRouteBackendDetail, commandRouteLabel, preStartCommandRouteOf, shellExecutionEnvironmentLines, shellExecutionEnvironmentPrompt } from "../shell-execution-environment.js";
 
 function helperUnavailablePlan() {
   return buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false,
@@ -27,6 +27,37 @@ function environmentPrompt(defaultPlan: ReturnType<typeof plan>, interactive: bo
 }
 
 describe("shell execution environment", () => {
+  it.each([
+    ["approval denial", "denied"],
+    ["approval cancellation", "cancelled-before-start"],
+    ["refusal before start", "container-refused"],
+    ["unsupported launch", "container-refused"],
+    ["launch admission failure", "container-refused"],
+  ] as const)("retains the approval card route in the command block after %s", (_outcome, reason) => {
+    const cardPlan = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+      platform: "win32",
+      requestedSandbox: true,
+      activeCapability: {
+        kind: "asrt", platform: "win32", confidence: "verified", reason: "Fixture",
+        confines: { filesystem: true, process: true, network: true },
+      },
+    }));
+    const blockRoute = preStartCommandRouteOf(cardPlan.route, reason);
+
+    expect(cardPlan.route).toEqual({ kind: "contained", backend: "process-container" });
+    expect(blockRoute).toEqual({ kind: "not-run", reason, selectedRoute: cardPlan.route });
+    expect(commandRouteLabel(cardPlan.route, t)).toBe(t("terminalObservation.isolatedLabel"));
+    expect(commandRouteBackendDetail(blockRoute, t)).toBe(t("commandRoute.backend", { backend: "process-container" }));
+    expect(commandRouteLabel(blockRoute, t)).toBe(
+      `${commandRouteLabel(cardPlan.route, t)} / ${t("commandRoute.not-run")} · ${t(`commandRoute.reason.${reason}`)}`,
+    );
+  });
+
+  it("reports a blocked plan without inventing a selected execution route", () => {
+    const blockedPlan = getHostShellExecutionPlanAuditProjection(helperUnavailablePlan());
+    expect(preStartCommandRouteOf(blockedPlan.route, "denied")).toEqual({ kind: "not-run", reason: "denied" });
+  });
+
   it("tells the model that a helper-unavailable boot denies shells until a restart", () => {
     const denied = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false,
       activeCapability: { reason: "Fixture", kind: "none", confidence: "verified", platform: "win32" }, unconfinedShellDenied: true });

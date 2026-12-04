@@ -74,6 +74,7 @@ function snapshotOf(overrides: Partial<TailnetObserverSnapshot> = {}): TailnetOb
     ownDeviceAdmission: false,
     environment: READY_ENVIRONMENT,
     derivedWebOrigin: "https://" + DNS_NAME,
+    verifiedWebOrigin: null,
     serveCommand: null,
     configFileError: null,
     ...overrides,
@@ -314,6 +315,7 @@ describe("TailnetObserverSection", () => {
       const { api } = makeApi(snapshotOf({
         environment: { ...READY_ENVIRONMENT, state: "logged-out", login: null, dnsName: null },
         derivedWebOrigin: null,
+        verifiedWebOrigin: null,
       }));
 
       render(<TailnetObserverSection api={api} />);
@@ -333,6 +335,7 @@ describe("TailnetObserverSection", () => {
           tailnetName: null,
         },
         derivedWebOrigin: null,
+        verifiedWebOrigin: null,
       }));
 
       render(<TailnetObserverSection api={api} />);
@@ -356,6 +359,7 @@ describe("TailnetObserverSection", () => {
       const { api } = makeApi(snapshotOf({
         environment: { ...READY_ENVIRONMENT, dnsName: null },
         derivedWebOrigin: null,
+        verifiedWebOrigin: null,
       }));
 
       render(<TailnetObserverSection api={api} />);

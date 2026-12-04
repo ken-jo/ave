@@ -10,6 +10,12 @@ import {
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 
+const ARGUMENT_PREVIEW_LENGTH = 500;
+
+function formatArgument(value: string): string {
+  return revealHiddenCharacters(JSON.stringify(value), { lineBreaks: true });
+}
+
 const KIND_KEYS: Readonly<Record<ExtensionStartApprovalRow["kind"], string>> = {
   "plugin-child": "extensionStartCard.kindPluginChild",
   "mcp-stdio": "extensionStartCard.kindMcpStdio",
@@ -22,6 +28,12 @@ const CAUSE_KEYS: Readonly<Record<ExtensionStartApprovalRow["cause"], string>> =
   "readiness-deadline": "extensionStartCard.causeReadinessDeadline",
   "home-privacy-unverified": "extensionStartCard.causeHomePrivacy",
 };
+
+const WINDOWS_CAUSE_KEYS = {
+  "writable-deny-ancestor": "extensionStartCard.windowsProtectedName",
+  "mxc-base-container-unavailable": "extensionStartCard.windowsUnsupported",
+  "image-path-unverified": "extensionStartCard.windowsExternalImage",
+} as const;
 
 export function ExtensionStartApprovalCard({ request, conversationLabel, interactionLocked = false, onDecide }: {
   request: ApprovalRequest;
@@ -57,7 +69,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
       if (choice === undefined) return;
       answers[row.id] = choice;
     }
-    send(Object.values(answers).includes("yes") ? "allow-once" : "deny-once", { extensionStartChoices: answers });
+    send(Object.values(answers).some(choice => choice !== "no") ? "allow-once" : "deny-once", { extensionStartChoices: answers });
   };
   return (
     <section role="dialog" tabIndex={-1} aria-label={t("extensionStartCard.title")} data-testid="tool-approval-panel"
@@ -75,13 +87,35 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
             <ul className="flex min-w-0 flex-col gap-2" data-testid="extension-start-rows">
               {rows.map((row) => {
                 const label = revealHiddenCharacters(row.label, { lineBreaks: true });
+                const trusted = row.trustedWindows;
                 return (
                   <li key={row.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2"
                     data-testid="extension-start-row" data-extension-start-kind={row.kind} data-extension-start-choice={choices[row.id] ?? "none"}
                     data-extension-start-answered={Object.hasOwn(answered, row.id) ? "remote" : "none"}>
                     <div className="min-w-0 space-y-0.5">
                       <p className="min-w-0 break-all font-mono text-xs font-semibold" data-testid="extension-start-label">{label}</p>
-                      <p className="min-w-0 break-words text-xs text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(CAUSE_KEYS[row.cause])}</p>
+                      <p className="min-w-0 break-words text-xs text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(trusted === undefined
+                        ? CAUSE_KEYS[row.cause] : WINDOWS_CAUSE_KEYS[trusted.reason])}</p>
+                      {trusted === undefined ? null : (
+                        <div className="min-w-0 space-y-1 text-xs">
+                          <p>{t("extensionStartCard.windowsUnconfined")}</p>
+                          <p className="break-all">{revealHiddenCharacters(trusted.source, { lineBreaks: true })}</p>
+                          <p className="whitespace-pre-wrap break-all font-mono">
+                            {revealHiddenCharacters(trusted.command, { lineBreaks: true })}
+                            {trusted.argv.map(value => value.length > ARGUMENT_PREVIEW_LENGTH
+                              ? ` ${formatArgument(value.slice(0, ARGUMENT_PREVIEW_LENGTH))}…`
+                              : ` ${formatArgument(value)}`).join("")}
+                          </p>
+                          {trusted.argv.map((value, index) => value.length > ARGUMENT_PREVIEW_LENGTH && (
+                            // biome-ignore lint/suspicious/noArrayIndexKey: The sealed argv positions identify arguments, including repeated values.
+                            <details key={index}>
+                              <summary className="cursor-pointer">{t("toolApprovalDialog.showFullInput")} ({index + 1})</summary>
+                              <p className="whitespace-pre-wrap break-all font-mono">{formatArgument(value)}</p>
+                            </details>
+                          ))}
+                          <p className="break-all font-mono">{t("extensionStartCard.windowsCwd", { cwd: revealHiddenCharacters(trusted.cwd, { lineBreaks: true }) })}</p>
+                        </div>
+                      )}
                     </div>
                     {Object.hasOwn(answered, row.id) ? (
                       <p className="shrink-0 text-xs font-medium text-muted-foreground" data-testid="extension-start-answered">
@@ -92,8 +126,15 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                       <legend className="sr-only">{label}</legend>
                       <Button size="sm" variant={choices[row.id] === "yes" ? "default" : "outline"} aria-pressed={choices[row.id] === "yes"} disabled={locked}
                         data-testid="extension-start-allow" onClick={() => setPicked((current) => ({ ...current, [row.id]: "yes" }))}>
-                        {t("extensionStartCard.allow")}
+                        {t(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce")}
                       </Button>
+                      {trusted === undefined || trusted.reason === "image-path-unverified" ? null : (
+                        <Button size="sm" variant={choices[row.id] === "trust-definition" ? "default" : "outline"}
+                          aria-pressed={choices[row.id] === "trust-definition"} disabled={locked}
+                          data-testid="extension-start-trust-definition" onClick={() => setPicked((current) => ({ ...current, [row.id]: "trust-definition" }))}>
+                          {t("extensionStartCard.windowsTrustDefinition")}
+                        </Button>
+                      )}
                       <Button size="sm" variant={choices[row.id] === "no" ? "default" : "outline"} aria-pressed={choices[row.id] === "no"} disabled={locked}
                         data-testid="extension-start-deny" onClick={() => setPicked((current) => ({ ...current, [row.id]: "no" }))}>
                         {t("extensionStartCard.deny")}

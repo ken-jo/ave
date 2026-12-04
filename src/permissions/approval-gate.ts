@@ -1,3 +1,4 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { approvalPresentationDenial, presentApproval, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "./approval-presentation.js";
 import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.js";
@@ -262,6 +263,7 @@ export interface ApprovalRequest {
   sandboxCapability?: SandboxCapability;
   // Renderer-safe, allowlist-only execution substrate snapshot for a host shell action. It intentionally contains no command, CWD, directory scope, approval binding, permit, nonce, or HMAC material.
   executionPlan?: HostShellExecutionPlanAuditProjection;
+  readonly commandRoute?: CommandRoute;
   // Actual shell cwd derived from the bound host action; caller values are ignored.
   executionCwd?: string;
   // Sensitive target paths hard-block before the dock and cannot be overridden.
@@ -649,6 +651,7 @@ function assertExtensionStartRequestShape(req: ApprovalRequestInput): void {
 // one start at a time instead (`extensionStartRow`).
 function extensionStartAnswerProblem(
   offered: readonly string[], decision: ApprovalDecision, nativeRenderer: boolean, rowsAlreadyAnswered: number,
+  trustedWindowsIds: ReadonlySet<string> | undefined,
 ): string | "desktop-only" | undefined {
   const choices: unknown = decision.extensionStartChoices;
   if (choices === undefined) {
@@ -659,7 +662,8 @@ function extensionStartAnswerProblem(
   if (!isExtensionStartChoices(choices)) return "extension start answers malformed";
   const answered = Object.keys(choices);
   if (answered.length !== offered.length || !offered.every((id) => Object.hasOwn(choices, id))) return "extension start answers do not match the starts offered";
-  if ((decision.choice === "allow-once") !== Object.values(choices).includes("yes")) return "extension start answers disagree with the choice";
+  if (answered.some(id => choices[id] === "trust-definition" && !trustedWindowsIds?.has(id))) return "extension start trust not offered";
+  if ((decision.choice === "allow-once") !== Object.values(choices).some(choice => choice !== "no")) return "extension start answers disagree with the choice";
   return undefined;
 }
 
@@ -854,6 +858,7 @@ interface PendingEntry {
   };
   // The row ids an `extension-start` ask offered, kept host-side for the answer check.
   extensionStartIds?: readonly string[];
+  trustedWindowsStartIds?: ReadonlySet<string>;
   // Rows a one-start-at-a-time surface has already answered. The first answer a row gets stands.
   extensionStartRowAnswers?: Map<string, ExtensionStartChoice>;
   // The scopes an `egress-host` ask offered, kept host-side for the answer check.
@@ -2045,6 +2050,8 @@ export class ApprovalGate {
         abortSignal.addEventListener("abort", onAbort, { once: true });
       }
 
+      const extensionRows = fullReq.kind === "extension-start" ? extensionStartApprovalRows(fullReq.args) ?? [] : undefined;
+      const trustedWindowsStartIds = new Set(extensionRows?.filter(row => row.trustedWindows !== undefined).map(row => row.id));
       this.pending.set(fullReq.id, {
         ...(outputEntry === undefined ? {} : { requestedOutput: outputEntry }),
         ...(defersAllowSaves ? { defersAllowSaves: true as const } : {}),
@@ -2079,9 +2086,8 @@ export class ApprovalGate {
                 suggestedParent: fullReq.outOfAllowedDir.suggestedParent,
               },
             }),
-        ...(fullReq.kind === "extension-start"
-          ? { extensionStartIds: (extensionStartApprovalRows(fullReq.args) ?? []).map((row) => row.id) }
-          : {}),
+        ...(extensionRows === undefined ? {} : { extensionStartIds: extensionRows.map(row => row.id) }),
+        ...(trustedWindowsStartIds.size === 0 ? {} : { trustedWindowsStartIds }),
         ...(fullReq.egressHost === undefined
           ? {}
           : {
@@ -2128,14 +2134,14 @@ export class ApprovalGate {
 
       // Announce the parked request to host-internal observers. Positioned after `pending.set` so an observer's answer through `resolve` finds the entry, and below every host-only short circuit above (which all returned before a pending entry existed).
       // Desktop-only requests are never announced to host-internal observers (Telegram and other remote surfaces answer through them).
-      if (requestedOutput === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" && hostTerminal === undefined) this.notifyPendingParked({
+      if (trustedWindowsStartIds.size === 0 && requestedOutput === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" && hostTerminal === undefined) this.notifyPendingParked({
         requestId: fullReq.id,
         toolName: fullReq.toolName,
         ...(req.invocationToolUseId === undefined ? {} : { toolUseId: req.invocationToolUseId }),
         ...(fullReq.source === undefined ? {} : { source: fullReq.source }),
         category: fullReq.category,
         ...(fullReq.kind === undefined ? {} : { kind: fullReq.kind }),
-        ...(fullReq.kind === "extension-start" ? { extensionStartRows: (extensionStartApprovalRows(fullReq.args) ?? []).map((row) => row.id) } : {}),
+        ...(extensionRows === undefined ? {} : { extensionStartRows: extensionRows.map(row => row.id) }),
         ...(fullReq.allowedChoices === undefined
           ? {}
           : { allowedChoices: fullReq.allowedChoices }),
@@ -2510,6 +2516,8 @@ export class ApprovalGate {
     }
     // One start's answer from a surface that shows one start at a time. An answer that is not for an open row of this card is
     // refused on its own: the card and the rows already answered stay as they are.
+    if (entry.trustedWindowsStartIds !== undefined && (!nativeRenderer || decision.extensionStartRow !== undefined
+      || (decision.choice === "allow-once" && decision.extensionStartChoices === undefined))) return null;
     if (entry.kind === "extension-start" && decision.extensionStartRow !== undefined) {
       const offered = entry.extensionStartIds ?? [];
       const answered = entry.extensionStartRowAnswers ?? new Map<string, ExtensionStartChoice>();
@@ -2550,7 +2558,7 @@ export class ApprovalGate {
     // Each start on an extension-start card has its own answer. A yes is never inferred for a start the answer does not name.
     if (entry.kind === "extension-start" || decision.extensionStartChoices !== undefined) {
       const problem = entry.kind === "extension-start"
-        ? extensionStartAnswerProblem(entry.extensionStartIds ?? [], decision, nativeRenderer, entry.extensionStartRowAnswers?.size ?? 0)
+        ? extensionStartAnswerProblem(entry.extensionStartIds ?? [], decision, nativeRenderer, entry.extensionStartRowAnswers?.size ?? 0, entry.trustedWindowsStartIds)
         : "extension start answers on another request";
       if (problem === "desktop-only") {
         logPermissionEvent("approval_native_desktop_required", {

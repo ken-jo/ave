@@ -187,7 +187,7 @@ describe("native governed XLSX command", () => {
         finishTurn: () => {},
       });
       const result = await runWithAgentObservationTurn({ sessionId: "sandbox-workbook-session", turnId: "sandbox-workbook-turn" }, () =>
-        runWithAgentObservationInvocation({ sessionId: "sandbox-workbook-session", toolUseId: "sandbox-workbook-edit" }, () =>
+        runWithAgentObservationInvocation({ sessionId: "sandbox-workbook-session", toolUseId: "sandbox-workbook-edit", commandRoute: undefined }, () =>
           tool.execute({ command: commandFor(path), timeoutSeconds }, context),
         ),
       );

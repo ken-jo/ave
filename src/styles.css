@@ -522,6 +522,10 @@
     --p-code-dark-bg: 222 47% 9%;
     --p-code-dark-fg: 210 40% 96%;
 
+    /* Preserve dark QR modules on a light field in every scheme. */
+    --qr-quiet-zone: 0 0% 100%;
+    --qr-module: 0 0% 0%;
+
     /* Static shape, typography and motion values are applied from theme/design-tokens.ts. */
     --message-user-border: var(--message-user-fg);
     --message-user-muted: var(--message-user-fg);

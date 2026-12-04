@@ -1,3 +1,5 @@
+import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
+import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
 import {
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyEntries,
@@ -240,7 +242,10 @@ export async function spawnWindowsBundledProcess(input: {
   readonly allowWrite: readonly string[];
   readonly egressOwner: WorkerEgressOwner;
   /** Recheck caller-owned admission at the queued grant and the actual spawn boundaries. */
-  readonly assertStillValid?: () => void;
+  readonly assertStillValid?: (phase?: "create") => void;
+  readonly assertRelayAdmission?: () => void;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
+  readonly windowsStartSignal?: AbortSignal;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
   readonly userHookShellPlan?: HostShellExecutionPlan;
@@ -287,13 +292,16 @@ export async function spawnWindowsBundledProcess(input: {
       extraEnv: { ...sandboxHome.env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsStdio: "relay",
+      ...(input.assertRelayAdmission ? { assertRelayAdmission: input.assertRelayAdmission } : {}),
+      ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
+      ...(input.windowsStartSignal ? { windowsStartSignal: input.windowsStartSignal } : {}),
       // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
       cwd: input.cwd ?? sandboxHome.path,
       ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),
       refreshStillValid: input.refreshStillValid,
-      assertStillValid: () => {
+      assertStillValid: phase => {
         held.assertAlive();
-        input.assertStillValid?.();
+        input.assertStillValid?.(phase);
       },
       onWrapped: () => {
         wrapped = true;
@@ -866,7 +874,13 @@ export interface MxcBundledHolderInput {
   /** Workspace roots beyond the authorized ones this holder writes (a user hook's cwd). */
   readonly workspaceRoots?: readonly string[];
   /** Synchronous caller authority, rechecked by row 2 immediately before native creation. */
-  readonly assertStillValid?: () => void;
+  readonly assertStillValid?: (phase?: "create") => void;
+  readonly allowProtectedNameLimitation?: MxcConfinedChildSpec["allowProtectedNameLimitation"];
+  readonly allowExternalImageLimitation?: boolean;
+  /** Windows-only lifecycle barrier after MXC admission and before process creation. */
+  readonly beforeCreate?: () => Promise<void>;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
+  readonly assertDefinitionCurrent?: (prepared: WindowsExtensionInvocation) => void;
   /** A worker's declared control mode; required for the worker role. */
   readonly workerTransport?: MxcConfinedChildSpec["workerTransport"];
   /** The live holder this one descends from: row 2 refuses the start once it is gone and ends this holder with it. */
@@ -954,6 +968,11 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       holder: Object.freeze({ label: input.label }),
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
+      ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
+      ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
+      ...(input.assertDefinitionCurrent ? { assertDefinitionCurrent: input.assertDefinitionCurrent } : {}),
+      ...(input.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+      ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
       ...(input.signal ? { signal: input.signal } : {}),

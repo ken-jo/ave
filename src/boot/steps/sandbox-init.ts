@@ -6,7 +6,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
-import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence } from "../../permissions/windows-extension-release-gate.js";
+import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
@@ -53,7 +53,10 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
   if (!record.ok) {
     const fields = { mxcReleaseGateState: "unavailable", mxcReleaseGateReason: record.reason };
     if (record.reason === "missing" || record.reason === "not-packaged" || record.reason === "ineligible-runtime") log.info(fields, "boot: no release-gate record (%s)", record.reason);
-    else log.warn(fields, "boot: release-gate record refused (%s); extension containers stay unavailable", record.reason);
+    else {
+      unregisterBootReleaseGate = registerMxcReleaseGateRefusal();
+      log.warn(fields, "boot: release-gate record refused (%s); extension containers stay unavailable", record.reason);
+    }
     return;
   }
   unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence);

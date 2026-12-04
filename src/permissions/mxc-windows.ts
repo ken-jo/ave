@@ -44,6 +44,7 @@ const log = createLogger("mxc-windows");
 
 // Why MXC cannot carry agent shells on this host. Stable codes, shown in Settings.
 type MxcUnavailableReason = SandboxMxcUnavailableReason;
+export type WindowsPlatformIncompatibilityCode = "mxc-base-container-unavailable";
 
 export type MxcSupport =
   | { readonly state: "available"; readonly windowsBuild: string | null }
@@ -56,6 +57,7 @@ export type MxcSupport =
       // The probe's host fact, set only with "container-unavailable".
       readonly baseContainerApiPresent?: boolean;
       readonly containerBackendAbsent?: true;
+      readonly platformIncompatibility?: WindowsPlatformIncompatibilityCode;
     };
 
 // The pinned sha256 of the launcher for `arch` (`mxc-launcher-pins.json`, the same file scripts/fetch-mxc.mjs stages against), or undefined for an arch MXC does not ship.
@@ -574,7 +576,10 @@ export async function detectMxcPrerequisites(deps: DetectMxcSupportDeps): Promis
     return {
       ...unavailable("container-unavailable", `${report.error.slice(0, 400)} (container API ${String(facts.baseContainerApiPresent)})`),
       baseContainerApiPresent: facts.baseContainerApiPresent,
-      ...(containerBackendAbsent ? { containerBackendAbsent: true } : {}),
+      ...(containerBackendAbsent ? {
+        containerBackendAbsent: true,
+        platformIncompatibility: "mxc-base-container-unavailable",
+      } : {}),
     };
   }
   if (report.tier !== MXC_CONTAINER_TIER || report.needsDaclAugmentation !== false || !report.probes.baseContainerApiPresent) {
@@ -1224,9 +1229,11 @@ function* listMxcPatternDirectory(directory: string): Iterable<MxcDirectoryEntry
 function obligationRowsOf(model: PolicyModel): {
   readonly rows: readonly ObligationRow[]; readonly patterns: readonly string[]; readonly userPatterns: readonly string[];
   readonly required: ReadonlySet<string>;
+  readonly otherWriteDenies: ReadonlySet<string>;
 } {
   const rows: ObligationRow[] = [];
   const required = new Set<string>();
+  const otherWriteDenies = new Set<string>();
   const patterns = new Set<string>();
   const userPatterns = new Set<string>();
   let sessionRoot: string | undefined;
@@ -1236,6 +1243,7 @@ function obligationRowsOf(model: PolicyModel): {
       if (row.access === "ro") {
         rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command" });
         if (row.reason === "required-write-deny") required.add(spelling.path);
+        else otherWriteDenies.add(foldPath(spelling.path));
       }
       else if (isMxcReadPattern(row.path)) {
         patterns.add(stripExtendedPathPrefix(spelling.path));
@@ -1252,7 +1260,7 @@ function obligationRowsOf(model: PolicyModel): {
       rows.push({ spelling, polarity: { effect: "allow", access: row.access === "rw" ? "write" : "read" }, source: row.reason === "user-grant" ? "settings" : "per-command" });
     }
   }
-  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required };
+  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required, otherWriteDenies };
 }
 
 interface CanonicalPatternDeny extends SpelledPatternDeny {
@@ -1396,22 +1404,28 @@ export function assertMxcDenyOutcomes(input: MxcDenyOutcomeInput): void {
 export interface MxcRankedPath {
   readonly path: string;
   readonly obligation: AdmittedObligation;
+  readonly requiredWriteDeny?: true;
 }
 
 export function rankMxcFilesystem(model: PolicyModel, retainPaths?: (paths: readonly MxcRankedPath[]) => void): MxcFilesystemGrants {
   return withLocalityDecision(() => {
-    const { patterns, userPatterns, required } = obligationRowsOf(model);
-    return rankAdmittedMxcFilesystem(admitMxcFilesystem(model), patterns, userPatterns, required, retainPaths);
+    const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
+    return rankAdmittedMxcFilesystem(admitMxcObligationRows(rows), patterns, userPatterns, required, otherWriteDenies, retainPaths);
   });
 }
 
 /** The model's literal rows admitted for one container launch; pattern denies are admitted when the launch is ranked. */
 export function admitMxcFilesystem(model: PolicyModel): ObligationSet {
-  return withLocalityDecision(() => admitObligations({ purpose: "mxc-launch", principal: "mxc", rows: obligationRowsOf(model).rows }));
+  return withLocalityDecision(() => admitMxcObligationRows(obligationRowsOf(model).rows));
+}
+
+function admitMxcObligationRows(rows: readonly ObligationRow[]): ObligationSet {
+  return admitObligations({ purpose: "mxc-launch", principal: "mxc", rows });
 }
 
 function rankAdmittedMxcFilesystem(
   set: ObligationSet, requestedPatterns: readonly string[], userPatterns: readonly string[], required: ReadonlySet<string>,
+  otherWriteDenies: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
 ): MxcFilesystemGrants {
   requireEnforceable(set);
@@ -1534,7 +1548,11 @@ function rankAdmittedMxcFilesystem(
   if (retainPaths !== undefined) {
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
     retainPaths([...writes.map(obligation => ({ path: obligation.target, obligation })),
-      ...reads.map(obligation => ({ path: obligation.target, obligation })), ...deniedPaths]
+      ...reads.map(obligation => ({ path: obligation.target, obligation })), ...deniedPaths.map(entry => (
+        entry.obligation.polarity.access === "write" && required.has(entry.obligation.origin.row)
+          && !otherWriteDenies.has(foldPath(entry.obligation.origin.row))
+          ? { ...entry, requiredWriteDeny: true as const } : entry
+      ))]
       .filter(({ path }) => emitted.has(foldPath(path))));
   }
   if (process.platform === "win32") rankedGrantIdentities.set(result, JSON.stringify(allows.map(entry => [entry.target, entry.identity])));

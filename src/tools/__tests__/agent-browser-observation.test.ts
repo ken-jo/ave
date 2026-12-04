@@ -28,7 +28,7 @@ describe("agent browser command admission", () => {
   it.each(["snapshot", "screenshot", "wait"] as const)("observes owned %s work between input leases", async (action) => {
     tab.lease = null;
     tab.controlMode = "human";
-    await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, action, async () => 42));
+    await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, action, async () => 42));
     expect(sink.begin).toHaveBeenCalledOnce();
     expect(complete).toHaveBeenCalledOnce();
   });
@@ -36,28 +36,28 @@ describe("agent browser command admission", () => {
     await observeAgentBrowserCommand(tab, "click", async () => 1);
     await runWithAgentObservationTurn(identity, () => observeAgentBrowserCommand(tab, "click", async () => 1));
     expect(sink.begin).not.toHaveBeenCalled();
-    expect(await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "click", async () => 42))).toBe(42);
+    expect(await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "click", async () => 42))).toBe(42);
     expect(sink.begin).toHaveBeenCalledTimes(1);
     expect(complete).toHaveBeenCalledOnce(); expect(dispose).toHaveBeenCalledOnce();
   });
   it.each(["ui", "mcp-app"] as const)("excludes %s-origin tool calls even inside a model turn", async (origin) => {
     await runWithAgentObservationTurn(identity, () => runWithInvocationOrigin(origin, undefined,
-      () => runWithAgentObservationInvocation(identity, () => observeAgentBrowserCommand(tab, "click", async () => 1))));
+      () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "click", async () => 1))));
     expect(sink.begin).not.toHaveBeenCalled();
   });
   it.each(["human", "human-paused"] as const)("excludes an uncontrolled %s tab", async (mode) => {
     tab.controlMode = mode;
-    await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "click", async () => 1));
+    await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "click", async () => 1));
     expect(sink.begin).not.toHaveBeenCalled();
   });
   it("excludes another session's lease", async () => {
     tab.lease = { ...tab.lease!, actor: { sessionId: "other-session" } };
-    await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "click", async () => 1));
+    await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "click", async () => 1));
     expect(sink.begin).not.toHaveBeenCalled();
   });
   it.each(["pause", "replace", "abort", "failed-result", "throw"])("does not record a command after %s", async (failure) => {
     const controller = new AbortController();
-    const work = runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "click", async () => {
+    const work = runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "click", async () => {
       if (failure === "pause") tab.controlMode = "human-paused";
       if (failure === "replace") tab.guest = { ...tab.guest!, id: 11 };
       if (failure === "abort") controller.abort();
@@ -79,7 +79,7 @@ describe("agent browser command admission", () => {
       return { complete, dispose, target };
     });
     const run = vi.fn(async () => 1);
-    await expect(runAdmittedAgentWork(identity,
+    await expect(runAdmittedAgentWork({ ...identity, commandRoute: undefined },
       () => observeAgentBrowserCommand(tab, "click", run, controller.signal))).rejects.toThrow("Browser observation command expired.");
     expect(run).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe("agent browser command admission", () => {
       valid = isCurrent;
       return { complete, dispose, target };
     });
-    await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "click", async () => {
+    await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "click", async () => {
       expect(foreign.runInAsyncScope(() => valid!())).toBe(true);
     }));
     expect(foreign.runInAsyncScope(() => valid!())).toBe(false);
@@ -100,12 +100,12 @@ describe("agent browser command admission", () => {
   });
   it("observes authorized owned close after original destruction without inventing a new guest", async () => {
     tab.lease = null; tab.controlMode = "human";
-    await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "tab-close", async () => { destroyed = true; tab.guest = null; }));
+    await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "tab-close", async () => { destroyed = true; tab.guest = null; }));
     expect(complete).toHaveBeenCalledOnce();
   });
   it("does not turn release of a human tab into a close observation", async () => {
     tab.opener = "user"; tab.owner = null; tab.lease = null; tab.controlMode = "human";
-    await runAdmittedAgentWork(identity, () => observeAgentBrowserCommand(tab, "tab-close", async () => 1));
+    await runAdmittedAgentWork({ ...identity, commandRoute: undefined }, () => observeAgentBrowserCommand(tab, "tab-close", async () => 1));
     expect(sink.begin).not.toHaveBeenCalled();
   });
 });

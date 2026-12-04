@@ -21,10 +21,11 @@ function ownerFixture() {
   const owner = {
     snapshot: vi.fn(() => ({
       invitations: [{ id: INVITATION_ID, expiresAt: 1_000 }],
-      pairings: [{ id: PAIRING_ID, actorFingerprint: "abcdef123456", state: "active", expiresAt: null }],
+      pairings: [{ id: PAIRING_ID, actorFingerprint: "abcdef123456", state: "active", expiresAt: null, label: null, lastSeenAt: null, claimedAt: null }],
       shares: [{
         id: SHARE_ID,
         pairingId: PAIRING_ID,
+        isCurrentConversation: true,
         actorFingerprint: "abcdef123456",
         permission: "observe",
         expiresAt: 2_000,

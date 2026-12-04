@@ -223,8 +223,14 @@ export function createTailnetObserverConfigService(
       });
       const saved = savedView(file, observerDraftPort(file, env));
       const effective = effectiveView(resolution, saved);
-      const state = runtimeState();
       const environment = await probeEnvironment();
+      const ownDeviceAdmission = await readOwnDeviceAdmission();
+      const state = runtimeState();
+      const derivedWebOrigin = tailnetWebOriginFor(environment.dnsName);
+      const verifiedWebOrigin = state.listeningPort !== null
+        && environment.privateServePort === state.listeningPort
+        && state.activeConfig?.webOrigin === derivedWebOrigin
+        ? derivedWebOrigin : null;
       return Object.freeze({
         saved,
         effective,
@@ -233,9 +239,10 @@ export function createTailnetObserverConfigService(
         lastStartError: state.lastStartError,
         portBlock: state.portBlock,
         pairedSharingBootstrapFailed: options.pairedSharingBootstrapFailed(),
-        ownDeviceAdmission: await readOwnDeviceAdmission(),
+        ownDeviceAdmission,
         environment: environmentView(environment),
-        derivedWebOrigin: tailnetWebOriginFor(environment.dnsName),
+        derivedWebOrigin,
+        verifiedWebOrigin,
         serveCommand: environment.cliPath === null || state.listeningPort === null
           ? null
           : tailscaleServeCommandText(environment.cliPath, state.listeningPort),

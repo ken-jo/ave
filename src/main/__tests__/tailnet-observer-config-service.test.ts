@@ -27,6 +27,7 @@ function readyEnvironment(overrides: Partial<TailscaleEnvironment> = {}): Tailsc
     tailnetName: "example-tailnet.ts.net",
     serveConfigured: false,
     serveTargetPort: null,
+    privateServePort: null,
     detail: null,
     ...overrides,
   };
@@ -50,10 +51,12 @@ function service(options: {
   pairedSharingBootstrapFailed?: boolean;
   writeConfigFile?: (file: TailnetObserverConfigFile) => Promise<void>;
   environment?: TailscaleEnvironment;
+  probeEnvironment?: () => Promise<TailscaleEnvironment>;
   restartListener?: () => Promise<unknown>;
   choosePort?: (preferred: number) => Promise<number | null>;
   runServe?: (input: { cliPath: string; port: number }) => Promise<TailscaleServeOutcome>;
   ownDeviceAdmission?: boolean;
+  readOwnDeviceAdmission?: () => Promise<boolean>;
   writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 } = {}) {
   return createTailnetObserverConfigService({
@@ -69,10 +72,10 @@ function service(options: {
     }),
     // The probe and the listener lifecycle are injected so this matrix stays a question about the configuration surface, not about whether the machine
     // running it happens to have Tailscale installed and a listener bound.
-    probeEnvironment: async () => options.environment ?? readyEnvironment(),
+    probeEnvironment: options.probeEnvironment ?? (async () => options.environment ?? readyEnvironment()),
     restartListener: options.restartListener ?? (async () => undefined),
     // Injected for the same reason: the admission record is real host state, and reading it would make this matrix depend on the developer's own.
-    readOwnDeviceAdmission: async () => options.ownDeviceAdmission === true,
+    readOwnDeviceAdmission: options.readOwnDeviceAdmission ?? (async () => options.ownDeviceAdmission === true),
     writeOwnDeviceAdmission: options.writeOwnDeviceAdmission ?? (async () => undefined),
     choosePort: options.choosePort,
     ...(options.runServe === undefined ? {} : { runServe: options.runServe as never }),
@@ -526,4 +529,50 @@ describe("Tailnet observer configuration service", () => {
       expect(restartListener).not.toHaveBeenCalled();
     });
   });
+});
+
+it("projects an origin only when the live Web listener matches the verified private route", async () => {
+  const port = DEFAULT_TAILNET_OBSERVER_PORT;
+  const dnsName = "desk.example-tailnet.ts.net";
+  const webOrigin = `https://${dnsName}`;
+  const live = {
+    listeningPort: port,
+    activeConfig: {
+      port,
+      authorization: { kind: "tailnet-identity" as const },
+      controllerEnabled: false,
+      pairedSharingEnabled: true,
+      webOrigin,
+    },
+  };
+  const environment = readyEnvironment({ dnsName, serveConfigured: true, serveTargetPort: port, privateServePort: port });
+  expect((await service({ ...live, environment }).snapshot()).verifiedWebOrigin).toBe(webOrigin);
+  const publicOrUnverified = { ...environment, privateServePort: null };
+  expect((await service({ ...live, environment: publicOrUnverified }).snapshot()).verifiedWebOrigin).toBeNull();
+  const changed = { ...live, activeConfig: { ...live.activeConfig, webOrigin: "https://other.ts.net" } };
+  expect((await service({ ...changed, environment }).snapshot()).verifiedWebOrigin).toBeNull();
+});
+
+it.each(["environment probe", "admission read"] as const)("discards forwarding evidence when the listener stops during the %s", async boundary => {
+  const port = DEFAULT_TAILNET_OBSERVER_PORT;
+  const dnsName = "desk.example-tailnet.ts.net";
+  const live = {
+    listeningPort: port as number | null,
+    activeConfig: {
+      port,
+      authorization: TAILNET_IDENTITY,
+      controllerEnabled: false,
+      pairedSharingEnabled: true,
+      webOrigin: `https://${dnsName}`,
+    },
+    probeEnvironment: async () => {
+      if (boundary === "environment probe") live.listeningPort = null;
+      return readyEnvironment({ dnsName, privateServePort: port });
+    },
+    readOwnDeviceAdmission: async () => {
+      if (boundary === "admission read") live.listeningPort = null;
+      return false;
+    },
+  };
+  expect(await service(live).snapshot()).toMatchObject({ listeningPort: null, verifiedWebOrigin: null });
 });

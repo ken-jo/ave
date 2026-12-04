@@ -1,3 +1,8 @@
+import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
+import { getConfiguredHostResources } from "../../main/host-resources.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import { startWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionManagedStart } from "../../permissions/windows-extension-launch.js";
+import { MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
@@ -91,7 +96,9 @@ import {
   type DispatchableHostApi,
 } from "./bound-host-api-table.js";
 import { openPluginProtocolSession } from "./plugin-protocol-session.js";
-import { spawnMxcPluginChild, type MxcPluginChild, type MxcPluginChildLaunch } from "./mxc-plugin-child.js";
+import { prepareMxcPluginChildLaunch } from "./mxc-plugin-child-launch.js";
+import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
+import { attachMxcPluginChild, spawnMxcPluginChild, type MxcPluginChild, type MxcPluginChildLaunch } from "./mxc-plugin-child.js";
 import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
 import { assertConfiguredLauncherEnvironment } from "../../permissions/launcher-environment.js";
@@ -406,6 +413,7 @@ export interface ConfinedPluginChildSpec {
    * same object rather than at two derivations of it. `envelope.write` is what this spawn GRANTS for writing, not the whole set the child can write: see the spawn's own filesystem note below, and axis 6 of the admission record in the history of `out-of-process-plugins.ts`. */
   readonly envelope: DelegatedWorkerConfinement;
   readonly assertStillValid?: () => void;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
   /**
    * Where this child may bind a Unix-domain socket, as
    * {@link resolvePluginSocketDir} derived it from the plugin's data directory.
@@ -622,6 +630,7 @@ export async function spawnConfinedPluginChild(
         // resolveReviewerSandboxCapability may report the real capability for them. Set ONLY on the wrapped path; an unwrapped spawn never marks.
         markPluginChildConfined(spec.pluginId);
       },
+      ...(spec.windowsAttempt ? { windowsAttempt: spec.windowsAttempt } : {}),
       assertStillValid: () => {
         spec.assertStillValid?.();
         grant?.assertAlive();
@@ -858,6 +867,7 @@ export function createOutOfProcessPluginFactory(
 ): RuntimePluginFactory {
   const childEntryPath = spec.childEntryPath ?? resolvePluginChildEntryPath();
   const pluginId = spec.principal ?? spec.manifest.id;
+  const key = windowsExtensionKey("plugin-child", pluginId, "entry");
   // Quarantine, termination tracking and the replacement refusal all live on the registration; without it a
   // native child could outlive an unverified termination unnoticed.
   if (spec.prepareMxcChild && !spec.registerSandboxEnvelope) {
@@ -865,13 +875,33 @@ export function createOutOfProcessPluginFactory(
   }
 
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
+    const attempt = openWindowsExtensionAttempt(key);
+    try {
+      return await startWindowsExtension(spec.launch.kind === "entry" ? {
+        kind: "plugin-child", componentId: pluginId, attempt, waitingKey: pluginChildStartKey(pluginId),
+        assertCurrent: () => { if (spec.localCapture) assertLocalExtensionStart(spec.localCapture); },
+        ...(spec.localCapture ? { signal: spec.localCapture.signal } : {}),
+      } : undefined, {
+        mxcSelected: () => spec.prepareMxcChild !== undefined,
+        retryMxc: true,
+        ordinary: deferred => startPluginChild(context, attempt, deferred),
+        managed: start => startPluginChild(context, attempt, false, start),
+      });
+    } finally {
+      attempt.abandon();
+    }
+  };
+  const startPluginChild = async (context: PluginRuntimeContext, attempt: WindowsExtensionAttempt, retry: boolean, startManaged?: WindowsExtensionManagedStart): Promise<RuntimePlugin> => {
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
-    const extensionStart = spec.prepareMxcChild ? undefined : {
-      identity: pluginChildStartIdentity({
-        manifest: spec.manifest, launchKind: spec.launch.kind, integrity: spec.localCapture?.capture.receipt ?? spec.integrity,
-      }),
-      authority: spec.takeExtensionStart?.(),
+    const integrity = spec.localCapture?.capture.receipt ?? spec.integrity;
+    const nativePath = startManaged !== undefined;
+    if (nativePath && !spec.registerSandboxEnvelope) {
+      throw new MxcProcessContractError("Managed plugin launch requires a sandbox envelope registration");
+    }
+    const extensionStart = nativePath ? undefined : {
+      identity: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: spec.launch.kind, integrity }),
+      authority: retry ? undefined : spec.takeExtensionStart?.(),
     };
     if (extensionStart) assertExtensionStartAllowed({ start: { key: pluginChildStartKey(pluginId), ...extensionStart } });
     // Refused before anything is spawned. `runtime/index.ts` refuses the same manifest at every load path; this is the spawn path's
@@ -931,7 +961,7 @@ export function createOutOfProcessPluginFactory(
     let nativeRevoked = false;
     let withdrawConfinement: (() => void) | undefined;
     try {
-      if (spec.prepareMxcChild) {
+      if (startManaged) {
         // Derived before the planner creates anything, so nothing between its staging and the adapter can strand it.
         const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
         const posix = processLaunch && process.platform !== "win32" ? resolvePosixHolderLaunch(processLaunch.command, baseEnv) : undefined;
@@ -941,26 +971,57 @@ export function createOutOfProcessPluginFactory(
           ...(posix ? { interpretedFiles: posix.files.filter((file) => file !== posix.command) } : {}),
           ...(processLaunch ? { processEnv: processLaunch.env } : {}) };
         const floorPierces = declaredHostDirectoryFloorPierces(spec.manifest.sandbox);
-        const launch = await spec.prepareMxcChild({ ...intent, pluginDataDir: context.pluginDataDir, envelope });
-        // The incumbent may have begun terminating, or been quarantined, while admission was awaited:
-        // recheck synchronously right before spawn (and again after it) through the registration.
-        const native = await spawnMxcPluginChild({
-          ...launch,
-          signal: local ? AbortSignal.any([launch.signal, local.signal]) : launch.signal,
-          assertCurrent: () => {
-            assertLocalCurrent();
-            registration?.assertCurrent();
-            launch.assertCurrent();
-          },
-        }, {
-          ...intent,
-          envelope,
-          floorPierces,
-        }, () => {
+        const terminating = () => {
           nativeRevoked = true;
           withdrawConfinement?.();
           registration?.terminating();
+        };
+        const result = await startManaged({
+          mxc: async admission => {
+            const prepare = spec.prepareMxcChild ?? (isMxcExtensionBackendSelected() ? prepareMxcPluginChildLaunch : undefined);
+            if (!prepare) throw new MxcProcessContractError("Container plugin launch plan is unavailable");
+            attempt.assertPrepare("mxc");
+            const launch = await prepare({ ...intent, pluginDataDir: context.pluginDataDir, envelope });
+            // Admission can await an incumbent's exit, so recheck its registration before and after spawn.
+            return await spawnMxcPluginChild({
+              ...launch,
+              signal: local ? AbortSignal.any([launch.signal, local.signal]) : launch.signal,
+              assertCurrent: () => {
+                assertLocalCurrent();
+                registration?.assertCurrent();
+                launch.assertCurrent();
+              },
+            }, {
+              ...intent,
+              envelope,
+              floorPierces,
+            }, terminating, { ...admission, attempt });
+          },
+          readDefinition: () => {
+            if (spec.launch.kind !== "entry") throw new ProcessEntryUnconfinedError();
+            assertLocalCurrent();
+            registration?.assertCurrent();
+            const resources = getConfiguredHostResources();
+            return {
+              source: context.pluginRoot,
+              generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity }),
+              command: intent.command, args: intent.args, scripts: [childEntryPath, spec.launch.entryPath],
+              ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
+              cwd: intent.cwd, environment: intent.baseEnv,
+            };
+          },
+        }).catch((error: unknown) => {
+          if (error instanceof MxcProcessCleanupError) {
+            throw new PluginChildTerminationUnverifiedError(pluginId, { cause: error });
+          }
+          throw error;
         });
+        const native = result.route === "mxc" ? result.process : attachMxcPluginChild(windowsExtensionJobTransport(result.process), {
+          signal: new AbortController().signal, release: () => Promise.resolve(),
+        }, pluginId, "unconfined");
+        if (result.route === "ordinary-windows") {
+          native.onTerminating(terminating);
+        }
         child = native;
         // Named only once the child is admitted and running, so a refused launch records no notice.
         for (const notice of userDenyInsidePierceNotices(floorPierces)) log.warn(notice);
@@ -975,7 +1036,12 @@ export function createOutOfProcessPluginFactory(
         pluginId,
         ...(extensionStart ? { extensionStart } : {}),
         envelope,
-        assertStillValid: () => { assertLocalCurrent(); registration?.assertCurrent(); },
+        assertStillValid: () => {
+          assertLocalCurrent();
+          registration?.assertCurrent();
+          attempt.assertPrepare(isPluginWorkerConfinementActive() ? "account" : "legacy");
+        },
+        ...(process.platform === "win32" ? { windowsAttempt: attempt } : {}),
         socketDir: resolvePluginSocketDir(context.pluginDataDir),
         launch: processLaunch ? { kind: "process", ...processLaunch } : { kind: "entry", childEntryPath },
       });
@@ -1055,7 +1121,7 @@ export function createOutOfProcessPluginFactory(
       // settles within the primitive's own disposal deadline, and this whole factory is bounded by the
       // runtime's factory deadline, so the refusal is reported only once termination is known: an
       // unverified one quarantines before the runtime releases the lifecycle lock.
-      if (!spec.prepareMxcChild) throw error;
+      if (!nativePath) throw error;
       try {
         await spawned.waitForExit?.();
       } catch (cleanupError) {
@@ -1067,7 +1133,7 @@ export function createOutOfProcessPluginFactory(
       registration?.dispose();
       throw error;
     }
-    if (spec.prepareMxcChild) {
+    if (nativePath) {
       // Native spawn and transport setup have both succeeded; a child that began terminating meanwhile is never reported.
       if (!nativeRevoked) withdrawConfinement = spec.onChildSpawned?.((child as MxcPluginChild).containerConfinement) ?? undefined;
       // The channel and `teardown` stay here: the lifecycle gets the instance, whose `stop` is its one hand on the child's lifetime.
@@ -1075,7 +1141,7 @@ export function createOutOfProcessPluginFactory(
     }
     return session.instance;
   };
-  if (spec.prepareMxcChild) nativeFactories.add(factory);
+  if (spec.prepareMxcChild || (spec.launch.kind === "entry" && windowsExtensionPlatformCandidate())) nativeFactories.add(factory);
   else childFactories.add(factory);
   return factory;
 }

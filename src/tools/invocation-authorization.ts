@@ -1,3 +1,4 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -109,6 +110,7 @@ export interface AuthorizationStageContext {
   hostShellExecutionPlan: HostShellExecutionPlan | undefined;
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;
   preparedShellInvocation?: PreparedShellInvocation;
+  commandRoute: CommandRoute | undefined;
   hostShellExecutionPlanAudit:
     | HostShellExecutionPlanAuditProjection | undefined;
   // Relaxations of the selected execution-route plan (execution-router).
@@ -204,6 +206,7 @@ export async function authorizeToolInvocation(
     verifiedShellCommand,
     preparedShellInvocation,
     hostShellExecutionPlanAudit,
+    commandRoute,
     hostShellPathPolicyRelaxations,
     hostShellExecutionPermitBinding,
     answerUses,
@@ -1024,6 +1027,7 @@ export async function authorizeToolInvocation(
               runtimeInstance: context.pluginRuntimeInstance, sandboxCapability: readjudicationAssessment.ctx.sandboxCapability,
             }) : undefined;
         const approvalRequest = {
+          ...(commandRoute === undefined ? {} : { commandRoute }),
           id: approvalRequestId,
           ...(context.cardRequestId === undefined ? {} : {
             onSettled: (answer: ApprovalDecision) => {

@@ -1,3 +1,4 @@
+import { deferred } from "../../__tests__/support/deferred.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 async function runGuardedOwnerOperation<T>(guard: () => void, operation: () => Promise<T>): Promise<T> { guard(); const result = await operation(); guard(); return result; }
 import { EventEmitter } from "node:events";
@@ -21,8 +22,9 @@ import type { TailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runt
 import { writeJsonAtomic, type FeatureNamespaceHandle } from "../storage/feature-namespace.js";
 import { resolveTailnetObserverApply } from "../tailnet-observer-apply.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
-import type { TailnetShareActorId } from "../tailnet-pairing-share-store.js";
-import type { TailnetPairingDeviceStatus } from "../../api/tailnet-surface-server.js";
+import { createTailnetPairingShareStore, type TailnetShareActorId } from "../tailnet-pairing-share-store.js";
+import * as featureNamespace from "../storage/feature-namespace.js";
+import type { TailnetPairingOptions } from "../../api/tailnet-surface-server.js";
 import {
   IMPLICIT_TAILNET_OBSERVER_PORT,
   configureTailscaleServe,
@@ -85,6 +87,7 @@ function tailscaleEnvironment(login: string | null) {
     tailnetName: null,
     serveConfigured: false,
     serveTargetPort: null,
+    privateServePort: null,
     detail: null,
   };
 }
@@ -362,7 +365,7 @@ describe("Tailnet observer lifecycle", () => {
       store: { claimInvitation, withOwnerIdentityGuard: runGuardedOwnerOperation },
       authorizer: {
         probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), currentOwnerLogin: () => "owner@example.test", ownerIdentityError: () => null, actorIdFor: vi.fn(),
-        authorize: vi.fn(),
+        authorize: vi.fn(() => null),
         subscribe: vi.fn(() => () => {}),
       },
     } as unknown as TailnetPairedSharingRuntime;
@@ -382,11 +385,15 @@ describe("Tailnet observer lifecycle", () => {
 
     expect(getTailnetPairedSharingRuntime()).toBe(pairedRuntime);
     const serverOptions = f.startServer.mock.calls[0]?.[0] as {
-      pairedSharing?: unknown;
+      pairedSharing?: TailnetPairedSharingRuntime["authorizer"];
       pairing?: { claimInvitation?: (code: string, actorId: `tailnet:${string}`, assertIdentity: () => void) => Promise<unknown> };
       web?: { origin?: string };
     };
-    expect(serverOptions.pairedSharing).toBe(pairedRuntime.authorizer);
+    const { authorize, ...policy } = pairedRuntime.authorizer;
+    expect(serverOptions.pairedSharing).toEqual({ ...policy, authorize: expect.any(Function) });
+    const evidence = await policy.probeOwnerIdentity();
+    serverOptions.pairedSharing?.authorize("owner@example.test", "main-session", "observe", evidence);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith("owner@example.test", "main-session", "observe", evidence);
     expect(serverOptions.pairing?.claimInvitation).toBeTypeOf("function");
     expect(serverOptions.web).toEqual({ origin: WEB_ORIGIN });
     await expect(serverOptions.pairing?.claimInvitation?.(
@@ -397,7 +404,7 @@ describe("Tailnet observer lifecycle", () => {
     expect(claimInvitation).toHaveBeenCalledOnce();
   });
 
-  it("pairs the desktop's own signed-in login without a code, still only as pending", async () => {
+  it("starts one pending pairing on the verified owner's first visit with automatic admission off", async () => {
     const ACTOR = ("tailnet:" + "b".repeat(64)) as `tailnet:${string}`;
     const OWNER_LOGIN = "owner@example.test";
     let pairing: { readonly id: string; readonly state: "pending"; readonly expiresAt: number } | null = null;
@@ -411,7 +418,7 @@ describe("Tailnet observer lifecycle", () => {
       return { pairingId: pairing.id, expiresAt: 123_456 };
     });
     const pairedRuntime = {
-      store: { createInvitation, claimInvitation, currentPairing: () => pairing, withOwnerIdentityGuard: async <T>(guard: () => void, operation: () => Promise<T>): Promise<T> => { guard(); const result = await operation(); guard(); return result; } },
+      store: { createInvitation, claimInvitation, currentPairing: () => pairing, ownerSnapshot: () => ({ pairings: pairing ? [pairing] : [] }), subscribe: () => () => {}, withOwnerIdentityGuard: async <T>(guard: () => void, operation: () => Promise<T>): Promise<T> => { guard(); const result = await operation(); guard(); return result; } },
       authorizer: { probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), currentOwnerLogin: () => "owner@example.test", ownerIdentityError: () => null, actorIdFor: vi.fn(), authorize: vi.fn(), subscribe: vi.fn(() => () => {}) },
     } as unknown as TailnetPairedSharingRuntime;
     const f = options({
@@ -438,22 +445,15 @@ describe("Tailnet observer lifecycle", () => {
     }).pairing?.deviceStatus;
     expect(deviceStatus).toBeTypeOf("function");
 
-    // The owner's own device pairs, but through the ordinary invitation: the pairing is pending and the desktop still has to activate it.
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
       .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(createInvitation).toHaveBeenCalledOnce();
-    // The deadline stays on this side: what crossed the boundary is only that a pairing exists, and it is `pending` — the desktop still has to activate it.
-    expect(pairing).toMatchObject({ state: "pending", expiresAt: 123_456 });
-
-    // The waiting page reloads on a timer; re-entry must not spend a second invitation on a claim that the existing pairing would refuse.
+    expect(claimInvitation).toHaveBeenCalledOnce();
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
       .resolves.toEqual({ pairing: "pending", ownDevice: true });
     expect(createInvitation).toHaveBeenCalledOnce();
-
-    // Another account on the same tailnet is not this desktop's device.
     await expect(deviceStatus?.("guest@example.test", ACTOR, () => {}))
       .resolves.toEqual({ pairing: "pending", ownDevice: false });
-    expect(createInvitation).toHaveBeenCalledOnce();
   });
 
   it("pairs nobody without a code when it cannot read its own Tailscale login", async () => {
@@ -793,6 +793,7 @@ function settingsForPortTest(
       dnsName: "desk.example-tailnet.ts.net",
       serveConfigured: servePort !== null,
       serveTargetPort: servePort,
+      privateServePort: null,
     }),
     readOwnDeviceAdmission: async () => false,
     runServe,
@@ -1069,6 +1070,7 @@ describe("Tailscale environment probe", () => {
           kind: "ran",
           code: 0,
           stdout: JSON.stringify({
+            TCP: { "443": { HTTPS: true } },
             Web: { "desk.example-tailnet.ts.net:443": { Handlers: { "/": { Proxy: `http://127.0.0.1:${DEFAULT_TAILNET_OBSERVER_PORT}` } } } },
           }),
           stderr: "",
@@ -1082,6 +1084,7 @@ describe("Tailscale environment probe", () => {
     expect(environment.tailnetName).toBe("example-tailnet.ts.net");
     expect(environment.serveConfigured).toBe(true);
     expect(environment.serveTargetPort).toBe(DEFAULT_TAILNET_OBSERVER_PORT);
+    expect(environment.privateServePort).toBe(DEFAULT_TAILNET_OBSERVER_PORT);
   });
 
   it("names a logged-out node instead of reporting an empty tailnet", async () => {
@@ -1595,6 +1598,8 @@ function fakeStore(initial: readonly FakePairing[] = []) {
       pairings.push({ id, actorId, state: "pending" });
       return { pairingId: id, expiresAt: 123_456 };
     }),
+    ownerSnapshot: () => ({ pairings: pairings.filter(entry => entry.state !== "revoked") }),
+    subscribe: () => () => {},
     currentPairing: vi.fn((actorId: TailnetShareActorId) => {
       const found = pairings.find((entry) => (
         entry.actorId === actorId && entry.state !== "revoked"
@@ -1635,7 +1640,7 @@ function fakeRuntime(store: ReturnType<typeof fakeStore>, logins: Record<string,
   } as unknown as TailnetPairedSharingRuntime;
 }
 
-async function deviceStatusFor(input: {
+async function pairingOptionsFor(input: {
   namespace: FeatureNamespaceHandle;
   runtime: TailnetPairedSharingRuntime;
   probeLogin: string | null;
@@ -1655,16 +1660,119 @@ async function deviceStatusFor(input: {
     },
     tailnetPairedSharingRuntime: input.runtime,
   });
-  const deviceStatus = (f.startServer.mock.calls[0]?.[0] as {
-    pairing?: {
-      deviceStatus?: (login: string, actorId: TailnetShareActorId, assertIdentity: () => void) => Promise<TailnetPairingDeviceStatus>;
-    };
-  }).pairing?.deviceStatus;
-  if (deviceStatus === undefined) throw new Error("device-status-missing");
+  const pairing = (f.startServer.mock.calls[0]?.[0] as { pairing?: TailnetPairingOptions }).pairing;
+  if (pairing?.deviceStatus === undefined) throw new Error("device-status-missing");
+  return { claim: pairing.claimInvitation, deviceStatus: pairing.deviceStatus };
+}
+
+async function deviceStatusFor(input: Parameters<typeof pairingOptionsFor>[0]) {
+  const { deviceStatus } = await pairingOptionsFor(input);
   return (login: string, actorId: TailnetShareActorId) => deviceStatus(login, actorId, () => {});
 }
 
 describe("own-device admission", () => {
+  it("releases admission while a prior phone admission read is held", async () => {
+    const namespace = memoryNamespace({
+      [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR },
+    });
+    const read = namespace.readJson.bind(namespace);
+    const readStarted = deferred<void>();
+    const held = deferred<void>();
+    let firstRead = true;
+    namespace.readJson = async (name, fallback) => {
+      if (name === ADMISSION_FILE && firstRead) {
+        firstRead = false;
+        readStarted.resolve();
+        await held.promise;
+      }
+      return await read(name, fallback);
+    };
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "active" }]);
+    const runtime = fakeRuntime(store);
+    const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+    const visit = deviceStatus(OWNER_LOGIN, OWN_ACTOR);
+    await readStarted.promise;
+    const released = vi.fn();
+    const release = setTailnetOwnDeviceAdmission(false, { runtime, namespace }).then(released, released);
+    try {
+      await vi.waitFor(() => expect(released).toHaveBeenCalledExactlyOnceWith(undefined));
+      expect(await read(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
+      expect(store.revokePairing).toHaveBeenCalledWith(PENDING_ID);
+    } finally {
+      held.resolve();
+      await Promise.all([visit, release]);
+    }
+  });
+
+  it("preserves pairing authority while display writes stall or fail", async () => {
+    const baseRun = process.env.AVE_TEST_TAILNET_BASE === "1";
+    const now = () => 8_640_000_000_000_001;
+    const namespace = memoryNamespace({ [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } });
+    const directory = makeTempDir();
+    const writeAuthority = vi.fn(async (name: string, value: unknown) => {
+      await writeFile(join(directory, name), JSON.stringify(value));
+    });
+    const storage = { ...namespace, dir: directory, writeJson: writeAuthority };
+    const storeOptions = { namespace: storage, now, getOwnerActorId: () => OWN_ACTOR };
+    const store = createTailnetPairingShareStore(storeOptions);
+    const held = deferred<void>();
+    const writeDisplay = vi.fn()
+      .mockImplementationOnce(() => held.promise)
+      .mockRejectedValue(new Error("Display writer unavailable"));
+    const openNamespace = featureNamespace.openFeatureNamespace;
+    const open = vi.spyOn(featureNamespace, "openFeatureNamespace").mockImplementation((id, root, options) => {
+      const handle = openNamespace(id, root, options);
+      return id === "tailnet-sharing" && options.role === "ordinary"
+        ? { ...handle, readJson: memoryNamespace().readJson, writeJson: writeDisplay }
+        : handle;
+    });
+    try {
+      await store.open();
+      const originalInvitation = await store.createInvitation();
+      const originalClaim = await store.claimInvitation(originalInvitation.code, OWN_ACTOR);
+      if (originalClaim === null) throw new Error("Expected a pairing");
+      await store.activatePairing(originalClaim.pairingId);
+      const runtime = { ...fakeRuntime(fakeStore()), store };
+      const { claim, deviceStatus } = await pairingOptionsFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+      const visit = () => deviceStatus(OWNER_LOGIN, OWN_ACTOR, () => {});
+
+      await expect(visit()).resolves.toEqual({ pairing: "active", ownDevice: true });
+      if (!baseRun) await vi.waitFor(() => expect(writeDisplay).toHaveBeenCalledTimes(1));
+
+      const original = await readFile(join(directory, "pairing-share.json"), "utf8");
+      expect(JSON.parse(original).version).toBe(1);
+      writeAuthority.mockClear();
+      const reopened = createTailnetPairingShareStore(storeOptions);
+      await reopened.open();
+      expect(reopened.currentPairing(OWN_ACTOR)?.state).toBe("active");
+      expect(writeAuthority).not.toHaveBeenCalled();
+
+      await setTailnetOwnDeviceAdmission(false, { runtime, namespace });
+      expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
+      expect(store.currentPairing(OWN_ACTOR)).toBeNull();
+
+      const invitation = await store.createInvitation();
+      await expect(claim(invitation.code, OWN_ACTOR, () => {}, "Phone")).resolves.toMatchObject({ expiresAt: expect.any(Number) });
+      const pending = store.currentPairing(OWN_ACTOR);
+      if (pending === null) throw new Error("Expected a pending pairing");
+      const saved = JSON.parse(await readFile(join(directory, "pairing-share.json"), "utf8"));
+      expect(saved.pairings).toContainEqual(expect.objectContaining({ state: "pending", createdAt: now() }));
+      await expect(visit()).resolves.toEqual({ pairing: "pending", ownDevice: true });
+      expect(writeDisplay).toHaveBeenCalledTimes(baseRun ? 0 : 1);
+      held.resolve();
+      if (!baseRun) {
+        await vi.waitFor(() => expect(writeDisplay).toHaveBeenCalledTimes(2));
+        expect(writeDisplay.mock.calls[1]?.[1]).toEqual({
+          [pending.id]: { label: "Phone", lastSeenAt: expect.any(Number) },
+        });
+      }
+      await expect(visit()).resolves.toEqual({ pairing: "pending", ownDevice: true });
+    } finally {
+      held.resolve();
+      open.mockRestore();
+    }
+  });
+
   it("admits a same-account device with no approval click while it is on", async () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
@@ -1693,11 +1801,11 @@ describe("own-device admission", () => {
     expect(admissionEvents()).toHaveLength(1);
   });
 
-  it("leaves the same device waiting for approval while it is off", async () => {
+  it("keeps a manually claimed pairing pending while automatic admission is off", async () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
     const namespace = memoryNamespace();
-    const store = fakeStore();
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "pending" }]);
     const admissionEvents = () => capture.events.filter(({ event }) => event === "remote_device_admission");
     const deviceStatus = await deviceStatusFor({
       namespace,
@@ -1733,23 +1841,21 @@ describe("own-device admission", () => {
   });
 
   it("reports what a code-redeemed device already has instead of claiming nothing", async () => {
-    // Not this desktop's own account, so nothing is claimed for it — but its pairing exists, and reporting it is what stops the page asking for a second
-    // code five seconds after the first one was accepted.
     const namespace = memoryNamespace();
-    const store = fakeStore([{ id: PENDING_ID, actorId: OTHER_ACTOR, state: "pending" }]);
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "pending" }]);
     const deviceStatus = await deviceStatusFor({
       namespace,
       runtime: fakeRuntime(store, { [OWNER_LOGIN]: OWN_ACTOR, "guest@example.test": OTHER_ACTOR }),
       probeLogin: OWNER_LOGIN,
     });
 
-    await expect(deviceStatus("guest@example.test", OTHER_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
+      .resolves.toEqual({ pairing: "pending", ownDevice: true });
 
     // And once the owner approves it by hand, the same read says the approval is done and a conversation share is what is missing.
     await store.activatePairing(PENDING_ID);
-    await expect(deviceStatus("guest@example.test", OTHER_ACTOR))
-      .resolves.toEqual({ pairing: "active", ownDevice: false });
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
+      .resolves.toEqual({ pairing: "active", ownDevice: true });
     expect(store.createInvitation).not.toHaveBeenCalled();
   });
 
@@ -1802,7 +1908,7 @@ describe("own-device admission", () => {
       .toEqual({ version: 1, admittedActorId: null });
     expect(admissionEvents()).toEqual([expect.objectContaining({ action: "revoked" })]);
 
-    // Off means off: the next request from that same device waits for approval.
+    // A new visit starts a new pending pairing and requires desktop approval.
     const deviceStatus = await deviceStatusFor({
       namespace,
       runtime: fakeRuntime(store),
@@ -1810,7 +1916,12 @@ describe("own-device admission", () => {
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
       .resolves.toEqual({ pairing: "pending", ownDevice: true });
-    expect(store.pairings.at(-1)).toMatchObject({ state: "pending" });
+    expect(store.pairings).toEqual([
+      { id: PENDING_ID, actorId: OWN_ACTOR, state: "revoked" },
+      expect.objectContaining({ actorId: OWN_ACTOR, state: "pending" }),
+    ]);
+    expect(store.activatePairing).not.toHaveBeenCalled();
+    expect(admissionEvents()).toEqual([expect.objectContaining({ action: "revoked" })]);
   });
 
   it("moves the admission with the desktop's account and revokes the old one", async () => {

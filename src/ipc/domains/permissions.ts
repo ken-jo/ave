@@ -394,6 +394,20 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     return readAsrtWindowsStatus();
   });
 
+  ipcMain.handle(PERMISSIONS.windowsExtensionTrustRevoke, async (e, payload: unknown) => {
+    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.windowsExtensionTrustRevoke); return UNAUTHORIZED_FRAME; }
+    const intent = requireUserKeyboardIntent(payloadRecord(payload).intent);
+    if (!intent.ok) return intent;
+    if (process.platform !== "win32") return { ok: false, error: "windows-extension-trust-unavailable" };
+    try {
+      const { revokeWindowsExtensionTrust } = await import("../../permissions/windows-extension-launch.js");
+      revokeWindowsExtensionTrust();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "windows-extension-trust-unavailable" };
+    }
+  });
+
   // read-only, sender-frame-guarded; the shell egress grants that outlive a call (conversation, terminal tab, workspace, always), for Settings → Permissions → Network.
   ipcMain.handle(PERMISSIONS.egressGrantsList, async (e) => {
     if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.egressGrantsList); return UNAUTHORIZED_FRAME; }

@@ -100,6 +100,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "rerun-in-progress": "recentlyDenied.error",
   "managed": "formatIpcError.managed",
   "durable-mode-denied": "formatIpcError.durableModeDenied",
+  "windows-extension-trust-unavailable": "permissionsTab.windowsExtensionTrustRevokeError",
   "approval-gate-unavailable": "be_permissionModeApply.approvalGateUnavailable",
   "approval-rejected": "be_executor.approvalHostRejectedReason",
   "approval-expired": "formatIpcError.approvalExpired",

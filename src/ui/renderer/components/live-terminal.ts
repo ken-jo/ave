@@ -20,6 +20,7 @@ import { keptTerminalOutput } from "./terminal-serialize.js";
 import { TerminalResizeDebouncer } from "./terminal-resize-debouncer.js";
 import { XtermBlockAnchors, viewBlockId } from "./terminal-block-anchors.js";
 import { setTerminalAttended, setTerminalExited, setTerminalReplaying } from "../preview/terminal-attention.js";
+import { takeTerminalCommand } from "../preview/live-terminal-registry.js";
 import { takeRestoredTerminal } from "../preview/main-layout-restore.js";
 import {
   TERMINAL_INPUT_MAX_BYTES,
@@ -117,6 +118,8 @@ export class LiveTerminal {
   private exited = false;
   /** Set just before a data event the user caused (see onTerminalUserInput), and taken by that event. */
   private userInput = false;
+  private initialCommand: string | undefined;
+  private initialPromptReady = false;
   /** Above zero while the parser is inside output drawn as history. */
   private historyDepth = 0;
   /** Names this terminal's history marks; output cannot forge a mark it has never seen. */
@@ -143,6 +146,7 @@ export class LiveTerminal {
 
   constructor(private readonly api: TerminalApi, readonly tabId: string, style: LiveTerminalStyle, t: Translate) {
     this.t = t;
+    this.initialCommand = takeTerminalCommand(tabId);
     this.term = new Terminal({
       cursorBlink: true,
       fontSize: style.terminalFont.size,
@@ -180,7 +184,14 @@ export class LiveTerminal {
         const blockId = viewBlockId(data, this.blockMarkerToken);
         if (blockId !== null) this.anchors.noteCommandStart(blockId);
       }
-      if (marker === "A" || marker === "C" || marker === "D") this.bumpBlocks();
+      if (marker === "A" || marker === "C" || marker === "D") {
+        this.initialPromptReady = false;
+        this.bumpBlocks();
+      }
+      if (data === "B" && this.initialCommand !== undefined) {
+        this.initialPromptReady = true;
+        queueMicrotask(() => this.prefillCommand());
+      }
       return false;
     });
     // Copy and paste keys where the platform has no menu key for them. Returning false keeps the key from xterm, and the
@@ -225,6 +236,7 @@ export class LiveTerminal {
         if (this.liveRef && this.state.ended === null && this.historyDepth === 0) this.send(this.liveRef, data);
         return;
       }
+      this.initialCommand = undefined;
       // No shell is running: nothing takes the keys, and Enter starts a new one.
       if (this.state.ended !== null) {
         if (data === "\r") this.restart();
@@ -484,6 +496,26 @@ export class LiveTerminal {
     );
   }
 
+  /** Paste only into the first live prompt; the input is never submitted. */
+  private prefillCommand(): void {
+    if (this.disposed || !this.liveRef || this.state.ended !== null || this.historyDepth !== 0 || !this.initialPromptReady || this.initialCommand === undefined) return;
+    // Drop trailing submission characters before paste normalizes line feeds to carriage returns.
+    const command = this.initialCommand.replace(/\n+$/u, "");
+    this.initialCommand = undefined;
+    if (command === "") return;
+    // Control characters are keystrokes outside a paste and can also close the paste wrapper.
+    // Without bracketed paste, embedded line breaks would be submitted as Enter.
+    const unsafe = [...command].some((character) => {
+      const code = character.charCodeAt(0);
+      return (code < 32 && character !== "\n") || (code >= 127 && code <= 159);
+    });
+    if (unsafe || (command.includes("\n") && !this.term.modes.bracketedPasteMode)) {
+      this.setState({ inputNotice: "not-delivered" });
+      return;
+    }
+    this.term.paste(command);
+  }
+
   pasteClipboard(): void {
     void navigator.clipboard.readText().then((text) => {
       if (!this.disposed && text.length > 0) this.term.paste(text);
@@ -638,6 +670,7 @@ export class LiveTerminal {
       return;
     }
     this.exited = true;
+    this.initialCommand = undefined;
     // A dead shell has no cursor: hide it (DECTCEM) so the tab does not look like it is waiting for input.
     // Kept once that is drawn: the window may not close in order later (a renderer that crashes keeps nothing more).
     this.term.write(`${diagnostic(`${this.t("ptyTerminal.exited", { code: event.exitCode })} ${this.t("ptyTerminal.exitedRestartHint")}`)}\x1b[?25l`, () => this.keep());
@@ -701,7 +734,8 @@ export class LiveTerminal {
       if (this.disposed) return;
       // Output this view lacks: a restored tab's from before the restart, or a running shell's for a view that was reloaded. It is the user's
       // own screen, drawn here and nowhere else.
-      if (result.ok) this.drawHistory(result.scrollback ?? "", () => { this.keepable = true; });
+      if (restored || !result.ok || result.replayed) this.initialCommand = undefined;
+      if (result.ok) this.drawHistory(result.scrollback ?? "", () => { this.keepable = true; this.prefillCommand(); });
       for (const notice of notices) this.term.write(diagnostic(notice));
       if (!result.ok) {
         this.dropPending();
@@ -784,7 +818,10 @@ export class LiveTerminal {
     this.exited = false;
     setTerminalExited(this.tabId, false);
     this.blockMarkerToken = result.blockMarkerToken;
-    this.setState({ session: result.session, ended: null, inputNotice: this.heldTooMuch ? "too-large" : null });
+    const prefillUnavailable = this.initialCommand !== undefined && result.session.integrationUnavailableReason !== undefined;
+    if (prefillUnavailable) this.initialCommand = undefined;
+    this.setState({ session: result.session, ended: null,
+      inputNotice: this.heldTooMuch ? "too-large" : prefillUnavailable ? "not-delivered" : null });
     this.heldTooMuch = false;
     // The shell's size is this terminal's: a size the view took while the shell was starting was not sent, and a shell that was already running has
     // the size of its last view.

@@ -14,6 +14,7 @@ import { egressInvocationOwner, liveEgressInvocationCount, onEgressInvocationRel
 import { TEST_WORKER_EGRESS_OWNER } from "../../__tests__/support/egress-fixture.js";
 import * as helperIntegrity from "../srt-win-integrity.js";
 import { installProgramsOnPath, withPlantedProgram } from "../../__tests__/support/planted-program.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 
 const wrapWorkerCommandMock = vi.fn<
   (command: string, options?: unknown) => Promise<{ argv: string[]; env: NodeJS.ProcessEnv }>
@@ -835,6 +836,38 @@ describe("spawnConfinedChild's Windows stdio relay", () => {
       expect(child.kill).not.toHaveBeenCalled();
     } finally {
       peer.close();
+    }
+  });
+
+  it.each((["mcp-stdio", "plugin-hook"] as const).flatMap(component =>
+    (["abort", "timeout", "retire"] as const).map(end => ({ component, end })),
+  ))("sends no account target request after $component $end before relay announcement", async ({ component, end }) => {
+    const child = relayChild();
+    spawnMock.mockReturnValueOnce(child);
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey(component, null, `relay-${end}`));
+    const controller = new AbortController();
+    const signal = end === "timeout" ? AbortSignal.timeout(1) : controller.signal;
+    const spawned = await spawnRelayed({ windowsAttempt: attempt, windowsStartSignal: signal });
+    if (!spawned.stdout) throw new Error("Missing account relay output");
+    const outputEnded = new Promise<undefined>(resolve => spawned.stdout?.once("end", () => resolve(undefined)));
+    spawned.stdout.resume();
+    const heldAnnouncement = new PassThrough();
+    const peer = await startFakeRelayPeer(heldAnnouncement);
+    try {
+      if (end === "retire") child.emit("close", 0, null);
+      if (end === "abort") controller.abort();
+      if (end === "timeout" && !signal.aborted) {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      }
+      await Promise.resolve();
+      heldAnnouncement.pipe(child.stdout, { end: false });
+
+      expect(await Promise.race([peer.request, outputEnded])).toBeUndefined();
+      await peer.inputEnded;
+      expect(child.kill).toHaveBeenCalledOnce();
+    } finally {
+      peer.close();
+      child.emit("close", 0, null);
     }
   });
 

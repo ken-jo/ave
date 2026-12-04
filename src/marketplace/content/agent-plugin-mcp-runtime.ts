@@ -284,9 +284,13 @@ export class AgentPluginMcpRuntime {
       const carried = this.options.local ? [] : carryApprovals(trust, previous?.projections ?? [], projections);
       for (const { to } of carried) newApprovals.push(to);
       const prepared = await this.manager.prepareBundledGeneration(
-        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, item.localExecution ? {
-          signal, retryLocalStart: (projection, turnSignal) => this.retryLocalStart(item.name, projection, turnSignal),
-        } : undefined,
+        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, {
+          isGenerationCurrent: () => this.active.get(item.name)?.activationId === activationId,
+          ...(item.localExecution ? {
+            signal, retryLocalStart: (projection, turnSignal, assertTakeoverCurrent) =>
+              this.retryLocalStart(item.name, projection, turnSignal, assertTakeoverCurrent),
+          } : {}),
+        },
       );
       try {
         // Revalidate carried approval before changing the active generation.
@@ -385,15 +389,17 @@ export class AgentPluginMcpRuntime {
     await this.serialize(() => this.removeOne(name, revoke));
   }
 
-  private async retryLocalStart(name: string, projection: PreparedPluginMcpProjection, signal?: AbortSignal): Promise<boolean> {
+  private async retryLocalStart(name: string, projection: PreparedPluginMcpProjection, signal?: AbortSignal,
+    assertTakeoverCurrent?: () => void): Promise<boolean> {
     signal?.throwIfAborted();
     // An attended turn may be the lease a queued Reload is waiting for.
     if (this.queued > 0) return false;
-    await this.reconnectLocal(name, projection.owner.localId, projection.serverId, signal);
+    await this.reconnectLocal(name, projection.owner.localId, projection.serverId, signal, assertTakeoverCurrent);
     return true;
   }
 
-  async reconnectLocal(name: string, server: string, expectedServerId?: string, signal?: AbortSignal): Promise<void> {
+  async reconnectLocal(name: string, server: string, expectedServerId?: string, signal?: AbortSignal,
+    assertTakeoverCurrent?: () => void): Promise<void> {
     await this.serialize(async () => {
       signal?.throwIfAborted();
       const projection = this.active.get(name)?.projections.find(({ owner }) => owner.localId === server);
@@ -401,7 +407,8 @@ export class AgentPluginMcpRuntime {
         throw new Error("Local MCP generation changed; reload local content");
       }
       await this.manager.reconnectLocalBundledServer(projection, await this.trustStore(),
-        (next, turnSignal) => this.retryLocalStart(name, next, turnSignal), signal);
+        (next, turnSignal, assertRetryCurrent) => this.retryLocalStart(name, next, turnSignal, assertRetryCurrent),
+        signal, assertTakeoverCurrent);
     });
   }
 

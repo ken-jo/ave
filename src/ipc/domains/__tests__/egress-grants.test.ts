@@ -11,6 +11,9 @@ import { openEgressInvocation } from "../../../permissions/egress-invocations.js
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 
+const revokeWindowsExtensionTrust = vi.hoisted(() => vi.fn());
+vi.mock("../../../permissions/windows-extension-launch.js", () => ({ revokeWindowsExtensionTrust }));
+
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({ ipcMain: { handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler)) } }));
 
@@ -19,6 +22,20 @@ const originalPlatform = process.platform;
 afterEach(() => { vi.unstubAllEnvs(); setProcessPlatform(originalPlatform); });
 
 describe("domain grant management boundary", () => {
+  it("revokes Windows trust only from an authorized keyboard action", async () => {
+    setProcessPlatform("win32");
+    revokeWindowsExtensionTrust.mockClear();
+    registerPermissionsHandlers({} as never);
+    const revoke = handlers.get(PERMISSIONS.windowsExtensionTrustRevoke);
+    expect(revoke).toBeTypeOf("function");
+    const intent = { inputOrigin: "user-keyboard", userActivation: true };
+    expect(await revoke?.(foreignFrameEvent("ave-mcp-app://s-66697874757265/proxy.html?t=fixture"), { intent }))
+      .toMatchObject({ error: "unauthorized-frame" });
+    expect(await revoke?.(hostFrameEvent(), {})).toMatchObject({ error: "user-keyboard-required" });
+    expect(revokeWindowsExtensionTrust).not.toHaveBeenCalled();
+    expect(await revoke?.(hostFrameEvent(), { intent })).toEqual({ ok: true });
+    expect(revokeWindowsExtensionTrust).toHaveBeenCalledOnce();
+  });
   it("lists a dock-approved Always grant, revokes it through the guarded handler, and asks again", async ({ onTestFinished }) => {
     const home = mkdtempSync(join(tmpdir(), "ave-domain-ipc-"));
     onTestFinished(() => rmSync(home, { recursive: true, force: true }));

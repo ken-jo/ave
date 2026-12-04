@@ -57,6 +57,7 @@ export interface TailnetPairingShareAuthority {
 }
 
 export interface TailnetOwnerPairingSummary {
+  readonly claimedAt: number;
   readonly id: string;
   // Opaque account fingerprint, not a raw Serve login.
   readonly actorFingerprint: string;
@@ -65,6 +66,7 @@ export interface TailnetOwnerPairingSummary {
 }
 
 interface TailnetOwnerShareSummary {
+  readonly isCurrentConversation: boolean;
   readonly id: string;
   readonly pairingId: string;
   readonly actorFingerprint: string;
@@ -627,6 +629,7 @@ export class TailnetPairingShareStore {
           actorFingerprint: fingerprint(pairing.actorId),
           state: pairing.state,
           expiresAt: pairing.expiresAt,
+          claimedAt: pairing.createdAt,
         });
   }
 
@@ -811,7 +814,8 @@ export class TailnetPairingShareStore {
       && sameBinding(latest.pairing, authority.pairing);
   }
 
-  ownerSnapshot(): TailnetOwnerSharingSnapshot {
+  ownerSnapshot(currentConversationId: string | null = null): TailnetOwnerSharingSnapshot {
+    const currentDigest = currentConversationId === null ? null : conversationDigest(currentConversationId);
     const stored = this.requireState();
     const owner = this.ownerActorId();
     const ownerIdentityError: TailnetOwnerIdentityErrorCode | undefined = owner === null ? "tailnet-owner-identity-unavailable" : stored.pairings.some(pairing => (pairing.state === "active" || pairing.state === "pending" && pairing.expiresAt !== null && pairing.expiresAt > this.checkedNow()) && pairing.actorId !== owner) ? "tailnet-owner-identity-mismatch" : undefined;
@@ -832,12 +836,14 @@ export class TailnetPairingShareStore {
           actorFingerprint: fingerprint(entry.actorId),
           state: entry.state,
           expiresAt: entry.expiresAt,
+          claimedAt: entry.createdAt,
         })),
       shares: state.shares
         .filter((entry) => entry.state === "active" && entry.expiresAt > now)
         .map((entry) => Object.freeze({
           id: entry.id,
           pairingId: entry.pairingId,
+          isCurrentConversation: entry.conversationDigest === currentDigest,
           actorFingerprint: fingerprint(entry.actorId),
           permission: entry.permission,
           expiresAt: entry.expiresAt,

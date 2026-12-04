@@ -10,6 +10,7 @@ import { OBSERVATION_LIMITS, type AgentObservationEvent, type TerminalObservedCo
 import { en } from "../../../../i18n/messages/en.js";
 import type { EgressGrantScope } from "../../../../shared/egress-grant-scopes.js";
 import type { EgressDecisionBasis } from "../../../../permissions/egress-observation.js";
+import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 
 function TerminalObservationHarness({ sessionId, observe, retryKey }: { sessionId?: string; observe: boolean; retryKey?: number }) {
@@ -233,6 +234,24 @@ describe("agent terminal observation view", () => {
     expect(screen.queryByTestId("terminal-observation-commands")).toBeNull();
   });
 
+  it("rebinds a restored pane whose initial snapshot was revoked before it could be acknowledged", async () => {
+    await open();
+    acknowledge.mockResolvedValueOnce({ ok: false, error: "unauthorized" });
+    acknowledge.mockImplementation(async (request: { action: string }): Promise<ObservationResponse> =>
+      request.action === "subscribe-terminal"
+        ? { ok: true, observation: { targetId: OTHER_TARGET, sessionId: SESSION, seq: 0 } }
+        : { ok: true });
+    await emit(snapshot(1, []));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(acknowledge.mock.calls.filter(([request]) => request.action === "subscribe-terminal")).toHaveLength(2);
+    await emit(snapshot(2, [command({ command: "retired snapshot" })]));
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
+    await emit(snapshot(1, [command()], { target: { id: OTHER_TARGET, path: "agent-terminal" } }));
+    expect(screen.getByTestId("terminal-observation-command").textContent).toBe("bun test");
+    expect(acknowledge).toHaveBeenLastCalledWith({ action: "rendered", targetId: OTHER_TARGET, sessionId: SESSION, seq: 1 });
+  });
+
   it("bounds snapshots waiting for the subscription reply and reports overload", async () => {
     acknowledge.mockImplementation(() => new Promise<ObservationResponse>(() => {}));
     render(<TerminalObservationHarness sessionId={SESSION} observe />);
@@ -246,6 +265,19 @@ describe("agent terminal observation view", () => {
     expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain("완료 시 출력 제공");
   });
 
+  it("ignores a synthetic click on the command handoff button", async () => {
+    const openTerminal = vi.fn();
+    const unregister = handleTerminalAtRequests(openTerminal);
+    try {
+      await open();
+      await emit(snapshot(1, [command({ canPrefill: true, status: "completed" })]));
+      fireEvent.click(screen.getByRole("button", { name: ko["terminalObservation.openInTerminal"] }));
+      expect(openTerminal).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
   it("provides both locale labels for running and completed activity", () => {
     expect(en["terminalObservation.running"]).toBe("Agent running");
     expect(ko["terminalObservation.running"]).toBe("에이전트 실행 중");
@@ -257,30 +289,58 @@ describe("agent terminal observation view", () => {
 
 describe("conversation-owned inline terminal commands", () => {
   const entries: ChatEntry[] = [
-    { kind: "user", text: "first turn" },
+    { kind: "user", text: "first turn", createdAt: 100 },
     { kind: "tool_group", groupId: "first-group", groupIds: ["first-group"], status: "done", tools: [{ toolUseId: "tool-one", name: "bash", displayOrder: 0, status: "done" }] },
-    { kind: "assistant", text: "first answer", phase: "final" },
-    { kind: "user", text: "second turn" },
+    { kind: "assistant", text: "first answer", phase: "final", createdAt: 200 },
+    { kind: "user", text: "second turn", createdAt: 400 },
     { kind: "tool_group", groupId: "second-group", groupIds: ["second-group"], status: "done", tools: [{ toolUseId: "tool-two", name: "bash", displayOrder: 0, status: "done" }] },
-    { kind: "assistant", text: "second answer", phase: "final" },
+    { kind: "assistant", text: "second answer", phase: "final", createdAt: 450 },
   ];
-  it("places each command beside its own turn and shares one authenticated subscription", async () => {
-    render(<TooltipProvider><TranscriptRenderer entries={entries} streaming={false} currentSessionId={SESSION} observeTerminal /></TooltipProvider>);
+  it("places commands beside their turns and schedule records between turns", async () => {
+    render(<TooltipProvider><TranscriptRenderer
+      entries={entries}
+      streaming={false}
+      currentSessionId={SESSION}
+      observeTerminal
+      onOpenRoutine={vi.fn()}
+      scheduleRunRecords={[{
+        kind: "schedule-run", id: "record", title: "Daily digest", recordedAt: 300,
+        run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+      }, {
+        kind: "schedule-run", id: "latest", title: "Latest digest", recordedAt: 500,
+        run: { routineId: "digest", firedAt: "2026-12-04T00:01:00.000Z", status: "done" },
+      }]}
+    /></TooltipProvider>);
     await waitFor(() => expect(acknowledge).toHaveBeenCalledWith({ action: "subscribe-terminal", sessionId: SESSION }));
     await emit(snapshot(1, [
       command({ command: "first-command", status: "completed", exitCode: 0 }),
-      command({ id: "second", toolUseId: "tool-two", turnId: "turn-two", command: "second-command", status: "failed", exitCode: 7 }),
+      command({ id: "second", toolUseId: "tool-two", turnId: "turn-two", command: "second-command", status: "failed", exitCode: 7,
+        route: { kind: "host", reason: "explicit-host" }, canPrefill: true }),
+      command({ id: "refused", toolUseId: "refused-tool", command: "refused-command", status: "not-run",
+        route: { kind: "not-run", reason: "denied" } }),
       command({ id: "foreign", toolUseId: "not-in-transcript", command: "foreign-command" }),
     ]));
     const rows = screen.getAllByTestId("terminal-observation-command-row");
-    expect(rows).toHaveLength(2);
-    expect(rows[0]!.textContent).toContain("first-command");
-    expect(rows[1]!.textContent).toContain("second-command");
-    expect(rows[0]!.compareDocumentPosition(screen.getByText("second turn")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rows).toHaveLength(3);
+    const [first, second, refused] = rows;
+    expect(first?.textContent).toContain("first-command");
+    expect(second?.textContent).toContain("second-command");
+    expect(refused?.textContent).toContain("refused-command");
+    const record = screen.getByText(/Daily digest/);
+    const latestRecord = screen.getByText(/Latest digest/);
+    expect(first && first.compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("first answer").compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(record.compareDocumentPosition(screen.getByText("second turn")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("second answer").compareDocumentPosition(latestRecord) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText("foreign-command")).toBeNull();
     expect(acknowledge.mock.calls.filter(([request]) => request.action === "subscribe-terminal")).toHaveLength(1);
-    expect(rows[1]!.querySelector("summary")!.textContent).toContain("7");
-    expect(rows[1]!.querySelector("summary")!.textContent).toContain("/workspace/project");
+    const summary = second?.querySelector("summary");
+    expect(summary?.textContent).toContain("7");
+    expect(summary?.textContent).toContain("/workspace/project");
+    if (!second?.parentElement) throw new Error("Missing second command block");
+    const secondBlock = within(second.parentElement);
+    expect(secondBlock.getByText(`${ko["commandRoute.host"]} · ${ko["commandRoute.reason.explicit-host"]}`)).toBeTruthy();
+    expect(secondBlock.getByRole("button", { name: ko["terminalObservation.openInTerminal"] })).toBeTruthy();
   });
 
   it("marks each tool row with how its observed command ran", async () => {
