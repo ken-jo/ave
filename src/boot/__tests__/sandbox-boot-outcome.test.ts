@@ -27,6 +27,8 @@ const h = vi.hoisted(() => ({
   detectLinuxShell: vi.fn(async () => ({ state: "available" }) as const),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   homeTrustPending: false,
+  establishHomesParent: vi.fn<() => string>(),
+  startProbe: vi.fn(),
 }));
 
 vi.mock("../../shared/ave-home-trust.js", async (original) => ({
@@ -46,7 +48,21 @@ vi.mock("../../lib/logger.js", () => ({
 vi.mock("../../permissions/mxc-windows.js", () => ({
   getHostWxcExecIdentity: () => "verified-launcher",
   detectHostMxcPrerequisites: async () => ({ state: "unavailable", reason: "container-unavailable", windowsBuild: null, detail: "test host" }),
+  probeHostMxcPowerShellStart: h.startProbe,
 }));
+
+vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {
+  const actual = await original<typeof import("../../permissions/mxc-runtime-root.js")>();
+  return {
+    ...actual,
+    establishMxcSandboxHomesParent: h.establishHomesParent,
+    mxcSandboxHomesParent: () => {
+      const parent = h.establishHomesParent.mock.results[0];
+      if (parent?.type !== "return") throw new actual.MxcRuntimeRootError("Sandbox HOME parent is unproved");
+      return parent.value;
+    },
+  };
+});
 
 // The Linux holder route is on: its canary has its own suites (mxc-linux-holder-canary); here it reports unproven
 // without spawning anything, so these cases see only the shell and runtime probes they drive.
@@ -80,9 +96,13 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
 });
 
 import { initSandboxGate } from "../steps/sandbox-init.js";
+import { createSandboxProcessHome, SandboxHomeUnavailableError } from "../../permissions/sandbox-process-home.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxBootOutcomeForTest,
+  __resetSandboxHomesUnavailableForTest,
+  __resetWindowsSandboxSubstrateForTest,
+  getSandboxHomesUnavailable,
   __resetSandboxRequestedAtBootForTest,
   detectSandboxCapability,
   getWindowsSandboxSubstrate,
@@ -102,6 +122,9 @@ beforeEach(() => {
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
   __resetSandboxBootOutcomeForTest();
+  __resetSandboxHomesUnavailableForTest();
+  __resetWindowsSandboxSubstrateForTest();
+  h.establishHomesParent.mockReset().mockReturnValue(join(tmpdir(), SANDBOX_ROOT_NAME, "windows-homes"));
   h.initialize.mockReset();
   h.subscribe.mockReset();
   h.subscribe.mockResolvedValue(() => {});
@@ -133,6 +156,8 @@ describe("boot sandbox outcome", () => {
       setProcessPlatform("win32");
       h.checkDeps.mockRejectedValue(new Error("Dependency preparation failed", { cause: new Error(code) }));
       await initSandboxGate(harness.context(true));
+      expect(h.establishHomesParent).toHaveBeenCalledOnce();
+      expect(getSandboxHomesUnavailable()).toBe(false);
       expect(h.checkDeps).not.toHaveBeenCalled();
       expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
       expect(getSandboxBootOutcome()).toMatchObject({
@@ -143,6 +168,21 @@ describe("boot sandbox outcome", () => {
       });
     },
   );
+  it("gives unproved HOME precedence over container absence and refuses process HOME creation", async () => {
+    setProcessPlatform("win32");
+    h.establishHomesParent.mockImplementation(() => { throw new Error("Sandbox HOME parent is unproved"); });
+    await initSandboxGate(harness.context(true));
+    expect(h.establishHomesParent).toHaveBeenCalledOnce();
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      mxc: { state: "unavailable", reason: "runtime-root-unproved" },
+      shells: "approved-host", extensions: "none", extensionPlan: { selectedBackend: "none" },
+    });
+    expect(getSandboxHomesUnavailable()).toBe(true);
+    expect(() => createSandboxProcessHome()).toThrow(SandboxHomeUnavailableError);
+    expect(h.startProbe).not.toHaveBeenCalled();
+    expect(h.checkDeps).not.toHaveBeenCalled();
+  });
+
   it("forces both confinement scopes while Ave folder content is pending review, whatever the settings say", async () => {
     h.homeTrustPending = true;
     await initSandboxGate(harness.context(false));
