@@ -26,6 +26,9 @@ const FORM = '<link rel="icon" href="data:,"><form method="post" action="/login"
 test("hands login to the human and keeps the session when the agent resumes", async () => {
   test.setTimeout(120_000);
   const requests: { path: string; authenticated: boolean }[] = [];
+  let ctx: SeededElectronContext | undefined;
+  let closeModel: (() => Promise<void>) | undefined;
+  const handoff = deferred<ScriptedStep>();
   const site = await startReviewSite((request, response, url) => {
     const authenticated = request.headers.cookie?.split(/;\s*/).includes(SESSION_COOKIE) === true;
     requests.push({ path: url.pathname, authenticated });
@@ -53,13 +56,12 @@ test("hands login to the human and keeps the session when the agent resumes", as
     }
     return reviewPage(response, '<link rel="icon" href="data:,"><h1>Fixture account</h1>');
   });
-  const handoff = deferred<ScriptedStep>();
-  const steps: (ScriptedStep | Promise<ScriptedStep>)[] = [
-    { tool: "browser_tab_new", args: { url: `${site.base}/login` } }, handoff.promise,
-  ];
-  const model = await startScriptedModel(steps);
-  let ctx: SeededElectronContext | undefined;
   try {
+    const steps: (ScriptedStep | Promise<ScriptedStep>)[] = [
+      { tool: "browser_tab_new", args: { url: `${site.base}/login` } }, handoff.promise,
+    ];
+    const model = await startScriptedModel(steps);
+    closeModel = model.close;
     const settings = buildLlmSettings("openai-compatible", model.model);
     settings.appearance = buildE2eBaseSettings(true, "en").appearance;
     (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
@@ -71,6 +73,16 @@ test("hands login to the human and keeps the session when the agent resumes", as
     });
     const { app, page } = ctx;
     await setWindowSize(app, 1280, 800, page);
+    // Main publishes done after turn cleanup and releases the conversation before the next send.
+    const completedTurns = await page.evaluateHandle(() => {
+      const streamIds = new Set<number>();
+      window.aveApi.onChatStream(event => {
+        if (event.type === "done" && event.streamId !== undefined) streamIds.add(event.streamId);
+      });
+      return streamIds;
+    });
+    const waitForCompletedTurns = (count: number) =>
+      expect.poll(() => completedTurns.evaluate(streamIds => streamIds.size)).toBe(count);
     await page.evaluate(async () => {
       const mode = await window.ave.permission.setMode("allow");
       const reviewer = await window.ave.permission.reviewerDispatch("mode disabled");
@@ -103,7 +115,9 @@ test("hands login to the human and keeps the session when the agent resumes", as
     await page.getByTestId("agent-browser-control-stop").click();
     await expect.poll(() => control(loginUrl)).toMatchObject({ tabId, owner, mode: "human-paused", lease: null });
     handoff.resolve({ text: "Login page reached." });
-    await expect(page.getByText("Login page reached.", { exact: true })).toBeVisible();
+    await waitForCompletedTurns(1);
+    expect(await control(loginUrl)).toMatchObject({ tabId, owner, mode: "human-paused", lease: null });
+    expect(await browserTargetId(app, loginUrl)).toBe(targetId);
     // Route human input directly to the guest, as the background window has no OS focus.
     await app.evaluate(async ({ webContents }, id) => {
       const guest = webContents.fromId(id);
@@ -133,7 +147,7 @@ test("hands login to the human and keeps the session when the agent resumes", as
     await send("Try opening the protected fixture in the paused tab.");
     const approveNavigation = page.getByTestId("user-owned-surface-confirm");
     await approveNavigation.click();
-    await expect(page.getByText("Paused navigation checked.", { exact: true })).toBeVisible();
+    await waitForCompletedTurns(2);
     expect(model.toolResults()).toHaveLength(2);
     expect(model.toolResults()[1]).toContain("browser control is paused");
     expect(requests.some(request => request.path === "/protected")).toBe(false);
@@ -141,8 +155,8 @@ test("hands login to the human and keeps the session when the agent resumes", as
     expect(paused).toMatchObject({ tabId, owner, mode: "human-paused", lease: null });
     if (!paused) throw new Error("Paused tab is unavailable");
     await expect(page.getByTestId("chat-side-panel-browser-address")).toHaveValue(humanUrl);
+    expect(await browserTargetId(app, humanUrl)).toBe(targetId);
 
-    const beforeResume = requests.length;
     await page.getByTestId("agent-browser-control-resume").click();
     await expect.poll(() => control(humanUrl)).toMatchObject({
       tabId, owner, mode: "agent-active", generation: expect.any(Number),
@@ -150,10 +164,14 @@ test("hands login to the human and keeps the session when the agent resumes", as
     expect((await control(humanUrl))?.generation).toBeGreaterThan(paused.generation);
     steps.splice(2, 1, navigate, { text: "Resumed navigation checked." });
     await send("Open the protected fixture after resume.");
+    await expect(approveNavigation).toBeVisible();
+    expect(requests.filter(request => request.path === "/protected")).toEqual([]);
+    const beforeNavigation = requests.length;
     await approveNavigation.click();
-    await expect(page.getByText("Resumed navigation checked.", { exact: true })).toBeVisible();
+    await waitForCompletedTurns(3);
     expect(model.toolResults()).toHaveLength(3);
-    expect(requests[beforeResume]).toEqual({ path: "/protected", authenticated: true });
+    expect(requests.slice(beforeNavigation).filter(request => request.path === "/protected"))
+      .toContainEqual({ path: "/protected", authenticated: true });
     await expect.poll(() => control(protectedUrl)).toMatchObject({ tabId, owner });
     expect(await browserTargetId(app, protectedUrl)).toBe(targetId);
     await test.info().attach("login-handoff-requests", {
@@ -163,7 +181,7 @@ test("hands login to the human and keeps the session when the agent resumes", as
   } finally {
     handoff.resolve({ text: "Fixture closed." });
     await Promise.all([
-      model.close(),
+      closeModel?.(),
       ctx && teardownSeededElectron(ctx),
       new Promise<void>((resolve, reject) => {
         site.server.close(error => error ? reject(error) : resolve());

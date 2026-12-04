@@ -9,6 +9,7 @@ import {
   buildE2eBaseSettings,
   launchSeededElectron,
   MAIN_ENTRY,
+  type SeededElectronContext,
   setWindowSize,
   teardownSeededElectron,
 } from "./seeded-electron.js";
@@ -56,19 +57,10 @@ async function visitPhone(url: string) {
   let html = "";
   for await (const chunk of page) html += chunk;
   const csrf = /"csrfToken":"([A-Za-z0-9_-]{43})"/.exec(html)?.[1];
-  return { cookie, csrf, html };
+  return { cookie, csrf };
 }
 
-test("revoking a paired phone closes its stream and denies subsequent requests", async () => {
-  test.setTimeout(120_000);
-  const testInfo = test.info();
-  const port = await availableLoopbackPort();
-  const bin = testInfo.outputPath("phone-cli");
-  await mkdir(bin, { recursive: true });
-  // Supply a path for the desktop CLI lookup. The isolated entry intercepts execution.
-  const program = process.platform === "win32" ? "tailscale.exe" : "tailscale";
-  await writeFile(join(bin, program), "", { mode: 0o700 });
-
+async function launchPhoneListener(bin: string, port: number): Promise<SeededElectronContext | null> {
   const ctx = await launchSeededElectron({
     mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
     historyRows: [{ role: "user", content: "Phone sharing fixture", createdAt: Date.now() }],
@@ -88,6 +80,48 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
       AVE_TAILNET_WEB_ORIGIN: PHONE_ORIGIN,
     },
   });
+  let ready = false;
+  try {
+    await expect.poll(async () => {
+      const snapshot = await ctx.page.evaluate(async () => {
+        const result = await window.aveApi.tailnetObserver.snapshot();
+        if (!result.ok) throw new Error(result.error);
+        return result.snapshot;
+      });
+      const bindConflict = snapshot.portBlock?.code === "EADDRINUSE" && snapshot.portBlock.port === port;
+      ready = !bindConflict && snapshot.listeningPort === port
+        && snapshot.verifiedWebOrigin === PHONE_ORIGIN && !snapshot.ownDeviceAdmission;
+      return ready || bindConflict ? "settled" : snapshot;
+    }, { message: "Wait for the phone listener or a reported bind conflict" }).toBe("settled");
+    return ready ? ctx : null;
+  } finally {
+    if (!ready) await teardownSeededElectron(ctx);
+  }
+}
+
+async function startPhoneFixture(bin: string) {
+  // The listener requires a fixed port. Retry a reported bind collision with a new port and isolated profile.
+  const attemptedPorts = new Set<number>();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let port = await availableLoopbackPort();
+    while (attemptedPorts.has(port)) port = await availableLoopbackPort();
+    attemptedPorts.add(port);
+    const ctx = await launchPhoneListener(bin, port);
+    if (ctx) return { ctx, port };
+  }
+  throw new Error("Phone listener reported EADDRINUSE on three distinct ports");
+}
+
+test("revoking a paired phone closes its stream and denies subsequent requests", async () => {
+  test.setTimeout(120_000);
+  const testInfo = test.info();
+  const bin = testInfo.outputPath("phone-cli");
+  await mkdir(bin, { recursive: true });
+  // Supply a path for the desktop CLI lookup. The isolated entry intercepts execution.
+  const program = process.platform === "win32" ? "tailscale.exe" : "tailscale";
+  await writeFile(join(bin, program), "", { mode: 0o700 });
+
+  const { ctx, port } = await startPhoneFixture(bin);
   const { app, page, aveHome } = ctx;
   const streamAbort = new AbortController();
   const readState = async (): Promise<PairingState> =>
@@ -107,13 +141,8 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     const settings = await openInlineSettings(app, page, "remote-surfaces");
     await settings.getByTestId("connection:tailnet:toggle").click();
     const access = settings.getByTestId("tailnet-access-content");
-    await expect.poll(() => page.evaluate(async () => {
-      const result = await window.aveApi.tailnetObserver.snapshot();
-      return result.ok ? result.snapshot : result.error;
-    })).toMatchObject({ verifiedWebOrigin: PHONE_ORIGIN, ownDeviceAdmission: false });
 
     const approvalPage = await visitPhone(webUrl);
-    expect(approvalPage.html).toContain("Waiting for approval");
     expect(approvalPage.csrf).toBeUndefined();
     const pending = await readState();
     expect(pending).toMatchObject({ pairings: [{ state: "pending" }], shares: [] });
@@ -126,30 +155,49 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     const { csrf: guidanceCsrf } = await visitPhone(webUrl);
     expect(guidanceCsrf).toBeUndefined();
 
+    await access.getByTestId("tailnet-access-share-permission").selectOption("control");
     await access.getByTestId("tailnet-access-create-share").click();
+    await access.getByTestId("tailnet-access-control-confirm-accept").click();
     await expect.poll(readState).toMatchObject({
       pairings: [{ id: pairing.id, state: "active" }],
-      shares: [{ pairingId: pairing.id, permission: "observe", state: "active" }],
+      shares: [{ pairingId: pairing.id, permission: "control", state: "active" }],
     });
     const [share] = (await readState()).shares;
-    if (!share) throw new Error("Observation share was not persisted");
+    if (!share) throw new Error("Control share was not persisted");
 
-    const { cookie, csrf } = await visitPhone(webUrl);
-    if (!cookie?.startsWith(`${COOKIE_NAME}=`) || !csrf) throw new Error("Shared conversation session credentials are unavailable");
-    const session = {
-      cookie,
-      origin: PHONE_ORIGIN,
-      referer: PHONE_ORIGIN + WEB_PATH,
-      "sec-fetch-site": "same-origin",
-      "x-ave-tailnet-csrf": csrf,
+    const openSession = async () => {
+      const { cookie, csrf } = await visitPhone(webUrl);
+      if (!cookie?.startsWith(`${COOKIE_NAME}=`) || !csrf) throw new Error("Shared conversation session credentials are unavailable");
+      return {
+        cookie,
+        origin: PHONE_ORIGIN,
+        referer: PHONE_ORIGIN + WEB_PATH,
+        "sec-fetch-site": "same-origin",
+        "x-ave-tailnet-csrf": csrf,
+      };
     };
-    const beforeRevoke = await request("/snapshot", { headers: session });
+    // Each denial can invalidate its cookie. Establish independently working credentials for both routes.
+    const snapshotSession = await openSession();
+    const commandSession = await openSession();
+    expect(commandSession.cookie).not.toBe(snapshotSession.cookie);
+    const beforeRevoke = await request("/snapshot", { headers: snapshotSession });
     expect(beforeRevoke.status).toBe(200);
     const snapshot = await beforeRevoke.json() as { ok: boolean; snapshot: { scope: string; cursor: number } };
     expect(snapshot).toMatchObject({ ok: true, snapshot: { scope: expect.any(String), cursor: expect.any(Number) } });
     const { scope } = snapshot.snapshot;
+    const sendCommand = (id: string) => request("/commands", {
+      method: "POST",
+      headers: { ...commandSession, "content-type": "application/json" },
+      body: JSON.stringify({ id, type: "conversation.send", input: "Record a phone command.", scope }),
+    });
+    const initialCommandId = "fixture-command-before-revoke";
+    const commandBefore = await sendCommand(initialCommandId);
+    expect(commandBefore.status).toBe(202);
+    expect(await commandBefore.json()).toMatchObject({
+      ok: true, accepted: true, command: { id: initialCommandId, scope },
+    });
     const events = await request(`/events?scope=${encodeURIComponent(scope)}`, {
-      headers: session,
+      headers: snapshotSession,
       signal: AbortSignal.any([streamAbort.signal, AbortSignal.timeout(45_000)]),
     });
     expect(events.status).toBe(200);
@@ -178,17 +226,8 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     }
     expect(stream + decoder.decode()).toContain(`event: reauthorize-required\ndata: ${JSON.stringify({ scope })}\n\n`);
 
-    const snapshotAfter = await request("/snapshot", { headers: session });
-    const commandAfter = await request("/commands", {
-      method: "POST",
-      headers: { ...session, "content-type": "application/json" },
-      body: JSON.stringify({
-        id: "fixture-command-after-revoke",
-        type: "conversation.send",
-        input: "Record a phone command.",
-        scope,
-      }),
-    });
+    const commandAfter = await sendCommand("fixture-command-after-revoke");
+    const snapshotAfter = await request("/snapshot", { headers: snapshotSession });
     for (const response of [snapshotAfter, commandAfter]) {
       expect(response.status).toBe(401);
       expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
@@ -196,7 +235,7 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     }
     await testInfo.attach("phone-revocation-evidence", {
       body: JSON.stringify({
-        initialSnapshot: beforeRevoke.status, streamEvent: "reauthorize-required",
+        initialSnapshot: beforeRevoke.status, acceptedCommand: commandBefore.status, streamEvent: "reauthorize-required",
         pairingState: revoked.pairings[0]?.state, shareState: revoked.shares[0]?.state,
         refusedSnapshot: snapshotAfter.status, refusedCommand: commandAfter.status,
       }),

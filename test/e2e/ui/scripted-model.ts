@@ -51,7 +51,13 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     }
     response.end("data: [DONE]\n\n");
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
   return {
     model,
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
