@@ -1,4 +1,5 @@
 import { AlertCircle, Check, LoaderCircle, SkipForward } from "lucide-react";
+import { Loader } from "../../../../components/ui/loader.js";
 import { t } from "../../../../i18n/runtime.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { RoutineRun } from "../../../../shared/routines-types.js";
@@ -19,8 +20,9 @@ export function scheduleRunLabel(run: RoutineRun): string {
 }
 
 export function ScheduleRunIcon({ status }: { status: RoutineRun["status"] | "running" }) {
-  const Icon = { done: Check, failed: AlertCircle, skipped: SkipForward, running: LoaderCircle }[status];
-  const tone = { done: "text-success", failed: "text-destructive", skipped: "text-warning", running: "animate-spin text-info" }[status];
+  if (status === "running") return <Loader icon={LoaderCircle} className="text-info" />;
+  const Icon = { done: Check, failed: AlertCircle, skipped: SkipForward }[status];
+  const tone = { done: "text-success", failed: "text-destructive", skipped: "text-warning" }[status];
   return <Icon className={`h-3.5 w-3.5 shrink-0 ${tone}`} aria-hidden />;
 }
 
