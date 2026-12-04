@@ -170,6 +170,10 @@ describe("McpManager bundled generation", () => {
       const trust = new PluginMcpTrustStore(join(root, "trust-takeover.json"));
       trust.approve(projection);
       const key = mcpStdioStartKey(projection.serverId);
+      const successorOwner = { ...owner, generationId: "successor" };
+      const successor = prepareBundledMcpProjection({ ...projection.owner, activationId: successorOwner.generationId },
+        { transport: "stdio", command: "fixture-successor" }, "e".repeat(64));
+      const successorKey = mcpStdioStartKey(successor.serverId);
       const admission = { cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: "fixture" } as const;
       const offered = deferred<void>();
       const answer = deferred<void>();
@@ -196,9 +200,12 @@ describe("McpManager bundled generation", () => {
           await Promise.race([offered.promise, retry]);
           expect(beforeConnect).toHaveBeenCalledTimes(state === "retired" ? 1 : 2);
           if (state === "replaced") {
-            manager.publishBundledGeneration(await manager.prepareBundledGeneration(
-              { ...owner, generationId: "successor" }, [], trust,
+            trust.approve(successor);
+            beforeConnect.mockRejectedValueOnce(new TrustedWindowsDesktopRequiredError(
+              { key: successorKey, identity: "successor" }, admission, () => "no-backend",
             ));
+            manager.publishBundledGeneration(await manager.prepareBundledGeneration(successorOwner, [successor], trust));
+            expect(listPendingExtensionStarts()).toMatchObject([{ key: successorKey, state: "pending" }]);
           }
           if (state === "stopped") await manager.killSwitch(projection.serverId);
         } finally {
@@ -206,11 +213,16 @@ describe("McpManager bundled generation", () => {
           await retry;
         }
         expect(nativeStart).toHaveBeenCalledTimes(state === "current" ? 1 : 0);
+        expect(listPendingExtensionStarts()).toMatchObject(
+          state === "replaced" ? [{ key: successorKey, state: "pending" }] : [],
+        );
         expect(manager.listServers().some(server => server.id === projection.serverId && server.status === "connected"))
           .toBe(state === "current");
       } finally {
         dropExtensionStart(key);
+        dropExtensionStart(successorKey);
         await manager.disconnectBundledGeneration(owner.pluginId, owner.generationId);
+        await manager.disconnectBundledGeneration(successorOwner.pluginId, successorOwner.generationId);
       }
     },
   );

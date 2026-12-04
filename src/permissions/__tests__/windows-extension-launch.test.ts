@@ -52,8 +52,9 @@ const runtime = vi.hoisted(() => {
   const container = { isCurrent: () => true, refresh: async (): Promise<WindowsBackendEvidence> => ({
     epoch: 1, state: "absent", platformIncompatibility: "mxc-base-container-unavailable",
   }) };
+  const probeContainer = vi.fn();
   return {
-    account, container, realEvidence: false, helperIdentity: "fixture helper",
+    account, container, probeContainer, realEvidence: false, helperIdentity: "fixture helper",
     unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
     offPlan: { selectedBackend: "none", readiness: "off" },
     checkingPlan: { selectedBackend: "none", readiness: "checking" },
@@ -138,8 +139,7 @@ vi.mock("../windows-extension-release-gate.js", async (original) => ({
 }));
 vi.mock("../mxc-windows.js", async original => ({
   ...await original<typeof import("../mxc-windows.js")>(),
-  detectHostMxcPrerequisites: async () => ({ ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false,
-    platformIncompatibility: "mxc-base-container-unavailable" }),
+  detectHostMxcPrerequisites: () => runtime.probeContainer(),
   getHostWxcExecIdentity: () => runtime.helperIdentity,
 }));
 vi.mock("../windows-confinement-evidence.js", async original => {
@@ -304,6 +304,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.helperIdentity = "fixture helper";
     runtime.extensionPlan = undefined;
     runtime.account.refresh.mockReset().mockResolvedValue({ epoch: 1, state: "absent" });
+    runtime.probeContainer.mockReset().mockResolvedValue({
+      ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false, platformIncompatibility: "mxc-base-container-unavailable",
+    });
     runtime.readiness = "unavailable";
     runtime.releaseRefused = false;
     runtime.releaseRegistered = true;
@@ -747,6 +750,78 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     publish("first activation");
     return { manager, publish, run };
   }
+
+  it.each(["hook", "entry child"] as const)("asks again when the %s definition changes during its card", async caller => {
+    const version = "1.0.0";
+    const entry = join(cwd, `plugin-${version}.js`);
+    const run = caller === "hook" ? () => pluginHookFixture("edited-hook").run("local")
+      : () => pluginChildFixture("edited-child").run(version);
+    const keys: string[] = [];
+    const create = vi.fn();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) => {
+      const key = approvalKey(request);
+      keys.push(key);
+      if (keys.length === 1) {
+        writeFileSync(caller === "hook" ? command : entry, "changed fixture bytes");
+        return new Map([[key, "yes"]]);
+      }
+      return new Map(keys.slice(0, 1).map(oldKey => [oldKey, "yes"]));
+    });
+    runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      create();
+      throw new Error("Unexpected target creation");
+    });
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    await Promise.resolve().then(async () => { await run(); }).catch(() => undefined);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(new Set(keys).size).toBe(2);
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each(["command", "image", "argv", "environment", "cwd", "source", "generation", "package"] as const)(
+    "rejects the old decision and asks again when %s changes during handoff",
+    async field => {
+      const launch: TestLaunch = input();
+      const nextCwd = join(cwd, "replacement");
+      mkdirSync(nextCwd);
+      const changes: Record<Exclude<typeof field, "image">, Partial<WindowsExtensionDefinition>> = {
+        command: { commandDefinition: "changed spelling" },
+        argv: { args: ["--changed"] },
+        environment: { environment: { FIXTURE: "changed" } },
+        cwd: { cwd: nextCwd },
+        source: { source: "changed source" },
+        generation: { generation: "changed generation" },
+        package: { packageHash: "b".repeat(64) },
+      };
+      const retire = vi.fn(async () => {
+        if (field === "image") writeFileSync(command, "replacement image");
+        else Object.assign(launch, changes[field]);
+      });
+      const keys: string[] = [];
+      const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) => {
+        keys.push(approvalKey(request));
+        return new Map(keys.slice(0, 1).map(oldKey => [oldKey, "yes"]));
+      });
+      const create = vi.fn();
+      runtime.spawn.mockImplementation(async ({ beforeCreate, assertCreate }: { beforeCreate(): Promise<void>; assertCreate(): void }) => {
+        await beforeCreate();
+        assertCreate();
+        create();
+        throw new Error("Unexpected target creation");
+      });
+      setExtensionStartAsker({ ask, notify: () => {} });
+
+      await expect(begin(launch, retire)).rejects.toThrow();
+      expect(retire).toHaveBeenCalledOnce();
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(new Set(keys).size).toBe(2);
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["stdio MCP", "plugin hook"] as const)("holds a failed account %s attempt until direct-child close", async kind => {
     const child = Object.assign(new EventEmitter(), {
@@ -1576,14 +1651,29 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(candidate).toBe(false);
   });
 
-  it("does not offer trusted host approval for platform absence without a release record", async () => {
-    runtime.releaseRegistered = false;
+  it.each([
+    "all prerequisites", "missing release record", "required isolation", "confined ancestor",
+    "incomplete probe", "undocumented absence", "missing helper",
+  ] as const)("offers only with a completed typed platform probe and eligible confinement (%s)", async prerequisite => {
+    runtime.realEvidence = true;
+    const launch = {
+      ...input(),
+      isolation: prerequisite === "required isolation" ? "required" as const : "optional" as const,
+      confinedAncestor: prerequisite === "confined ancestor",
+    };
+    if (prerequisite === "missing release record") runtime.releaseRegistered = false;
+    if (prerequisite === "incomplete probe") runtime.probeContainer.mockRejectedValueOnce(new Error("Probe was interrupted"));
+    if (prerequisite === "undocumented absence") runtime.probeContainer.mockResolvedValueOnce({
+      ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false,
+    });
+    if (prerequisite === "missing helper") runtime.probeContainer.mockResolvedValueOnce({
+      state: "unavailable", reason: "binary-missing", windowsBuild: null, detail: "Fixture helper is absent",
+    });
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
 
-    const candidate = windowsExtensionPlatformCandidate();
-    await expect(begin()).rejects.toThrow();
-    expect({ candidate, offers: ask.mock.calls.length }).toEqual({ candidate: false, offers: 0 });
+    await expect(begin(launch)).rejects.toThrow();
+    expect(ask).toHaveBeenCalledTimes(prerequisite === "all prerequisites" ? 1 : 0);
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 

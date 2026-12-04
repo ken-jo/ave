@@ -208,8 +208,8 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       await connection.disconnect();
     }
   });
-  it.each(["code", "signal"] as const)("finishes account startup cleanup after exit by %s and gates host create until close", async exit => {
-    const config = { id: `account-startup-exit-${exit}`, command: process.execPath, cwd: resolve("resources") };
+  it.each(["exit code", "exit signal", "cancel", "deadline"] as const)("retains the account child through close after startup %s", async failure => {
+    const config = { id: `account-startup-${failure.replaceAll(" ", "-")}`, command: process.execPath, cwd: resolve("resources") };
     const { holder } = containedServer({});
     const { stdin, stdout, stderr } = holder.process;
     const child = Object.assign(new EventEmitter(), {
@@ -236,11 +236,23 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     try {
       await Promise.race([handshake.promise, connecting]);
       expect(result).not.toHaveBeenCalled();
-      child.exitCode = exit === "code" ? 1 : null;
-      child.signalCode = exit === "signal" ? "SIGTERM" : null;
-      // The direct child has exited, but an inherited stdio pipe remains open.
-      child.emit("exit", child.exitCode, child.signalCode);
-      await vi.waitFor(() => expect(result).toHaveBeenCalledWith(expect.any(Error)));
+      if (failure === "cancel") {
+        startup.abort(new Error("Fixture caller cancelled startup"));
+      } else if (failure === "deadline") {
+        const deadline = AbortSignal.timeout(1);
+        deadline.addEventListener("abort", () => startup.abort(deadline.reason), { once: true });
+      } else {
+        child.exitCode = failure === "exit code" ? 1 : null;
+        child.signalCode = failure === "exit signal" ? "SIGTERM" : null;
+        // The direct child has exited, but an inherited stdio pipe remains open.
+        child.emit("exit", child.exitCode, child.signalCode);
+      }
+      if (failure === "cancel" || failure === "deadline") {
+        await vi.waitFor(() => expect(child.kill).toHaveBeenCalledWith("SIGTERM"));
+        expect(result).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(result).toHaveBeenCalledWith(expect.any(Error)));
+      }
 
       const create = vi.fn(() => { throw new Error("Fixture reached host create"); });
       state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
@@ -251,7 +263,8 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       expect(create).not.toHaveBeenCalled();
 
       finishClose();
-      await Promise.resolve();
+      await connecting;
+      expect(result).toHaveBeenCalledWith(expect.any(Error));
       await expect(successor.connect()).rejects.toThrow("Fixture reached host create");
       expect(create).toHaveBeenCalledOnce();
     } finally {
@@ -350,10 +363,11 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     }
   });
 
-  it("refuses an MXC replacement when the trusted job loses its post-create report", async () => {
+  it.each(["missing", "late"] as const)("refuses replacements when the trusted job's startup report is %s", async timing => {
     const { startWindowsExtensionJob } = await import("../../permissions/windows-extension-job.js");
     const cwd = resolve("resources");
-    const mcp = client({ id: "fs-lost-job-report", command: process.execPath, cwd });
+    const mcp = client({ id: `fs-${timing}-job-report`, command: process.execPath, cwd });
+    const startup = new AbortController();
     const owner = new PassThrough();
     const report = new PassThrough();
     const helper = Object.assign(new EventEmitter(), {
@@ -363,8 +377,20 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     state.jobHelperSpawn.mockImplementationOnce(() => {
       owner.once("data", (instruction: Buffer) => {
         createTrustedTarget(instruction.toString());
-        report.end();
-        helper.emit("exit", 125);
+        if (timing === "late") {
+          startup.abort();
+          setImmediate(() => {
+            const started = Buffer.alloc(16);
+            started.write("AVJ1");
+            started.writeUInt32LE(1, 4);
+            started.writeUInt32LE(123, 8);
+            report.end(started);
+            helper.emit("exit", 125);
+          });
+        } else {
+          report.end();
+          helper.emit("exit", 125);
+        }
       });
       const ready = Buffer.alloc(16);
       ready.write("AVJ1");
@@ -378,7 +404,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       return { route: "ordinary-windows",
       process: await startWindowsExtensionJob({
         image: process.execPath, cwd, args: [], environment: {},
-        signal: new AbortController().signal, attempt, assertCreate: () => {},
+        signal: startup.signal, attempt, assertCreate: () => {},
       }) };
     });
     await expect(mcp.connect()).rejects.toBeInstanceOf(MxcProcessCleanupError);

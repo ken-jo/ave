@@ -839,20 +839,26 @@ describe("spawnConfinedChild's Windows stdio relay", () => {
     }
   });
 
-  it.each(["closing", "retired"] as const)("sends no target create request when the account relay announces after the attempt is %s", async (state) => {
+  it.each((["mcp-stdio", "plugin-hook"] as const).flatMap(component =>
+    (["abort", "timeout", "retire"] as const).map(end => ({ component, end })),
+  ))("sends no account target request after $component $end before relay announcement", async ({ component, end }) => {
     const child = relayChild();
     spawnMock.mockReturnValueOnce(child);
-    const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, `relay-${state}`));
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey(component, null, `relay-${end}`));
     const controller = new AbortController();
-    const spawned = await spawnRelayed({ windowsAttempt: attempt, windowsStartSignal: controller.signal });
+    const signal = end === "timeout" ? AbortSignal.timeout(1) : controller.signal;
+    const spawned = await spawnRelayed({ windowsAttempt: attempt, windowsStartSignal: signal });
     if (!spawned.stdout) throw new Error("Missing account relay output");
     const outputEnded = new Promise<undefined>(resolve => spawned.stdout?.once("end", () => resolve(undefined)));
     spawned.stdout.resume();
     const heldAnnouncement = new PassThrough();
     const peer = await startFakeRelayPeer(heldAnnouncement);
     try {
-      if (state === "retired") child.emit("close", 0, null);
-      else controller.abort();
+      if (end === "retire") child.emit("close", 0, null);
+      if (end === "abort") controller.abort();
+      if (end === "timeout" && !signal.aborted) {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      }
       await Promise.resolve();
       heldAnnouncement.pipe(child.stdout, { end: false });
 
