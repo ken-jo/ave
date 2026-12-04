@@ -2,7 +2,6 @@
 import { captureRoutineRun } from "../../engine/routine-run-metrics.js";
 import { runWithScheduledSkillEvidence, type ScheduledEvidence } from "../../memory/skill-memory-service.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { ROUTINES } from "../../shared/ipc-channels.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
@@ -156,30 +155,17 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     });
   };
 
-  const createScheduleChat = async (routine: RoutineRecord, title: string): Promise<string> => {
-    let createdChatId: string | undefined;
-    try {
-      return await routinesStore.createScheduleChat(routine.id, async () => {
-        createdChatId = createDlpSafeUuid();
-        await memoryManager.sessions.saveSession(createdChatId, []);
-        await memoryManager.sessions.saveSessionMetadata(createdChatId, {
+  const createScheduleChat = (routine: RoutineRecord, title: string): Promise<string> =>
+    routinesStore.createScheduleChat(routine.id, async (chatId) => {
+      if (!memoryManager.sessions.hasSessionTranscript(chatId)) await memoryManager.sessions.saveSession(chatId, []);
+      if (!memoryManager.sessions.hasSessionMetadataFile(chatId)) {
+        await memoryManager.sessions.saveSessionMetadata(chatId, {
           sessionKind: "main",
           title,
           ...(routine.projectRoot ? { projectRoot: routine.projectRoot } : {}),
         });
-        return createdChatId;
-      });
-    } catch (err) {
-      if (createdChatId) {
-        try {
-          await memoryManager.sessions.deleteSession(createdChatId);
-        } catch (cleanupError) {
-          log.warn("Failed to remove an unused schedule chat: %s", errorMessage(cleanupError));
-        }
       }
-      throw err;
-    }
-  };
+    });
 
   interface InitialScheduleRuns {
     chatId?: string;
@@ -375,6 +361,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
     })();
   });
   // Pending deliveries survive routine deletion. Also reconcile older stored outcomes without a delivery entry.
+  await routinesStore.recoverScheduleChatProvisioning();
   const deletedChats = new Set(routinesStore.list().flatMap(({ targetSessionId }) =>
     targetSessionId && !chatExists(targetSessionId) ? [targetSessionId] : []));
   for (const id of deletedChats) await cleanUpDeletedChat(id);

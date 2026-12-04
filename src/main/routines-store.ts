@@ -16,6 +16,7 @@ import { projectRootEquals } from "../shared/project-identity.js";
 import { assertHostDecisionProof, type HostDecisionProof } from "./workflow-template-decision.js";
 import type { ScheduleAttachment, TemplateScope, WorkflowTemplate } from "../shared/workflow-template-types.js";
 import { isTemplateId, attachmentScopeMatches, WorkflowTemplateError } from "../work-board/template-graph.js";
+import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { nextScheduleState, SCHEDULE_BREAKER_THRESHOLD, type ScheduledRunOutcome } from "../work-board/workflow/schedule-breaker.js";
 const log = createLogger("ave");
@@ -160,6 +161,8 @@ function isValidRecord(r: unknown): r is StoredRoutine {
   }
   if (x.schedule !== undefined && !isRoutineScheduleShape(x.schedule)) return false;
   if (x.targetSessionId !== undefined && !canConnect(x.targetSessionId, x.trigger, x.execution)) return false;
+  if (x.pendingChatId !== undefined && (!canConnect(x.pendingChatId, x.trigger, x.execution)
+    || (x.targetSessionId !== undefined && x.pendingChatId !== x.targetSessionId))) return false;
   if (x.orphanedAt !== undefined && (typeof x.orphanedAt !== "string" || x.targetSessionId === undefined)) return false;
   return true;
 }
@@ -245,6 +248,7 @@ interface StoredInvalidRoutine extends InvalidRoutine {
 }
 
 interface StoredRoutine extends RoutineRecord {
+  pendingChatId?: string;
   /** Keep both routes searchable while the attachment write and routine write settle. */
   pendingTemplateProjectRoot?: string | null;
   scheduleBreaker?: { consecutiveBad: number; firedAt: string };
@@ -380,7 +384,7 @@ async function writeFileAtomic(filePath: string, data: RoutinesFile): Promise<vo
 }
 
 // Deep clone a RoutineRecord to prevent callers from mutating shared cache refs.
-function cloneRecord({ pendingTemplateProjectRoot: _pendingProject, scheduleBreaker: _scheduleBreaker, ...r }: StoredRoutine): RoutineRecord {
+function cloneRecord({ pendingTemplateProjectRoot: _pendingProject, scheduleBreaker: _scheduleBreaker, pendingChatId: _pendingChatId, ...r }: StoredRoutine): RoutineRecord {
   return {
     ...r,
     ...(r.runs ? { runs: structuredClone(r.runs) } : {}),
@@ -920,6 +924,7 @@ export class RoutinesStore {
       }
       appendRoutineRun(r, run);
       if (r.lastFiredAt !== firedAt) return true;
+      if (r.targetSessionId) delete r.pendingChatId;
       if (outcome.ok) {
         delete r.lastFailure;
         return true;
@@ -961,6 +966,7 @@ export class RoutinesStore {
     return this.mutate(id, (r) => {
       appendRoutineRun(r, run);
       if (r.lastFiredAt !== firedAt) return true;
+      if (r.targetSessionId) delete r.pendingChatId;
       r.lastSkippedReason = "chat-busy";
       if (isOneShot(r) && r.dismissedAt === r.lastFiredAt) delete r.dismissedAt;
       return true;
@@ -1012,6 +1018,7 @@ export class RoutinesStore {
         }
       }
       if (patch.targetSessionId !== undefined) {
+        delete r.pendingChatId;
         if (patch.targetSessionId === null) delete r.targetSessionId;
         else r.targetSessionId = patch.targetSessionId;
         // Relinking or unlinking a 대화 없음 item works like resume: what it missed is not replayed.
@@ -1027,20 +1034,30 @@ export class RoutinesStore {
   }
 
   /** Provision the first chat against the current schedule record, excluding concurrent edits and deletion. */
-  async createScheduleChat(id: string, create: () => Promise<string>): Promise<string> {
+  async createScheduleChat(id: string, provision: (chatId: string) => Promise<void>): Promise<string> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
       const file = await readFileOrEmpty(this.filePath);
       const routine = file.routines.find((record) => record.id === id);
-      if (routine?.trigger !== "schedule" || routine.execution !== "llm-session" || routine.targetSessionId !== undefined) {
+      if (routine?.trigger !== "schedule" || routine.execution !== "llm-session" || routine.targetSessionId !== undefined || !routine.pendingChatId) {
         throw new Error("Schedule no longer needs a conversation");
       }
-      const chatId = await create();
-      if (!isValidSessionId(chatId)) throw new Error("Invalid schedule chat");
+      const chatId = routine.pendingChatId;
+      await provision(chatId);
       routine.targetSessionId = chatId;
       await this.persist(file);
       return chatId;
     });
+  }
+
+  /** Record interrupted first fires before the scheduler starts admitting new ones. */
+  async recoverScheduleChatProvisioning(): Promise<void> {
+    if (!this.loaded) await this.load();
+    for (const routine of this.cache) {
+      const firedAt = routine.lastFiredAt;
+      if (!routine.pendingChatId || !firedAt || routine.runs?.some((run) => run.firedAt === firedAt)) continue;
+      await this.recordRunOutcome(routine.id, firedAt, { ok: false, kind: "error", reason: "Schedule conversation setup was interrupted" });
+    }
   }
 
   /** Unlink schedules and discard queued deliveries after chat deletion. Only explicitly confirmed items are removed. */
@@ -1054,6 +1071,7 @@ export class RoutinesStore {
       file.routines = file.routines.filter((routine) => routine.targetSessionId !== sessionId || !deleteRoutineIds.has(routine.id));
       for (const routine of linked) {
         delete routine.targetSessionId;
+        delete routine.pendingChatId;
         delete routine.orphanedAt;
       }
       file.pendingChatDeliveries = deliveries;
@@ -1143,6 +1161,9 @@ export class RoutinesStore {
       }
       const firedAt = nextRoutineFireTime(r, nowMs);
       r.lastFiredAt = firedAt;
+      if (r.trigger === "schedule" && r.execution === "llm-session" && !r.targetSessionId) {
+        r.pendingChatId ??= createDlpSafeUuid();
+      }
       if (options?.manualMinuteUTC !== undefined && r.schedule?.repeat?.kind === "cron") r.lastFiredMinuteUTC = options.manualMinuteUTC;
       delete r.lastSkippedReason;
       delete r.lastTemplateSkip;
@@ -1157,7 +1178,7 @@ export class RoutinesStore {
       } else advanceRepeatingSchedule(r, firedAt);
       // cron routines: next-fire is re-computed by the scheduler each tick — no need to advance `at` here.
       await this.persist(file);
-      return r;
+      return cloneRecord(r);
     });
   }
 

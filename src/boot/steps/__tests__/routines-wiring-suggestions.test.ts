@@ -46,6 +46,7 @@ function wire(
   const handlers: { llm?: Handler; notification?: Handler; skipped?: (event: Parameters<Parameters<BootContext["routinesScheduler"]["onSkipped"]>[0]>[0]) => void } = {};
   const pending: RoutineChatDelivery[] = [];
   const routinesStore = {
+    recoverScheduleChatProvisioning: vi.fn(async () => {}),
     changed: new ChangeSignal(vi.fn()),
     list: () => [],
     listPendingChatDeliveries: () => [...pending],
@@ -90,6 +91,7 @@ function wire(
         touchSessionTranscript,
         appendScheduleRunRecord,
         loadSessionMetadata: (id: string) => chats[id] ?? memory?.sessions.loadSessionMetadata(id) ?? null,
+        hasSessionMetadataFile: (id: string) => memory?.sessions.hasSessionMetadataFile(id) ?? false,
         hasSessionTranscript: (id: string) => chats[id] !== undefined ? chats[id].noTranscript !== true : memory?.sessions.hasSessionTranscript(id) ?? false,
         saveSession: memory?.sessions.saveSession.bind(memory.sessions),
         saveSessionMetadata: memory?.sessions.saveSessionMetadata.bind(memory.sessions),
@@ -668,10 +670,6 @@ it("gives two fires admitted before the first link one chat and recreates it aft
   const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
     title: "Morning check", prePrompt: "Check the build", schedule: { at: futureIso(), repeat: { kind: "daily" } },
   });
-  const first = requiredFixture(await store.markFired(item.id));
-  const second = requiredFixture(await store.markFired(item.id));
-  expect(first.targetSessionId).toBeUndefined();
-  expect(second.targetSessionId).toBeUndefined();
   const entered = deferred<void>();
   const release = deferred<void>();
   const run = vi.fn(async (input: Record<string, unknown>) => ({ summary: "Done", sessionId: String(input.targetSessionId) }));
@@ -683,6 +681,10 @@ it("gives two fires admitted before the first link one chat and recreates it aft
   const live = wire(run, {}, store, undefined, memory);
   try {
     await live.ready;
+    const first = requiredFixture(await store.markFired(item.id));
+    const second = requiredFixture(await store.markFired(item.id));
+    expect(first.targetSessionId).toBeUndefined();
+    expect(second.targetSessionId).toBeUndefined();
     const fire = requiredFixture(live.handlers.llm);
     fire({ routine: { ...first } });
     fire({ routine: { ...second } });
@@ -751,6 +753,36 @@ it("discards a late result after deleting its owner even after the schedule is r
     expect(memory.sessions.listScheduleRunRecords(replacement)).toEqual([]);
   } finally {
     release.resolve();
+    memory.sessions.closeSearchIndex();
+  }
+}));
+
+it("records an interrupted one-shot and adopts its partly written chat after restart", withRoutinesStore(async ({ store, dir }) => {
+  const memory = new MemoryManager({ aveDir: dir });
+  const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+    title: "Morning check", prePrompt: "Check the build", schedule: { at: futureIso() },
+  });
+  const first = requiredFixture(await store.markFired(item.id));
+  let reserved: string | undefined;
+  try {
+    await expect(store.createScheduleChat(item.id, async (id) => {
+      reserved = id;
+      await memory.sessions.saveSession(id, []);
+      throw new Error("Interrupted before metadata");
+    })).rejects.toThrow("Interrupted before metadata");
+    const reopened = new RoutinesStore(join(dir, "routines.json"));
+    const run = vi.fn(async () => ({ summary: "Done", sessionId: reserved }));
+    const live = wire(run, {}, reopened, undefined, memory);
+    await live.ready;
+    expect(reopened.list()[0]).toMatchObject({ lastFailure: { kind: "error", firedAt: first.lastFiredAt } });
+    expect(reopened.list()[0]?.dismissedAt).toBeUndefined();
+    const retry = requiredFixture(await reopened.markFired(item.id));
+    requiredFixture(live.handlers.llm)({ routine: { ...retry } });
+    await vi.waitFor(() => expect(live.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: reserved }));
+    expect(reopened.list()[0]?.targetSessionId).toBe(reserved);
+    expect(memory.sessions.loadSessionMetadata(requiredFixture(reserved))?.title).toBe("Morning check");
+  } finally {
     memory.sessions.closeSearchIndex();
   }
 }));
