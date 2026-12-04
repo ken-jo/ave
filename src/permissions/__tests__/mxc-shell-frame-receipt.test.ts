@@ -125,6 +125,15 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
     await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
     expect(await finish()).toMatchObject({ code: null, startFailed: true, rejected: false, grantSent: true });
   });
+
+  it("reports a contract stop receipt after the grant and before ready", async () => {
+    const { header, key, control, hostFrames, finish } = launchShell({ cwdIdentity: ownCwdIdentity() });
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
+    const failure = { type: "error", code: "contract", message: "Control channel failed" } as const;
+    const stopped = encodeMxcFrame({ ...header, sequence: 1, ...failure }, key, "supervisor");
+    expect(await finish(stopped)).toMatchObject({ code: null, rejected: true, grantSent: true, failure });
+  });
 });
 
 describe("macOS shell frame order", () => {

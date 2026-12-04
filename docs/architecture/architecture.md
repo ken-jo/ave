@@ -431,7 +431,7 @@ report, the block shows “exit unknown”.
 | [Broker shell failure](../../src/tools/shell-tools.ts#L2288) | The shell request was never successfully written to the broker. |
 | [Background host shell](../../src/tools/shell-tools.ts#L2515) | The prelude closed without granting execution. |
 | [Checked shell result](../../src/tools/shell-tools.ts#L2594) | The attempt failed before observation opened. Every local launch opens observation before spawn. |
-| [POSIX container completion](../../src/tools/shell-tools.ts#L2942) | A start refusal was reported, or the macOS supervisor lost its channel or confirmed cancellation before the host sent the grant. |
+| [POSIX container completion](../../src/tools/shell-tools.ts#L2942) | The Linux launcher reported a start refusal. On macOS, the host had sent no grant when the supervisor reported rejection, lost its channel before readiness, or confirmed cancellation. |
 | [POSIX container unwind](../../src/tools/shell-tools.ts#L2997) | An error or cancellation occurred before a child PID was obtained. |
 | [Foreground Bash spawn](../../src/tools/shell-tools.ts#L3298) | The spawn call threw. |
 | [Windows container unwind](../../src/tools/shell-tools.ts#L4976) | An error or cancellation occurred before a launcher PID was obtained. |

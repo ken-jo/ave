@@ -2937,7 +2937,7 @@ async function runPosixContainerShell(input: {
     const runFailed = "runFailed" in exit && exit.runFailed;
     const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
     const startFailed = "startFailed" in exit && exit.startFailed;
-    const refused = exit.rejected || ("grantSent" in exit && !exit.grantSent && (startFailed || exit.cancelled));
+    const refused = "grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected;
     observedOutcome = refused
       ? { kind: "not-run", reason: exit.cancelled ? "cancelled-before-start" : "container-refused" }
       : { kind: "ran", exitCode: exit.code === -1 ? null : exit.code,

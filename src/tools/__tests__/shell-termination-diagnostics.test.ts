@@ -514,6 +514,9 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
   });
   it.runIf(platform === "darwin").each([
     ["channel loss after the grant", { grantSent: true, startFailed: true, cleanupUnverified: true }, undefined],
+    ["a contract stop receipt after the grant and before ready", {
+      grantSent: true, rejected: true, failure: { type: "error", code: "contract", message: "Control channel failed" },
+    }, undefined],
     ["channel loss before the grant", { grantSent: false, startFailed: true, cleanupUnverified: true }, "container-refused"],
     ["confirmed cancellation before the grant", { grantSent: false, cancelled: true }, "cancelled-before-start"],
   ] as const)("settles the command block after %s", async (_scenario, outcome, reason) => {
