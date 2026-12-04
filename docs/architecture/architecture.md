@@ -2126,6 +2126,21 @@ improvement.
 
 ### Host terminals and conversation shells
 
+A background Bash command remains one command block on its issued route. A
+POSIX contained block has its own native job and keeps its prepared HOME and
+invocation proxy after the tool returns. The shell task registry owns its
+read cursor and cooperative stop. The rolling tail reports skipped characters
+and, when retained, the output spill can be paged by the owning conversation.
+The desktop can stop individual tasks or every stoppable task in scope.
+Conversation close and app shutdown wait for the native exit and cleanup.
+
+The macOS profile keeps its per-invocation proxy egress boundary. Linux keeps
+its own network namespace and a running writable command can hold host Git
+operations until post-exit cleanup. A Linux recovery marker binds a launcher
+to its process identity. An unconfirmed exit retains the staging marker.
+On macOS the supervisor handles owner loss, and a remaining marker is
+reported when boot cannot establish the workload's disposition.
+
 PTY termination uses `killPty` in `src/main/terminal/pty-kill.ts`: Windows omits signals, including forced cleanup; POSIX retains the requested signal. Windows termination is single-shot per native agent, including while enumeration is pending. The request guard remains set even after failure because native handles may already have been released. Windows tab close skips the POSIX three-second signal escalation and retains session ownership until exit.
 
 The `node-pty@1.1.0` patch in `patches/node-pty@1.1.0.patch` reads console members before native teardown and sweeps only the returned list. Lookup failure, agent exit without a result, or timeout yields an empty list rather than a cached shell PID. Remove the patch when an upstream release fixes [node-pty#952](https://github.com/microsoft/node-pty/issues/952), including the ordering and failure behavior. Any integrity manifest covering these dependency files must be regenerated when adopting or removing the patch.
