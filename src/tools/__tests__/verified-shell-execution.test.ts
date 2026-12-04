@@ -1,8 +1,16 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import * as shellPolicy from "../../permissions/shell-policy-handoff.js";
+import { runWithToolExecutionCwd } from "../execution-context.js";
+import { ToolExecutor } from "../executor.js";
+import { ToolRegistry } from "../registry.js";
+import { userPermissionContext } from "./tool-context-fixture.js";
 import { issueFilesystemSandboxBlock, sandboxBlockForResult } from "../../shared/sandbox-block.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import { Duplex, PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -47,6 +55,8 @@ vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutabl
 vi.mock("../../shared/powershell-startup-policy.js", async original => ({
   ...await original<typeof import("../../shared/powershell-startup-policy.js")>(), isPowerShellStartupPinned: () => true,
 }));
+
+withSourceHostResources();
 
 const ORIGINAL_PLATFORM = process.platform;
 const nativeChildProcess = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -119,6 +129,75 @@ async function fixture(sandboxed = false, command = "bash --noprofile --norc -p 
   handles.push(handle);
   return { cwd, executable, shadowDirectory, identity, handle };
 }
+
+it.runIf(ORIGINAL_PLATFORM === "darwin").each(["bash", "powershell"] as const)(
+  "withholds the %s workload grant when an admitted read input changes", async (dialect) => {
+    const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "verified-host-handoff-")));
+    roots.push(cwd);
+    const path = join(cwd, "input.txt");
+    const protectedPath = join(cwd, ".env");
+    writeFileSync(path, "original");
+    writeFileSync(protectedPath, "protected fixture");
+    const changeInput = vi.fn(() => {
+      renameSync(path, join(cwd, "original.txt"));
+      if (dialect === "bash") symlinkSync(protectedPath, path);
+      else writeFileSync(path, "replaced");
+    });
+    setShellSandboxRequestedAtBoot(false);
+    const command = dialect === "bash" ? "cat input.txt" : "Get-Content -LiteralPath input.txt";
+    vi.mocked(installation.resolveVerifiedExecutableAsync).mockImplementation(async ([candidate]) => (
+      candidate === undefined ? null : { executable: candidate.executable }
+    ));
+    const originalHandoff = shellPolicy.withShellPolicyHandoff;
+    if (dialect === "bash") {
+      vi.spyOn(shellPolicy, "withShellPolicyHandoff").mockImplementation((handoff, prepare, inspectInputs) =>
+        originalHandoff(handoff, async () => {
+          await prepare?.();
+          changeInput();
+        }, inspectInputs));
+    }
+    const grants: string[] = [];
+    const spawn = vi.spyOn(childProcess, "spawn");
+    if (dialect === "powershell") {
+      const response = JSON.stringify(parsedCommandResponse(command, ["Get-Content", "-LiteralPath", "input.txt"]));
+      spawn.mockImplementationOnce(() => completedChild(response))
+        .mockImplementationOnce(() => completedChild(response, changeInput));
+    }
+    spawn.mockImplementationOnce(() => {
+      const { child, stdout, stderr } = controlledChild();
+      const control = new Duplex({
+        read() {},
+        write(data, _encoding, callback) {
+          grants.push(data.toString("ascii"));
+          callback();
+          queueMicrotask(() => {
+            stdout.end();
+            stderr.end();
+            Object.assign(child, { exitCode: 0 });
+            child.emit("exit", 0, null);
+            child.emit("close", 0, null);
+          });
+        },
+      });
+      Object.assign(child, { stdio: [null, stdout, stderr, control] });
+      queueMicrotask(() => control.push("R"));
+      return child as ReturnType<typeof childProcess.spawn>;
+    });
+    const pm = new PermissionManager(join(cwd, "permissions.json"));
+    const registry = new ToolRegistry();
+    registry.register(dialect === "bash" ? new BashTool() : new PowerShellTool());
+    const dock = { isDestroyed: () => false, send: vi.fn() };
+    const executor = new ToolExecutor(registry, undefined, pm, undefined, new ApprovalGate(dock as never));
+    const [result] = await runWithToolExecutionCwd(cwd, () => executor.executeAll(
+      [{ id: "verified-read-handoff", name: dialect, input: { command, timeoutSeconds: 5 } }],
+      { sessionId: "verified-read-handoff", permissionContext: userPermissionContext() },
+    ));
+    expect(changeInput).toHaveBeenCalledOnce();
+    expect(dock.send).not.toHaveBeenCalled();
+    expect(grants).toEqual(["D"]);
+    expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("inspected inputs changed") });
+  },
+);
 
 it("retains raw authority identity while binding absolute image argv despite a shadow search path", async () => {
   const { executable, shadowDirectory, identity, handle } = await fixture();

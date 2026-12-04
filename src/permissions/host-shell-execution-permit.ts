@@ -366,13 +366,15 @@ export async function withHostShellExecutionHandoff<T>(
   authorization: HostShellSpawnAuthorization,
   handoff: (hold: HostShellSpawnDirectoryHold) => T & (T extends PromiseLike<unknown> ? never : unknown),
   prepare?: () => Promise<void>,
+  validateInputs?: () => Promise<boolean>,
 ): Promise<T | undefined> {
   const record = pendingHandoffs.get(authorization);
   pendingHandoffs.delete(authorization);
   let hold: HostShellSpawnDirectoryHold | undefined;
+  let inputsCurrent = true;
   try {
     return await withShellPolicyHandoff(() => {
-      if (record === undefined || hold === undefined ||
+      if (!inputsCurrent || record === undefined || hold === undefined ||
         (record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
         !isHostShellSpawnDirectoryCurrent(record)) return undefined;
       hold.assertHeld();
@@ -381,6 +383,8 @@ export async function withHostShellExecutionHandoff<T>(
     }, async () => {
       await prepare?.();
       if (record !== undefined) hold = await holdHostShellSpawnDirectory(authorization);
+    }, record === undefined || validateInputs === undefined ? undefined : async () => {
+      inputsCurrent = await validateInputs();
     });
   } finally {
     await hold?.dispose();

@@ -9,7 +9,10 @@ import { withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from 
  * authority now. With a permit it is the permit's execution handoff; `grant` is called synchronously inside it, with
  * nothing awaited after the last check, and reports whether the grant went out.
  */
-export function hostShellGrantAuthorizer(authorization: HostShellSpawnAuthorization | undefined): (grant: () => boolean) => Promise<boolean> {
+export function hostShellGrantAuthorizer(
+  authorization: HostShellSpawnAuthorization | undefined,
+  validateInputs?: () => Promise<boolean>,
+): (grant: () => boolean) => Promise<boolean> {
   const gate = currentEffectGateContext();
   const authority = gate?.permissionContext?.remoteControllerAuthority;
   const sessionId = gate?.sessionId;
@@ -21,7 +24,7 @@ export function hostShellGrantAuthorizer(authorization: HostShellSpawnAuthorizat
       await refresh();
       return isRemoteControllerBoundToSession(authority, sessionId) && grant();
     }
-    return await withHostShellExecutionHandoff(authorization, () => isRemoteControllerBoundToSession(authority, sessionId) && grant(), refresh) === true;
+    return await withHostShellExecutionHandoff(authorization, () => isRemoteControllerBoundToSession(authority, sessionId) && grant(), refresh, validateInputs) === true;
   };
 }
 
@@ -30,8 +33,9 @@ export function attachHostShellControlChannel(
   child: ChildProcess,
   authorization: HostShellSpawnAuthorization,
   signal?: AbortSignal,
+  validateInputs?: () => Promise<boolean>,
 ): { readonly rejected: boolean; readonly ready: Promise<boolean>; dispose(): void } {
-  const authorize = hostShellGrantAuthorizer(authorization);
+  const authorize = hostShellGrantAuthorizer(authorization, validateInputs);
   const channel = child.stdio[3] as Duplex | null | undefined;
   let state: "waiting" | "validating" | "granted" | "rejected" = "waiting";
   let finish!: (granted: boolean) => void;
