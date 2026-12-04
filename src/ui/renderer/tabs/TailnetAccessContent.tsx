@@ -88,9 +88,9 @@ const STEP_REASONS = {
   identity: "tailnetAccessTab.errorOwnerIdentityUnavailable",
   "create-code": "tailnetAccessTab.inviteDescription",
   "enter-code": "tailnetAccessTab.enterCode",
-  "code-claimed": "tailnetAccessTab.codeClaimed",
+  paired: "tailnetAccessTab.devicePaired",
   "own-device": "tailnetSetup.ownDeviceAdmissionOn",
-  "await-claim": "tailnetAccessTab.awaitClaim",
+  "await-visit": "tailnetAccessTab.awaitVisit",
   approve: "tailnetAccessTab.pairingsDescription",
   "no-active-pairing": "tailnetAccessTab.noActivePairing",
   "create-share": "tailnetAccessTab.awaitShare",
@@ -110,7 +110,7 @@ const PHONE_PREVIEW = {
   shared: "tailnetWorkReviews.connected",
   approval: "tailnetAccessTab.awaitApproval",
   connected: "tailnetAccessTab.awaitShare",
-  code: "tailnetAccessTab.enterCode",
+  visit: "tailnetAccessTab.awaitVisit",
 } as const;
 
 function formatCountdown(ms: number): string {
@@ -310,7 +310,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     : steps.sharingCurrentConversation ? "shared"
     : steps.pending.length > 0 ? "approval"
     : steps.active.length > 0 || observer?.ownDeviceAdmission ? "connected"
-    : "code";
+    : "visit";
 
   return (
     <div className="space-y-4" data-testid="tailnet-access-content" data-settings-section="remote-tailnet" tabIndex={-1}>

@@ -512,7 +512,7 @@ async function applyOwnDeviceAdmission(input: {
   }
 }
 
-// An existing pairing can wait for approval or a share. Automatic pairing requires the saved owner admission.
+// A verified owner's first visit creates a pending pairing. Saved admission can also activate it.
 async function resolveTailnetDeviceStatus(input: {
   readonly store: TailnetPairingShareStore;
   readonly namespace: FeatureNamespaceHandle;
@@ -527,13 +527,13 @@ async function resolveTailnetDeviceStatus(input: {
     if (input.getOwnerLogin() !== input.login) {
       return pairingDeviceStatus(null, false);
     }
+    if (input.store.currentPairing(input.actorId) === null) {
+      const invitation = await input.store.createInvitation();
+      await input.store.claimInvitation(invitation.code, input.actorId);
+    }
     const admitted = await readOwnDeviceAdmission(input.namespace);
     input.assertIdentity();
     if (admitted !== null) {
-      if (input.store.currentPairing(input.actorId) === null) {
-        const invitation = await input.store.createInvitation();
-        await input.store.claimInvitation(invitation.code, input.actorId);
-      }
       await applyOwnDeviceAdmission({
         store: input.store,
         namespace: input.namespace,

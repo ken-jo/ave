@@ -10,8 +10,8 @@ export function verifiedTailnetPhoneOrigin(snapshot: TailnetObserverSnapshot | n
 type StepStatus = "done" | "current" | "waiting" | "blocked";
 type StepReason =
   | "checking" | "observer-unavailable" | "tailnet-not-ready" | "setup-required" | "web-unavailable"
-  | "sharing-unavailable" | "identity" | "create-code" | "enter-code" | "code-claimed"
-  | "own-device" | "await-claim" | "approve" | "no-active-pairing" | "create-share" | "no-devices";
+  | "sharing-unavailable" | "identity" | "create-code" | "enter-code" | "paired"
+  | "own-device" | "await-visit" | "approve" | "no-active-pairing" | "create-share" | "no-devices";
 type Step = { readonly status: StepStatus; readonly reason?: StepReason };
 
 export function projectTailnetPairingSteps(input: {
@@ -43,14 +43,14 @@ export function projectTailnetPairingSteps(input: {
     : null;
   const ownDevice = observer?.ownDeviceAdmission === true;
   const invite: Step = sharingBlock ?? (hasInvitation ? { status: "current", reason: "enter-code" }
-    : pairings.length > 0 ? { status: "done", reason: "code-claimed" }
+    : pairings.length > 0 ? { status: "done", reason: "paired" }
     : ownDevice ? { status: "done", reason: "own-device" }
     : origin === null ? { status: "waiting", reason: "web-unavailable" }
-    : { status: "current", reason: "create-code" });
+    : { status: "waiting", reason: "create-code" });
   const approval: Step = sharingBlock ?? (pending.length > 0 ? { status: "current", reason: "approve" }
     : ownDevice ? { status: "done", reason: "own-device" }
     : active.length > 0 ? done
-    : { status: "waiting", reason: "await-claim" });
+    : { status: "waiting", reason: origin === null ? "web-unavailable" : "await-visit" });
   const share: Step = sharingBlock ?? (sharingCurrentConversation ? done
     : active.length === 0 ? { status: "waiting", reason: "no-active-pairing" }
     : { status: "current", reason: "create-share" });

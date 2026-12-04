@@ -398,7 +398,7 @@ describe("Tailnet observer lifecycle", () => {
     expect(claimInvitation).toHaveBeenCalledOnce();
   });
 
-  it("requires a code for the signed-in owner when automatic admission is off", async () => {
+  it("starts one pending pairing on the verified owner's first visit with automatic admission off", async () => {
     const ACTOR = ("tailnet:" + "b".repeat(64)) as `tailnet:${string}`;
     const OWNER_LOGIN = "owner@example.test";
     let pairing: { readonly id: string; readonly state: "pending"; readonly expiresAt: number } | null = null;
@@ -440,12 +440,12 @@ describe("Tailnet observer lifecycle", () => {
     expect(deviceStatus).toBeTypeOf("function");
 
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
-      .resolves.toEqual({ pairing: "none", ownDevice: false });
-    expect(createInvitation).not.toHaveBeenCalled();
-    await claimInvitation();
+      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+    expect(createInvitation).toHaveBeenCalledOnce();
+    expect(claimInvitation).toHaveBeenCalledOnce();
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
       .resolves.toEqual({ pairing: "pending", ownDevice: false });
-    expect(createInvitation).not.toHaveBeenCalled();
+    expect(createInvitation).toHaveBeenCalledOnce();
     await expect(deviceStatus?.("guest@example.test", ACTOR, () => {}))
       .resolves.toEqual({ pairing: "none", ownDevice: false });
   });
@@ -1812,15 +1812,20 @@ describe("own-device admission", () => {
       .toEqual({ version: 1, admittedActorId: null });
     expect(admissionEvents()).toEqual([expect.objectContaining({ action: "revoked" })]);
 
-    // A new connection requires another code after releasing admission.
+    // A new visit starts a new pending pairing and requires desktop approval.
     const deviceStatus = await deviceStatusFor({
       namespace,
       runtime: fakeRuntime(store),
       probeLogin: OWNER_LOGIN,
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "none", ownDevice: false });
-    expect(store.pairings.at(-1)).toMatchObject({ state: "revoked" });
+      .resolves.toEqual({ pairing: "pending", ownDevice: false });
+    expect(store.pairings).toEqual([
+      { id: PENDING_ID, actorId: OWN_ACTOR, state: "revoked" },
+      expect.objectContaining({ actorId: OWN_ACTOR, state: "pending" }),
+    ]);
+    expect(store.activatePairing).not.toHaveBeenCalled();
+    expect(admissionEvents()).toEqual([expect.objectContaining({ action: "revoked" })]);
   });
 
   it("moves the admission with the desktop's account and revokes the old one", async () => {
@@ -1858,7 +1863,7 @@ describe("own-device admission", () => {
       probeLogin: OWNER_LOGIN,
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "none", ownDevice: false });
+      .resolves.toEqual({ pairing: "pending", ownDevice: false });
     expect(store.activatePairing).not.toHaveBeenCalled();
   });
 

@@ -338,18 +338,19 @@ describe("Tailnet pairing step projection", () => {
     ["unavailable", null, null, false, ["observer-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable"]],
     ["no tailnet", { ...setup, verifiedWebOrigin: null, environment: { ...setup.environment, state: "cli-not-found" as const } }, null, false, ["tailnet-not-ready", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable"]],
     ["needs setup", observerSnapshot(), null, false, ["setup-required", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable"]],
-    ["unverified origin", { ...setup, verifiedWebOrigin: null }, empty, false, ["web-unavailable", "web-unavailable", "await-claim", "no-active-pairing", "no-devices"]],
+    ["unverified origin", { ...setup, verifiedWebOrigin: null }, empty, false, ["web-unavailable", "web-unavailable", "web-unavailable", "no-active-pairing", "no-devices"]],
     ["sharing disabled", setup, null, false, [undefined, "sharing-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable"]],
     ["identity unavailable", setup, { ...empty, ownerIdentityError: "tailnet-owner-identity-unavailable" as const }, false, [undefined, "identity", "identity", "identity", "identity"]],
-    ["create code", setup, empty, false, [undefined, "create-code", "await-claim", "no-active-pairing", "no-devices"]],
-    ["invite", setup, { ...empty, invitations: SAFE_SNAPSHOT.invitations }, false, [undefined, "enter-code", "await-claim", "no-active-pairing", "no-devices"]],
-    ["approve", setup, pending, false, [undefined, "code-claimed", "approve", "no-active-pairing", "approve"]],
+    ["create code", setup, empty, false, [undefined, "create-code", "await-visit", "no-active-pairing", "no-devices"]],
+    ["invite", setup, { ...empty, invitations: SAFE_SNAPSHOT.invitations }, false, [undefined, "enter-code", "await-visit", "no-active-pairing", "no-devices"]],
+    ["approve", setup, pending, false, [undefined, "paired", "approve", "no-active-pairing", "approve"]],
     ["automatic", { ...setup, ownDeviceAdmission: true }, empty, false, [undefined, "own-device", "own-device", "no-active-pairing", "no-devices"]],
-    ["ready to share", setup, { ...SAFE_SNAPSHOT, invitations: [] }, false, [undefined, "code-claimed", undefined, "create-share", "create-share"]],
-    ["shared", setup, { ...shared, invitations: [] }, false, [undefined, "code-claimed", undefined, undefined, undefined]],
+    ["ready to share", setup, { ...SAFE_SNAPSHOT, invitations: [] }, false, [undefined, "paired", undefined, "create-share", "create-share"]],
+    ["shared", setup, { ...shared, invitations: [] }, false, [undefined, "paired", undefined, undefined, undefined]],
   ] as const)("%s", (_name, observer, sharing, loading, reasons) => {
     const steps = projectTailnetPairingSteps({ observer, sharing, loading, now: 1000 });
     expect([steps.setup, steps.invite, steps.approval, steps.share, steps.devices].map(step => step.reason)).toEqual(reasons);
+    if (_name === "create code") expect(steps.invite.status).toBe("waiting");
     if (_name === "automatic") expect(steps.approval.status).toBe("done");
     if (_name === "identity unavailable") expect(steps.approval.status).toBe("blocked");
   });
