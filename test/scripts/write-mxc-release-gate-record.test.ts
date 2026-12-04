@@ -164,7 +164,8 @@ describe("release-gate record producer", () => {
       createHash("sha256").update(readFileSync(probeOutputFile)).digest("hex"),
     );
     expect(file).toBe(join(root, "resources", "mxc-release-gate", "x64.json"));
-    expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.0", identity))).toEqual({ ok: true, evidence: OBSERVED });
+    expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.0", identity))).toEqual({ ok: true, evidence: OBSERVED,
+      bootstrapSha256: createHash("sha256").update("bytes of windows-job/x64/ave-job.exe").digest("hex") });
     expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.1", identity))).toEqual({ ok: false, reason: "build-mismatch" });
 
     plainFs.writeFileSync(join(resources, "app.asar"), asarFixture("rebuilt.js"));

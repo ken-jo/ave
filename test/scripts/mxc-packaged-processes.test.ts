@@ -84,7 +84,7 @@ describe("probe identity journals", () => {
       expect(await readObservation(path.join(root, `ack-${child.pid}.json`))).toEqual({ token, nonce, pid: child.pid });
       expect(await readdir(root)).not.toContain("grandchild.json");
       const main = await readFile("tools/mxc-probes/packaged-main.ts", "utf8");
-      expect(main).toContain('path.join(runDirectory, "fixture.mjs"), mode, token');
+      expect(main).toContain('path.join(runDirectory, "fixture.mjs"), lifetime ? "lifetime" : mode, token');
     } finally {
       if (child.exitCode === null && child.signalCode === null) { child.kill(); await completion; }
       await rm(root, { recursive: true, force: true });
