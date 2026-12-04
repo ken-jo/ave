@@ -1,5 +1,6 @@
 // Corrupt rule files throw and writers refuse to overwrite them; nothing is silently dropped. Stored broad wildcards remain visible/removable but inert, survive unrelated writes unchanged, and cannot be newly saved.
 import type { PermissionRule } from "../permission-manager.js";
+import { isShellExecutableIdentity } from "./git-bash-executable.js";
 import {
   ENFORCED_RULE_KINDS,
   RuleSpecifierError,
@@ -49,12 +50,16 @@ const ACTIONS: ReadonlySet<string> = new Set(["allow", "deny", "ask"]);
 export function validatePermissionRule(rule: unknown): PermissionRule {
   if (!rule || typeof rule !== "object" || Array.isArray(rule)) throw new RuleSpecifierError(String(rule), "rule must be an object");
   const candidate = rule as Record<string, unknown>;
-  const { pattern, action, tier, source } = candidate;
+  const { pattern, action, tier, source, gitBashExecutable } = candidate;
   if (typeof pattern !== "string" || pattern.length === 0) throw new RuleSpecifierError(String(pattern), "pattern must be a non-empty string");
   if (typeof action !== "string" || !ACTIONS.has(action)) throw new RuleSpecifierError(pattern, `unknown action ${String(action)}`);
   if (tier !== undefined && tier !== "read" && tier !== "write") throw new RuleSpecifierError(pattern, `unknown tier ${String(tier)}`);
   if (source !== undefined && typeof source !== "string") throw new RuleSpecifierError(pattern, "source must be a string");
   if (isRetiredHostTerminalRule(pattern)) throw new RetiredRuleError(pattern, "host terminal rules are no longer used; remove this stored rule");
+  if (gitBashExecutable !== undefined &&
+      (!/^GitBash(?:Prefix)?\(/.test(pattern) || !isShellExecutableIdentity(gitBashExecutable))) {
+    throw new RuleSpecifierError(pattern, "invalid shell executable identity");
+  }
   if (isRuleSpecifier(pattern)) {
     const spec = parseRuleSpecifier(pattern);
     if (source !== undefined) throw new RuleSpecifierError(pattern, "specifier rules do not take a source");

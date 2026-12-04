@@ -53,6 +53,9 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const selected = identity.plan.bashInterpreter ?? resolveShell("bash");
   const shell = Object.freeze({ ...selected });
   const interpreterStamp = identity.plan.bashInterpreter === undefined ? undefined : shellInterpreterStamp(shell.cmd);
+  if (shell.fileStamp !== undefined && interpreterStamp !== shell.fileStamp) {
+    throw new Error("The selected Bash interpreter changed after startup");
+  }
   const wrapperBaseline = captureSandboxEnvironmentBaseline();
   const safe = shellEnvForChild(shell, identity.plan.mode === "plain" ? buildHostShellChildEnv() : buildSafeChildEnv());
   const hostHome = getPolicyHome(safe);

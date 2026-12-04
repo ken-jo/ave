@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,8 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { ProjectRuleScopes } from "../rules/rule-scopes.js";
+import { resolveGitBashExecutable } from "../rules/git-bash-executable.js";
+import { buildHostShellExecutionPermitBinding, consumeHostShellExecutionPermitForSpawn, mintHostShellExecutionPermit } from "../host-shell-execution-permit.js";
 
 // The expected behavior comes from docs/architecture/permission-decision-tree.md.
 describe("permission manager pipeline integration", () => {
@@ -47,6 +49,79 @@ describe("permission manager pipeline integration", () => {
       lookup.mockRestore();
     }
   });
+
+  it.skipIf(process.platform !== "win32")("asks again for an old project prefix without executable identity", async () => {
+    const cwd = join(directory, "project");
+    mkdirSync(join(cwd, "bin"), { recursive: true });
+    writeFileSync(join(cwd, "bin", "printf.exe"), "fixture");
+    await new ProjectRuleScopes(directory).addRule(cwd, { pattern: "GitBashPrefix(printf ready)", action: "allow" });
+    await manager.ensureProjectRulesLoaded(cwd);
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
+      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+        confines: { filesystem: true, process: true, network: true } },
+      bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
+    });
+    const result = manager.checkDetailed("bash", "builtin", "shell", undefined, {
+      projectRulesCwd: cwd, hostShellExecutionPlan: plan,
+      ruleSubject: { kind: "shell", dialect: "bash", command: "printf ready more", cwd },
+      shellExecution: { runsSandboxed: false, environmentSnapshot: { PATH: "bin" } },
+    });
+    expect(result).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+  });
+
+  it.skipIf(process.platform !== "win32").each(["GitBashPrefix(sort -r)", "GitBash(sort -r)"])(
+    "asks again for %s when command resolution changes",
+    async (pattern) => {
+      const projectRoot = join(directory, "project");
+      const first = join(projectRoot, "first");
+      const second = join(projectRoot, "second");
+      const trusted = join(directory, "tools");
+      const other = join(directory, "other-tools");
+      const local = join(second, "bin");
+      for (const folder of [first, local, trusted, other, join(projectRoot, ".git", "objects"), join(projectRoot, ".git", "refs")]) {
+        mkdirSync(folder, { recursive: true });
+      }
+      writeFileSync(join(projectRoot, ".git", "HEAD"), "ref: refs/heads/main\n");
+      for (const folder of [trusted, other, local]) writeFileSync(join(folder, "sort.exe"), "fixture");
+      const plan = buildHostShellExecutionPlan({
+        platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
+        activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+          confines: { filesystem: true, process: true, network: true } },
+        bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
+      });
+      const command = "sort -r";
+      const environment = Object.freeze({ PATH: trusted });
+      const proof = resolveGitBashExecutable({ command, cwd: first, projectRoot, environment });
+      expect(proof?.executable).toMatchObject({ path: join(trusted, "sort.exe"), identity: expect.stringMatching(/^file:/) });
+      await manager.addRulePersist({ pattern, action: "allow", gitBashExecutable: proof!.executable }, { kind: "project", projectCwd: first });
+      await manager.ensureProjectRulesLoaded(second);
+      const check = (cwd: string, environmentSnapshot: Readonly<Record<string, string>>) =>
+        manager.checkDetailed("bash", "builtin", "shell", undefined, {
+          projectRulesCwd: cwd, hostShellExecutionPlan: plan,
+          ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
+          shellExecution: { runsSandboxed: false, environmentSnapshot },
+        });
+      expect(check(second, { PATH: other }).decision).toBe("ask");
+      expect(check(second, { PATH: local }).decision).toBe("ask");
+      expect(check(second, { PATH: `bin;${trusted}` }).decision).toBe("ask");
+      expect(check(second, { PATH: trusted, BASH_ENV: "startup" }).decision).toBe("ask");
+      const decision = check(second, environment);
+      expect(decision).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
+      const binding = buildHostShellExecutionPermitBinding({
+        plan, toolName: "bash", toolUseId: "shell-use", rawInput: { command }, executionCwd: second, extraAllowedDirectories: [],
+      });
+      expect(binding).toBeDefined();
+      const permit = mintHostShellExecutionPermit({
+        plan, answer: undefined, allowRuleDecision: decision, permissionManager: manager, binding: binding!,
+      });
+      expect(permit).toBeDefined();
+      renameSync(join(trusted, "sort.exe"), join(trusted, "previous.exe"));
+      writeFileSync(join(trusted, "sort.exe"), "fixture");
+      expect(consumeHostShellExecutionPermitForSpawn({ ...binding!, permit, shellEnvironment: environment })).toBeUndefined();
+      expect(check(second, environment).decision).toBe("ask");
+    },
+  );
 
   function pauseSession(sessionId: string): void {
     for (let index = 0; index < 3; index += 1) manager.getJudgeBreaker().record(sessionId, "ask", `block-${index}`);

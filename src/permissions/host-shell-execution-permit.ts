@@ -26,6 +26,7 @@ import {
   type ShellAllowRuleAuthorization,
 } from "./permission-manager.js";
 import { withShellPolicyHandoff } from "./shell-policy-handoff.js";
+import { gitBashExecutableCurrent, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
 
 export type HostShellToolName = "bash" | "powershell";
 
@@ -70,6 +71,7 @@ interface PermitRecord extends HostShellExecutionPermitBinding {
 
 export interface HostShellSpawnAuthorization {
   readonly cwdIdentity: ShellWorkingDirectoryIdentity;
+  readonly gitBashExecutable?: Pick<GitBashExecutableProof, "executable" | "program">;
 }
 
 export function createShellApprovalDirectory(binding: HostShellExecutionPermitBinding) {
@@ -227,6 +229,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
       cwd: input.binding.resolvedCwd,
     }, input.permissionManager);
     if (allowRuleAuthorization === undefined) return undefined;
+    if (input.plan.fallbackReason === "git-bash-host" && allowRuleAuthorization.gitBashExecutable === undefined) return undefined;
     if (input.plan.executionRequest !== "host" && allowRuleAuthorization.floorPlanIdentity === undefined) return undefined;
   } else if (
     !consumeHostApprovedOneShotExecutionBinding(
@@ -269,6 +272,7 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
   justification: string | undefined;
   runInBackground: boolean;
   allowedDirectories: readonly string[] | (() => readonly string[]);
+  shellEnvironment?: Readonly<Record<string, string | undefined>>;
 }): HostShellSpawnAuthorization | undefined {
   if (input.permit === undefined) return undefined;
   const record = permits.get(input.permit);
@@ -276,6 +280,7 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
   permits.delete(input.permit);
   const valid = withLocalityDecision(() => {
     const allowedDirectories = typeof input.allowedDirectories === "function" ? input.allowedDirectories() : input.allowedDirectories;
+    const executable = record.allowRuleAuthorization?.gitBashExecutable;
     return (
       (record.allowRuleAuthorization === undefined || isShellAllowRuleAuthorizationCurrent(record.allowRuleAuthorization)) &&
       matchesShellWorkingDirectoryIdentity(record.resolvedCwd, record.cwdIdentity) &&
@@ -294,11 +299,15 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
       record.allowedDirectories.length === allowedDirectories.length &&
       record.allowedDirectories.every(
         (directory, index) => directory === allowedDirectories[index],
-      )
+      ) &&
+      (executable === undefined || executable.environment === input.shellEnvironment && gitBashExecutableCurrent(executable))
     );
   });
   if (!valid) return undefined;
-  const authorization = Object.freeze({ cwdIdentity: record.cwdIdentity });
+  const proof = record.allowRuleAuthorization?.gitBashExecutable;
+  const authorization = Object.freeze({ cwdIdentity: record.cwdIdentity,
+    ...(proof === undefined ? {} : { gitBashExecutable: Object.freeze({ executable: proof.executable, program: proof.program }) }),
+  });
   pendingHandoffs.set(authorization, record);
   return authorization;
 }
@@ -369,8 +378,10 @@ export async function withHostShellExecutionHandoff<T>(
   let hold: HostShellSpawnDirectoryHold | undefined;
   try {
     return await withShellPolicyHandoff(() => {
+      const executable = record?.allowRuleAuthorization?.gitBashExecutable;
       if (record === undefined || hold === undefined ||
         (record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
+        (executable !== undefined && !gitBashExecutableCurrent(executable)) ||
         !isHostShellSpawnDirectoryCurrent(record)) return undefined;
       hold.assertHeld();
       // This host's persisted policy mutations share this queue. Uncoordinated external edits after this final validation apply from the next command. The synchronous handoff grants the waiting child (or spawns it on platforms without a child guard); it must never await between validation and grant.

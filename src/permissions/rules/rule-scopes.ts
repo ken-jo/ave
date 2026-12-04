@@ -10,6 +10,7 @@ import { canonicalStringify } from "../../shared/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import type { PermissionRule } from "../permission-manager.js";
+import { sameShellExecutable } from "./git-bash-executable.js";
 import { isRuleSpecifier, literalRuleWord, parseRuleSpecifier, type RuleSpecifier } from "./rule-specifier.js";
 import { canonicalPowerShellName, POWERSHELL_COMMAND_POLICIES } from "./powershell-command-policy.js";
 import { inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, proveLiteralPowerShell, type ParsedPowerShellCommand, type PowerShellCommandInput } from "./powershell-exfiltration.js";
@@ -140,7 +141,9 @@ export class ProjectRuleScopes {
       };
     }
     const file = await updateProjectRulesFile(location, (current) => {
-      const exists = current.rules.some((r) => r.pattern === validated.pattern && r.action === validated.action && isCurrentShellRule(r));
+      const executable = validated.gitBashExecutable;
+      const exists = current.rules.some((r) => r.pattern === validated.pattern && r.action === validated.action &&
+        isCurrentShellRule(r) && (executable === undefined || sameShellExecutable(r.gitBashExecutable, executable)));
       if (!exists) current.rules = current.rules.filter((r) => !(r.pattern === validated.pattern && r.action === validated.action));
       if (!exists) {
         // Deny first so a reader scanning in order sees restrictions first; precedence does not depend on order (deny > ask > allow).

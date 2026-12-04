@@ -66,7 +66,7 @@ import {
   POWERSHELL_RECURSIVE_TRAVERSAL_REASON,
 } from "../shared/powershell-recursive-traversal.js";
 import { getPolicyHome } from "../shared/policy-home.js";
-import { hostPathForShellPath, shellQuote } from "../lib/shell-resolver.js";
+import { hostPathForShellPath, shellPathForHostPath, shellQuote } from "../lib/shell-resolver.js";
 import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { createLiveOutputStream, toolOutputProgressFromMetadata, type ToolOutputProgressSink } from "./tool-output-progress.js";
@@ -2038,6 +2038,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         executionMode: input.executionMode ?? "default",
         justification: input.justification,
         runInBackground: input.run_in_background ?? false,
+        shellEnvironment: preparedShellFacts(prepared).environment,
         allowedDirectories: process.platform === "win32"
           ? () => canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories)
           : canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories),
@@ -3274,7 +3275,14 @@ async function spawnWithTimeout(
   signal?.throwIfAborted();
   const { shell, environment } = preparedShellCommand(prepared);
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
-  const { argv, probe } = preparedShellCwdProbe(prepared, prelude);
+  const executable = spawnAuthorization?.gitBashExecutable;
+  const guard = executable === undefined ? prelude : (() => {
+    const program = shellQuote(executable.program);
+    const path = shellQuote(shellPathForHostPath(shell, executable.executable.path));
+    const pin = executable.program.includes("/") ? "" : ` && builtin hash -p ${path} -- ${program}`;
+    return `if [[ $(builtin type -t -- ${program}) == file && $(builtin type -P -- ${program}) -ef ${path} ]]${pin}; then :; else builtin printf '%s\\n' 'The approved executable changed. Request approval again.' >&2; exit 126; fi; `;
+  })();
+  const { argv, probe } = preparedShellCwdProbe(prepared, guard);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
   const launch = (): Promise<SpawnResult> => new Promise((resolve) => {
     signal?.throwIfAborted();

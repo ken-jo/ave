@@ -19,6 +19,7 @@ export type ResolvedShellCommand = {
   cmd: string;
   shellArgs: (script: string) => string[];
   windowsFlavor?: WindowsShellFlavor;
+  fileStamp?: string;
 };
 
 type ShellDialect = "posix" | "bash";
@@ -32,6 +33,7 @@ export interface BashCapabilities {
 }
 const bashCapabilities = new WeakMap<ResolvedShellCommand, Map<string, Readonly<BashCapabilities>>>();
 let bootBashCapabilities: { path: string; stamp: string; locale: string; facts: Readonly<BashCapabilities> } | undefined;
+let bootBashInterpreter: Readonly<ResolvedShellCommand> | undefined;
 
 export function shellInterpreterStamp(path: string): string {
   const stat = statSync(path, { bigint: true });
@@ -45,12 +47,12 @@ function shellLocale(environment: Readonly<Record<string, string>>): string {
 
 /** Run before the Windows container route is published. */
 export function prepareWindowsBashAtBoot(): void {
-  if (cachedErrors.has("bash")) return;
+  if (bootBashInterpreter !== undefined || cachedErrors.has("bash")) return;
   try {
     const shell = resolveShell("bash");
     if (shell.windowsFlavor !== "msys") return;
     const stamp = shellInterpreterStamp(shell.cmd);
-    if (bootBashCapabilities?.path === shell.cmd && bootBashCapabilities.stamp === stamp) return;
+    bootBashInterpreter = Object.freeze({ ...shell, fileStamp: stamp });
     const environment = shellEnvForChild(shell, buildSafeChildEnv());
     delete environment.PWD;
     bashCapabilities.delete(shell);
@@ -59,12 +61,17 @@ export function prepareWindowsBashAtBoot(): void {
       bootBashCapabilities = { path: shell.cmd, stamp, locale: shellLocale(environment), facts };
     }
   } catch {
+    if (bootBashInterpreter === undefined && cachedShells.get("bash")?.windowsFlavor === "msys") {
+      cachedShells.delete("bash");
+      cachedErrors.set("bash", new ShellMismatchError("The selected Bash executable could not be verified."));
+    }
     // Unavailable observations leave the shell analysis conservative.
   }
 }
 
 export function getCachedBashInterpreter(): Readonly<ResolvedShellCommand> | undefined {
-  return cachedShells.get("bash");
+  const cached = cachedShells.get("bash");
+  return cached?.windowsFlavor === "msys" ? bootBashInterpreter : cached;
 }
 
 export function getBootBashCapabilities(path: string, stamp: string | undefined, environment: Readonly<Record<string, string>>): Readonly<BashCapabilities> | undefined {
@@ -271,4 +278,5 @@ export function __resetShellResolverCache(): void {
   cachedShells.clear();
   cachedErrors.clear();
   bootBashCapabilities = undefined;
+  bootBashInterpreter = undefined;
 }

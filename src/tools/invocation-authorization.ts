@@ -1052,8 +1052,9 @@ export async function authorizeToolInvocation(
           ...(hostShellExecutionPermitBinding === undefined || !hostShellRequiresExplicitApproval ? {} : { hostShellExecutionPermitBinding }),
           ...(isGitBashHostPlan(hostShellExecutionPermitBinding?.plan) && exactRulePassesUnsandboxedShellAsk(hostShellExecutionPermitBinding?.plan) &&
               permissionResult.pipelineRequest?.floor?.code === "sandbox-unavailable" && !permissionResult.pipelineRequest.competingFloor &&
-              !permissionResult.pipelineRequest.secretRead && !permissionResult.pipelineRequest.exfiltration && !permissionResult.pipelineRequest.manualRerun
-            ? { gitBashProjectRulesAllowed: true as const } : {}),
+              !permissionResult.pipelineRequest.secretRead && !permissionResult.pipelineRequest.exfiltration && !permissionResult.pipelineRequest.manualRerun &&
+              preparedShellInvocation !== undefined
+            ? { gitBashRuleEnvironment: preparedShellFacts(preparedShellInvocation).environment } : {}),
           ...(processCwd === undefined ? {} : { processCwd }),
           // A guest-routed shell shows the substrate the reviewer graded, not
           // the host plan of a child that never spawns.

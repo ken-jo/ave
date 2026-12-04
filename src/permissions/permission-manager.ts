@@ -37,6 +37,7 @@ import { listStoredProjectRules, projectRulesLocation, type ProjectRuleRootBindi
 import type { ScopedPermissionRule, ScopedPermissionRuleError, ShellRuleDialect } from "../shared/permissions-events.js";
 import { ProjectRuleScopes, evaluatePowerShellSubject, evaluateShellSubject, shellDenyOnBoundedPrefix, type HostTerminalRuleTarget } from "./rules/rule-scopes.js";
 import { isRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "./rules/rule-specifier.js";
+import { resolveGitBashExecutable, sameShellExecutable, type GitBashExecutableProof, type ShellExecutableIdentity } from "./rules/git-bash-executable.js";
 import { evaluateScopedRules, type ScopedRuleSubject, type ScopedRuleEvaluation } from "./rules/scoped-rule-matcher.js";
 import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
@@ -153,6 +154,7 @@ export interface PermissionRule extends ShellRuleVersion {
   action: "allow" | "deny" | "ask";
 
   source?: ToolSource;
+  gitBashExecutable?: ShellExecutableIdentity;
   // Untiered allow grants retain legacy write authority; deny rules ignore tiers.
   tier?: GrantTier;
 }
@@ -461,6 +463,7 @@ export interface ShellAllowRuleAuthorization extends ShellAllowRuleSubject {
   readonly persistedPolicyVersions: readonly PersistedPolicyVersion[];
   // Identity of the plan whose sandbox-unavailable floor the saved rule answered.
   readonly floorPlanIdentity?: string;
+  readonly gitBashExecutable?: GitBashExecutableProof;
 }
 
 export function isShellAllowRulePolicyCurrent(
@@ -1120,17 +1123,22 @@ export class PermissionManager {
   // Remove a persistent rule by pattern and action.
   // add a rules-language rule (`Bash(git status *)`, deny/ask/allow) to the user-global scope (permissions.json) or a project's rule file in Ave home. Validation (canonical spelling, enforced kind, refused allow prefixes) runs before anything is written; the live state changes only after the durable write succeeds.
   async addRulePersist(
-    rule: { pattern: string; action: PermissionRule["action"] },
+    rule: Pick<PermissionRule, "pattern" | "action" | "gitBashExecutable">,
     scope: { kind: "user" } | { kind: "project"; projectCwd: string; expectedProjectRoot?: ProjectRuleRootBinding },
     authority?: ApprovalPersistenceGuard,
   ): Promise<void> {
-    const validated = validatePermissionRule(withCurrentShellRuleVersion({ pattern: rule.pattern, action: rule.action }));
+    const validated = validatePermissionRule(withCurrentShellRuleVersion({ pattern: rule.pattern, action: rule.action,
+      ...(rule.gitBashExecutable === undefined ? {} : { gitBashExecutable: rule.gitBashExecutable }),
+    }));
     if (!isRuleSpecifier(validated.pattern)) {
       throw new Error(`addRulePersist takes rules-language specifiers; got legacy pattern ${validated.pattern}`);
     }
     const spec = parseRuleSpecifier(validated.pattern);
     if (scope.kind === "user" && spec.kind === "bash" && spec.gitBash !== undefined) {
       throw new Error("These shell rules require project scope.");
+    }
+    if (spec.kind === "bash" && spec.gitBash !== undefined && validated.gitBashExecutable === undefined) {
+      throw new Error("These shell rules require a verified executable.");
     }
     if (scope.kind === "project") {
       await this.projectRuleScopes.addRule(scope.projectCwd, validated, authority, scope.expectedProjectRoot);
@@ -2084,7 +2092,7 @@ export class PermissionManager {
       analysisLimited: shellAnalysisLimited,
     });
     const rules: NonNullable<PermissionDecisionRequest["rules"]> = {};
-    let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
+    let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions" | "gitBashExecutable"> | undefined;
     const networkRule = context.unattendedNetworkRule;
     if (deny || shellDeny?.pattern !== undefined || scopedRules?.decision === "deny" || networkRule?.decision === "deny") rules.deny = deny?.pattern ?? shellDeny?.pattern ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Deny rule matched";
     if (rules.deny === undefined && shellDeny?.analysisRefused) {
@@ -2108,16 +2116,25 @@ export class PermissionManager {
         shellDeny?.pattern === undefined && !shellDeny?.unreadable) {
         const savedRuleScopes = shellRuleScopes.slice(0, 2);
         const exact = exactShellRuleFor(ruleSubject.dialect, command, ruleSubject.cwd, context.verifiedShellCommand, context.hostShellExecutionPlan);
+        const gitBashExecutable = gitBashHost && exact !== null && !shellSignals?.sensitive &&
+          projectRuleState?.ok === true && projectRules.some(rule => rule.gitBashExecutable !== undefined) &&
+          shellExecution.environmentSnapshot !== undefined
+          ? resolveGitBashExecutable({ command, cwd: exactRuleCwdIdentity.realpath, projectRoot: projectRuleState.projectRoot,
+            environment: shellExecution.environmentSnapshot, verifiedCommand: context.verifiedShellCommand })
+          : undefined;
+        const eligibleScopes = !gitBashHost ? savedRuleScopes : [gitBashExecutable === undefined ? [] :
+          projectRules.filter(rule => rule.action === "allow" && sameShellExecutable(rule.gitBashExecutable, gitBashExecutable.executable))];
         const saved = parsed ? evaluateShellSubject({ command: parsed, cwd: ruleSubject.cwd, gitBashHost,
-          exactAllowOnly: !gitBashHost || shellSignals?.exactLiteralEvaluation === true }, ...(gitBashHost ? savedRuleScopes.slice(1) : savedRuleScopes))
+          exactAllowOnly: !gitBashHost || shellSignals?.exactLiteralEvaluation === true }, ...eligibleScopes)
           : parsedPowerShell ? evaluatePowerShellSubject({ command: parsedPowerShell, cwd: ruleSubject.cwd, hostShellExecutionPlan: context.hostShellExecutionPlan, exactAllowOnly: true }, ...savedRuleScopes) : undefined;
         const pattern = saved?.decision === "allow" && saved.patterns.length === 1 ? saved.patterns[0] : undefined;
         // A rule set in code (`setRules`) is not a saved rule, even when the rules file repeats it.
-        if (pattern !== undefined && (gitBashHost ? exact !== null && !shellSignals?.sensitive
+        if (pattern !== undefined && (gitBashHost ? gitBashExecutable !== undefined
           : pattern === exact && !this.baseRules.some((rule) => rule.action === "allow" && rule.pattern === pattern))) {
           if (gitBashHost) rules.gitBashHostRule = pattern;
           else rules.exactHostRule = pattern;
-          exactHostRuleProof = { cwdIdentity: exactRuleCwdIdentity, persistedPolicyVersions: exactRuleVersions };
+          exactHostRuleProof = { cwdIdentity: exactRuleCwdIdentity, persistedPolicyVersions: exactRuleVersions,
+            ...(gitBashExecutable === undefined ? {} : { gitBashExecutable }) };
         }
       }
       const ask = matchingRule("ask");

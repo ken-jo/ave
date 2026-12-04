@@ -11,7 +11,7 @@ import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js
 import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -207,6 +207,61 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect(result?.is_error).toBe(true);
       expect(execute).not.toHaveBeenCalled();
       expect(childProcessMock.execFileSync.mock.calls.some(([file]) => file === process.execPath)).toBe(false);
+    } finally {
+      shell.mockRestore();
+      gate.disposeAll();
+    }
+  });
+
+  it.skipIf(ORIGINAL_PLATFORM !== "win32")("saves the executable from the approval card and reuses a matching prefix", async () => {
+    partialWindowsAsrt();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true }, "srt-win"), mxcShellCapability());
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: testRoot, sid: "S-1-5-21-1" });
+    const project = join(testRoot, "project");
+    const bin = join(testRoot, "bin");
+    mkdirSync(project);
+    mkdirSync(bin);
+    const interpreter = join(bin, "bash.exe");
+    writeFileSync(interpreter, "fixture");
+    writeFileSync(join(bin, "sort.exe"), "fixture");
+    vi.stubEnv("PATH", bin);
+    const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: interpreter, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
+    });
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    const execute = vi.fn();
+    const saves: Array<Awaited<ReturnType<typeof saveApprovalCardRule>>> = [];
+    const webContents = {
+      isDestroyed: () => false,
+      send: vi.fn((channel: string, request: ApprovalRequest) => {
+        if (channel !== "ave:approval:request") return;
+        void (async () => {
+          const snapshot = defined(gate.getRequestSnapshot(request.id), "approval snapshot");
+          const token = gate.beginApprovalRuleSave(request.id, manager.getPolicyEpoch());
+          const saved = await saveApprovalCardRule(snapshot,
+            { action: "allow", scope: "project", pattern: "GitBashPrefix(sort -r)" },
+            { decision: "allow", scope: "persistent", displayedVerdictAtApproval: snapshot.verdictAtApproval }, manager);
+          saves.push(saved);
+          gate.completeApprovalRuleSave(token, manager.getPolicyEpoch(), saved.ok ? saved.scope : undefined);
+          gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "allow-once",
+            nonce: request.nonce, hmac: request.hmac }, webContents as never);
+        })();
+      }),
+    };
+    const gate = new ApprovalGate(webContents as never);
+    try {
+      const executor = new ToolExecutor(shellProbeRegistry(execute), undefined, manager, undefined, gate);
+      const run = (id: string, command: string) => executor.executeAll([{ id, name: "bash", input: { command } }], {
+        sessionId: id, executionCwd: project, permissionContext: permissionContext(),
+      });
+      const [approved] = await run("approve-shell", "sort -r");
+      expect(saves).toEqual([expect.objectContaining({ ok: true, scope: "project" })]);
+      expect(approved?.is_error).toBeUndefined();
+      const [reused] = await run("reuse-shell", "sort -r -f");
+      expect(reused?.is_error).toBeUndefined();
+      expect(saves).toHaveLength(1);
+      expect(execute).toHaveBeenCalledTimes(2);
     } finally {
       shell.mockRestore();
       gate.disposeAll();
