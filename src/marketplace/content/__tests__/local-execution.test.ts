@@ -311,7 +311,7 @@ it("retains hook admission while retrying eligible disconnected MCP servers", as
 
   const edited = candidate(script);
   edited.content.components.mcpServers.other = item.content.components.mcpServers.other;
-  edited.content.files.push({ path: "prompts/review.md", data: Buffer.from("Updated text") });
+  edited.content.files = [...edited.content.files, { path: "prompts/review.md", data: Buffer.from("Updated text") }];
   await runtime.replace(edited, reloadSignal);
 
   expect(hooks.hooksOfType("pre")[0]?.owner).toBe(owner);
