@@ -6378,7 +6378,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "commandRoute.reason.conversation-off": "이 대화에서 격리 꺼짐",
   "commandRoute.reason.sandbox-off": "샌드박스 꺼짐",
   "commandRoute.reason.explicit-host": "호스트 실행 요청",
-  "commandRoute.reason.git-bash-host": "Git Bash는 컨테이너에서 시작할 수 없음",
+  "commandRoute.reason.git-bash-host": "컨테이너에서 셸을 시작할 수 없습니다. 저장된 규칙은 NTFS 볼륨에서 실행 파일의 식별 정보가 확인된 경우에만 적용됩니다. 확인할 수 없으면 실행할 때마다 로컬 승인이 필요합니다.",
   "commandRoute.authorization.approved-once": "이 명령에 한해 승인됨",
   "commandRoute.authorization.saved-project-rule": "저장된 프로젝트 규칙과 일치",
   "commandRoute.reason.no-confinement": "격리 사용 불가",

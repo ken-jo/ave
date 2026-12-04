@@ -6376,7 +6376,7 @@ export const en = {
   "commandRoute.reason.conversation-off": "Isolation disabled for this conversation",
   "commandRoute.reason.sandbox-off": "Sandbox disabled",
   "commandRoute.reason.explicit-host": "Host execution requested",
-  "commandRoute.reason.git-bash-host": "Git Bash cannot start in the container",
+  "commandRoute.reason.git-bash-host": "The shell cannot start in the container. Saved rules require a verified NTFS executable identity. Without that verification, each run requires local approval.",
   "commandRoute.authorization.approved-once": "Approved for this command",
   "commandRoute.authorization.saved-project-rule": "Matched a saved project rule",
   "commandRoute.reason.no-confinement": "Confinement unavailable",

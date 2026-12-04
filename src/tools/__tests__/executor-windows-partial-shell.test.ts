@@ -34,7 +34,8 @@ import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { ToolExecutor, type ToolCallMeta } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { cardGate, defined, sessionGate } from "../../__tests__/support/forced-shell-card.js";
-import { shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
+import { commandRouteLabel, shellExecutionEnvironmentLines } from "../../shared/shell-execution-environment.js";
+import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { t } from "../../i18n/runtime.js";
 import { preparedShellFacts } from "../prepared-shell-invocation.js";
 import { markShellExecutableRefusal } from "../shell-executable-guard.js";
@@ -215,7 +216,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   });
 
   it.skipIf(ORIGINAL_PLATFORM !== "win32").each([
-    { scenario: "reuses the saved prefix", refused: false },
+    { scenario: "reuses the saved prefix only with verified NTFS identity", refused: false },
     { scenario: "asks again after the launch guard refuses", refused: true },
   ])("saves the executable from the approval card and $scenario", async ({ refused }) => {
     partialWindowsAsrt();
@@ -227,8 +228,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     mkdirSync(project);
     mkdirSync(bin);
     const interpreter = join(bin, "bash.exe");
+    const executable = join(bin, "sort.exe");
     writeFileSync(interpreter, "fixture");
-    writeFileSync(join(bin, "sort.exe"), "fixture");
+    writeFileSync(executable, "fixture");
     vi.stubEnv("PATH", bin);
     const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
       cmd: interpreter, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
@@ -284,6 +286,25 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       if (refused) expect(cards[1]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
       expect(saves).toHaveLength(1);
       expect(execute).toHaveBeenCalledTimes(2);
+
+      if (!refused) {
+        const pin = windowsPathFacts.pinWindowsPaths;
+        const lookup = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
+          pin(paths, options).map((facts, index) => paths[index] === executable ? { ...facts, fileSystemName: "ReFS" } : facts));
+        try {
+          const [denied] = await run("require-local-approval", "sort -r -f");
+          expect(lookup).toHaveBeenCalledWith([executable]);
+          expect(denied?.is_error).toBe(true);
+          expect(execute).toHaveBeenCalledTimes(2);
+          expect(cards).toHaveLength(2);
+          const card = defined(cards[1], "one-time approval card");
+          expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
+          expect(card.shellRule).toMatchObject({ persistentAllowed: false });
+          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t)).toContain("NTFS");
+        } finally {
+          lookup.mockRestore();
+        }
+      }
     } finally {
       shell.mockRestore();
       gate.disposeAll();
