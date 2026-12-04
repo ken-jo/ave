@@ -7,6 +7,7 @@ import { WindowsSessionRepository as SessionRepository } from '../../../memory/s
 import { deferred } from '../../../__tests__/support/deferred.js';
 import { MXC_RELEASE_GATE_EVIDENCE } from '../../../__tests__/support/mxc-supervisor.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
+import { withSourceHostResources } from '../../../__tests__/support/source-host-resources.js';
 import { createTmpDirTracker } from '../../../__tests__/support/tmp-dir-teardown.js';
 import { registerMxcReleaseGateEvidence } from '../../../permissions/mxc-extension-admission.js';
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from '../../../permissions/windows-background-features.js';
@@ -63,6 +64,8 @@ const switches = async () => (await refreshWindowsBackgroundAdmission()).areSwit
 const runtime = async (preference?: boolean) => assertLocalEmbeddingRuntime(preference, await refreshLocalInferenceAdmission());
 const ACCOUNT_ROUTE = { mxc: { state: 'unavailable', reason: 'container-unavailable' }, srtWinReady: true, shells: 'approved-host' } as const;
 const CONTAINER_ROUTE = { mxc: { state: 'available' }, srtWinReady: false, shells: 'mxc' } as const;
+
+withSourceHostResources();
 
 beforeEach(() => {
   setProcessPlatform('win32');
@@ -227,6 +230,15 @@ describe('Windows local inference release gate', () => {
     expect(await runtime()).toBe('unconfined');
   });
 
+  it('withholds background switches on an approved-host shell plan even with fresh backend absence', async () => {
+    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+    if (!state.substrate) throw new Error('Fixture requires a boot substrate');
+    state.substrate = { ...state.substrate, shells: 'approved-host' };
+    expect(await switches()).toBe(false);
+    expect(await policy(false)).toBe('inactive');
+    await expect(runtime()).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+  });
+
   it('treats a live account runtime contradicting the absence record as inactive', async () => {
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.confined = true;
@@ -247,6 +259,7 @@ describe('Windows local inference release gate', () => {
   ] as const)('refuses the host route with %s', async (_name, configure) => {
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     configure();
+    expect(await switches()).toBe(false);
     await expect(runtime()).rejects.toEqual(expect.objectContaining({ code: 'local-runtime-unavailable' }));
   });
 
