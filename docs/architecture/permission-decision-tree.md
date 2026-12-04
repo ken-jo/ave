@@ -225,7 +225,8 @@ Notes that are part of the contract:
   - Basis: Codex's escalation request, where the model sends a `justification` with `require_escalated`, the
     reviewer re-judges with it, and otherwise the request goes to the user (owner reference 2026-10-30). Ave adds a
     verified user quote and host facts as the only trusted evidence.
-- A headless request that needs a human is denied without a deferred approval, and the model is told not to retry. Recently denied is history; a user-initiated rerun starts a new decision.
+- A headless request that needs a human is denied, and the model is told not to retry. There is no deferred queue; a "recently denied" list
+  lets the user re-run a call.
   A stage session of a schedule-started template run does not reach `Q`; it uses the unattended lane, where a call
   uses its confirmed envelope and requires proven isolation unless the version is all read-only. Nothing asks.
 - An owner-away turn means the card waits. The default is unlimited; an optional auto-skip after N minutes denies.
@@ -286,7 +287,7 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 | PowerShell analysis cannot check a saved PowerShell deny rule | deny | same | same | same | An earlier admission result or conclusive deny takes precedence. Otherwise admission refuses with `shell-analysis-limit` before collecting ask, allow or remembered-rule evidence. |
 | shell command that reaches the analysis-limit floor | ask-human | same | same | same | On contained and host routes the floor offers one-time approval and denies headless. It carries no session waiver or rule pass. The card shows the full command and the unchecked-part notice even when another floor supplies the reason. |
 | verified ordinary host read | allow without a card | allow without a card | allow before review | already allowed | Verified native command, local inputs and live launch binding. |
-| sandbox escalation / host shell (sandbox off) / explicit host request on a host whose backend is ready | ask (prefix rule savable) | ask (prefix rule savable) | reviewer | allow (unless 질문†) | Ordinary host-shell asks may save a prefix rule. Applicable rules use the ordinary invocation matcher. |
+| sandbox escalation / host shell (sandbox off) / explicit host request on a host whose backend is ready | ask (prefix rule savable) | ask (prefix rule savable) | reviewer | allow (unless 질문†) | Ordinary host-shell asks may save a prefix rule. A saved host rule that exactly matches the command passes an explicit host request. |
 | builtin browser in agent-opened tab | tool use allow; new origin ask (this-site / any-site) | same | same | same | owner decision 2026-11-08; session only, no child inheritance; headless deny |
 | network / web fetch | ask | ask | reviewer | allow | Codex sandbox network off, Claude WebFetch rules |
 | MCP readOnlyHint (server or plugin) | allow | allow | allow | allow | Codex MCP read-only; owner "우리도 맞춰"; plugin read declaration: owner decision 2026-11-06 |
@@ -297,7 +298,7 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 | Independent Windows extension start blocked solely by the verified MXC staging or protected-name limitation (pending implementation) | exact local desktop question or valid trust receipt for the exact launch definition | same | same (no reviewer) | same | Revocation or a definition change requires a fresh decision for an otherwise eligible start. Headless, automated schedules and remote starts deny. Every start passes the live recheck and spends a new authorization. |
 | explicit user ask rule | ask the human; headless denies | same | same | same | The conversation answer covers the same canonical invocation subject. |
 | headless ordinary host shell | saved allow and live launch check; otherwise deny with one notice | same | same | same | The same matcher evaluates saved user and project rules. |
-| headless (no human), anything else that would ask | deny + "do not retry" | same | same (if eligible for review, a human fallback denies) | n/a | A headless request that needs a human is denied without a deferred approval, and the model is told not to retry. Recently denied is history; a user-initiated rerun starts a new decision. |
+| headless (no human), other requests that would ask | deny + "do not retry" | same | same (the reviewer still decides first; a fallback to ask → deny) | n/a | A headless denial names its cause and what the user can do, one reason code per cause, and "do not retry" appears only on the no-approver and unattended denials. Not yet implemented: today headless denials from the egress relay and from tool results use their own wording |
 | unattended template stage (schedule-started run) | inside the envelope and any required isolation profile: allow, contained or reviewer (deny only); an all-read-only version has envelope-bound local reads only; anything else: deny + "do not retry" | same | same | same | owner decision 2026-11-16; mode, rules and grants are ignored; nothing asks |
 
 Auto reviews only eligible ordinary mode asks. An explicit ask rule and an ask-human floor go directly to a human; headless requests on those branches are denied.
