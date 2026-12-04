@@ -125,12 +125,39 @@ function branchArguments(args: readonly string[]): readonly string[] | null {
     ...(scope === undefined ? [] : [scope])] : null;
 }
 
+function statusArguments(args: readonly string[]): readonly string[] | null {
+  const seen = new Set<string>();
+  for (const arg of args) {
+    const option = /^(?:-s|--short)$/.test(arg) ? "short"
+      : /^(?:-b|--branch)$/.test(arg) ? "branch"
+      : /^--porcelain(?:=v[12])?$/.test(arg) ? "porcelain"
+      : /^-z$/.test(arg) ? "nul"
+      : /^(?:-u(?:no|normal|all)|--untracked-files=(?:no|normal|all))$/.test(arg) ? "untracked" : undefined;
+    if (option === undefined || seen.has(option)) return null;
+    seen.add(option);
+  }
+  if (seen.has("short") && seen.has("porcelain")) return null;
+  return ["status", "--ignore-submodules=all", ...args, "--"];
+}
+
+function tagArguments(args: readonly string[]): readonly string[] | null {
+  if (args[0] !== "--list" && args[0] !== "-l") return null;
+  const patterns: string[] = [];
+  let sort: string | undefined;
+  for (const arg of args.slice(1)) {
+    if (!sort && (arg === "--sort=refname" || arg === "--sort=-refname")) sort = arg;
+    else if (/^[A-Za-z0-9_.?*[\]][A-Za-z0-9_./?*[\]!-]{0,127}$/u.test(arg) && patterns.length < 32) patterns.push(arg);
+    else return null;
+  }
+  return ["tag", "--list", sort ?? "--sort=refname", "--no-column", "--no-color", "--", ...patterns];
+}
+
 /**
  * Accepts tokens including the literal executable and returns executable-free argv.
  * The caller must bind a checked installation and absolute inspected repository
  * roots, then execute with the matching owned environment.
  */
-export function readOnlyGitArguments(argv: readonly string[]): readonly string[] | null {
+export function readOnlyGitArguments(argv: readonly string[], extended = false): readonly string[] | null {
   if (argv[0] !== "git" || argv.length < 2 || argv.length > 2_000) return null;
   let length = 0;
   for (const arg of argv) {
@@ -145,6 +172,9 @@ export function readOnlyGitArguments(argv: readonly string[]): readonly string[]
     case "diff": result = differenceArguments(args); break;
     case "rev-parse": result = revisionArguments(args); break;
     case "branch": result = branchArguments(args); break;
+    case "status": result = extended ? statusArguments(args) : null; break;
+    case "tag": result = extended ? tagArguments(args) : null; break;
+    case "remote": result = extended && args.length === 1 && args[0] === "-v" ? ["remote", "-v"] : null; break;
     default: return null;
   }
   return result === null ? null : Object.freeze([...GLOBAL_ARGUMENTS, ...result]);

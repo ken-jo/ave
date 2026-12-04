@@ -121,7 +121,8 @@ describe("shell command observation provenance and lifetime", () => {
   it("decodes split UTF8 per pipe without cross-pipe corruption", async () => {
     const result = await agent(() => execute("printf '\\360\\237'; sleep 0.05; printf err >&2; sleep 0.05; printf '\\230\\200done\\n'"));
     expect(result.isError).toBe(false);
-    expect(runs[0].output.join("")).toBe("err😀done\n");
+    // The event loop can drain either pipe first once both are readable.
+    expect(runs[0].output.join("")).toMatch(/^(?:err😀done\n|😀done\nerr)$/u);
   });
 
   it("keeps direct background observation alive after invocation end and beyond model output retention", async () => {

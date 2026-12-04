@@ -20,6 +20,9 @@ import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import type { SubAgentRunner, SubAgentSpawnResult } from "../subagent-runner.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 let temporaryDirectory: string | undefined;
 
@@ -271,7 +274,7 @@ describe("ConversationLoop authorization-required terminal", () => {
     expect(result.text).toBe("completed normally");
   });
 
-  it("keeps a host-issued effect terminal when plugin code catches the blocked mutation", async () => {
+  it.each([false, true])("keeps a host-issued effect terminal when plugin code catches the blocked mutation (saved ask: %s)", async (savedAsk) => {
     const requestAndWait = vi.fn();
     const approvalGate = { requestAndWait } as never;
     let mutationReached = false;
@@ -330,6 +333,7 @@ describe("ConversationLoop authorization-required terminal", () => {
     );
     permissionManager.setMode("strict");
     permissionManager.setRules([{ pattern: "plugin_effect_probe", action: "allow" }]);
+    if (savedAsk) await permissionManager.addAlwaysAskedPersist("effect_storage_write");
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({
       toolRegistry: registry,
       permissionManager,

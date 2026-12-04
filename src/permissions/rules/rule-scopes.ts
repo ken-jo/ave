@@ -257,7 +257,7 @@ function restrictionTokens<T extends string | null>(tokens: readonly T[]): T[] {
   })];
 }
 
-// `PowerShell(...)` rules for a PowerShell call, with the same precedence and strictness as `Bash(...)` rules (`evaluateShellRules`): a deny that matches a visible command wins; input the matcher cannot fully read asks when any deny or ask rule exists; an allow covers the call only when every command is a literal simple command matched by an allow rule and no sensitive-path or proof blocker is present. `exactAllowOnly` (literal-evaluation commands) keeps only exact allow rules.
+// PowerShell rules use the same restriction precedence and whole-command allow requirement as Bash rules.
 export function evaluatePowerShellSubject(
   subject: { command: PowerShellCommandInput; cwd?: string; exactAllowOnly: boolean; hostShellExecutionPlan?: HostShellExecutionPlan },
   ...scopes: ReadonlyArray<readonly PermissionRule[]>
@@ -265,11 +265,11 @@ export function evaluatePowerShellSubject(
   const rules = collectPowerShellRules(...scopes);
   if (subject.exactAllowOnly) rules.allow = rules.allow.filter((rule) => !rule.spec.wildcard);
   const hasRestrictions = rules.deny.length > 0 || rules.ask.length > 0;
-  if (!hasRestrictions && rules.allow.length === 0) return { decision: null, reason: "no powershell rules" };
+  if (!hasRestrictions && rules.allow.length === 0) return { decision: null, analysisComplete: true, reason: "no powershell rules" };
   const parsed = typeof subject.command === "string" ? parsePowerShellCommand(subject.command)
     : "syntax" in subject.command ? subject.command : parsePowerShellCommand(subject.command.command);
   const proofLimited = parsed.command.length > MAX_LITERAL_COMMAND_LENGTH;
-  if (proofLimited && !hasRestrictions) return { decision: null, reason: "literal command length limit exceeded" };
+  if (proofLimited && !hasRestrictions) return { decision: null, analysisComplete: true, reason: "literal command length limit exceeded" };
   const shape = proofLimited && hasRestrictions
     ? powerShellRuleShape(parsed, { restrictionsOnly: true })
     : powerShellRuleShape(parsed);
@@ -280,34 +280,35 @@ export function evaluatePowerShellSubject(
     const restricted = visible.map((argv) => ({ argv, normalized: restrictionTokens(argv) }));
     const matching = (list: readonly PowerShellRuleInput[]) => list.find((rule) => restricted.some(({ argv, normalized }) =>
       matchesPowerShellRule(rule.spec, argv) || matchesPowerShellRule(rule.restriction, normalized)));
+    const analysisComplete = shape.ok && shape.opaque === null;
     const deny = matching(rules.deny);
-    if (deny) return { decision: "deny", pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    if (!shape.ok || shape.opaque !== null) {
-      return { decision: "ask", pattern: null, reason: `powershell rules could not inspect every command (${shape.ok ? shape.opaque : shape.reason})` };
-    }
+    if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
     const ask = matching(rules.ask);
-    if (ask) return { decision: "ask", pattern: ask.pattern, reason: `ask rule ${ask.pattern}` };
+    if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
+    if (!analysisComplete) {
+      return { decision: null, analysisComplete, reason: `powershell rules could not inspect every command (${shape.ok ? shape.opaque : shape.reason})` };
+    }
   }
-  if (proofLimited) return { decision: null, reason: "literal command length limit exceeded" };
-  if (rules.allow.length === 0) return { decision: null, reason: "no allow rule" };
-  if (!shape.ok) return { decision: null, reason: `unreadable: ${shape.reason}` };
-  if (shape.opaque !== null) return { decision: null, reason: shape.opaque };
-  if (shape.commands.length === 0) return { decision: null, reason: "no command" };
+  if (proofLimited) return { decision: null, analysisComplete: true, reason: "literal command length limit exceeded" };
+  if (rules.allow.length === 0) return { decision: null, analysisComplete: true, reason: "no allow rule" };
+  if (!shape.ok) return { decision: null, analysisComplete: true, reason: `unreadable: ${shape.reason}` };
+  if (shape.opaque !== null) return { decision: null, analysisComplete: true, reason: shape.opaque };
+  if (shape.commands.length === 0) return { decision: null, analysisComplete: true, reason: "no command" };
   const inspection = inspectPowerShellCommand(parsed, subject.cwd, undefined, subject.hostShellExecutionPlan);
   if (inspection.sensitive !== null || inspection.analysisLimited
     || (inspection.outcome === "unproven" && inspection.exactLiteralEvaluation !== true)) {
-    return { decision: null, reason: inspection.exfiltration ?? inspection.sensitive ?? inspection.ordinaryAsk ?? "Shell command requires runtime evaluation" };
+    return { decision: null, analysisComplete: true, reason: inspection.exfiltration ?? inspection.sensitive ?? inspection.ordinaryAsk ?? "Shell command requires runtime evaluation" };
   }
   if (inspection.exactLiteralEvaluation === true) rules.allow = rules.allow.filter((rule) => !rule.spec.wildcard);
   const proof = proveLiteralPowerShell(parsed, subject.hostShellExecutionPlan);
-  if (!proof.proven) return { decision: null, reason: proof.reason };
+  if (!proof.proven) return { decision: null, analysisComplete: true, reason: proof.reason };
   const patterns: string[] = [];
   for (const argv of shape.commands) {
     const rule = rules.allow.find((candidate) => matchesPowerShellRule(candidate.spec, argv));
-    if (!rule) return { decision: null, reason: "a command is not covered by any allow rule" };
+    if (!rule) return { decision: null, analysisComplete: true, reason: "a command is not covered by any allow rule" };
     if (!patterns.includes(rule.pattern)) patterns.push(rule.pattern);
   }
-  return { decision: "allow", patterns, reason: `allow rules ${patterns.join(", ")}` };
+  return { decision: "allow", analysisComplete: true, patterns, reason: `allow rules ${patterns.join(", ")}` };
 }
 
 function topLevelStatements(node: ShellStatement): readonly ShellStatement[] {
@@ -368,7 +369,7 @@ export function shellDenyOnBoundedPrefix(input: {
     const evaluated = evaluateShellRules(bounded.parsed ?? parsed ?? { command, analysis: { ok: false, reason: "No completed shell statement" }, facts: new Map() }, rules, cwd);
     if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
     if ("firstStatementLimited" in bounded && bounded.firstStatementLimited) return { analysisRefused: true };
-    return evaluated.decision === "ask" ? { unreadable: true } : {};
+    return evaluated.analysisComplete ? {} : { unreadable: true };
   }
   if (collectPowerShellRules(...denies).deny.length === 0) return {};
   if (input.analysisLimited || command.length > SHELL_FLOOR_INPUT_LIMIT) return { analysisRefused: true };
@@ -376,5 +377,5 @@ export function shellDenyOnBoundedPrefix(input: {
   if (parsedCommand.analysisLimited || parsedCommand.syntax.pipelines === null) return { analysisRefused: true };
   const evaluated = evaluatePowerShellSubject({ command: parsedCommand, cwd, exactAllowOnly: false }, ...denies);
   if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
-  return evaluated.decision === "ask" ? { unreadable: true } : {};
+  return evaluated.analysisComplete ? {} : { unreadable: true };
 }

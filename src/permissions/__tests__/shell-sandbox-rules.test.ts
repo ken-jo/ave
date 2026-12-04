@@ -22,7 +22,7 @@ import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied
 import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { mxcShellCapability, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { definitelyTraversesPowerShellRecursively, mayTraversePowerShellRecursively } from "../rules/powershell-exfiltration.js";
-import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { SHELL_ANALYSIS_LIMITS } from "../../shared/shell-parser.js";
 
 withSourceHostResources();
@@ -565,7 +565,7 @@ describe("plain-shell invocation authorization", () => {
     try {
       const { run, requests, send } = executorWithDock({ headless: true });
       const [result] = await run();
-      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining(NO_APPROVER_MESSAGE) });
+      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining(HEADLESS_HOST_RULE_REQUIRED_MESSAGE) });
       expect(requests).toEqual([]);
       expect(send).not.toHaveBeenCalledWith("ave:approval:request", expect.anything());
       expect(classifier.classify).not.toHaveBeenCalled();
@@ -573,7 +573,7 @@ describe("plain-shell invocation authorization", () => {
   });
 
   it("runs a headless explicit host request on its exact rule, without asking", async () => {
-    manager.setRules(([{ pattern: "Bash(printf ready)", action: "allow" }] as const).map(withCurrentShellRuleVersion));
+    await manager.addRulePersist({ pattern: "Bash(printf ready)", action: "allow" }, { kind: "user" });
     const { classifier, cache } = lowReviewer();
     try {
       const { run, requests, send } = executorWithDock({ headless: true });

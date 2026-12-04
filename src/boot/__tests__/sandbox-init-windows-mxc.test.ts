@@ -14,6 +14,7 @@ import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
   createSandboxBootHarness,
@@ -184,6 +185,8 @@ const RELEASE_EVIDENCE = {
 };
 
 let harness: SandboxBootHarness;
+
+withSourceHostResources();
 
 beforeAll(() => {
   // Cache the host's native binding before the boot cases impersonate win32.
@@ -1219,15 +1222,16 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     );
   });
 
-  it("neither: degrades and records that nothing is confined", async () => {
+  it.each(["shell", "worker"] as const)("degrades with %s confinement requested and neither backend usable", async scope => {
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OLD);
 
-    await initSandboxGate(harness.context(true, false));
+    await initSandboxGate(harness.context(scope === "shell", scope === "worker"));
 
     expect(h.initialize).not.toHaveBeenCalled();
     expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
+    if (scope === "worker") return;
     const plan = getHostShellExecutionPlan();
     expect(plan).toMatchObject({ mode: "plain", sandboxed: false, fallbackReason: "requested-sandbox-unavailable", requiresExplicitUserApproval: true });
     expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
@@ -1757,9 +1761,12 @@ describe("release-gate record at boot", () => {
 
   it("selects extension containers over a ready srt-win", async () => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+    h.checkDeps.mockResolvedValue(ACCOUNT_DEPS_READY);
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
+    expect(h.checkDeps).toHaveBeenCalledOnce();
+    expect(h.initialize).toHaveBeenCalledOnce();
+    expect(h.initialize.mock.calls[0]?.[0]).toHaveProperty("windows.backgroundInitialization", true);
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
       extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
     }));
@@ -1835,9 +1842,12 @@ describe("release-gate record at boot", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
   });
 
-  it("settles an unanswered start probe to the deadline ask, and a late result does not reopen the route", async () => {
+  it.each([
+    [SRT_WIN_MISSING, "none", "unavailable"],
+    [ACCOUNT_DEPS_READY, "srt-win", "fallback"],
+  ] as const)("settles an unanswered container probe with account dependencies %j", async (dependencies, backend, readiness) => {
     h.loadRecord.mockReturnValue(record());
-    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.checkDeps.mockResolvedValue(dependencies);
     h.detectMxc.mockResolvedValue(MXC_OK);
     const probe = deferred<unknown>();
     h.startProbe.mockReturnValue(probe.promise);
@@ -1848,11 +1858,11 @@ describe("release-gate record at boot", () => {
       await initSandboxGate(harness.context(false, true));
     } finally { policy.mxcExtensionReadinessMs = deadline; }
     expect(getWindowsSandboxSubstrate()).toMatchObject({
-      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" },
+      extensions: backend, extensionPlan: { selectedBackend: backend, readiness, reason: "readiness-deadline" },
     });
     probe.resolve(MXC_OK);
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" } }));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { readiness: "unavailable", reason: "readiness-deadline" } });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { selectedBackend: backend, readiness, reason: "readiness-deadline" } });
   });
 
   it("runs no extension check without a record, and boot does not wait for the shell probe", async () => {
