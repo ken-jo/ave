@@ -187,12 +187,12 @@ function forEachCommandRule(scopes: ReadonlyArray<readonly PermissionRule[]>, vi
 }
 
 // Bash specifier rules from any number of scopes, grouped by class.
-function collectShellRuleSet(...scopes: ReadonlyArray<readonly PermissionRule[]>): ShellRuleSet {
+function collectShellRuleSet(gitBashHost: boolean, ...scopes: ReadonlyArray<readonly PermissionRule[]>): ShellRuleSet {
   const deny: ShellRuleInput[] = [];
   const ask: ShellRuleInput[] = [];
   const allow: ShellRuleInput[] = [];
   forEachCommandRule(scopes, (rule, spec) => {
-    if (spec.kind !== "bash" || storedRuleInvalidReason(rule, spec) !== null) return;
+    if (spec.kind !== "bash" || (!gitBashHost && spec.gitBash !== undefined) || storedRuleInvalidReason(rule, spec) !== null) return;
     (rule.action === "deny" ? deny : rule.action === "ask" ? ask : allow).push({ pattern: rule.pattern, spec });
   });
   return { deny, ask, allow };
@@ -206,11 +206,12 @@ export interface HostTerminalRuleTarget {
 }
 
 export function evaluateShellSubject(
-  subject: { command: ShellCommandInput; cwd?: string; exactAllowOnly?: boolean; hostTerminal?: HostTerminalRuleTarget },
+  subject: { command: ShellCommandInput; cwd?: string; exactAllowOnly?: boolean; gitBashHost?: boolean; hostTerminal?: HostTerminalRuleTarget },
   ...scopes: ReadonlyArray<readonly PermissionRule[]>
 ): ShellRuleEvaluation {
-  const rules = collectShellRuleSet(...scopes);
-  if (subject.exactAllowOnly) rules.allow = rules.allow.filter((rule) => !rule.spec.wildcard);
+  const rules = collectShellRuleSet(subject.gitBashHost === true, ...scopes);
+  if (subject.gitBashHost) rules.allow = rules.allow.filter((rule) => !rule.spec.wildcard);
+  if (subject.exactAllowOnly) rules.allow = rules.allow.filter((rule) => !rule.spec.wildcard && rule.spec.gitBash !== "prefix");
   // Deny and ask `Bash(...)` rules still restrict a host terminal command; floors still run in evaluateShellRules.
   if (subject.hostTerminal) rules.allow = [];
   return evaluateShellRules(subject.command, rules, subject.cwd);
@@ -361,7 +362,7 @@ export function shellDenyOnBoundedPrefix(input: {
   if (dialect === "bash" && command.length > SHELL_FLOOR_INPUT_LIMIT + SHELL_LITERAL_DATA_LIMIT) return {};
   const denies = ruleScopes.map((scope) => scope.filter((rule) => rule.action === "deny"));
   if (dialect === "bash") {
-    const rules = collectShellRuleSet(...denies);
+    const rules = collectShellRuleSet(false, ...denies);
     if (rules.deny.length === 0) return {};
     const bounded = parsed?.analysis.ok ? { parsed }
       : bashBoundedDenyPrefix(command);

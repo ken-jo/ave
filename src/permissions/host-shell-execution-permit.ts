@@ -242,7 +242,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
     ? !exactRulePassesUnsandboxedShellAsk(input.plan) || allowRuleAuthorization.floorPlanIdentity !== input.plan.identity
     : allowRuleAuthorization.floorPlanIdentity !== undefined)) return undefined;
   // A floor session allow answers only the marked plan it was approved under.
-  if (floorSessionAuthorized && (!requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
+  if (floorSessionAuthorized && (input.plan.fallbackReason === "git-bash-host" || !requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
   if (
     input.binding.plan !== input.plan ||
     input.binding.planIdentity !== input.plan.identity

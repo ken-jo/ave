@@ -243,7 +243,7 @@ export function proveLiteralShell(input: ShellCommandInput, cwd?: string): { pro
 // Exact/prefix match on static argv (allow semantics: no wrapper stripping, no basename folding).
 function matchesBashRuleExact(spec: BashRuleSpecifier, argv: readonly (string | undefined)[]): boolean {
   if (argv.length < spec.tokens.length) return false;
-  if (!spec.wildcard && argv.length !== spec.tokens.length) return false;
+  if (!spec.wildcard && spec.gitBash !== "prefix" && argv.length !== spec.tokens.length) return false;
   return spec.tokens.every((token, index) => argv[index] === token);
 }
 
@@ -405,7 +405,7 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
     if (shape.commands.length !== 1 || shape.commands[0]!.allowBlockers.length > 0) {
       return { decision: null, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
     }
-    const rule = rules.allow.find((candidate) => !candidate.spec.wildcard
+    const rule = rules.allow.find((candidate) => !candidate.spec.wildcard && candidate.spec.gitBash !== "prefix"
       && matchesBashRuleExact(candidate.spec, shape.commands[0]!.rawWords));
     return rule
       ? { decision: "allow", patterns: [rule.pattern], reason: `allow rules ${rule.pattern}` }

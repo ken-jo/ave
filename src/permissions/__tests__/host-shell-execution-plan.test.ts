@@ -77,6 +77,19 @@ describe("host shell execution plan", () => {
       .toStrictEqual(expected);
   });
 
+  it.each(["default", "host"] as const)("plans incompatible Windows Bash on the host for %s requests", (executionMode) => {
+    const bashInterpreter = { cmd: "C:/Git/bin/bash.exe", windowsFlavor: "msys", shellArgs: (command: string) => ["-c", command] } as const;
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", activeCapability: { ...FULL_ASRT, platform: "win32" },
+      requestedSandbox: true, shellSubstrate: "mxc", executionMode, bashInterpreter,
+    });
+    expect(plan).toMatchObject({ mode: "plain", substrate: "none", executionRequest: executionMode, requiresExplicitUserApproval: true });
+    expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
+    const projection = getHostShellExecutionPlanAuditProjection(plan);
+    expect(projection.route).toEqual({ kind: "host", reason: "git-bash-host" });
+    expect(projection).not.toHaveProperty("bashInterpreter");
+  });
+
   it("reports the protocol limits of the selected MXC route", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32",

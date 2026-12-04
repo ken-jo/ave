@@ -49,6 +49,29 @@ function request(evidence: Partial<PermissionDecisionRequest> = {}): PermissionD
   return { tool: READ, mode: "default", headless: false, ...evidence };
 }
 
+describe("Windows Git Bash host decisions", () => {
+  const saved = { gitBashHostRule: "GitBashPrefix(git status)" };
+  const floor = { code: "sandbox-unavailable", reason: "This Bash interpreter needs local approval." } as const;
+  const check = (overrides: Partial<PermissionDecisionRequest> = {}) =>
+    decidePermission(request({ tool: SHELL, mode: "allow", floor, rules: saved, ...overrides }));
+
+  it("accepts an eligible saved project rule on the sole floor", () => {
+    expect(check()).toMatchObject({ outcome: "allow", reasonCode: "git-bash-host-rule" });
+  });
+
+  it("keeps deny, ask, and fresh-human decisions above a saved project rule", () => {
+    expect(check({ rules: { ...saved, deny: "Bash(git status)" } }).outcome).toBe("deny");
+    expect(check({ rules: { ...saved, ask: "Bash(git status)" } }).outcome).toBe("ask-forced");
+    expect(check({ manualRerun: true }).outcome).toBe("ask-forced");
+    expect(check({ competingFloor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
+  });
+
+  it("does not let ordinary allow rules or modes pass the floor", () => {
+    expect(check({ rules: { allow: "Bash(git *)" } }).outcome).toBe("ask-forced");
+    expect(check({ headless: true }).outcome).toBe("deny");
+  });
+});
+
 describe("permission decision mode matrix", () => {
   for (const row of ACTION_ROWS) {
     for (const [index, mode] of MODES.entries()) {

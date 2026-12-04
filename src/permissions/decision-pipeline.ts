@@ -32,7 +32,7 @@ export interface PermissionDecisionRequest {
   exfiltration?: { reason: string };
   // `floorSession`: a "This session" allow approved on this floor's own card in this conversation; ordinary rules never pass a floor.
   // `exactHostRule`: the saved exact rule (its pattern) that matches this whole command when shell containment is unavailable and boot home privacy is verified.
-  rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string };
+  rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string; gitBashHostRule?: string };
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
@@ -60,6 +60,7 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 
 // An exact saved rule passed the no-confinement floor; the reason names the rule.
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
+export const GIT_BASH_HOST_RULE_REASON_CODE = "git-bash-host-rule";
 
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
@@ -104,6 +105,12 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   if (request.unattended) return decideUnattended(request);
   if (request.floor) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
+    if (request.floor.code === "sandbox-unavailable" && request.rules?.gitBashHostRule !== undefined &&
+      request.competingFloor === undefined && request.rules.ask === undefined && !request.manualRerun &&
+      !request.exfiltration && !request.secretRead && request.automationPause === undefined) {
+      return { outcome: "allow", reasonCode: GIT_BASH_HOST_RULE_REASON_CODE,
+        reason: `Saved project rule ${request.rules.gitBashHostRule} allows this command outside the sandbox.` };
+    }
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.exactHostRule !== undefined &&
       request.rules.ask === undefined && !request.manualRerun && !request.exfiltration) {
       const { floor: _floor, floorSessionEligible: _eligible, ...ordinary } = request;

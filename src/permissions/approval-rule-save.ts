@@ -68,6 +68,7 @@ function allowRefusal(target: Target, scope: ShellRuleSaveScope): string | undef
     return target.snapshot.runStage?.runAllowOffered !== true || runGrantKeyOfSession(target.snapshot.sessionId) === undefined ? "run-scope-unavailable" : undefined;
   }
   if (target.kind === "shell") {
+    if (target.context.gitBashPrefixRule !== undefined && scope !== "project") return "scope-not-offered";
     const offered = scope === "session" ? target.context.sessionAllowed : target.context.persistentAllowed;
     return offered ? undefined : "one-shot-not-recordable";
   }
@@ -197,6 +198,11 @@ export function planApprovalCardRule(
     pattern = parsed.pattern;
   }
   try {
+    if (target.kind === "shell" && target.context.gitBashPrefixRule !== undefined) {
+      const spec = parseRuleSpecifier(pattern);
+      if (pattern !== target.context.exactRule && (target.context.gitBashPrefixRule === null ||
+          spec.kind !== "bash" || spec.gitBash !== "prefix")) return fail("invalid-rule");
+    }
     if (!decidesRequest(target, pattern, action)) {
       return fail("rule-does-not-match", `${pattern} does not ${action === "allow" ? "allow" : "deny"} this request`);
     }

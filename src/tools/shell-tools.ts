@@ -1921,7 +1921,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         metadata: { sandboxed: false, isolation: "none" },
       };
     }
-    const hostShellPlan = suppliedHostShellPlan ?? getHostShellExecutionPlan(input.executionMode);
+    const hostShellPlan = suppliedHostShellPlan ?? getHostShellExecutionPlan(input.executionMode, "bash");
     if (hostShellPlan.executionRequest !== (input.executionMode ?? "default")) {
       return { output: "Shell execution request does not match the host plan.", isError: true };
     }

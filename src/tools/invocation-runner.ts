@@ -1179,7 +1179,7 @@ async function runToolInvocationAttempt(
       : parseHostShellExecutionInput(finalInput);
     const hostShellExecutionPlan =
       hostShellInput !== undefined
-        ? getHostShellExecutionPlan(hostShellInput.executionMode)
+        ? getHostShellExecutionPlan(hostShellInput.executionMode, hostShellToolName === "bash" ? "bash" : "shell")
         : undefined;
     const shellPlanProjection = hostShellExecutionPlan === undefined
       ? undefined

@@ -86,7 +86,8 @@ import type {
 import type { ResolvedPluginOperation } from "./plugin-operation-governance.js";
 import type { PluginOperationPrincipal } from "../permissions/plugin-operation-grant.js";
 import { errorMessage } from "../shared/error-message.js";
-import { EXACT_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
+import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
+import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
 
 const log = createLogger("executor");
@@ -494,7 +495,7 @@ export async function authorizeToolInvocation(
     }
     // Retain the host-issued rule receipt where one exists. Other central
     // allows receive an exact live-action policy permit below.
-    if ((hostShellExecutionPlan?.executionRequest === "host" || permissionResult.reasonCode === EXACT_HOST_RULE_REASON_CODE) &&
+    if ((hostShellExecutionPlan?.executionRequest === "host" || permissionResult.reasonCode === EXACT_HOST_RULE_REASON_CODE || permissionResult.reasonCode === GIT_BASH_HOST_RULE_REASON_CODE) &&
         isIssuedShellAllowRuleDecision(permissionResult, services.permissionManager)) {
       hostShellAllowRuleDecision = permissionResult;
     }
@@ -1049,6 +1050,10 @@ export async function authorizeToolInvocation(
               }
             : {}),
           ...(hostShellExecutionPermitBinding === undefined || !hostShellRequiresExplicitApproval ? {} : { hostShellExecutionPermitBinding }),
+          ...(isGitBashHostPlan(hostShellExecutionPermitBinding?.plan) && exactRulePassesUnsandboxedShellAsk(hostShellExecutionPermitBinding?.plan) &&
+              permissionResult.pipelineRequest?.floor?.code === "sandbox-unavailable" && !permissionResult.pipelineRequest.competingFloor &&
+              !permissionResult.pipelineRequest.secretRead && !permissionResult.pipelineRequest.exfiltration && !permissionResult.pipelineRequest.manualRerun
+            ? { gitBashProjectRulesAllowed: true as const } : {}),
           ...(processCwd === undefined ? {} : { processCwd }),
           // A guest-routed shell shows the substrate the reviewer graded, not
           // the host plan of a child that never spawns.

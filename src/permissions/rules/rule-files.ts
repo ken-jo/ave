@@ -25,7 +25,7 @@ export function storedRuleInvalidReason(rule: { pattern: string; action: string;
   if (isRetiredHostTerminalRule(rule.pattern)) return "retired-host-terminal";
   if (rule.action !== "allow" || rule.source !== undefined || !isRuleSpecifier(rule.pattern)) return null;
   const spec = parsed ?? parseRuleSpecifier(rule.pattern);
-  return spec.kind === "bash" && refusedShellPrefix(spec.tokens.map((token) => literalRuleWord(token, "bash")!), spec.wildcard) === "broad-prefix"
+  return spec.kind === "bash" && refusedShellPrefix(spec.tokens.map((token) => literalRuleWord(token, "bash")!), spec.wildcard || spec.gitBash === "prefix") === "broad-prefix"
     ? "wildcard-not-allowlisted"
     : null;
 }
@@ -70,8 +70,11 @@ function assertStorableSpecifier(pattern: string, spec: RuleSpecifier, action: P
   if (!ENFORCED_RULE_KINDS.has(spec.kind)) {
     throw new RuleSpecifierError(pattern, `${spec.kind} rules are not enforced yet`);
   }
+  if (spec.kind === "bash" && spec.gitBash !== undefined && action !== "allow") {
+    throw new RuleSpecifierError(pattern, "Git Bash rules save an allow");
+  }
   if (spec.kind === "bash" && action === "allow") {
-    const refused = refusedShellPrefix(spec.tokens.map((token) => literalRuleWord(token, "bash")!), spec.wildcard);
+    const refused = refusedShellPrefix(spec.tokens.map((token) => literalRuleWord(token, "bash")!), spec.wildcard || spec.gitBash === "prefix");
     if (refused === "broad-prefix") {
       throw new BroadShellWildcardError(pattern, `"${spec.tokens.join(" ")}" is a refused allow prefix (broad-prefix); save a narrower prefix or exact command instead`);
     }
