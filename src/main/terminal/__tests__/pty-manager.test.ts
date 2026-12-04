@@ -1310,7 +1310,7 @@ describe("pty-manager typing an approved agent command", () => {
 
   function agentType(line = "echo approved") {
     const identity = { sessionId: "conversation", turnId: "turn", toolUseId: "command" };
-    return runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    return runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined },
       () => typeTerminalCommand(TAB, 3, line, "/w")));
   }
 

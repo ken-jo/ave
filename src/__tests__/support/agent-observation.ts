@@ -3,5 +3,5 @@ import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "
 
 export function agentObservationFixture(identity: ObservationIdentity) {
   return <T>(run: () => Promise<T>): Promise<T> =>
-    runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, run));
+    runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, run));
 }

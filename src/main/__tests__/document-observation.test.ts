@@ -43,7 +43,7 @@ function baseline() {
   return binding;
 }
 async function agentWrite(value: string) {
-  return runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, () =>
+  return runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
     observeAgentDocumentMutation([{ path, content: value }], async () => { writeFileSync(path, value); })));
 }
 
@@ -118,7 +118,7 @@ describe("document observation desktop ownership", () => {
     textBaseline();
     writeFileSync(path, "private user line");
     await runWithAgentObservationTurn({ ...identity, sessionId: "another-session" }, () =>
-      runWithAgentObservationInvocation({ ...identity, sessionId: "another-session" }, () =>
+      runWithAgentObservationInvocation({ ...identity, sessionId: "another-session", commandRoute: undefined }, () =>
         observeAgentDocumentMutation([{ path, content: "other session" }], async () => { writeFileSync(path, "other session"); })));
     await new Promise((resolve) => setTimeout(resolve, 140));
     expect(events()).toEqual([]);
@@ -211,7 +211,7 @@ describe("document observation desktop ownership", () => {
     runtime = new DocumentObservationRuntime(deps, null);
     let binding!: ReturnType<DocumentObservationRuntime["registerView"]>;
     await runWithAgentObservationTurn(identity, async () => {
-      await runWithAgentObservationInvocation(identity, () => observeAgentDocumentMutation([{ path, content: "agent value" }], async () => {
+      await runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () => observeAgentDocumentMutation([{ path, content: "agent value" }], async () => {
         writeFileSync(path, "agent value");
       }));
       // A previously unopened target gains scope when its actual view is rendered.
@@ -240,7 +240,7 @@ describe("document observation desktop ownership", () => {
   it("does not attribute a user save merely because an agent tool is running", async () => {
     baseline();
     runtime.markAgentDocument(identity, path);
-    await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, async () => {
+    await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, async () => {
       writeFileSync(path, "private concurrent save");
       await new Promise((resolve) => setTimeout(resolve, 140));
     }));
@@ -326,7 +326,7 @@ describe("document observation desktop ownership", () => {
   it("drains more than one journal read before the actual shell HOME is removed", async () => {
     baseline();
     let drainPolicyReads = -1;
-    await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity, async () => {
+    await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, async () => {
       const home = createSandboxProcessHome();
       try {
         const records: unknown[] = [{ v: 1, kind: "begin", editId: "burst-edit", target: path,
@@ -363,7 +363,7 @@ describe("document observation desktop ownership", () => {
     const gate = new Promise<void>((resolve) => { finish = resolve; });
     let pending!: Promise<void>;
     await runWithAgentObservationTurn(identity, async () => {
-      pending = runWithAgentObservationInvocation(identity, async () => {
+      pending = runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, async () => {
         const home = createSandboxProcessHome();
         homePath = home.path;
         started();

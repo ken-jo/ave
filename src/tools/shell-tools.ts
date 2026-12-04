@@ -2936,9 +2936,10 @@ async function runPosixContainerShell(input: {
     const failure = "failure" in exit ? exit.failure : undefined;
     const runFailed = "runFailed" in exit && exit.runFailed;
     const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
-    const refused = exit.rejected || ("startFailed" in exit && exit.startFailed);
+    const startFailed = "startFailed" in exit && exit.startFailed;
+    const refused = exit.rejected || ("grantSent" in exit && !exit.grantSent && (startFailed || exit.cancelled));
     observedOutcome = refused
-      ? { kind: "not-run", reason: "container-refused" }
+      ? { kind: "not-run", reason: exit.cancelled ? "cancelled-before-start" : "container-refused" }
       : { kind: "ran", exitCode: exit.code === -1 ? null : exit.code,
         status: exit.cancelled ? "cancelled" : interrupted ? "failed" : undefined, timedOut: exit.timedOut ? true : undefined };
     const artifact = await collector.finish(interrupted);
@@ -2969,7 +2970,7 @@ async function runPosixContainerShell(input: {
         ? collector.format() : collector.format({ code: exit.code, signal: null });
       const ending = exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
         : exit.timedOut ? `${t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })} ${TERMINAL_TAB_HINT}`
-          : "startFailed" in exit && exit.startFailed ? t("sandboxPolicy.containerShellStartFailed")
+          : startFailed ? t("sandboxPolicy.containerShellStartFailed")
             : runFailed ? t("sandboxPolicy.linuxContainerRunFailed")
             : exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
               : "transportFailed" in exit && exit.transportFailed ? t("sandboxPolicy.containerShellTransportFailed")

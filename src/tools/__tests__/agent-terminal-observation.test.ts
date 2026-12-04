@@ -69,7 +69,7 @@ describe("agent terminal observation authority", () => {
     });
     await runWithAgentObservationTurn(TURN, async () => {
       expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
-      await runWithAgentObservationInvocation({ ...INVOCATION, sessionId: "another-session" }, async () => {
+      await runWithAgentObservationInvocation({ ...INVOCATION, sessionId: "another-session", commandRoute: undefined }, async () => {
         expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
       });
     });
@@ -103,7 +103,7 @@ describe("agent terminal observation authority", () => {
   });
 
   it("refuses to open an admitted shell block with no issued route", async () => {
-    await expect(runAdmittedAgentWork({ ...TURN, ...INVOCATION }, async () => beginShellCommandObservation(COMMAND)))
+    await expect(runAdmittedAgentWork({ ...TURN, ...INVOCATION, commandRoute: undefined }, async () => beginShellCommandObservation(COMMAND)))
       .rejects.toThrow("Observed shell invocation has no issued route.");
     expect(sink.start).not.toHaveBeenCalled();
   });

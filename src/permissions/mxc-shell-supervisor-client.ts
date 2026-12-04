@@ -323,7 +323,7 @@ export function startMxcShellSupervisor(
 
   signal?.addEventListener("abort", handleAbort, { once: true });
   const watchdog = setTimeout(handleFailure, timeoutMs + STOP_MS);
-  const completion = (async (): Promise<ShellOutcome> => {
+  const completion = (async (): Promise<ShellOutcome & { readonly grantSent: boolean }> => {
     const result = await Promise.race([
       Promise.all([exited, readReceipts]).then(() => receipt === undefined ? lostOutcome(ready) : shellOutcome(receipt, ready)),
       lost.then(() => lostOutcome(ready)),
@@ -346,7 +346,7 @@ export function startMxcShellSupervisor(
       child.stdout.destroy();
       child.stderr.destroy();
     });
-    return result;
+    return { ...result, grantSent };
   })();
   if (supervisor.failed) handleFailure();
   void channel.send(request).catch(handleFailure);

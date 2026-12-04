@@ -35,7 +35,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
 const containerLaunch = vi.hoisted(() => ({
   settle: undefined as undefined | ((outcome: {
     code: number | null; timedOut: boolean; cancelled: boolean; rejected: boolean; cleanupUnverified: boolean;
-    startFailed?: true; transportFailed?: true; runFailed?: boolean; environmentFailed?: boolean; cwdChanged?: true; grantWithheld?: true; failure?: { type: "error"; code: string; message: string };
+    grantSent?: boolean; startFailed?: true; transportFailed?: true; runFailed?: boolean; environmentFailed?: boolean; cwdChanged?: true; grantWithheld?: true; failure?: { type: "error"; code: string; message: string };
   }) => void),
   // The final check the route handed the supervisor client, called as the client calls it once the workload is ready.
   authorize: undefined as undefined | ((grant: () => boolean) => Promise<boolean>),
@@ -511,6 +511,21 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     expect(result.output).toContain("partial");
     expect(result.output).toContain(t(key, { seconds: 1 }));
     expect(result.output).not.toMatch(/exited with code|terminated by/);
+  });
+  it.runIf(platform === "darwin").each([
+    ["channel loss after the grant", { grantSent: true, startFailed: true, cleanupUnverified: true }, undefined],
+    ["channel loss before the grant", { grantSent: false, startFailed: true, cleanupUnverified: true }, "container-refused"],
+    ["confirmed cancellation before the grant", { grantSent: false, cancelled: true }, "cancelled-before-start"],
+  ] as const)("settles the command block after %s", async (_scenario, outcome, reason) => {
+    const identity = { sessionId: "container-observation", turnId: "turn", toolUseId: "shell" };
+    const commandRoute = { kind: "contained", backend: "seatbelt" } as const;
+    const commands = captureTerminalCommands(identity.sessionId);
+
+    expect((await runAdmittedAgentWork({ ...identity, commandRoute }, () => run({ ...outcome, code: null }))).isError).toBe(true);
+    const route = reason === undefined ? commandRoute : { kind: "not-run", reason, selectedRoute: commandRoute };
+    await vi.waitFor(() => expect(commands()).toMatchObject([
+      { status: reason === undefined ? "failed" : "not-run", exitCode: null, route },
+    ]));
   });
 });
 

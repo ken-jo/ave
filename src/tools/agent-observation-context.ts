@@ -12,7 +12,7 @@ export interface AgentObservationSink {
 }
 
 interface ObservationTurn { sessionId: string; turnId: string; active: boolean; revocations: Set<() => void> }
-interface ObservationInvocation { identity: ObservationIdentity; turn: ObservationTurn; active: boolean; commandRoute?: CommandRoute }
+interface ObservationInvocation { identity: ObservationIdentity; turn: ObservationTurn; active: boolean; commandRoute: CommandRoute | undefined }
 const turnContext = new AsyncLocalStorage<ObservationTurn>();
 const invocationContext = new AsyncLocalStorage<ObservationInvocation | undefined>();
 let observationSink: AgentObservationSink | undefined;
@@ -86,7 +86,7 @@ export function refusedCommandObservationIdentity(sessionId: string | undefined,
 
 /** Entered only after the executor's final permission/approval admission. */
 export async function runWithAgentObservationInvocation<T>(
-  identity: { sessionId?: string; toolUseId: string; commandRoute?: CommandRoute }, run: () => Promise<T>, preparedHome?: string, signal?: AbortSignal,
+  identity: { sessionId?: string; toolUseId: string; commandRoute: CommandRoute | undefined }, run: () => Promise<T>, preparedHome?: string, signal?: AbortSignal,
 ): Promise<T> {
   const turn = turnContext.getStore();
   const origin = currentInvocationOrigin();

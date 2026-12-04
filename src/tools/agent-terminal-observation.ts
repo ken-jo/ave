@@ -16,6 +16,7 @@ export interface ObservedCommandExit extends Pick<TerminalObservedCommand, "exit
   status?: Exclude<TerminalObservedCommand["status"], "running" | "not-run">;
 }
 
+/** Pre-handoff evidence permits `not-run`. After handoff, `ran` with a null exit code means there was no exit report. */
 export type ObservedCommandOutcome =
   | ({ kind: "ran" } & ObservedCommandExit)
   | { kind: "not-run"; reason: CommandNotRunReason };
