@@ -55,7 +55,6 @@ const LAUNCH_FILES = [
   "main/tailnet-cli.ts",
   "main/terminal/shell-process.ts",
   "main/terminal/terminal-inner-pty.ts",
-  "main/terminal/terminal-tty-handoff.ts",
   "main/windows-job-launcher.ts",
   "main/windows-path-kind-launcher.ts",
   "marketplace/git/global-config.ts",
