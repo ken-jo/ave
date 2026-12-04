@@ -90,10 +90,10 @@ flowchart TD
   EA -->|"아니오: 실행·저장 거부"| DENY
   LIVE -->|예| ALLOW
   LIVE -->|아니오| DENY
-  WLIVE{"실행 직전 적격성 · 정의 · 신원 · 실제 작업 디렉터리 · 출처 · 권한 · 입장 검사 · deny 규칙 · 취소 재확인"}
+  WLIVE{"실행 직전 승인된 정의 확인 · 일회용 시작 권한 확인"}
   WLIVE -->|"재확인 실패: 변경 · 확인 불가 · 차단 · 취소"| DENY
   WLIVE -->|"재확인 통과 · MXC 격리 증명"| AUTO
-  WLIVE -->|"재확인 통과 · 해당 제약 또는 플랫폼 비호환만 계속 적용: 일회용 시작 권한 사용"| WHOST["격리 없이 실행 (데스크톱 사용자 권한)"]
+  WLIVE -->|"정의 일치: 일회용 시작 권한 사용"| WHOST["격리 없이 실행 (데스크톱 사용자 권한)"]
   ASK -->|"거절 · 부재 중 자동 스킵(옵션)"| DENY
   ASKF -->|승인| LIVE
   ASKF -->|"거절 · 사람 없음"| DENY
@@ -169,11 +169,9 @@ Notes that are part of the contract:
 
   Extension starts: A Windows, macOS or Linux extension start with no confinement backend is 질문† (owner decision 2026-11-25; macOS and Linux: owner decisions 2026-11-27): when an attended session exists it asks once per start; headless denies, so the start is left unstarted with one notice. Consent is spent at spawn and never reused. Several pending starts may share one card, but each start gets its own yes or no. When a backend's readiness deadline expires, each start gets this 질문† ask, not a refusal (owner decision 2026-11-25). This applies to a start with no backend selected; a start beneath a holder or ancestor already admitted under a container backend is still refused when its own deadline expires, so nothing drops below its ancestor's confinement (owner decision 2026-11-25). The helper-unavailable deny below still wins: no such start is offered while the privacy helper is unavailable.
 
-  **Windows trusted host extension starts** (owner decision 2026-12-03). An independent Windows plugin entry child, local stdio MCP server or plugin command hook blocked solely by the verified MXC staging or protected-name limitation, or by a documented platform incompatibility proved by a completed probe when isolation is optional, may be started on the host after a present local desktop owner approves that launch or explicitly trusts its exact definition. Each start rechecks the current definition, authority, admission and deny rules and spends a new start authorization. Changed identity invalidates the answer or trust for that attempt. If the new definition can be fully admitted, a fresh decision may authorize it. Missing identity refuses the start. The host process has the desktop account's OS permissions. A confined ancestor, required isolation, a process-kind entry, a worker, remote origin, headless operation or unattended automation is ineligible. A missing or unhealthy helper, incomplete probe, timeout or unexplained error supplies no platform incompatibility evidence.
+  **Windows trusted host extension starts** (owner decision 2026-12-03). An independent Windows plugin entry child, local stdio MCP server or plugin command hook blocked solely by the verified MXC staging or protected-name limitation, or by a documented platform incompatibility proved by a completed probe when isolation is optional, may be started on the host after a present local desktop owner approves that launch or explicitly trusts its exact definition. Each host start checks the approved definition and spends a new one-start authorization at creation. Changed identity invalidates the answer or trust for that attempt. If the new definition can be fully admitted, a fresh decision may authorize it. Missing identity refuses the start. The host process has the desktop account's OS permissions. A confined ancestor, required isolation, a process-kind entry, a worker, remote origin, headless operation or unattended automation is ineligible. A missing or unhealthy helper, incomplete probe, timeout or unexplained error supplies no platform incompatibility evidence.
 
-  After H, only the known, typed staging or protected-name limitation or a completed probe returning a documented platform incompatibility code with optional isolation qualifies for this branch at F, and only after all other admission checks pass. The reason code is part of the trust receipt key. An indeterminate or changed judgment takes U3. Ineligible starts are refused. An eligible start requires the exact local desktop question or a valid trust receipt for its exact launch definition. General rules, remembered tool approvals, modes and the reviewer supply no authority here. Both answers and receipts pass the launch's LIVE-equivalent recheck of origin, identity, current authority, admission, deny rules, eligibility and cancellation before spawn. If confined admission now succeeds, use MXC. UI and audit identify a trusted host launch as unconfined.
-
-  MCP credential currency is enforced only within trusted host admission, including its MXC fallback.
+  After H, only the known, typed staging or protected-name limitation or a completed probe returning a documented platform incompatibility code with optional isolation qualifies for this branch at F, and only after all other admission checks pass. The reason code is part of the trust receipt key. An indeterminate or changed judgment takes U3. Ineligible starts are refused. An eligible start requires the exact local desktop question or a valid trust receipt for its exact launch definition. General rules, remembered tool approvals, modes and the reviewer supply no authority here. Both answers and receipts bind the exact definition at approval. A changed definition ends the attempt before creation. A fresh request returns through H → F → WT. If confined admission now succeeds, use MXC. UI and audit identify a trusted host launch as unconfined.
 
   Under owner decision 2026-12-04, a PATH-resolved executable outside the Ave install that MXC refuses with `image-path-unverified` qualifies for the existing one-start trusted-host card only on an attended local desktop and after all other pre-allocation refusals have been evaluated in tree order, with the resolved absolute image path shown on the card.
 
@@ -181,7 +179,7 @@ Notes that are part of the contract:
 
   - account/legacy "verified exit" means the direct child closed
   - a second invocation of a hook, or of another hook of the same plugin and event, is refused while a trusted-host invocation of either is live or waiting on its card
-  - Sole-blocker proofs are re-proved synchronously at the final owner create gate for the enumerated inputs listed in the PR; any other change between preflight and create is point-in-time.
+  - Approval binds the exact launch definition, which must still match at creation. A change requires a fresh decision. Admission conditions are evaluated at the time of admission and can change before creation. [Check/use timing guidance](https://cwe.mitre.org/data/definitions/367.html)
 - 질문† (ask-human) triggers, listed once here: protected paths (files the host runs later outside confinement: .git .vscode .idea .husky .cargo .devcontainer .yarn
   .mvn .config/git .bashrc .zshrc .zprofile .profile .envrc .gitconfig .npmrc .mcp.json; of agent folders only .agents
   and Ave's own config/home dirs, not other agents' folders such as .claude or .codex — owner decision 2026-11-25), critical delete, project escape, other-principal turn, the no-confinement floor, and the shell analysis-limit floor.

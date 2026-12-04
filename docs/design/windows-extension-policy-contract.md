@@ -312,11 +312,12 @@ Revocation or a definition change requires a fresh decision for an otherwise
 eligible start, including a hook whose launch varies. Enablement, general allow
 rules, tool grants and reviewer decisions cannot supply this approval.
 
-Before each spawn, recheck eligibility, the exact definition, origin, current
-owner and session authority, identity, admission, deny rules and cancellation.
-Refuse a stale or indeterminate judgment. Use the ordinary MXC plan if its
-admission now succeeds. Each host spawn spends a new one-use authorization,
-including a start based on exact trust.
+At creation, compare the current launch definition with the approved definition.
+A changed definition ends the attempt before creation and requires a fresh
+decision. Use the ordinary MXC plan if its admission now succeeds. Each host
+spawn spends a new one-start authorization, including a start based on exact
+trust. Admission conditions can change before creation. See the
+[permission decision tree](../architecture/permission-decision-tree.md).
 
 The host process runs unconfined with the desktop account's OS permissions.
 Use the immutable admitted generation root for a plugin entry child. For MCP,

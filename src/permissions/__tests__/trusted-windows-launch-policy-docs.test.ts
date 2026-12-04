@@ -14,8 +14,8 @@ it("documents the F decision as implemented", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const decision = tree.match(/\bF\{"[^"\n]+"\}/u)?.[0];
   expect(decision).toContain("Windows");
-  expect(tree).toMatch(/^  H -->\|[^\n]+\| F\{/mu);
-  expect(tree).toMatch(/^  F -->\|예\| WT\{/mu);
+  expect(tree).toMatch(/^ {2}H -->\|[^\n]+\| F\{/mu);
+  expect(tree).toMatch(/^ {2}F -->\|예\| WT\{/mu);
   expect(decision).not.toMatch(/구현 대기|pending implementation/iu);
 });
 
@@ -28,8 +28,8 @@ it("states the Windows trusted host lifecycle limits verbatim", () => {
   expect(tree).not.toContain("An unverified exit refuses the component on every plan");
 });
 
-it("documents the final owner create gate convergence bound", () => {
+it("documents the approval-to-create window once", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const limits = tree.split("**Windows trusted host extension starts**")[1]?.split("\n- 질문†")[0] ?? "";
-  expect(limits).toContain("Sole-blocker proofs are re-proved synchronously at the final owner create gate for the enumerated inputs listed in the PR; any other change between preflight and create is point-in-time.");
+  expect(limits).toContain("Approval binds the exact launch definition, which must still match at creation. A change requires a fresh decision. Admission conditions are evaluated at the time of admission and can change before creation. [Check/use timing guidance](https://cwe.mitre.org/data/definitions/367.html)");
 });
