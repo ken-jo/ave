@@ -1,6 +1,6 @@
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../../mcp/plugin-mcp-projection.js";
 import { governanceWithPolicy, buildPolicy } from "../../../mcp/__tests__/test-helpers.js";
@@ -11,6 +11,11 @@ import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
+import { localFs } from "../../../shared/local-path-io.js";
+
+vi.mock("../../../shared/windows-path-facts.js", async original =>
+  (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const roots: string[] = [];
 withSourceHostResources();
@@ -204,6 +209,7 @@ describe("installed agent plugin MCP publication", () => {
       publishBundledGeneration: vi.fn(() => options.publish?.()),
       discardBundledGeneration: vi.fn(async () => undefined),
       disconnectBundledGeneration: vi.fn(async (_pluginId: string, activationId: string) => { disconnected.push(activationId); }),
+      getBundledGenerationDegraded: vi.fn(() => []),
       stageBundledCredentialDrop: vi.fn(async () => async () => undefined),
       registerGenerationLeaseSource: vi.fn((_prefix: string, source: typeof acquire) => { acquire = source; }),
     };
@@ -211,6 +217,44 @@ describe("installed agent plugin MCP publication", () => {
     expect(manager.registerGenerationLeaseSource).toHaveBeenCalledWith("agent-plugin/", expect.any(Function));
     return { runtime, manager, prepared, disconnected, acquire: (pluginId: string, activationId: string) => acquire(pluginId, activationId) };
   }
+
+  it("prepares stdio and HTTP siblings when native locality refuses one working directory", async () => {
+    const { item, dataDir } = packageFixture();
+    const stdio = { transport: "stdio" as const, command: "npx", args: ["example-server@1.2.3"], cwd: `\${PLUGIN_ROOT}`, digest: "b".repeat(64) };
+    const http = { transport: "http", url: "https://mcp.example.test/rpc", digest: "c".repeat(64) } as const;
+    const cwd = join(realpathSync(item.dir), "private");
+    mkdirSync(cwd);
+    const candidate: InstalledAgentPluginRuntime = { ...item, content: {
+      ...item.content,
+      mcpSubjects: { blocked: "mcp.json#blocked", notes: "mcp.json#notes", remote: "mcp.json#remote" },
+      components: { ...item.content.components, mcpServers: {
+        blocked: { ...stdio, cwd: "./private" }, notes: stdio, remote: http,
+      } },
+    } };
+    const { runtime, prepared } = leased({ dataDir });
+    const platform = process.platform;
+    const denied = Object.assign(new Error("Access denied"), { code: "EACCES" });
+    // Let the Windows locality walker inspect fixture paths using the host's separators.
+    const lstat = vi.spyOn(localFs, "lstat").mockImplementation(({ path }) => {
+      // The walker reports a denied lookup as an unproven local path.
+      if (win32.normalize(path) === win32.normalize(cwd)) throw denied;
+      return lstatSync(path.replaceAll("\\", sep), { throwIfNoEntry: false });
+    });
+    const realpath = vi.spyOn(localFs, "realpathNative").mockImplementation(({ path }) => realpathSync.native(path.replaceAll("\\", sep)));
+    try {
+      setProcessPlatform("win32");
+      await runtime.activate(candidate);
+      expect(prepared[0]?.projections.map(({ owner, config }) => [owner.localId, config.transport]))
+        .toEqual([["notes", "stdio"], ["remote", "http"]]);
+      expect(runtime.diagnostics(item.name, item.generationId)).toEqual([{
+        packageName: item.name, subject: "mcp.json#blocked", stage: "preparation", reason: "working-directory", severity: "warning",
+      }]);
+    } finally {
+      setProcessPlatform(platform);
+      realpath.mockRestore();
+      lstat.mockRestore();
+    }
+  });
 
   it("an update closes admission to the replaced activation at publication and disconnects it only after its calls drain", async () => {
     const { item, dataDir } = packageFixture();

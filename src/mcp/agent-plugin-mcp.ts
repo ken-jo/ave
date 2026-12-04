@@ -34,7 +34,7 @@ type PreparationFailure = Extract<AgentPluginMcpDiagnostic, { stage: "preparatio
 
 function isPathRefusal(error: unknown): boolean {
   return error instanceof BundledPathRefusalError
-    || (error instanceof Error && ["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? ""));
+    || (error instanceof Error && ["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM", "ENETWORKSHAREPATH"].includes((error as NodeJS.ErrnoException).code ?? ""));
 }
 
 export function resolveRuntimeMcp(
