@@ -38,7 +38,7 @@ const RUN_RUNTIME = [
   // The host closes stdin after checking the boundary while this holder is still alive.
   'process.stdin.resume();',
   'console.log(JSON.stringify({ error: result.error?.code, status: result.status, stdout: result.stdout, stderr: result.stderr }));',
-].join("\n");
+].join(" ");
 
 async function runRuntime(
   launcher: string,
