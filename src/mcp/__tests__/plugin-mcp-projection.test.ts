@@ -8,6 +8,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const connect = vi.fn(async () => undefined);
 const construct = vi.fn();
@@ -390,11 +391,13 @@ describe("plugin-owned MCP projections", () => {
 });
 
 describe("portable bundled inventory isolation", () => {
+  withSourceHostResources();
+
   const owner = { pluginId: "agent-plugin/fixture-kit", generationId: "activation" };
 
   const projection = (localId: string) => prepareBundledMcpProjection({
     pluginId: owner.pluginId, activationId: owner.generationId, generationId: "b".repeat(64),
-    pluginVersion: "1.0.0", localId, fingerprint: "a".repeat(64),
+    pluginVersion: "1.0.0", localId, diagnosticSubject: `mcp.json#${localId}`, fingerprint: "a".repeat(64),
   }, { transport: "http", url: "https://example.test/mcp" }, "c".repeat(64));
 
   it("discards each conflicting candidate before reserving or publishing surviving tools", async () => {
