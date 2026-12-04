@@ -408,7 +408,9 @@ export function isHomePrivacyHelperUnavailablePlan(plan: Pick<HostShellExecution
 // A plan marked for the unverifiable Ave home boundary (including shell scope off) needs the same one-shot authority.
 export function isOrdinaryHostShellPlan(plan: HostShellExecutionPlan | undefined): plan is HostShellExecutionPlan {
   return plan?.mode === "plain" && !requiresUnsandboxedShellAsk(plan) &&
-    (plan.executionRequest === "host" || plan.fallbackReason === "disabled-by-setting");
+    (plan.executionRequest === "host" ||
+      plan.fallbackReason === "disabled-by-setting" ||
+      plan.fallbackReason === "disabled-for-conversation");
 }
 
 export function requiresExplicitHostShellApproval(plan: HostShellExecutionPlan, toolName?: string): boolean {

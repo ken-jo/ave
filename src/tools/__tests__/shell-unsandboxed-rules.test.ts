@@ -22,6 +22,7 @@ import { projectSharedConversationEvent } from "../../engine/conversation-platfo
 import { SHARED_CONVERSATION_PROTOCOL_VERSION } from "../../engine/shared-conversation-projection.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { createPlatformBridgeDeliveryAdapter, type PlatformBridgeOutboundMessage } from "../../main/platform-bridge-delivery.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import * as shellPolicy from "../../permissions/shell-policy-handoff.js";
 
 import {
@@ -538,6 +539,35 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it.each(["allow", "auto"] as const)("requires a saved rule for autonomous host commands in %s mode", async mode => {
+    const policy = { allowExternalHooks: true, autonomousHostCommands: true } as const;
+    const denied = await turnExtensionPolicyContext.run(policy, () => run({ ...common, mode }));
+
+    expect(denied.result.executionPlan?.fallbackReason).toBe("disabled-for-conversation");
+    expect(denied.decision).toMatchObject({ decision: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE });
+    expect(denied.result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+    expect(denied.onToolEnd).toHaveBeenCalledExactlyOnceWith(
+      "bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true,
+      expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number),
+    );
+    expect(denied.cards).toHaveLength(0);
+    expect(denied.review).not.toHaveBeenCalled();
+    expect(denied.execute).not.toHaveBeenCalled();
+
+    const pm = new PermissionManager(join(dir, "saved-rules.json"));
+    pm.setMode(mode);
+    await pm.addRulePersist({ pattern: `Bash(${common.command})`, action: "allow" }, { kind: "user" });
+    const allowed = await turnExtensionPolicyContext.run(policy, () => run({ ...common, pm }));
+
+    expect(allowed.result.executionPlan?.fallbackReason).toBe("disabled-for-conversation");
+    expect(allowed.decision).toMatchObject({ decision: "allow", reasonCode: "headless-host-saved-rule" });
+    expect(allowed.cards).toHaveLength(0);
+    expect(allowed.review).not.toHaveBeenCalled();
+    expect(allowed.execute).toHaveBeenCalledOnce();
+    expect(allowed.result.is_error).toBeUndefined();
+    expect(allowed.result.content).toBe("conversation");
+  });
+
   it("keeps a deny ahead of the host route and mode", async () => {
     const { result, cards, execute } = await run({ ...common, rules: PRINTF_DENY, mode: "allow" });
     expect(result.is_error).toBe(true);
@@ -1001,10 +1031,13 @@ describe("headless saved shell rules", () => {
 });
 
 describe.skipIf(process.platform !== "darwin")("verified local reads through the native host shell", () => {
-  it("verifies ordinary listings without inspecting hidden entries", async () => {
+  it.each([
+    { substrate: "sandbox-off", conversationHost: false },
+    { substrate: "sandbox-active", conversationHost: true },
+  ] as const)("verifies ordinary listings with the $substrate substrate without inspecting hidden entries", async route => {
     writeFileSync(join(dir, ".env"), "fixture\n");
     writeFileSync(join(dir, "visible.txt"), "fixture\n");
-    const options = { substrate: "sandbox-off", rules: [], executionMode: "default", answer: "deny-once" } as const;
+    const options = { ...route, rules: [], executionMode: "default", answer: "deny-once" } as const;
     const ordinary = await run({ ...options, command: "ls" });
     expect(ordinary.decision?.reasonCode).toBe("verified-host-read");
     expect(ordinary.result.content).toContain("visible.txt");
