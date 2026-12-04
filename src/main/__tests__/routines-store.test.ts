@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
@@ -8,6 +9,8 @@ import { homedir, platform } from "node:os";
 import { RoutinesStore, MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_CRON_EXPR_LENGTH, MAX_ROUTINE_SOURCE_LENGTH, MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../routines-store.js";
 import { futureIso, tempRoutinesStore } from "./routines-fixture.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
+
+withSourceHostResources();
 
 describe("RoutinesStore v2 — basic persistence", () => {
   it("adds a notification-only routine and reads it back", withRoutinesStore(async ({ store }) => {
@@ -1111,13 +1114,18 @@ describe("schedule run history", () => {
     ]);
   }));
 
-  it("rejects a stored run with an unknown status", withRoutinesStore(async ({ store, dir }) => {
+  it("keeps valid rows and the routine after rejecting an unknown run status", withRoutinesStore(async ({ store, dir }) => {
     const good = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Valid routine", schedule: { at: futureIso() } });
     const id = "unknown-run-status";
+    const before = { routineId: id, firedAt: "2026-11-04T09:00:00.000Z", status: "done" };
+    const after = { routineId: id, firedAt: "2026-11-06T09:00:00.000Z", status: "failed" };
     writeFileSync(join(dir, "routines.json"), JSON.stringify({ version: 2, routines: [good, {
-      ...good, id, runs: [{ routineId: id, firedAt: new Date().toISOString(), status: "unrecognized" }],
+      ...good, id, runs: [before, { ...before, status: "unrecognized" }, after],
     }] }));
     await store.load();
-    expect(store.list().map((routine) => routine.id)).toEqual([good.id]);
+    expect(store.list().find((routine) => routine.id === id)?.runs).toEqual([before, after]);
+    await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Another routine", schedule: { at: futureIso() } });
+    await store.load();
+    expect(store.list().find((routine) => routine.id === id)?.runs).toEqual([before, after]);
   }));
 });

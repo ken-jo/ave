@@ -326,10 +326,17 @@ function readFileOrEmpty(filePath: string): Promise<RoutinesFile> {
     const routines: StoredRoutine[] = [];
     const invalid: StoredInvalidRoutine[] = [];
     for (const record of file.routines as unknown[]) {
-      if (isRecord(record) && record.runs !== undefined
-        && (!Array.isArray(record.runs) || !record.runs.every((run) => isValidStoredRun(run, record.id)))) {
-        log.warn("Rejected routine with invalid run history");
-        continue;
+      if (isRecord(record) && record.runs !== undefined) {
+        if (Array.isArray(record.runs)) {
+          record.runs = record.runs.filter((run, index) => {
+            if (isValidStoredRun(run, record.id)) return true;
+            log.warn("Rejected invalid run row %d for routine %s", index, record.id);
+            return false;
+          });
+        } else {
+          log.warn("Rejected invalid run history for routine %s", record.id);
+          delete record.runs;
+        }
       }
       repairStoredFailure(record);
       const held = invalidStoredRoutine(record);
