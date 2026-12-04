@@ -1193,7 +1193,7 @@ export async function authorizeToolInvocation(
         }
 
         // §F3: requestAndWait 실패 시 감사 로그 보장 후 deny-once 처리
-        let decision;
+        let decision: ApprovalDecision;
         try {
           await auditCurrentPermissionAsk(
             toolUse.name,

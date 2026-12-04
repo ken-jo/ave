@@ -1,6 +1,6 @@
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import { RoutineEngine } from "../../routines/routine-engine.js";
 import type { TurnCallbacks } from "../../engine/turn/types.js";
 import { projectSharedConversationEvent } from "../../engine/conversation-platform-protocol.js";
 import { SHARED_CONVERSATION_PROTOCOL_VERSION } from "../../engine/shared-conversation-projection.js";
+import { getLocale, setLocale } from "../../i18n/index.js";
 import { createPlatformBridgeDeliveryAdapter, type PlatformBridgeOutboundMessage } from "../../main/platform-bridge-delivery.js";
 import * as shellPolicy from "../../permissions/shell-policy-handoff.js";
 
@@ -435,6 +436,9 @@ describe("headless saved shell rules", () => {
   });
 
   it.each(["permit", "handoff"] as const)("delivers one notice when a headless project rule is revoked at %s", async (stage) => {
+    const previousLocale = getLocale();
+    setLocale("en");
+    onTestFinished(() => { setLocale(previousLocale); });
     mkdirSync(join(dir, ".git"));
     const marker = join(dir, "marker");
     const pm = new PermissionManager(join(dir, "permissions.json"));
@@ -459,11 +463,13 @@ describe("headless saved shell rules", () => {
     expect(outcome.cards).toHaveLength(0);
     expect.soft(outcome.result).toMatchObject({ is_error: true, hostRefused: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
     expect(outcome.onToolEnd).toHaveBeenCalledOnce();
+    const completion = outcome.onToolEnd.mock.calls[0];
+    if (completion === undefined) throw new Error("Expected a tool completion");
 
     const engine = new RoutineEngine({ createConversationLoop: () => ({
       startRoutineConversation: async () => "scheduled-session",
       runTurn: async (_prompt: string, callbacks: TurnCallbacks) => {
-        callbacks.onToolEnd?.(...outcome.onToolEnd.mock.calls[0]!);
+        callbacks.onToolEnd?.(...completion);
         return { text: "<summary>Finished</summary>" };
       },
       cleanupSession: async () => {},
@@ -474,12 +480,13 @@ describe("headless saved shell rules", () => {
     const sent: PlatformBridgeOutboundMessage[] = [];
     const adapter = createPlatformBridgeDeliveryAdapter({ transport: { send: async (_channel: string, message) => void sent.push(message) } });
     const channel = adapter.openChannel("paired", "scheduled-session");
-    const [name, result, isError, meta, , durationMs] = outcome.onToolEnd.mock.calls[0]!;
+    const [name, result, isError, meta, , durationMs] = completion;
     const event = projectSharedConversationEvent({
       kind: "tool.completed", tool: { name, groupId: meta.groupId, toolUseId: meta.toolUseId, displayOrder: meta.displayOrder, source: "builtin" },
-      isError, ...(meta.hostDenial && { hostDenial: meta.hostDenial }), durationMs: durationMs ?? 0, ownerDetail: { result: String(result) },
+      isError, ...(meta.hostDenial && { hostDenial: meta.hostDenial }), durationMs, ownerDetail: { result },
     });
-    channel.enqueueEvent({ version: SHARED_CONVERSATION_PROTOCOL_VERSION, conversationId: "scheduled-session", cursor: 1, emittedAt: 0, event: event! });
+    if (event === undefined) throw new Error("Expected a shared tool completion event");
+    channel.enqueueEvent({ version: SHARED_CONVERSATION_PROTOCOL_VERSION, conversationId: "scheduled-session", cursor: 1, emittedAt: 0, event });
     await channel.waitForIdle();
     expect(sent).toEqual([{ kind: "text", cursor: 1, text: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }]);
   });
@@ -515,13 +522,13 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
     writeFileSync(join(dir, "visible.txt"), "fixture\n");
     const options = { substrate: "sandbox-off", rules: [], executionMode: "default", answer: "deny-once" } as const;
     const ordinary = await run({ ...options, command: "ls" });
-    expect(ordinary.decision.reasonCode).toBe("verified-host-read");
+    expect(ordinary.decision?.reasonCode).toBe("verified-host-read");
     expect(ordinary.result.content).toContain("visible.txt");
     expect(ordinary.result.content).not.toContain(".env");
     expect(ordinary.cards).toHaveLength(0);
     for (const command of ["ls -a", "ls -A", "ls .env"]) {
       const includesHidden = await run({ ...options, command });
-      expect(includesHidden.decision.reasonCode).not.toBe("verified-host-read");
+      expect(includesHidden.decision?.reasonCode).not.toBe("verified-host-read");
       expect(includesHidden.cards).toHaveLength(1);
     }
   });

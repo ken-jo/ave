@@ -20,6 +20,9 @@ import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import type { SubAgentRunner, SubAgentSpawnResult } from "../subagent-runner.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 let temporaryDirectory: string | undefined;
 
