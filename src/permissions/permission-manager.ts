@@ -1128,6 +1128,10 @@ export class PermissionManager {
     if (!isRuleSpecifier(validated.pattern)) {
       throw new Error(`addRulePersist takes rules-language specifiers; got legacy pattern ${validated.pattern}`);
     }
+    const spec = parseRuleSpecifier(validated.pattern);
+    if (scope.kind === "user" && spec.kind === "bash" && spec.gitBash !== undefined) {
+      throw new Error("These shell rules require project scope.");
+    }
     if (scope.kind === "project") {
       await this.projectRuleScopes.addRule(scope.projectCwd, validated, authority, scope.expectedProjectRoot);
     } else {
