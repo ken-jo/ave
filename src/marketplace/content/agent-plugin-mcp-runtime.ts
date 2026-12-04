@@ -106,8 +106,11 @@ export class AgentPluginMcpRuntime {
     return current !== undefined && (this.activations.get(current.activationId)?.leases ?? 0) > 0;
   }
 
-  allServersConnected(name: string, connected: ReadonlySet<string>): boolean {
-    return this.active.get(name)?.projections.every(({ serverId }) => connected.has(serverId)) ?? true;
+  async approvedDisconnectedServers(name: string, connected: ReadonlySet<string>): Promise<readonly PreparedPluginMcpProjection[]> {
+    const disconnected = this.active.get(name)?.projections.filter(({ serverId }) => !connected.has(serverId));
+    if (!disconnected?.length) return [];
+    const trust = await this.trustStore();
+    return disconnected.filter((projection) => trust.isApproved(projection));
   }
 
   degraded(name: string) {

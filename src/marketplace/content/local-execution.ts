@@ -126,11 +126,20 @@ export class LocalExecution {
     const active = this.active.get(candidate.name);
     if (active?.definition === definition && !active.revoked.signal.aborted && candidate.source.isCurrent(candidate.source.workspace)) {
       const connected = new Set(this.manager.listServers().filter(({ status }) => status === "connected").map(({ id }) => id));
-      if (this.mcp.allServersConnected(candidate.name, connected)) {
-        active.item.localExecution.assertStart();
-        await this.updateReview(active);
-        return;
+      active.item.localExecution.assertStart();
+      const disconnected = await this.mcp.approvedDisconnectedServers(candidate.name, connected);
+      for (const { owner, serverId } of disconnected) {
+        try {
+          await this.mcp.reconnectLocal(candidate.name, owner.localId, serverId, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          active.item.localExecution.assertStart();
+          if (candidateCleanupUnverified(error)) throw error;
+          log.warn({ server: owner.localId }, "Local MCP server is still disconnected");
+        }
       }
+      await this.updateReview(active);
+      return;
     }
     const componentFiles = new Map([
       ...components.hooks.map((_, index) => [`hook:${index}`, reachableHooks.get(index) ?? null] as const),

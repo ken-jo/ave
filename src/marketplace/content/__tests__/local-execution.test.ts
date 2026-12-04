@@ -272,6 +272,33 @@ it("cancels a running local hook when its source is revoked", async () => {
   expect((await runHook(workspace)).results).toHaveLength(0);
 });
 
+it("retains hook admission while retrying eligible disconnected MCP servers", async () => {
+  const script = 'process.stdout.write(JSON.stringify({action:"allow", reason:"fixture"}));';
+  const item = candidate(script);
+  item.content.components.mcpServers.other = { transport: "http", url: "https://other.test/mcp", digest: "c".repeat(64) };
+  calls.connect.mockRejectedValueOnce(new Error("Fixture server unavailable"));
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [
+    { kind: "hook", index: 0, digest: HOOK_DIGEST }, { name: "review", digest: MCP_DIGEST },
+  ], workspace, reloadSignal);
+  const owner = hooks.hooksOfType("pre")[0]?.owner;
+  expect(owner).toBeDefined();
+  expect(manager.listServers()).toEqual([]);
+
+  const edited = candidate(script);
+  edited.content.components.mcpServers.other = item.content.components.mcpServers.other;
+  edited.content.files.push({ path: "prompts/review.md", data: Buffer.from("Updated text") });
+  await runtime.replace(edited, reloadSignal);
+
+  expect(hooks.hooksOfType("pre")[0]?.owner).toBe(owner);
+  expect(manager.listServers()).toHaveLength(1);
+  expect(calls.connect.mock.calls.map(([config]) => config)).toEqual([
+    expect.objectContaining({ url: "https://example.test/mcp" }),
+    expect.objectContaining({ url: "https://example.test/mcp" }),
+  ]);
+  expect(currentReview().pendingMcp).toEqual(["other"]);
+});
+
 it("keeps the Windows launch gate separate from local MCP component consent", async () => {
   const item = candidate("fixture");
   item.content.components.mcpServers.review = {
