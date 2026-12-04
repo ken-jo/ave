@@ -1099,19 +1099,16 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
     // Legacy raw-KV editor must NOT render — the "+ 추가" button is the marker.
     expect(screen.queryByText("+ 추가")).toBeNull();
 
-    // Type a secret value, click its dedicated 저장 button. setSecret MUST be called (NOT pluginConfig.set with the cleartext
-    // value).
-    const secretInputs = document.querySelectorAll('input[type="password"]');
-    expect(secretInputs.length).toBe(1);
-    fireEvent.change(secretInputs[0], { target: { value: "sk-LIVE" } });
-    const saveButtons = screen.getAllByRole("button", { name: /저장/ });
-    // The first 저장 button belongs to the secret row; the form-level 저장 lives further down. We click the secret one explicitly
-    // via test id.
-    const secretSaveBtn = document.querySelector(
-      '[data-testid="pcfg:with-schema:apiKey:save"]',
-    ) as HTMLButtonElement;
-    expect(secretSaveBtn).not.toBeNull();
-    fireEvent.click(secretSaveBtn);
+    // The manifest labels can render before the settings source enables the form.
+    const secretInput = await waitFor(() => {
+      const input = screen.getByTestId("pcfg:with-schema:apiKey:input");
+      expect(input).toBeEnabled();
+      return input;
+    });
+    fireEvent.change(secretInput, { target: { value: "sk-LIVE" } });
+    const secretSave = screen.getByTestId("pcfg:with-schema:apiKey:save");
+    expect(secretSave).toBeEnabled();
+    fireEvent.click(secretSave);
     await waitFor(() => {
       expect(mockSetSecret).toHaveBeenCalledWith("with-schema", "installed", "apiKey", "sk-LIVE");
       expect(mockSetTyped).not.toHaveBeenCalledWith(
@@ -1121,8 +1118,7 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
       );
     });
 
-    // Sanity: form-level 저장 button still exists for cleartext fields.
-    expect(saveButtons.length).toBeGreaterThan(0);
+    expect(screen.getByTestId("pcfg:with-schema:endpoint:save")).toBeInTheDocument();
   });
 
   it("falls back to the legacy raw key/value editor when manifest has NO configSchema", async () => {
@@ -1958,7 +1954,9 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       render(<PluginConfigTab />);
       await screen.findByTestId("plugin-config:row-arm:meeting");
       expect(screen.queryByTestId("plugin-config:row-refusal:meeting")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      const save = screen.getByRole("button", { name: "저장" });
+      await waitFor(() => expect(save).toBeEnabled());
+      fireEvent.click(save);
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: declares no served protocol");
       expect(screen.getByTestId("plugin-config:row-status:meeting")).toHaveTextContent("로드됨");
     });
@@ -1973,7 +1971,9 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       stubPluginCards(live.cards);
       render(<PluginConfigTab />);
       await screen.findByTestId("plugin-config:row-refusal:meeting");
-      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      const save = screen.getByRole("button", { name: "저장" });
+      await waitFor(() => expect(save).toBeEnabled());
+      fireEvent.click(save);
       await waitFor(() => expect(screen.queryByTestId("plugin-config:row-refusal:meeting")).toBeNull());
     });
 
@@ -2037,9 +2037,12 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       stubPluginCards(cards);
       render(<PluginConfigTab />);
       await screen.findByTestId("plugin-config:row-arm:meeting");
-      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      const save = screen.getByRole("button", { name: "저장" });
+      await waitFor(() => expect(save).toBeEnabled());
+      fireEvent.click(save);
       await waitFor(() => expect(cards).toHaveBeenCalledTimes(2));
-      fireEvent.click(screen.getByRole("button", { name: "저장" }));
+      await waitFor(() => expect(save).toBeEnabled());
+      fireEvent.click(save);
       await waitFor(() => expect(cards).toHaveBeenCalledTimes(3));
       await act(async () => { await Promise.resolve(); });
       expect(screen.queryByTestId("plugin-config:row-refusal:meeting")).toBeNull();
