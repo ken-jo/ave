@@ -217,6 +217,8 @@ describe("TailnetAccessContent", () => {
       ([, x, y]) => [Number(x), Number(y)]);
     const expectedModules = expected.data.flatMap((row, y) => row.flatMap((dark, x) => dark ? [[x, y]] : []));
     expect(svg).toHaveAttribute("viewBox", `0 0 ${expected.size} ${expected.size}`);
+    expect(svg.querySelector("rect")).toHaveAttribute("fill", "hsl(var(--qr-quiet-zone))");
+    expect(svg.querySelector("path")).toHaveAttribute("fill", "hsl(var(--qr-module))");
     expect(actual).toEqual(expectedModules);
   });
 

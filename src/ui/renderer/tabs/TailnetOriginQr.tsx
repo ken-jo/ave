@@ -10,8 +10,8 @@ export function TailnetOriginQr({ origin, label }: { origin: string; label: stri
 
   return (
     <svg className="size-28 shrink-0" viewBox={`0 0 ${size} ${size}`} shapeRendering="crispEdges" role="img" aria-label={label}>
-      <rect width={size} height={size} fill="white" />
-      <path d={path} fill="black" />
+      <rect width={size} height={size} fill="hsl(var(--qr-quiet-zone))" />
+      <path d={path} fill="hsl(var(--qr-module))" />
     </svg>
   );
 }
