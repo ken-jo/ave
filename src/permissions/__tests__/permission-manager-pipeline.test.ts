@@ -51,25 +51,44 @@ describe("permission manager pipeline integration", () => {
     }
   });
 
-  it.skipIf(process.platform !== "win32")("asks again for an old project prefix without executable identity", async () => {
-    const cwd = join(directory, "project");
-    mkdirSync(join(cwd, "bin"), { recursive: true });
-    writeFileSync(join(cwd, "bin", "printf.exe"), "fixture");
-    await new ProjectRuleScopes(directory).addRule(cwd, { pattern: "GitBashPrefix(printf ready)", action: "allow" });
-    await manager.ensureProjectRulesLoaded(cwd);
-    const plan = buildHostShellExecutionPlan({
-      platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
-        confines: { filesystem: true, process: true, network: true } },
-      bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
-    });
-    const result = manager.checkDetailed("bash", "builtin", "shell", undefined, {
-      projectRulesCwd: cwd, hostShellExecutionPlan: plan,
-      ruleSubject: { kind: "shell", dialect: "bash", command: "printf ready more", cwd },
-      shellExecution: { runsSandboxed: false, environmentSnapshot: { PATH: "bin" } },
-    });
-    expect(result).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
-  });
+  it.skipIf(process.platform !== "win32").each(["GitBashPrefix(sort -r)", "GitBash(sort -r)"])(
+    "requires current executable evidence for %s", async (pattern) => {
+      const cwd = join(directory, "project");
+      const bin = join(directory, "bin");
+      mkdirSync(cwd);
+      mkdirSync(bin);
+      writeFileSync(join(bin, "sort.exe"), "fixture");
+      const command = "sort -r";
+      const environment = { PATH: bin };
+      const allowedDirectories = [cwd];
+      const proof = resolveGitBashExecutable({ command, cwd, projectRoot: cwd, environment, allowedDirectories });
+      ok(proof, "Expected an eligible external executable");
+      const plan = buildHostShellExecutionPlan({
+        platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
+        activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+          confines: { filesystem: true, process: true, network: true } },
+        bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
+      });
+      const check = () => manager.checkDetailed("bash", "builtin", "shell", undefined, {
+        projectRulesCwd: cwd, hostShellExecutionPlan: plan,
+        ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
+        shellExecution: { runsSandboxed: false, environmentSnapshot: environment, allowedDirectories },
+      });
+      const scopes = new ProjectRuleScopes(directory);
+      const rule = { pattern, action: "allow" } as const;
+      await scopes.addRule(cwd, rule);
+      await manager.ensureProjectRulesLoaded(cwd);
+      expect(check()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+
+      const { path, identity } = proof.executable;
+      await scopes.addRule(cwd, { ...rule, gitBashExecutable: { path, identity } });
+      await manager.ensureProjectRulesLoaded(cwd);
+      expect(check()).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+
+      await manager.addRulePersist({ ...rule, gitBashExecutable: proof.executable }, { kind: "project", projectCwd: cwd });
+      expect(check()).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
+    },
+  );
 
   it.skipIf(process.platform !== "win32").each(["GitBashPrefix(sort -r)", "GitBash(sort -r)"])(
     "asks again for %s when command resolution changes",
