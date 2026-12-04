@@ -51,6 +51,7 @@ import {
   type TailnetWebSessionStore,
 } from "./tailnet-web-session-store.js";
 import { isRecord } from "../shared/is-record.js";
+import { escapeHtml } from "../shared/escape-html.js";
 import {
   isTailnetAppCapabilityKey,
   type TailnetAuthorization,
@@ -68,6 +69,7 @@ import { createLogger } from "../lib/logger.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { requirePositiveInteger } from "../shared/safe-integer.js";
 import type { Locale } from "../i18n/locale.js";
+import { loadLocaleMessages, type Messages } from "../i18n/messages/index.js";
 import { MAX_PLAN_NOTE_LENGTH } from "../shared/work-board-types.js";
 import { loadTailnetWebMessages, tailnetWebLocale, TAILNET_WORK_REVIEW_SCRIPT, TAILNET_WORK_REVIEW_STYLE } from "./tailnet-web-work-reviews.js";
 
@@ -610,6 +612,8 @@ async function route(
       ? policy.ownerIdentityError(authenticatedLogin, observation) : "tailnet-owner-identity-unavailable";
     const error = identityError(evidence);
     if (error !== null) {
+      if (error === "tailnet-owner-identity-unavailable" && webDocumentRoute && web !== undefined
+        && await trySendTailnetWebReconnectDocument(req, res, web)) return;
       if (method !== "GET") req.resume();
       sendJson(res, 403, { ok: false, error, message: error === "tailnet-owner-identity-unavailable" ? "This desktop cannot verify its local account. Remote access is suspended." : "Remote access is limited to the account signed in on this desktop." });
       return;
@@ -791,7 +795,12 @@ async function routeTailnetWeb(
   maxStreamLifetimeMs: number,
 ): Promise<void> {
   if (path === "/tailnet/v2/web" || path === "/") {
-    await routeTailnetWebDocument(req, res, options, web, currentScope, controllerBroker, mutationRequestLimiter);
+    try {
+      await routeTailnetWebDocument(req, res, options, web, currentScope, controllerBroker, mutationRequestLimiter);
+    } catch (error) {
+      if (!(error instanceof TailnetOwnerIdentityError) || error.code !== "tailnet-owner-identity-unavailable"
+        || !await trySendTailnetWebReconnectDocument(req, res, web)) throw error;
+    }
     return;
   }
   if (path === "/tailnet/v2/web/pairing/claim") {
@@ -916,6 +925,9 @@ async function routeTailnetWebDocument(
     return;
   }
 
+  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
+  const messages = await loadTailnetWebMessages(locale);
+  requestOwnerGuard(options)();
   // Tabs share an HttpOnly cookie but keep page-local CSRF tokens; replace only stale or reauthorized cookies.
   const previousCookie = readTailnetWebCookie(req.headers);
   let issued;
@@ -949,14 +961,26 @@ async function routeTailnetWebDocument(
   const canControl = controllerBroker !== undefined
     && pairedShare.permission === "control"
     && authorizedTailnetLogin(req.headers, options.authorization, "controller") !== undefined;
-  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
-  const messages = await loadTailnetWebMessages(locale);
-  sendTailnetWebDocumentResponse(res, web, issued, (nonce) => renderTailnetWebDocument(nonce, {
+  sendTailnetWebDocumentResponse(res, issued, (nonce) => renderTailnetWebDocument(nonce, {
     csrfToken: issued.csrfToken,
     canControl,
     locale,
     messages,
   }));
+}
+
+async function trySendTailnetWebReconnectDocument(
+  req: IncomingMessage,
+  res: ServerResponse,
+  web: TailnetWebRuntime,
+): Promise<boolean> {
+  if (res.headersSent || (req.method ?? "GET") !== "GET" || hasRequestBody(req)
+    || !isTailnetWebDocumentNavigation(req.headers, web.origin)) return false;
+  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
+  const messages = await loadLocaleMessages(locale);
+  sendTailnetWebDocumentResponse(res, null, nonce =>
+    renderTailnetWebPairingDocument(nonce, { kind: "reconnect" }, locale, messages));
+  return true;
 }
 
 // Issue share-less cookie/CSRF credentials for pairing only; desktop state selects code, approval, or share waiting.
@@ -970,6 +994,8 @@ async function sendTailnetWebPairingDocument(
     sendTailnetWebJson(res, web, 403, { ok: false, error: "pairing-share-required" });
     return;
   }
+  const locale = tailnetWebLocale(singleHeader(req.headers, "accept-language"));
+  const messages = await loadLocaleMessages(locale);
   const device = await resolveTailnetDeviceStatus(req, options);
   requestOwnerGuard(options)();
   const previousCookie = readTailnetWebCookie(req.headers);
@@ -988,7 +1014,6 @@ async function sendTailnetWebPairingDocument(
   const csrfToken = entry.csrfToken;
   sendTailnetWebDocumentResponse(
     res,
-    web,
     entry,
     (nonce) => renderTailnetWebPairingDocument(
       nonce,
@@ -999,6 +1024,8 @@ async function sendTailnetWebPairingDocument(
             waitingFor: device.pairing === "pending" ? "approval" : "share",
             ownDevice: device.ownDevice,
           },
+      locale,
+      messages,
     ),
   );
 }
@@ -1606,19 +1633,18 @@ function tailnetWebSecurityHeaders(): Readonly<Record<string, string>> {
 
 function sendTailnetWebDocumentResponse(
   res: ServerResponse,
-  _web: TailnetWebRuntime,
-  issued: Readonly<{ cookieToken: string; expiresAt: number }>,
+  issued: Readonly<{ cookieToken: string; expiresAt: number }> | null,
   render: (nonce: string) => string,
 ): void {
   const nonce = randomBytes(16).toString("base64url");
   const remainingSeconds = Math.max(
     1,
     Math.min(
-      Math.ceil((issued.expiresAt - Date.now()) / 1_000),
+      Math.ceil(((issued?.expiresAt ?? 0) - Date.now()) / 1_000),
       Math.ceil(WEB_MAX_SESSION_LIFETIME_MS / 1_000),
     ),
   );
-  res.writeHead(200, {
+  res.writeHead(issued === null ? 403 : 200, {
     ...tailnetWebSecurityHeaders(),
     "cache-control": "no-store, no-transform",
     "content-security-policy": [
@@ -1632,8 +1658,10 @@ function sendTailnetWebDocumentResponse(
       "style-src 'nonce-" + nonce + "'",
     ].join("; "),
     "content-type": "text/html; charset=utf-8",
-    "set-cookie": WEB_COOKIE_NAME + "=" + issued.cookieToken
-      + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + remainingSeconds,
+    ...(issued === null ? {} : {
+      "set-cookie": WEB_COOKIE_NAME + "=" + issued.cookieToken
+        + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + remainingSeconds,
+    }),
   });
   res.end(render(nonce));
 }
@@ -1643,46 +1671,58 @@ function clearTailnetWebCookie(): string {
 }
 type TailnetWebPairingState =
   | { readonly kind: "code-entry"; readonly csrfToken: string }
+  | { readonly kind: "reconnect" }
   | {
       readonly kind: "awaiting";
       readonly waitingFor: "approval" | "share";
       readonly ownDevice: boolean;
     };
 
-const WEB_PAIRING_AWAITING_APPROVAL_TEXT = "데스크톱에서 승인을 기다리는 중…";
-const WEB_PAIRING_AWAITING_SHARE_TEXT = "데스크톱에서 대화를 공유하기를 기다리는 중…";
 const WEB_PAIRING_RELOAD_MS = 5_000;
 
-function renderTailnetWebPairingDocument(nonce: string, state: TailnetWebPairingState): string {
+function renderTailnetWebPairingDocument(
+  nonce: string,
+  state: TailnetWebPairingState,
+  locale: Locale,
+  messages: Messages,
+): string {
+  const text = (key: string) => escapeHtml(messages[key]);
+  const retry = (key: string) => `<div class="row"><button id="check-status" type="button">${text(key)}</button></div>`;
   const body = state.kind === "code-entry"
     ? [
-      "<p class=\"muted\">이 기기는 아직 연결되어 있지 않습니다. 데스크톱에서 발급한 초대 코드를 입력하세요.</p>",
+      `<p class="muted">${text("tailnetWebPairing.inviteGuidance")}</p>`,
       "<form id=\"pairing\" method=\"post\">",
-      "<label for=\"code\">초대 코드</label>",
+      `<label for="code">${text("tailnetWebPairing.codeLabel")}</label>`,
       "<input id=\"code\" name=\"code\" autocomplete=\"off\" spellcheck=\"false\" maxlength=\"64\" placeholder=\"ave-pair-v1.…\">",
-      "<label for=\"device-label\">기기 이름 (선택)</label>",
+      `<label for="device-label">${text("tailnetWebPairing.deviceLabel")}</label>`,
       `<input id="device-label" name="label" autocomplete="off" maxlength="${TAILNET_DEVICE_LABEL_MAX_LENGTH}">`,
-      "<div class=\"row\"><button id=\"submit\" type=\"submit\">연결</button></div>",
+      `<div class="row"><button id="submit" type="submit">${text("tailnetWebPairing.connect")}</button></div>`,
       "</form>",
       "<p id=\"status\" class=\"muted\" aria-live=\"polite\"></p>",
     ]
+    : state.kind === "reconnect" ? [
+      `<h2>${text("tailnetWorkReviews.reauthorizeHeading")}</h2>`,
+      `<p class="muted">${text("tailnetAccessTab.errorOwnerIdentityUnavailable")}</p>`,
+      retry("tailnetWorkReviews.reauthorizeRetry"),
+    ]
     : [
-      "<p class=\"muted\">" + (state.ownDevice ? "같은 Tailscale 계정으로 확인되었습니다." : "이 데스크톱에 연결되어 있습니다.") + "</p>",
-      `<h2>${state.waitingFor === "approval" ? "승인 대기 중" : "연결됨"}</h2>`,
-      `<p id="status" class="muted" aria-live="polite">${state.waitingFor === "approval"
-        ? `${WEB_PAIRING_AWAITING_APPROVAL_TEXT} 데스크톱에서 이 기기를 활성화하세요.`
-        : `${WEB_PAIRING_AWAITING_SHARE_TEXT} 데스크톱에서 현재 대화를 공유하세요.`}</p>`,
-      "<div class=\"row\"><button id=\"check-status\" type=\"button\">다시 확인</button></div>",
+      `<p class="muted">${text(state.ownDevice ? "tailnetWebPairing.ownDevice" : "tailnetWebPairing.pairedDevice")}</p>`,
+      `<h2>${text(state.waitingFor === "approval" ? "tailnetWebPairing.approvalHeading" : "tailnetWorkReviews.connected")}</h2>`,
+      `<p id="status" class="muted" aria-live="polite">${text(state.waitingFor === "approval"
+        ? "tailnetAccessTab.awaitApproval" : "tailnetAccessTab.awaitShare")}</p>`,
+      retry("tailnetWebPairing.checkStatus"),
     ];
   const script = state.kind === "code-entry"
-    ? renderTailnetWebPairingClaimScript(state.csrfToken)
+    ? renderTailnetWebPairingClaimScript(state.csrfToken, messages)
     : [
       "  document.getElementById(\"check-status\").addEventListener(\"click\", () => window.location.reload());",
-      `  window.setTimeout(() => { if (document.visibilityState === "visible") window.location.reload(); }, ${WEB_PAIRING_RELOAD_MS});`,
+      ...(state.kind === "awaiting" ? [
+        `  window.setTimeout(() => { if (document.visibilityState === "visible") window.location.reload(); }, ${WEB_PAIRING_RELOAD_MS});`,
+      ] : []),
     ];
   return [
     "<!doctype html>",
-    "<html lang=\"ko\">",
+    `<html lang="${locale}">`,
     "<head>",
     "<meta charset=\"utf-8\">",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
@@ -1713,8 +1753,22 @@ function renderTailnetWebPairingDocument(nonce: string, state: TailnetWebPairing
   ].join("\n");
 }
 
-function renderTailnetWebPairingClaimScript(csrfToken: string): readonly string[] {
-  const bootstrap = JSON.stringify({ csrfToken });
+function renderTailnetWebPairingClaimScript(csrfToken: string, messages: Messages): readonly string[] {
+  const bootstrap = JSON.stringify({
+    csrfToken,
+    connecting: messages["tailnetWorkReviews.connecting"],
+    approval: messages["tailnetAccessTab.awaitApproval"],
+    offline: messages["tailnetWebPairing.offline"],
+    failed: messages["tailnetWebPairing.failed"],
+    errors: {
+      "pairing-code-unavailable": messages["tailnetWebPairing.codeUnavailable"],
+      "invalid-pairing-claim": messages["tailnetWebPairing.invalidCode"],
+      "tailnet-rate-limited": messages["tailnetWebPairing.rateLimited"],
+      "tailnet-role-required": messages["tailnetWebPairing.roleRequired"],
+      "pairing-store-unavailable": messages["tailnetWebPairing.storeUnavailable"],
+      "tailnet-owner-identity-unavailable": messages["tailnetAccessTab.errorOwnerIdentityUnavailable"],
+    },
+  }).replaceAll("<", "\\u003c");
   return [
     "  const boot = " + bootstrap + ";",
     "  const form = document.getElementById(\"pairing\");",
@@ -1722,17 +1776,10 @@ function renderTailnetWebPairingClaimScript(csrfToken: string): readonly string[
     "  const label = document.getElementById(\"device-label\");",
     "  const submit = document.getElementById(\"submit\");",
     "  const status = document.getElementById(\"status\");",
-    "  const MESSAGES = {",
-    "    \"pairing-code-unavailable\": \"코드가 만료되었거나 이미 사용되었습니다. 데스크톱에서 새 코드를 발급하세요.\",",
-    "    \"invalid-pairing-claim\": \"코드 형식이 올바르지 않습니다.\",",
-    "    \"tailnet-rate-limited\": \"시도가 너무 잦습니다. 잠시 후 다시 시도하세요.\",",
-    "    \"tailnet-role-required\": \"이 Tailscale 계정은 이 데스크톱에 페어링을 요청할 수 없습니다.\",",
-    "    \"pairing-store-unavailable\": \"데스크톱이 페어링을 기록하지 못했습니다.\"",
-    "  };",
     "  async function claim(event) {",
     "    event.preventDefault();",
     "    submit.disabled = true;",
-    "    status.textContent = \"연결하는 중…\";",
+    "    status.textContent = boot.connecting;",
     "    let response;",
     "    try {",
     "      response = await fetch(\"/tailnet/v2/web/pairing/claim\", {",
@@ -1744,11 +1791,11 @@ function renderTailnetWebPairingClaimScript(csrfToken: string): readonly string[
     "      });",
     "    } catch {",
     "      submit.disabled = false;",
-    "      status.textContent = \"데스크톱에 연결하지 못했습니다.\";",
+    "      status.textContent = boot.offline;",
     "      return;",
     "    }",
     "    if (response.status === 202) {",
-    "      status.textContent = \"" + WEB_PAIRING_AWAITING_APPROVAL_TEXT + "\";",
+    "      status.textContent = boot.approval;",
     "      code.value = label.value = \"\";",
     "      form.hidden = true;",
     "      window.setTimeout(() => window.location.reload(), " + WEB_PAIRING_RELOAD_MS + ");",
@@ -1757,7 +1804,7 @@ function renderTailnetWebPairingClaimScript(csrfToken: string): readonly string[
     "    let error = null;",
     "    try { error = (await response.json()).error; } catch { error = null; }",
     "    submit.disabled = false;",
-    "    status.textContent = MESSAGES[error] || \"연결하지 못했습니다. 코드를 다시 확인하세요.\";",
+    "    status.textContent = Object.hasOwn(boot.errors, error) ? boot.errors[error] : boot.failed;",
     "  }",
     "  form.addEventListener(\"submit\", (event) => { void claim(event); });",
   ];

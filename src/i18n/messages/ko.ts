@@ -6050,6 +6050,23 @@ export const ko: Record<MessageCatalogKey, string> = {
   // summaryToast
   "summaryToast.previousSummary": "이전 요약",
 
+  // tailnetWebPairing
+  "tailnetWebPairing.inviteGuidance": "이 기기를 연결하려면 데스크톱에서 발급한 초대 코드를 입력하세요.",
+  "tailnetWebPairing.codeLabel": "초대 코드",
+  "tailnetWebPairing.deviceLabel": "기기 이름 (선택)",
+  "tailnetWebPairing.connect": "연결",
+  "tailnetWebPairing.ownDevice": "이 기기는 데스크톱과 같은 계정을 사용합니다.",
+  "tailnetWebPairing.pairedDevice": "이 기기는 데스크톱에 연결되어 있습니다.",
+  "tailnetWebPairing.approvalHeading": "승인 대기 중",
+  "tailnetWebPairing.checkStatus": "다시 확인",
+  "tailnetWebPairing.offline": "데스크톱에 연결하지 못했습니다.",
+  "tailnetWebPairing.failed": "연결하지 못했습니다. 코드를 확인한 뒤 다시 시도하세요.",
+  "tailnetWebPairing.codeUnavailable": "코드가 만료되었거나 이미 사용되었습니다. 데스크톱에서 새 코드를 발급하세요.",
+  "tailnetWebPairing.invalidCode": "코드 형식이 올바르지 않습니다.",
+  "tailnetWebPairing.rateLimited": "시도가 너무 잦습니다. 잠시 후 다시 시도하세요.",
+  "tailnetWebPairing.roleRequired": "이 계정은 이 데스크톱에 페어링을 요청할 수 없습니다.",
+  "tailnetWebPairing.storeUnavailable": "데스크톱에서 페어링을 저장하지 못했습니다.",
+
   // tailnetAccessTab
   "tailnetAccessTab.currentConversation": "현재 대화",
   "tailnetAccessTab.otherConversation": "이전에 공유한 대화",

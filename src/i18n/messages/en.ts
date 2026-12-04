@@ -6048,6 +6048,23 @@ export const en = {
   // summaryToast
   "summaryToast.previousSummary": "Previous Summary",
 
+  // tailnetWebPairing
+  "tailnetWebPairing.inviteGuidance": "Enter the invitation code from the desktop to connect this device.",
+  "tailnetWebPairing.codeLabel": "Invitation code",
+  "tailnetWebPairing.deviceLabel": "Device name (optional)",
+  "tailnetWebPairing.connect": "Connect",
+  "tailnetWebPairing.ownDevice": "This device uses the same account as the desktop.",
+  "tailnetWebPairing.pairedDevice": "This device is paired with the desktop.",
+  "tailnetWebPairing.approvalHeading": "Waiting for approval",
+  "tailnetWebPairing.checkStatus": "Check again",
+  "tailnetWebPairing.offline": "Could not reach the desktop.",
+  "tailnetWebPairing.failed": "Could not connect. Check the code and try again.",
+  "tailnetWebPairing.codeUnavailable": "The code expired or was already used. Create a new code on the desktop.",
+  "tailnetWebPairing.invalidCode": "The code format is invalid.",
+  "tailnetWebPairing.rateLimited": "Too many attempts. Try again shortly.",
+  "tailnetWebPairing.roleRequired": "This account cannot request pairing with this desktop.",
+  "tailnetWebPairing.storeUnavailable": "The desktop could not save the pairing.",
+
   // tailnetAccessTab
   "tailnetAccessTab.currentConversation": "Current conversation",
   "tailnetAccessTab.otherConversation": "Previously shared conversation",
