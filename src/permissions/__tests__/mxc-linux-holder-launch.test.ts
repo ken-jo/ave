@@ -1,11 +1,16 @@
+import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
+import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
+import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import {
   assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_OPTIONS_FD, linuxHolderReplay, parseBwrapRecord,
-  readLinuxResidentSet, translateLinuxHolderRequest, type LinuxProcessReader,
+  readLinuxResidentSet, startLinuxHolder, translateLinuxHolderRequest, type LinuxProcessReader,
 } from "../mxc-linux-holder-launch.js";
 
 // The record the helper writes when it runs as `bwrap` (native/linux-shell-seccomp/src/main.rs `capture_record`).
@@ -260,5 +265,60 @@ describe("bwrap option arities", () => {
     expect(Object.keys(rustTable)).toHaveLength(Number(rustBlock[1]));
     expect(Object.keys(tsTable).length).toBeGreaterThan(0);
     expect(rustTable).toEqual(tsTable);
+  });
+});
+
+
+const gate = vi.hoisted(() => ({ spawn: vi.fn(), confirmExit: vi.fn() }));
+vi.mock("../../main/managed-child-processes.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../main/managed-child-processes.js")>(),
+  spawnGatedManagedProcess: gate.spawn,
+  observeManagedProcessGroup: () => ({ confirmExit: gate.confirmExit }),
+}));
+
+describe.runIf(process.platform !== "win32")("Linux holder launch gate cleanup", () => {
+  const refusal = new Error("holder route revoked at the launch gate");
+  const checked = checkBwrapCall(parseBwrapRecord(record(call, fds)), request);
+  const start = () => startLinuxHolder(checked, {
+    label: "offline", bwrap: { path: "/bin/sh", identity: measurePosixExecutableIdentity("/bin/sh") },
+    cwd: tmpdir(), admittedDigest: "fixture", currentDigest: () => "fixture", online: false,
+    assertStillValid: () => { throw refusal; },
+  });
+
+  beforeEach(() => {
+    gate.spawn.mockImplementation(async (_command, _args, _spawnOptions, options: Parameters<typeof spawnGatedManagedProcess>[3]) => {
+      const stdio = Array.from({ length: 8 }, () => new PassThrough());
+      options.onSpawn(Object.assign(new ChildProcess(), { pid: process.pid, stdin: stdio[0], stdout: stdio[1], stderr: stdio[2], stdio }));
+      options.assertStillValid();
+    });
+  });
+  afterEach(() => {
+    gate.spawn.mockReset();
+    gate.confirmExit.mockReset();
+  });
+
+  it("reports unverified cleanup when a post-spawn rejection has no stop receipt", async () => {
+    gate.confirmExit.mockResolvedValue(undefined);
+    const result = start();
+    await expect(result).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    await expect(result).rejects.toHaveProperty("cause", refusal);
+    expect(gate.confirmExit).toHaveBeenCalledExactlyOnceWith("holder launch gate refused");
+  });
+
+  it("reports unverified cleanup when the post-spawn stop observation rejects", async () => {
+    gate.confirmExit.mockRejectedValue(new Error("stop observation failed"));
+    await expect(start()).rejects.toBeInstanceOf(MxcProcessCleanupError);
+  });
+
+  it("preserves the gate refusal when the spawned process has a stop receipt", async () => {
+    gate.confirmExit.mockResolvedValue({ kind: "confirmed" });
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.confirmExit).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a pre-spawn refusal without awaiting a stop receipt", async () => {
+    gate.spawn.mockRejectedValue(refusal);
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.confirmExit).not.toHaveBeenCalled();
   });
 });
