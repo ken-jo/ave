@@ -4,7 +4,7 @@ import { admitApprovalAnswer, approvalReasonFields, hostApprovalDenialReason, ty
 import { errorMessage } from "../shared/error-message.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf } from "../shared/chat-origin.js";
 import { getHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
-import { getHostShellExecutionPlanAuditProjection, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
+import { getHostShellExecutionPlanAuditProjection, isOrdinaryHostShellPlan, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, consumeHostShellExecutionPermit } from "../permissions/host-shell-execution-permit.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
@@ -49,7 +49,8 @@ export function createHookCommandAuthorizer(deps: {
     if (plan.mode === "plain") await deps.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
     else await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
     const noApprover = () => turnPolicy?.headless === true || turnPolicy?.approvalSurface === "unavailable" ||
-      turnPolicy?.autonomousHostCommands === true || deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false;
+      (isOrdinaryHostShellPlan(plan) && turnPolicy?.autonomousHostCommands === true) ||
+      deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false;
     if (plan.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
       await deps.permissionManager.ensureProjectRulesLoaded(cwdIdentity.realpath);
     }

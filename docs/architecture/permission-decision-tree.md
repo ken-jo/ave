@@ -225,8 +225,8 @@ Notes that are part of the contract:
   - Basis: Codex's escalation request, where the model sends a `justification` with `require_escalated`, the
     reviewer re-judges with it, and otherwise the request goes to the user (owner reference 2026-10-30). Ave adds a
     verified user quote and host facts as the only trusted evidence.
-- A headless request that needs a human is denied, and the model is told not to retry. There is no deferred queue; a "recently denied" list
-  lets the user re-run a call.
+- A headless request that needs a human is denied without a deferred approval, and the model is told not to retry.
+  Recently denied is history; a user-initiated rerun starts a new decision.
   A stage session of a schedule-started template run does not reach `Q`; it uses the unattended lane, where a call
   uses its confirmed envelope and requires proven isolation unless the version is all read-only. Nothing asks.
 - An owner-away turn means the card waits. The default is unlimited; an optional auto-skip after N minutes denies.

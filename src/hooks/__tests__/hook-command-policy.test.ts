@@ -7,9 +7,9 @@ import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-import { configureHostResources } from "../../main/host-resources.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { t } from "../../i18n/runtime.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -34,10 +34,10 @@ import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import type { ToolInvocationContext } from "../../permissions/reviewer/risk-classifier.js";
 import { shellRuleCoversCommand } from "../../permissions/rules/shell-rule-approval.js";
 import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
-import { cardGate } from "../../__tests__/support/forced-shell-card.js";
+import { cardGate, defined } from "../../__tests__/support/forced-shell-card.js";
 import * as workingDirectory from "../../permissions/shell-working-directory-identity.js";
 
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 
 const sandboxedHost = vi.hoisted(() => ({ active: false }));
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
@@ -292,6 +292,37 @@ describe("hook command permission admission", () => {
       executionPlan: expect.objectContaining({ fallbackReason: "requested-sandbox-unavailable", requiresExplicitUserApproval: true }),
       hostShellExecutionPermitBinding: expect.anything(),
     }));
+  });
+
+  it.each([
+    { label: "a live turn", autonomous: false, choice: "deny-once" },
+    { label: "an attached continuation", autonomous: true, choice: "deny-once" },
+    { label: "an attached continuation with approval", autonomous: true, choice: "allow-once" },
+  ] as const)("uses the sandbox-unavailable forced card for $label", async ({ autonomous, choice }) => {
+    setShellSandboxRequestedAtBoot(true);
+    expect(getHostShellExecutionPlan()).toMatchObject({
+      mode: "plain", fallbackReason: "requested-sandbox-unavailable",
+    });
+    const p = policy();
+    p.permissionManager.setMode("allow");
+    const { gate, cards } = cardGate(choice);
+    expect(gate.hasToolApprovalRecipient(payload.sessionId)).toBe(true);
+    const authorizeCommand = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
+    const turn = resolveTurnExtensionPolicy(undefined, false, autonomous ? { autonomousHostCommands: true } : {});
+    const result = await turnExtensionPolicyContext.run(turn, () =>
+      authorizeCommand({ ...hook, command: ["printf", "ready"] }, payload, p.root));
+
+    expect(cards()).toEqual([expect.objectContaining({
+      requireExplicit: true, allowedChoices: ["allow-once", "deny-once"],
+      executionPlan: expect.objectContaining({ fallbackReason: "requested-sandbox-unavailable" }),
+    })]);
+    if (choice === "allow-once") {
+      expect(result.decision, result.reason).toBe("allow");
+      const refreshAllowed = defined(result.refreshAllowed, "hook permission refresh");
+      await expect(turnExtensionPolicyContext.run(turn, refreshAllowed)).resolves.toBeUndefined();
+    } else {
+      expect(result).toMatchObject({ decision: "deny", reason: "user denied hook command" });
+    }
   });
 
   it.each(["missing", "filesystem-only"] as const)("requires verified boot privacy for the saved hook rule with a %s backend", async (backend) => {
