@@ -1,5 +1,6 @@
 /** Guided setup applies one host-owned configuration after readiness; advanced listener controls remain separate. */
 import { Loader } from "../../../components/ui/loader.js";
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Badge } from "../../../components/ui/badge.js";
@@ -13,10 +14,14 @@ import {
   tailnetObserverErrorText,
   tailnetObserverPortBlockText,
 } from "./TailnetObserverSection.js";
+import { verifiedTailnetPhoneOrigin } from "./tailnet-pairing-steps.js";
 import type { AveApi } from "../types.js";
 
 export interface TailnetSetupCardProps {
   api: Pick<AveApi, "tailnetObserver">;
+  onSnapshot?: (snapshot: TailnetObserverSnapshot | null) => void;
+  refreshVersion?: number;
+  admissionTarget?: HTMLElement | null;
   /**
    * Move the reader to the invitation control in the surrounding tab.
    *
@@ -74,7 +79,7 @@ function isConfigured(snapshot: TailnetObserverSnapshot | null): boolean {
   return snapshot !== null && snapshot.effective.enabled && snapshot.listeningPort !== null;
 }
 
-export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed }: TailnetSetupCardProps) {
+export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSnapshot, refreshVersion, admissionTarget }: TailnetSetupCardProps) {
   const { t } = useTranslation();
   const [snapshot, setSnapshot] = useState<TailnetObserverSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
@@ -112,6 +117,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed }: Tai
     return result.ok ? result.snapshot : null;
   }, [api]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The surrounding refresh button advances the probe version.
   useEffect(() => {
     void (async () => {
       const next = await readSnapshot();
@@ -119,7 +125,11 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed }: Tai
       settledRef.current = true;
       setShowSetup(!isConfigured(next));
     })();
-  }, [readSnapshot]);
+  }, [readSnapshot, refreshVersion]);
+
+  useEffect(() => {
+    if (!loading) onSnapshot?.(snapshot);
+  }, [loading, onSnapshot, snapshot]);
 
   const environmentReady = snapshot?.environment.state === "ready";
 
@@ -225,7 +235,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed }: Tai
     );
   }
 
-  const derivedOrigin = webOrigin ?? snapshot.derivedWebOrigin;
+  const derivedOrigin = onSnapshot ? verifiedTailnetPhoneOrigin(snapshot) : webOrigin ?? snapshot.derivedWebOrigin;
   const listeningPort = snapshot.listeningPort;
   const { serveConfigured, serveTargetPort } = snapshot.environment;
   const serveOn = serveConfigured && serveTargetPort === listeningPort;
@@ -330,6 +340,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed }: Tai
       title={t("tailnetSetup.sectionTitle")}
       description={t("tailnetSetup.sectionDescription")}
     >
+      {admissionTarget ? createPortal(ownDeviceAdmissionControl, admissionTarget) : null}
       {portBlockText !== null && !showManualForm ? (
         <p className="mb-3 text-sm text-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
           {portBlockText}
@@ -372,7 +383,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed }: Tai
           <p className="text-sm text-muted-foreground" data-testid="tailnet-setup-status-serve">
             {serveStatus}
           </p>
-          {ownDeviceAdmissionControl}
+          {admissionTarget === undefined ? ownDeviceAdmissionControl : null}
           <div className="flex flex-wrap items-center gap-2">
             <ConnectButton
               busy={busy}

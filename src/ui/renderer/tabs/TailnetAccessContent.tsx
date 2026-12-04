@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
 import {
@@ -16,7 +16,11 @@ import {
   type TailnetSharingMutationResult,
   type TailnetSharingSnapshot,
 } from "../../../shared/tailnet-sharing.js";
-import { SettingsSection, type SettingsSectionFeedback } from "../components/PageShell.js";
+import type { SettingsSectionFeedback } from "../components/PageShell.js";
+import type { ReactNode } from "react";
+import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
+import { TailnetOriginQr } from "./TailnetOriginQr.js";
+import { projectTailnetPairingSteps } from "./tailnet-pairing-steps.js";
 import { TailnetSetupCard } from "./TailnetSetupCard.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
 import type { AveApi } from "../types.js";
@@ -72,13 +76,90 @@ function errorText(error: TailnetSharingErrorCode, t: (key: string) => string): 
   return t("tailnetAccessTab.operationFailed");
 }
 
+type PairingStep = ReturnType<typeof projectTailnetPairingSteps>["setup"];
+
+const STEP_REASONS = {
+  checking: "tailnetAccessTab.loading",
+  "observer-unavailable": "tailnetObserver.errorUnavailable",
+  "tailnet-not-ready": "tailnetSetup.errorNotReady",
+  "setup-required": "tailnetAccessTab.finishSetup",
+  "web-unavailable": "tailnetAccessTab.webUnavailable",
+  "sharing-unavailable": "tailnetAccessTab.disabled",
+  identity: "tailnetAccessTab.errorOwnerIdentityUnavailable",
+  "create-code": "tailnetAccessTab.inviteDescription",
+  "enter-code": "tailnetAccessTab.enterCode",
+  "code-claimed": "tailnetAccessTab.codeClaimed",
+  "own-device": "tailnetSetup.ownDeviceAdmissionOn",
+  "await-claim": "tailnetAccessTab.awaitClaim",
+  approve: "tailnetAccessTab.pairingsDescription",
+  "no-active-pairing": "tailnetAccessTab.noActivePairing",
+  "create-share": "tailnetAccessTab.awaitShare",
+  "no-devices": "tailnetAccessTab.noPairings",
+} as const;
+
+const STEP_STATUS = {
+  done: "tailnetAccessTab.stepDone",
+  current: "tailnetAccessTab.stepCurrent",
+  waiting: "tailnetAccessTab.stepWaiting",
+  blocked: "tailnetAccessTab.stepBlocked",
+} as const;
+
+const PHONE_PREVIEW = {
+  identity: "tailnetWorkReviews.reauthorizeHeading",
+  unavailable: "tailnetAccessTab.webUnavailable",
+  shared: "tailnetWorkReviews.connected",
+  approval: "tailnetAccessTab.awaitApproval",
+  connected: "tailnetAccessTab.awaitShare",
+  code: "tailnetAccessTab.enterCode",
+} as const;
+
+function formatCountdown(ms: number): string {
+  const seconds = Math.ceil(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function PairingStepRow({ step, number, title, reason, children }: {
+  step: PairingStep;
+  number: number;
+  title: string;
+  reason: string | null;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <li data-testid={`tailnet-access-step-${number}`} data-status={step.status} data-reason={step.reason}
+      aria-current={step.status === "current" ? "step" : undefined}
+      className="flex gap-3 rounded-md border p-3">
+      <span aria-hidden="true" className="grid size-6 shrink-0 place-content-center rounded-full bg-muted text-xs">{number}</span>
+      <div className="min-w-0 flex-1 space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-medium">{title}</h3>
+          <span className={step.status === "blocked" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {t(STEP_STATUS[step.status])}
+          </span>
+        </div>
+        {reason ? <p className={step.status === "blocked" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{reason}</p> : null}
+        {children}
+      </div>
+    </li>
+  );
+}
+
 /** Local-owner controls for the Tailnet pairing/share boundary. The renderer may choose a fixed-duration preset and opaque
  * pairing id only; main resolves the current conversation and inserts fresh keyboard intent at the preload edge. */
 export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentProps) {
   const { t } = useTranslation();
+  const invitationDurationId = useId();
+  const sharePermissionId = useId();
+  const shareDurationId = useId();
   const [snapshot, setSnapshot] = useState<TailnetSharingSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [disabled, setDisabled] = useState(false);
+  const [observer, setObserver] = useState<TailnetObserverSnapshot | null>();
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [admissionTarget, setAdmissionTarget] = useState<HTMLDivElement | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const refreshRequest = useRef(0);
   const [feedback, setFeedback] = useState<SettingsSectionFeedback>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [invitationDuration, setInvitationDuration] = useState<TailnetInvitationDurationPreset>("10m");
@@ -99,23 +180,23 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   const invitationButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const refresh = useCallback(async () => {
+    const request = ++refreshRequest.current;
     setLoading(true);
     try {
       const result = await api.tailnetSharing.snapshot();
+      if (request !== refreshRequest.current) return;
       if (result.ok) {
         setSnapshot(result.snapshot);
-        setDisabled(false);
         return;
       }
       setSnapshot(null);
-      setDisabled(result.error === "tailnet-sharing-disabled" || result.error === "tailnet-sharing-unavailable");
       setFeedback({ tone: "error", text: errorText(result.error, t) });
     } catch {
+      if (request !== refreshRequest.current) return;
       setSnapshot(null);
-      setDisabled(false);
       setFeedback({ tone: "error", text: t("tailnetAccessTab.operationFailed") });
     } finally {
-      setLoading(false);
+      if (request === refreshRequest.current) setLoading(false);
     }
   }, [api, t]);
 
@@ -126,10 +207,17 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     });
   }, [api, refresh]);
 
-  const activePairings = useMemo(
-    () => snapshot?.pairings.filter((pairing) => pairing.state === "active") ?? [],
-    [snapshot],
-  );
+  useEffect(() => {
+    if (issuedInvitation === null && !snapshot?.invitations.length && !snapshot?.pairings.some(pairing => pairing.expiresAt !== null) && !snapshot?.shares.length) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [issuedInvitation, snapshot]);
+
+  const steps = projectTailnetPairingSteps({ observer, sharing: snapshot, loading, now });
+  const activePairings = steps.active;
+  const visibleInvitation = issuedInvitation !== null && issuedInvitation.expiresAt > now
+    && snapshot?.invitations.some(entry => entry.id === issuedInvitation.id)
+    ? issuedInvitation : null;
 
   const runMutation = useCallback(async (
     key: string,
@@ -164,6 +252,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
       }
       // This component state is the sole renderer home of the raw code. A snapshot/change event can never recreate it after
       // unmount.
+      setNow(Date.now());
       setIssuedInvitation(result.invitation);
       setFeedback({ tone: "success", text: t("tailnetAccessTab.operationSucceeded") });
       await refresh();
@@ -172,11 +261,11 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     } finally {
       setBusy(null);
     }
-  }, [api, invitationDuration, refresh, t]);
+  }, [api, invitationDuration, refresh, resetCopied, t]);
 
   const copyInvitation = useCallback(() => {
-    if (issuedInvitation) copyToClipboard(issuedInvitation.code);
-  }, [copyToClipboard, issuedInvitation]);
+    if (visibleInvitation && visibleInvitation.expiresAt > Date.now()) copyToClipboard(visibleInvitation.code);
+  }, [copyToClipboard, visibleInvitation]);
 
   /**
    * Hand the reader to the invitation control rather than draw a second one.
@@ -211,76 +300,55 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     );
   }, [api, runMutation, shareDuration]);
 
+  const identityError = snapshot?.ownerIdentityError;
+  const reason = (step: PairingStep) => {
+    if (step.reason === "identity" && identityError) return errorText(identityError, t);
+    return step.reason ? t(STEP_REASONS[step.reason]) : null;
+  };
+  const preview = identityError ? "identity"
+    : steps.origin === null ? "unavailable"
+    : steps.sharingCurrentConversation ? "shared"
+    : steps.pending.length > 0 ? "approval"
+    : steps.active.length > 0 || observer?.ownDeviceAdmission ? "connected"
+    : "code";
+
   return (
-    // The surface carries the deep-link anchor rather than one of its
-    // sections: which section renders depends on whether tailnet sharing is
-    // available at all, so an anchor on an inner one would land nowhere on
-    // exactly the machines a link about it is worth sending.
-    <div
-      className="space-y-6"
-      data-testid="tailnet-access-content"
-      data-settings-section="remote-tailnet"
-      tabIndex={-1}
-    >
-      <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.pageDescription")}</p>
+    <div className="space-y-4" data-testid="tailnet-access-content" data-settings-section="remote-tailnet" tabIndex={-1}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="max-w-prose space-y-1 text-sm text-muted-foreground">
+          <p>{t("tailnetAccessTab.pageDescription")}</p>
+          <p>{t("tailnetAccessTab.pairingIsNotAccess")}</p>
+        </div>
+        <Button size="sm" variant="outline" disabled={busy !== null || loading} onClick={() => {
+          setFeedback(null);
+          setRefreshVersion(version => version + 1);
+          void refresh();
+        }}>
+          {t("tailnetAccessTab.refresh")}
+        </Button>
+      </div>
+      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-sm text-destructive" : "text-sm"}>{feedback.text}</p> : null}
+      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-sm text-destructive">{errorText(identityError, t)}</p> : null}
+      <div className="flex flex-wrap items-start gap-4">
+        <ol className="min-w-0 flex-[3_1_26rem] space-y-2" aria-label={t("tailnetAccessTab.stepsLabel")}>
+          <PairingStepRow step={steps.setup} number={1} title={t("tailnetAccessTab.detectedTitle")} reason={reason(steps.setup)}>
+            <TailnetSetupCard
+              api={api}
+              onSnapshot={setObserver}
+              refreshVersion={refreshVersion}
+              admissionTarget={steps.sharingBlock ? null : admissionTarget}
+              onCreateInvitation={focusInvitationControl}
+              {...(onCompleted ? { onSetupClosed: onCompleted } : {})}
+            />
+          </PairingStepRow>
 
-      {/* Outside the loading and disabled gates below on purpose: this is the
-          control that makes sharing available, so hiding it whenever sharing
-          is unavailable is exactly the dead end it exists to remove. */}
-      <TailnetSetupCard
-        api={api}
-        onCreateInvitation={focusInvitationControl}
-        {...(onCompleted ? { onSetupClosed: onCompleted } : {})}
-      />
-
-      {feedback ? (
-        <p
-          role={feedback.tone === "error" ? "alert" : "status"}
-          className={feedback.tone === "error"
-            ? "rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
-            : "rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) px-3 py-2 text-xs text-foreground"}
-          data-testid="tailnet-access-feedback"
-        >
-          {feedback.text}
-        </p>
-      ) : null}
-
-      {loading ? (
-        <p className="text-sm text-muted-foreground" data-testid="tailnet-access-loading">
-          {t("tailnetAccessTab.loading")}
-        </p>
-      ) : null}
-
-      {disabled ? (
-        // Not the row's own title: this section sits INSIDE the row, and a heading that repeats its container names nothing the
-        // reader did not already have.
-        <SettingsSection
-          title={t("tailnetAccessTab.disabledTitle")}
-          actions={<Button size="sm" variant="outline" onClick={() => void refresh()}>{t("tailnetAccessTab.refresh")}</Button>}
-        >
-          <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.disabled")}</p>
-        </SettingsSection>
-      ) : null}
-
-      {!loading && !disabled && snapshot ? (
-        <>
-          {snapshot.ownerIdentityError ? (
-            <p role="alert" className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive" data-testid="tailnet-access-identity-warning">
-              {errorText(snapshot.ownerIdentityError, t)}
-            </p>
-          ) : null}
-          <p className="rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-xs text-muted-foreground">
-            {t("tailnetAccessTab.pairingIsNotAccess")}
-          </p>
-
-          <SettingsSection
-            title={t("tailnetAccessTab.inviteTitle")}
-            description={t("tailnetAccessTab.inviteDescription")}
-          >
+          <PairingStepRow step={steps.invite} number={2} title={t("tailnetAccessTab.inviteTitle")} reason={reason(steps.invite)}>
+            {steps.sharingBlock === null ? <>
             <div className="flex flex-wrap items-end gap-3">
-              <label className="grid gap-1 text-xs font-medium">
+              <label htmlFor={invitationDurationId} className="grid gap-1 text-xs font-medium">
                 <span>{t("tailnetAccessTab.inviteDurationLabel")}</span>
                 <NativeSelect
+                  id={invitationDurationId}
                   data-settings-transient="invitation-and-share-draft"
                   size="sm"
                   value={invitationDuration}
@@ -300,70 +368,65 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 onClick={() => void createInvitation()}
                 data-testid="tailnet-access-create-invitation"
               >
-                {t("tailnetAccessTab.createInvitation")}
+                {t(visibleInvitation ? "tailnetAccessTab.newCode" : "tailnetAccessTab.createInvitation")}
               </Button>
             </div>
 
-            {issuedInvitation ? (
-              <div className="mt-3 rounded-md border border-primary/(--opacity-medium) bg-primary/(--opacity-subtle) p-3" data-testid="tailnet-access-issued-invitation">
-                <p className="text-xs font-medium">{t("tailnetAccessTab.createdInvitationTitle")}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{t("tailnetAccessTab.createdInvitationDescription")}</p>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs" data-testid="tailnet-access-invitation-code">
-                    {issuedInvitation.code}
-                  </code>
-                  <Button size="sm" variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
-                    {copied ? t("tailnetAccessTab.copied") : t("tailnetAccessTab.copy")}
-                  </Button>
+            {visibleInvitation ? (
+              <div className="mt-3 flex flex-wrap gap-3 rounded-md border bg-card p-3" data-testid="tailnet-access-issued-invitation">
+                {steps.origin ? <TailnetOriginQr origin={steps.origin} label={t("tailnetAccessTab.qrLabel")} /> : null}
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium">{t("tailnetAccessTab.createdInvitationTitle")}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{t("tailnetAccessTab.createdInvitationDescription")}</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs" data-testid="tailnet-access-invitation-code">
+                      {visibleInvitation.code}
+                    </code>
+                    <Button size="sm" variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
+                      {copied ? t("tailnetAccessTab.copied") : t("tailnetAccessTab.copy")}
+                    </Button>
+                  </div>
+                  <p className="mt-2 text-dense text-muted-foreground">
+                    {t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(visibleInvitation.expiresAt) })}
+                    {" · "}
+                    {t("tailnetAccessTab.countdown", { time: formatCountdown(visibleInvitation.expiresAt - now) })}
+                  </p>
                 </div>
-                <p className="mt-2 text-dense text-muted-foreground">
-                  {t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(issuedInvitation.expiresAt) })}
-                </p>
               </div>
             ) : null}
-          </SettingsSection>
+            </> : null}
+          </PairingStepRow>
 
-          <SettingsSection
-            title={t("tailnetAccessTab.pairingsTitle")}
-            description={t("tailnetAccessTab.pairingsDescription")}
-            actions={<Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void refresh()}>{t("tailnetAccessTab.refresh")}</Button>}
-          >
-            {snapshot.pairings.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.noPairings")}</p>
-            ) : (
+          <PairingStepRow step={steps.approval} number={3} title={t("tailnetAccessTab.pairingsTitle")} reason={reason(steps.approval)}>
+            <div ref={setAdmissionTarget} />
+            {steps.sharingBlock === null && steps.pending.length > 0 ? (
               <ul className="space-y-2" data-testid="tailnet-access-pairings">
-                {snapshot.pairings.map((pairing) => (
-                  <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
+                {steps.pending.map(pairing => (
+                  <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                     <div className="min-w-0">
-                      <p className="font-mono text-xs">Tailnet · {pairing.actorFingerprint}</p>
-                      <p className="mt-0.5 text-dense text-muted-foreground">
-                        {pairing.state === "pending" ? t("tailnetAccessTab.pending") : t("tailnetAccessTab.active")}
-                        {pairing.expiresAt === null ? "" : ` · ${t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(pairing.expiresAt) })}`}
+                      <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
+                      <code className="font-mono text-xs">Tailnet · {pairing.actorFingerprint}</code>
+                      <p className="text-xs text-muted-foreground">
+                        {t("tailnetAccessTab.claimedAt", { time: pairing.claimedAt === null ? t("tailnetAccessTab.unknownTime") : formatMediumDateTime(pairing.claimedAt) })}
                       </p>
                     </div>
-                    {pairing.state === "pending" ? (
-                      <Button size="sm" disabled={busy !== null} onClick={() => void runMutation(`activate:${pairing.id}`, () => api.tailnetSharing.activatePairing(pairing.id))}>
-                        {t("tailnetAccessTab.activate")}
-                      </Button>
-                    ) : (
-                      <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void runMutation(`revoke-pairing:${pairing.id}`, () => api.tailnetSharing.revokePairing(pairing.id))}>
-                        {t("tailnetAccessTab.revokePairing")}
-                      </Button>
-                    )}
+                    <Button size="sm" disabled={busy !== null} onClick={() => void runMutation(`activate:${pairing.id}`, () => api.tailnetSharing.activatePairing(pairing.id))}>
+                      {t("tailnetAccessTab.activate")}
+                    </Button>
                   </li>
                 ))}
               </ul>
-            )}
-          </SettingsSection>
+            ) : null}
+          </PairingStepRow>
 
-          <SettingsSection
-            title={t("tailnetAccessTab.shareTitle")}
-            description={t("tailnetAccessTab.shareDescription")}
-          >
+          <PairingStepRow step={steps.share} number={4} title={t("tailnetAccessTab.shareTitle")} reason={reason(steps.share)}>
+            {steps.sharingBlock === null && activePairings.length > 0 ? <>
+              <p className="mb-2 text-xs text-muted-foreground">{t("tailnetAccessTab.shareDescription")}</p>
             <div className="mb-3 flex flex-wrap items-end gap-3">
-              <label className="grid gap-1 text-xs font-medium">
+              <label htmlFor={sharePermissionId} className="grid gap-1 text-xs font-medium">
                 <span>{t("tailnetAccessTab.sharePermissionLabel")}</span>
                 <NativeSelect
+                  id={sharePermissionId}
                   data-settings-transient="invitation-and-share-draft"
                   size="sm"
                   value={sharePermission}
@@ -379,9 +442,10 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                   <NativeSelectOption value="control">{t("tailnetAccessTab.control")}</NativeSelectOption>
                 </NativeSelect>
               </label>
-              <label className="grid gap-1 text-xs font-medium">
+              <label htmlFor={shareDurationId} className="grid gap-1 text-xs font-medium">
                 <span>{t("tailnetAccessTab.shareDurationLabel")}</span>
                 <NativeSelect
+                  id={shareDurationId}
                   data-settings-transient="invitation-and-share-draft"
                   size="sm"
                   value={shareDuration}
@@ -396,9 +460,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               </label>
             </div>
 
-            {activePairings.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.noActivePairing")}</p>
-            ) : (
+            {activePairings.length > 0 ? (
               <ul className="space-y-2" data-testid="tailnet-access-active-pairings">
                 {activePairings.map((pairing) => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
@@ -442,17 +504,20 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                   </li>
                 ))}
               </ul>
-            )}
+            ) : null}
 
-            <div className="mt-4 border-t border-border pt-3">
-              {snapshot.shares.length === 0 ? (
+            <div className="mt-4">
+              {steps.shares.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.noShares")}</p>
               ) : (
                 <ul className="space-y-2" data-testid="tailnet-access-shares">
-                  {snapshot.shares.map((share) => (
+                  {steps.shares.map((share) => (
                     <li key={share.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
                       <div className="min-w-0">
-                        <p className="font-mono text-xs">Tailnet · {share.actorFingerprint}</p>
+                                                <p className="text-xs font-medium">
+                          {t(share.isCurrentConversation ? "tailnetAccessTab.currentConversation" : "tailnetAccessTab.otherConversation")}
+                          {" · "}<code className="font-mono">Tailnet · {share.actorFingerprint}</code>
+                        </p>
                         <p className="mt-0.5 text-dense text-muted-foreground">
                           {share.permission === "observe" ? t("tailnetAccessTab.observe") : t("tailnetAccessTab.control")}
                           {` · ${t("tailnetAccessTab.expiresAt", { time: formatMediumDateTime(share.expiresAt) })}`}
@@ -466,9 +531,42 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 </ul>
               )}
             </div>
-          </SettingsSection>
-        </>
-      ) : null}
+            </> : null}
+          </PairingStepRow>
+
+          <PairingStepRow step={steps.devices} number={5} title={t("tailnetAccessTab.devicesTitle")} reason={reason(steps.devices)}>
+            {steps.sharingBlock === null && steps.pairings.length > 0 ? (
+              <ul className="space-y-2" data-testid="tailnet-access-devices">
+                {steps.pairings.map(pairing => (
+                  <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
+                      <p className="text-xs text-muted-foreground">
+                        <code className="font-mono">Tailnet · {pairing.actorFingerprint}</code>
+                        {" · "}{t(pairing.state === "active" ? "tailnetAccessTab.active" : "tailnetAccessTab.pending")}
+                        {" · "}{t("tailnetAccessTab.shareCount", { count: steps.shares.filter(share => share.pairingId === pairing.id).length })}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
+                        time: pairing.lastSeenAt === null ? t("tailnetAccessTab.unknownTime") : formatMediumDateTime(pairing.lastSeenAt),
+                      })}</p>
+                    </div>
+                    {pairing.state === "active" ? <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void runMutation(`revoke-pairing:${pairing.id}`, () => api.tailnetSharing.revokePairing(pairing.id))}>
+                      {t("tailnetAccessTab.revokePairing")}
+                    </Button> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </PairingStepRow>
+        </ol>
+
+        <aside className="min-w-0 flex-[1_1_12rem] rounded-2xl border bg-card p-3">
+          <p className="text-xs font-medium">{t("tailnetAccessTab.phonePreview")}</p>
+          <p className="mt-2 text-sm text-muted-foreground" data-testid="tailnet-access-phone-preview">
+            {t(PHONE_PREVIEW[preview])}
+          </p>
+        </aside>
+      </div>
     </div>
   );
 }

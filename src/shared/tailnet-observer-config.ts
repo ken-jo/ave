@@ -1,3 +1,4 @@
+import { isTailnetWebOrigin } from "./tailnet-web-origin.js";
 /** Every configuration mutation requires fresh local keyboard intent and host-owned persistence; renderer settings must not widen network policy. */
 
 import { isRecord } from "./is-record.js";
@@ -88,6 +89,8 @@ export interface TailnetObserverSnapshot {
   readonly environment: TailscaleEnvironmentView;
   /** Derive the web origin from the probed DNS name, never renderer input. */
   readonly derivedWebOrigin: string | null;
+  /** Origin of the live listener verified against private HTTPS forwarding. */
+  readonly verifiedWebOrigin: string | null;
   /** Show the exact command before execution; null means no listener is ready. */
   readonly serveCommand: string | null;
   /** Report unreadable saved configuration without disabling the form, so the owner can replace it. */
@@ -298,6 +301,7 @@ export function parseTailnetObserverSnapshot(
     pairedSharingBootstrapFailed,
     ownDeviceAdmission,
     derivedWebOrigin,
+    verifiedWebOrigin,
     serveCommand,
     configFileError,
   } = value;
@@ -312,6 +316,7 @@ export function parseTailnetObserverSnapshot(
     || typeof pairedSharingBootstrapFailed !== "boolean"
     || typeof ownDeviceAdmission !== "boolean"
     || !isOptionalText(derivedWebOrigin)
+    || !(verifiedWebOrigin === null || (verifiedWebOrigin === derivedWebOrigin && isTailnetWebOrigin(verifiedWebOrigin)))
     || !isOptionalText(serveCommand)
     || !isOptionalText(configFileError)
   ) {
@@ -328,6 +333,7 @@ export function parseTailnetObserverSnapshot(
     ownDeviceAdmission,
     environment,
     derivedWebOrigin,
+    verifiedWebOrigin,
     serveCommand,
     configFileError,
   });

@@ -53,6 +53,7 @@ function snapshotFixture() {
       detail: null,
     },
     derivedWebOrigin: "https://desk.example-tailnet.ts.net",
+    verifiedWebOrigin: null,
     serveCommand: `tailscale serve --bg --https=443 http://127.0.0.1:${DEFAULT_TAILNET_OBSERVER_PORT}`,
     configFileError: null,
   };

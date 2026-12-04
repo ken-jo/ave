@@ -1703,11 +1703,11 @@ describe("Tailnet Web root and browser pairing", () => {
         ...webSessionHeaders(cookieToken!, csrfToken!, ["pairing"]),
         "content-type": "application/json",
       },
-      body: JSON.stringify({ code: CODE }),
+      body: JSON.stringify({ code: CODE, label: "My phone" }),
     });
     expect(accepted.status).toBe(202);
     expect(await accepted.json()).toMatchObject({ ok: true, pending: true });
-    expect(claimInvitation).toHaveBeenCalledWith(CODE, PAIRED_ACTOR_ID, expect.any(Function));
+    expect(claimInvitation).toHaveBeenCalledWith(CODE, PAIRED_ACTOR_ID, expect.any(Function), "My phone");
 
     const nativeFromBrowser = await fetch(url(server, "/tailnet/v2/pairing/claim"), {
       method: "POST",
@@ -1723,9 +1723,9 @@ describe("Tailnet Web root and browser pairing", () => {
     expect(await nativeFromBrowser.json()).toMatchObject({ error: "browser-pairing-not-ready" });
   });
 
-  it("skips the code for the desktop's own device and still waits for its approval", async () => {
+  it("guides a pending pairing to desktop approval without showing the code form again", async () => {
     const claimInvitation = vi.fn(async () => ({ expiresAt: 4_102_444_800_000 }));
-    const deviceStatus = vi.fn(async () => ({ pairing: "pending" as const, ownDevice: true }));
+    const deviceStatus = vi.fn(async () => ({ pairing: "pending" as const, ownDevice: false }));
     const sharing = pairedSharing({ observe: false, control: false });
     const { server } = await fixture({
       pairedSharing: sharing.authorizer,
@@ -1756,6 +1756,38 @@ describe("Tailnet Web root and browser pairing", () => {
       },
     });
     expect(snapshot.status).toBe(401);
+  });
+
+  it("records activity only for an authenticated web document or browser session", async () => {
+    const recordAuthenticatedAccess = vi.fn(async (_actor: string, _pairing: string, assertIdentity: () => void) => assertIdentity());
+    const sharing = pairedSharing({ observe: true, control: false });
+    const { server } = await fixture({
+      pairedSharing: sharing.authorizer,
+      pairing: { claimInvitation: vi.fn(async () => null), recordAuthenticatedAccess },
+      web: { origin: WEB_ORIGIN },
+    });
+    const snapshotUrl = url(server, "/tailnet/v2/web/snapshot");
+    const missingSession = await fetch(snapshotUrl, { headers: { ...observerHeaders(), Origin: WEB_ORIGIN, "Sec-Fetch-Site": "same-origin" } });
+    expect(missingSession.status).toBe(401);
+    const missingIdentity = await requestTailnetGet(server, "/", { ...NAVIGATION_HEADERS });
+    expect(missingIdentity.status).toBe(401);
+    expect(recordAuthenticatedAccess).not.toHaveBeenCalled();
+
+    const page = await requestTailnetGet(server, "/", { ...observerHeaders(), ...NAVIGATION_HEADERS });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('id="reconnect"');
+    expect(recordAuthenticatedAccess).toHaveBeenCalledOnce();
+    expect(recordAuthenticatedAccess).toHaveBeenCalledWith(PAIRED_ACTOR_ID, PAIRED_SHARE.pairingId, expect.any(Function));
+    const cookie = /__Host-ave-tailnet-v2=([A-Za-z0-9_-]{43})/.exec(responseHeader(page.headers["set-cookie"]))?.[1];
+    const csrf = /"csrfToken":"([A-Za-z0-9_-]{43})"/.exec(page.body)?.[1];
+    if (cookie === undefined || csrf === undefined) throw new Error("Missing browser session credentials");
+
+    const wrongCsrf = await fetch(snapshotUrl, { headers: webSessionHeaders(cookie, "invalid") });
+    expect(wrongCsrf.status).toBe(403);
+    expect(recordAuthenticatedAccess).toHaveBeenCalledOnce();
+    const accepted = await fetch(snapshotUrl, { headers: webSessionHeaders(cookie, csrf) });
+    expect(accepted.status).toBe(200);
+    expect(recordAuthenticatedAccess).toHaveBeenCalledTimes(2);
   });
 
   it("tells an admitted own device what it is actually waiting for", async () => {
@@ -2525,7 +2557,7 @@ it("reports the port as applied when manual enable binds a fileless observer", a
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
-      tailnetName: null, serveConfigured: false, serveTargetPort: null, detail: null,
+      tailnetName: null, serveConfigured: false, serveTargetPort: null, privateServePort: null, detail: null,
     }),
   });
   try {
@@ -2575,7 +2607,7 @@ it.each([
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
-      tailnetName: null, serveConfigured: false, serveTargetPort: null, detail: null,
+      tailnetName: null, serveConfigured: false, serveTargetPort: null, privateServePort: null, detail: null,
     }),
   });
   const status = async (capability: string) => {
@@ -2639,7 +2671,7 @@ it.each([
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
-      tailnetName: null, serveConfigured: false, serveTargetPort: null, detail: null,
+      tailnetName: null, serveConfigured: false, serveTargetPort: null, privateServePort: null, detail: null,
     }),
   });
   const status = async (headers: Record<string, string>) => {
@@ -2731,7 +2763,7 @@ it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => ({
         state: "ready", cliPath: null, login: "owner@example.com", dnsName: new URL(WEB_ORIGIN).hostname,
-        tailnetName: null, serveConfigured: true, serveTargetPort: port, detail: null,
+        tailnetName: null, serveConfigured: true, serveTargetPort: port, privateServePort: null, detail: null,
       }),
     });
     const before = (await service.snapshot()).saved;

@@ -236,3 +236,53 @@ it("does not report an archived revoked pairing as a current owner mismatch", as
   expect(restored.ownerSnapshot()).toMatchObject({ pairings: [], shares: [] });
   expect(restored.ownerSnapshot().ownerIdentityError).toBeUndefined();
 });
+
+describe("pairing display metadata", () => {
+  it("migrates a saved v1 pairing with unknown metadata while preserving its authority", async () => {
+    const now = { value: 10_000 };
+    const { store, directory } = await makeStore(now);
+    const pairingId = await activePairing(store);
+    await store.createShare(shareInput(pairingId, "observe"));
+    const path = join(directory, "pairing-share.json");
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    const { label: _label, claimedAt: _claimedAt, lastSeenAt: _lastSeenAt, ...legacyPairing } = saved.pairings[0];
+    writeFileSync(path, JSON.stringify({ ...saved, version: 1, pairings: [legacyPairing] }));
+
+    const reopened = createTailnetPairingShareStore({ namespace: namespace(directory), getOwnerActorId: () => ACTOR, now: () => now.value });
+    await reopened.open();
+    expect(reopened.ownerSnapshot().pairings).toEqual([
+      expect.objectContaining({ id: pairingId, label: null, claimedAt: null, lastSeenAt: null }),
+    ]);
+    expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")?.pairing.pairingId).toBe(pairingId);
+    expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(2);
+  });
+
+  it("sanitizes a claim label, records guarded activity and erases the metadata on revoke", async () => {
+    const now = { value: 10_000 };
+    const { store, directory } = await makeStore(now);
+    const { code } = await store.createInvitation();
+    const label = `  Cafe\u0301 \u202e\u0000   ${"📱".repeat(100)}`;
+    const claim = await store.claimInvitation(code, ACTOR, label);
+    if (claim === null) throw new Error("Expected a valid claim");
+    const { pairingId } = claim;
+    expect(store.currentPairing(ACTOR)).toMatchObject({
+      label: `Café ${"📱".repeat(59)}`, claimedAt: now.value, lastSeenAt: now.value,
+    });
+    await store.activatePairing(pairingId);
+    now.value += 60_000;
+    await expect(store.recordAuthenticatedAccess(OTHER_ACTOR, pairingId)).rejects.toThrow();
+    await expect(store.withOwnerIdentityGuard(() => { throw new Error("stale request"); },
+      () => store.recordAuthenticatedAccess(ACTOR, pairingId))).rejects.toThrow("stale request");
+    expect(store.currentPairing(ACTOR)?.lastSeenAt).toBe(10_000);
+    await store.recordAuthenticatedAccess(ACTOR, pairingId);
+    expect(store.currentPairing(ACTOR)?.lastSeenAt).toBe(now.value);
+    await store.revokePairing(pairingId);
+    now.value += 60_000;
+    await store.recordAuthenticatedAccess(ACTOR, pairingId);
+    const persisted = JSON.parse(readFileSync(join(directory, "pairing-share.json"), "utf8"));
+    expect(persisted.pairings).toEqual([expect.objectContaining({
+      id: pairingId, state: "revoked", label: null, lastSeenAt: null, claimedAt: null,
+    })]);
+    expect(store.currentPairing(ACTOR)).toBeNull();
+  });
+});

@@ -1,0 +1,62 @@
+import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
+import type { TailnetSharingSnapshot } from "../../../shared/tailnet-sharing.js";
+import { isTailnetWebOrigin } from "../../../shared/tailnet-web-origin.js";
+
+export function verifiedTailnetPhoneOrigin(snapshot: TailnetObserverSnapshot | null): string | null {
+  if (snapshot === null) return null;
+  return isTailnetWebOrigin(snapshot.verifiedWebOrigin) ? snapshot.verifiedWebOrigin : null;
+}
+
+type StepStatus = "done" | "current" | "waiting" | "blocked";
+type StepReason =
+  | "checking" | "observer-unavailable" | "tailnet-not-ready" | "setup-required" | "web-unavailable"
+  | "sharing-unavailable" | "identity" | "create-code" | "enter-code" | "code-claimed"
+  | "own-device" | "await-claim" | "approve" | "no-active-pairing" | "create-share" | "no-devices";
+type Step = { readonly status: StepStatus; readonly reason?: StepReason };
+
+export function projectTailnetPairingSteps(input: {
+  observer: TailnetObserverSnapshot | null | undefined;
+  sharing: TailnetSharingSnapshot | null;
+  loading: boolean;
+  now: number;
+}) {
+  const { observer, sharing, loading, now } = input;
+  const origin = verifiedTailnetPhoneOrigin(observer ?? null);
+  const pairings = sharing?.pairings.filter(pairing => pairing.expiresAt === null || pairing.expiresAt > now) ?? [];
+  const pending = pairings.filter(pairing => pairing.state === "pending");
+  const active = pairings.filter(pairing => pairing.state === "active");
+  const shares = sharing?.shares.filter(share => share.expiresAt > now) ?? [];
+  const sharingCurrentConversation = shares.some(share => share.isCurrentConversation);
+  const hasInvitation = sharing?.invitations.some(invitation => invitation.expiresAt > now) ?? false;
+  const done: Step = { status: "done" };
+  const setup: Step = origin !== null ? done
+    : observer === undefined ? { status: "waiting", reason: "checking" }
+    : observer === null ? { status: "blocked", reason: "observer-unavailable" }
+    : observer.environment.state !== "ready" ? { status: "blocked", reason: "tailnet-not-ready" }
+    : observer.listeningPort === null ? { status: "current", reason: "setup-required" }
+    : { status: "blocked", reason: "web-unavailable" };
+
+  // A configured listener may still support native invites and sharing when its phone URL is unavailable.
+  const sharingBlock: Step | null = sharing?.ownerIdentityError ? { status: "blocked", reason: "identity" }
+    : sharing === null && loading ? { status: "waiting", reason: "checking" }
+    : sharing === null ? { status: origin === null ? "waiting" : "blocked", reason: "sharing-unavailable" }
+    : null;
+  const ownDevice = observer?.ownDeviceAdmission === true;
+  const invite: Step = sharingBlock ?? (hasInvitation ? { status: "current", reason: "enter-code" }
+    : pairings.length > 0 ? { status: "done", reason: "code-claimed" }
+    : ownDevice ? { status: "done", reason: "own-device" }
+    : origin === null ? { status: "waiting", reason: "web-unavailable" }
+    : { status: "current", reason: "create-code" });
+  const approval: Step = sharingBlock ?? (pending.length > 0 ? { status: "current", reason: "approve" }
+    : ownDevice ? { status: "done", reason: "own-device" }
+    : active.length > 0 ? done
+    : { status: "waiting", reason: "await-claim" });
+  const share: Step = sharingBlock ?? (sharingCurrentConversation ? done
+    : active.length === 0 ? { status: "waiting", reason: "no-active-pairing" }
+    : { status: "current", reason: "create-share" });
+  const devices: Step = sharingBlock ?? (active.length > 0 && shares.length > 0 ? done
+    : pairings.length > 0 ? { status: "waiting", reason: pending.length > 0 ? "approve" : "create-share" }
+    : { status: "waiting", reason: "no-devices" });
+
+  return { origin, sharingCurrentConversation, setup, invite, approval, share, devices, pending, active, pairings, shares, sharingBlock };
+}

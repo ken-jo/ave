@@ -85,6 +85,7 @@ function tailscaleEnvironment(login: string | null) {
     tailnetName: null,
     serveConfigured: false,
     serveTargetPort: null,
+    privateServePort: null,
     detail: null,
   };
 }
@@ -397,7 +398,7 @@ describe("Tailnet observer lifecycle", () => {
     expect(claimInvitation).toHaveBeenCalledOnce();
   });
 
-  it("pairs the desktop's own signed-in login without a code, still only as pending", async () => {
+  it("requires a code for the signed-in owner when automatic admission is off", async () => {
     const ACTOR = ("tailnet:" + "b".repeat(64)) as `tailnet:${string}`;
     const OWNER_LOGIN = "owner@example.test";
     let pairing: { readonly id: string; readonly state: "pending"; readonly expiresAt: number } | null = null;
@@ -411,7 +412,7 @@ describe("Tailnet observer lifecycle", () => {
       return { pairingId: pairing.id, expiresAt: 123_456 };
     });
     const pairedRuntime = {
-      store: { createInvitation, claimInvitation, currentPairing: () => pairing, withOwnerIdentityGuard: async <T>(guard: () => void, operation: () => Promise<T>): Promise<T> => { guard(); const result = await operation(); guard(); return result; } },
+      store: { createInvitation, claimInvitation, currentPairing: () => pairing, recordAuthenticatedAccess: vi.fn(async () => undefined), withOwnerIdentityGuard: async <T>(guard: () => void, operation: () => Promise<T>): Promise<T> => { guard(); const result = await operation(); guard(); return result; } },
       authorizer: { probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), currentOwnerLogin: () => "owner@example.test", ownerIdentityError: () => null, actorIdFor: vi.fn(), authorize: vi.fn(), subscribe: vi.fn(() => () => {}) },
     } as unknown as TailnetPairedSharingRuntime;
     const f = options({
@@ -438,22 +439,15 @@ describe("Tailnet observer lifecycle", () => {
     }).pairing?.deviceStatus;
     expect(deviceStatus).toBeTypeOf("function");
 
-    // The owner's own device pairs, but through the ordinary invitation: the pairing is pending and the desktop still has to activate it.
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
-      .resolves.toEqual({ pairing: "pending", ownDevice: true });
-    expect(createInvitation).toHaveBeenCalledOnce();
-    // The deadline stays on this side: what crossed the boundary is only that a pairing exists, and it is `pending` — the desktop still has to activate it.
-    expect(pairing).toMatchObject({ state: "pending", expiresAt: 123_456 });
-
-    // The waiting page reloads on a timer; re-entry must not spend a second invitation on a claim that the existing pairing would refuse.
+      .resolves.toEqual({ pairing: "none", ownDevice: false });
+    expect(createInvitation).not.toHaveBeenCalled();
+    await claimInvitation();
     await expect(deviceStatus?.(OWNER_LOGIN, ACTOR, () => {}))
-      .resolves.toEqual({ pairing: "pending", ownDevice: true });
-    expect(createInvitation).toHaveBeenCalledOnce();
-
-    // Another account on the same tailnet is not this desktop's device.
-    await expect(deviceStatus?.("guest@example.test", ACTOR, () => {}))
       .resolves.toEqual({ pairing: "pending", ownDevice: false });
-    expect(createInvitation).toHaveBeenCalledOnce();
+    expect(createInvitation).not.toHaveBeenCalled();
+    await expect(deviceStatus?.("guest@example.test", ACTOR, () => {}))
+      .resolves.toEqual({ pairing: "none", ownDevice: false });
   });
 
   it("pairs nobody without a code when it cannot read its own Tailscale login", async () => {
@@ -793,6 +787,7 @@ function settingsForPortTest(
       dnsName: "desk.example-tailnet.ts.net",
       serveConfigured: servePort !== null,
       serveTargetPort: servePort,
+      privateServePort: null,
     }),
     readOwnDeviceAdmission: async () => false,
     runServe,
@@ -1069,6 +1064,7 @@ describe("Tailscale environment probe", () => {
           kind: "ran",
           code: 0,
           stdout: JSON.stringify({
+            TCP: { "443": { HTTPS: true } },
             Web: { "desk.example-tailnet.ts.net:443": { Handlers: { "/": { Proxy: `http://127.0.0.1:${DEFAULT_TAILNET_OBSERVER_PORT}` } } } },
           }),
           stderr: "",
@@ -1082,6 +1078,7 @@ describe("Tailscale environment probe", () => {
     expect(environment.tailnetName).toBe("example-tailnet.ts.net");
     expect(environment.serveConfigured).toBe(true);
     expect(environment.serveTargetPort).toBe(DEFAULT_TAILNET_OBSERVER_PORT);
+    expect(environment.privateServePort).toBe(DEFAULT_TAILNET_OBSERVER_PORT);
   });
 
   it("names a logged-out node instead of reporting an empty tailnet", async () => {
@@ -1595,6 +1592,7 @@ function fakeStore(initial: readonly FakePairing[] = []) {
       pairings.push({ id, actorId, state: "pending" });
       return { pairingId: id, expiresAt: 123_456 };
     }),
+    recordAuthenticatedAccess: vi.fn(async () => undefined),
     currentPairing: vi.fn((actorId: TailnetShareActorId) => {
       const found = pairings.find((entry) => (
         entry.actorId === actorId && entry.state !== "revoked"
@@ -1693,11 +1691,11 @@ describe("own-device admission", () => {
     expect(admissionEvents()).toHaveLength(1);
   });
 
-  it("leaves the same device waiting for approval while it is off", async () => {
+  it("keeps a manually claimed pairing pending while automatic admission is off", async () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
     const namespace = memoryNamespace();
-    const store = fakeStore();
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "pending" }]);
     const admissionEvents = () => capture.events.filter(({ event }) => event === "remote_device_admission");
     const deviceStatus = await deviceStatusFor({
       namespace,
@@ -1706,7 +1704,7 @@ describe("own-device admission", () => {
     });
 
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: true });
+      .resolves.toEqual({ pairing: "pending", ownDevice: false });
     expect(store.pairings).toEqual([
       expect.objectContaining({ actorId: OWN_ACTOR, state: "pending" }),
     ]);
@@ -1733,22 +1731,20 @@ describe("own-device admission", () => {
   });
 
   it("reports what a code-redeemed device already has instead of claiming nothing", async () => {
-    // Not this desktop's own account, so nothing is claimed for it — but its pairing exists, and reporting it is what stops the page asking for a second
-    // code five seconds after the first one was accepted.
     const namespace = memoryNamespace();
-    const store = fakeStore([{ id: PENDING_ID, actorId: OTHER_ACTOR, state: "pending" }]);
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "pending" }]);
     const deviceStatus = await deviceStatusFor({
       namespace,
       runtime: fakeRuntime(store, { [OWNER_LOGIN]: OWN_ACTOR, "guest@example.test": OTHER_ACTOR }),
       probeLogin: OWNER_LOGIN,
     });
 
-    await expect(deviceStatus("guest@example.test", OTHER_ACTOR))
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
       .resolves.toEqual({ pairing: "pending", ownDevice: false });
 
     // And once the owner approves it by hand, the same read says the approval is done and a conversation share is what is missing.
     await store.activatePairing(PENDING_ID);
-    await expect(deviceStatus("guest@example.test", OTHER_ACTOR))
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
       .resolves.toEqual({ pairing: "active", ownDevice: false });
     expect(store.createInvitation).not.toHaveBeenCalled();
   });
@@ -1802,15 +1798,15 @@ describe("own-device admission", () => {
       .toEqual({ version: 1, admittedActorId: null });
     expect(admissionEvents()).toEqual([expect.objectContaining({ action: "revoked" })]);
 
-    // Off means off: the next request from that same device waits for approval.
+    // A new connection requires another code after releasing admission.
     const deviceStatus = await deviceStatusFor({
       namespace,
       runtime: fakeRuntime(store),
       probeLogin: OWNER_LOGIN,
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: true });
-    expect(store.pairings.at(-1)).toMatchObject({ state: "pending" });
+      .resolves.toEqual({ pairing: "none", ownDevice: false });
+    expect(store.pairings.at(-1)).toMatchObject({ state: "revoked" });
   });
 
   it("moves the admission with the desktop's account and revokes the old one", async () => {
@@ -1848,7 +1844,7 @@ describe("own-device admission", () => {
       probeLogin: OWNER_LOGIN,
     });
     await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR))
-      .resolves.toEqual({ pairing: "pending", ownDevice: true });
+      .resolves.toEqual({ pairing: "none", ownDevice: false });
     expect(store.activatePairing).not.toHaveBeenCalled();
   });
 

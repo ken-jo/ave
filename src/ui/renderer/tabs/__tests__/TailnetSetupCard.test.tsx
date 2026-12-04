@@ -63,6 +63,7 @@ function snapshotOf(overrides: Partial<TailnetObserverSnapshot> = {}): TailnetOb
     ownDeviceAdmission: false,
     environment: READY_ENVIRONMENT,
     derivedWebOrigin: WEB_ORIGIN,
+    verifiedWebOrigin: null,
     serveCommand: null,
     configFileError: null,
     ...overrides,

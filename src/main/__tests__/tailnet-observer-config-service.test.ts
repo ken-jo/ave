@@ -27,6 +27,7 @@ function readyEnvironment(overrides: Partial<TailscaleEnvironment> = {}): Tailsc
     tailnetName: "example-tailnet.ts.net",
     serveConfigured: false,
     serveTargetPort: null,
+    privateServePort: null,
     detail: null,
     ...overrides,
   };
@@ -526,4 +527,26 @@ describe("Tailnet observer configuration service", () => {
       expect(restartListener).not.toHaveBeenCalled();
     });
   });
+});
+
+it("projects an origin only when the live Web listener matches the verified private route", async () => {
+  const port = DEFAULT_TAILNET_OBSERVER_PORT;
+  const dnsName = "desk.example-tailnet.ts.net";
+  const webOrigin = `https://${dnsName}`;
+  const live = {
+    listeningPort: port,
+    activeConfig: {
+      port,
+      authorization: { kind: "tailnet-identity" as const },
+      controllerEnabled: false,
+      pairedSharingEnabled: true,
+      webOrigin,
+    },
+  };
+  const environment = readyEnvironment({ dnsName, serveConfigured: true, serveTargetPort: port, privateServePort: port });
+  expect((await service({ ...live, environment }).snapshot()).verifiedWebOrigin).toBe(webOrigin);
+  const publicOrUnverified = { ...environment, privateServePort: null };
+  expect((await service({ ...live, environment: publicOrUnverified }).snapshot()).verifiedWebOrigin).toBeNull();
+  const changed = { ...live, activeConfig: { ...live.activeConfig, webOrigin: "https://other.ts.net" } };
+  expect((await service({ ...changed, environment }).snapshot()).verifiedWebOrigin).toBeNull();
 });

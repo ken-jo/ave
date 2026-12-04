@@ -77,7 +77,7 @@ export function createTailnetSharingOwnerService(
   return Object.freeze({
     async snapshot(): Promise<TailnetSharingSnapshot> {
       await options.runtime.authorizer.probeOwnerIdentity();
-      const snapshot = parseTailnetSharingSnapshot(options.runtime.store.ownerSnapshot());
+      const snapshot = parseTailnetSharingSnapshot(options.runtime.store.ownerSnapshot(currentConversationId()));
       if (snapshot === null) throw new Error("tailnet-sharing-owner-snapshot-invalid");
       return snapshot;
     },

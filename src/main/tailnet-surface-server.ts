@@ -1,3 +1,6 @@
+import { createSerialQueue } from "../lib/with-file-lock.js";
+import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
+import type { TailnetSharingPairingSummary } from "../shared/tailnet-sharing.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
 import { runTailscaleCommand, tailscaleCliPath, type TailscaleCommandRunner } from "./tailnet-cli.js";
@@ -16,7 +19,6 @@ import {
 } from "../api/tailnet-controller-receipt-store.js";
 import {
   startTailnetSurfaceServer,
-  isTailnetWebOrigin,
   type TailnetPairingDeviceStatus,
   type TailnetSurfaceServer,
 } from "../api/tailnet-surface-server.js";
@@ -44,7 +46,6 @@ import {
 } from "./tailnet-paired-sharing-runtime.js";
 import {
   isTailnetShareActorId,
-  type TailnetOwnerPairingSummary,
   type TailnetPairingShareStore,
   type TailnetShareActorId,
 } from "./tailnet-pairing-share-store.js";
@@ -444,6 +445,8 @@ function dependencies(
   };
 }
 
+const runOwnDeviceAdmission = createSerialQueue();
+
 // Store only the admitted actor’s opaque HMAC ID in a separate ledger; renderer-driven config rewrites must not erase grants.
 interface TailnetOwnDeviceAdmissionRecord {
   readonly version: 1;
@@ -507,8 +510,7 @@ async function applyOwnDeviceAdmission(input: {
   }
 }
 
-// The current tailnet login can pair its own device without a code; skipping approval remains a separate default-off choice read live.
-// Return the store’s actual state on every path so redeemed pairings do not request another code.
+// An existing pairing can wait for approval or a share. Automatic pairing requires the saved owner admission.
 async function resolveTailnetDeviceStatus(input: {
   readonly store: TailnetPairingShareStore;
   readonly namespace: FeatureNamespaceHandle;
@@ -518,39 +520,36 @@ async function resolveTailnetDeviceStatus(input: {
   readonly login: string;
   readonly actorId: TailnetShareActorId;
 }): Promise<TailnetPairingDeviceStatus> {
-  input.assertIdentity();
-  const ownerLogin = input.getOwnerLogin();
-  // Compare logins without logging or echoing them; an unreadable probe matches no identity and grants nothing.
-  if (ownerLogin !== input.login) {
-    return pairingDeviceStatus(input.store.currentPairing(input.actorId), false);
-  }
-  // A pairing this actor already has is the answer; minting a second invitation on every five-second reload would spend the invitation budget and then be
-  // refused by `claimInvitation` for being already paired.
-  const existing = input.store.currentPairing(input.actorId);
-  if (existing === null) {
-    const invitation = await input.store.createInvitation();
-    if (await input.store.claimInvitation(invitation.code, input.actorId) === null) {
-      return pairingDeviceStatus(null, true);
+  return await runOwnDeviceAdmission(async () => {
+    input.assertIdentity();
+    if (input.getOwnerLogin() !== input.login) {
+      return pairingDeviceStatus(null, false);
     }
-  }
-  const admitted = await readOwnDeviceAdmission(input.namespace);
-  // If the desktop account changed, revoke the old automatic grant before moving admission; disabled admission leaves pairing pending.
-  if (admitted !== null) {
-    await applyOwnDeviceAdmission({
-      store: input.store,
-      namespace: input.namespace,
-      audit: input.audit,
-      previousActorId: admitted,
-      nextActorId: input.actorId,
-      assertIdentity: input.assertIdentity,
-    });
-  }
-  return pairingDeviceStatus(input.store.currentPairing(input.actorId), true);
+    const admitted = await readOwnDeviceAdmission(input.namespace);
+    input.assertIdentity();
+    if (admitted !== null) {
+      if (input.store.currentPairing(input.actorId) === null) {
+        const invitation = await input.store.createInvitation();
+        await input.store.claimInvitation(invitation.code, input.actorId);
+      }
+      await applyOwnDeviceAdmission({
+        store: input.store,
+        namespace: input.namespace,
+        audit: input.audit,
+        previousActorId: admitted,
+        nextActorId: input.actorId,
+        assertIdentity: input.assertIdentity,
+      });
+    }
+    const pairing = input.store.currentPairing(input.actorId);
+    if (pairing !== null) await input.store.recordAuthenticatedAccess(input.actorId, pairing.id);
+    return pairingDeviceStatus(pairing, admitted !== null);
+  });
 }
 
 // Project the store's pairing summary onto the listener's device vocabulary.
 function pairingDeviceStatus(
-  pairing: TailnetOwnerPairingSummary | null,
+  pairing: TailnetSharingPairingSummary | null,
   ownDevice: boolean,
 ): TailnetPairingDeviceStatus {
   return Object.freeze({
@@ -570,22 +569,24 @@ export async function setTailnetOwnDeviceAdmission(
   const runtime = overrides.runtime === undefined ? activePairedSharingRuntime : overrides.runtime;
   if (runtime === null) throw new Error("tailnet-own-device-admission-unavailable");
   const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" });
-  const previousActorId = await readOwnDeviceAdmission(namespace);
-  let nextActorId: TailnetShareActorId | null = null;
-  const proof = enabled ? await probeTailnetOwnerIdentityGuard(runtime.authorizer) : undefined;
-  if (enabled) {
-    nextActorId = proof!.evidence.ownerLogin === null ? null : runtime.authorizer.actorIdFor(proof!.evidence.ownerLogin);
-    if (nextActorId === null) throw new Error("tailnet-own-device-admission-login-unreadable");
-  }
-  const apply = () => applyOwnDeviceAdmission({
-    ...(proof ? { assertIdentity: proof.assertCurrent } : {}),
-    store: runtime.store,
-    namespace,
-    audit: ownDeviceAdmissionAudit(),
-    previousActorId,
-    nextActorId,
+  await runOwnDeviceAdmission(async () => {
+    const previousActorId = await readOwnDeviceAdmission(namespace);
+    let nextActorId: TailnetShareActorId | null = null;
+    const proof = enabled ? await probeTailnetOwnerIdentityGuard(runtime.authorizer) : undefined;
+    if (enabled) {
+      nextActorId = proof!.evidence.ownerLogin === null ? null : runtime.authorizer.actorIdFor(proof!.evidence.ownerLogin);
+      if (nextActorId === null) throw new Error("tailnet-own-device-admission-login-unreadable");
+    }
+    const apply = () => applyOwnDeviceAdmission({
+      ...(proof ? { assertIdentity: proof.assertCurrent } : {}),
+      store: runtime.store,
+      namespace,
+      audit: ownDeviceAdmissionAudit(),
+      previousActorId,
+      nextActorId,
+    });
+    if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
   });
-  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
 }
 
 // Whether this desktop currently admits its own devices without approval.
@@ -659,7 +660,9 @@ async function startForBoot(
       ? {}
       : {
           pairing: {
-            claimInvitation: (code, actorId, assertIdentity) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId)),
+            claimInvitation: (code, actorId, assertIdentity, label) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.claimInvitation(code, actorId, label)),
+            recordAuthenticatedAccess: (actorId, pairingId, assertIdentity) =>
+              pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => pairedSharingRuntime.store.recordAuthenticatedAccess(actorId, pairingId)),
             deviceStatus: (login: string, actorId: TailnetShareActorId, assertIdentity: () => void) => pairedSharingRuntime.store.withOwnerIdentityGuard(assertIdentity, () => resolveTailnetDeviceStatus({
               store: pairedSharingRuntime.store,
               namespace: resolved.openTailnetNamespace(),
@@ -865,6 +868,7 @@ const TAILSCALE_DETAIL_MAX_CHARS = 2_000;
 // The probe's own view plus the binary it spoke to, which never leaves main.
 export interface TailscaleEnvironment extends TailscaleEnvironmentView {
   readonly cliPath: string | null;
+  readonly privateServePort: number | null;
 }
 
 // Trim CLI output to what a person can read, without rewording it.
@@ -882,6 +886,7 @@ function environmentOf(
   return Object.freeze({
     state: partial.state,
     cliPath: partial.cliPath ?? null,
+    privateServePort: partial.privateServePort ?? null,
     login: partial.login ?? null,
     dnsName: partial.dnsName ?? null,
     tailnetName: partial.tailnetName ?? null,
@@ -1005,10 +1010,19 @@ export async function probeTailscaleEnvironment(options: {
   }
 
   const serve = await run(cliPath, ["serve", "status", "--json"]);
+  const dnsName = selfDnsName(parsed);
+  const origin = tailnetWebOriginFor(dnsName);
+  let privateServePort: number | null = null;
   let serveStatus = { configured: false, targetPort: null as number | null };
   if (serve.kind === "ran" && serve.code === 0) {
     try {
-      serveStatus = readServeStatus(JSON.parse(serve.stdout));
+      const serveConfig: unknown = JSON.parse(serve.stdout);
+      serveStatus = readServeStatus(serveConfig);
+      if (origin !== null && isRecord(serveConfig) && isRecord(serveConfig.Web)) {
+        const root = serveWebHandlers(serveConfig.Web).find(handler => handler.hostPort === `${new URL(origin).hostname}:443` && handler.mount === "/");
+        const port = root?.proxy === undefined ? null : loopbackProxyPort(root.proxy);
+        if (port !== null && isPrivateServeTarget(serveConfig, origin, port)) privateServePort = port;
+      }
     } catch {
       // Serve reports "nothing configured" as output this app cannot parse on some versions. That is not a reason to call the node unusable, and it stays
       // visible: `serveConfigured` remains false until Serve says so.
@@ -1020,7 +1034,8 @@ export async function probeTailscaleEnvironment(options: {
     state: "ready",
     cliPath,
     login: selfLogin(parsed),
-    dnsName: selfDnsName(parsed),
+    dnsName,
+    privateServePort,
     tailnetName: currentTailnetName(parsed),
     serveConfigured: serveStatus.configured,
     serveTargetPort: serveStatus.targetPort,
