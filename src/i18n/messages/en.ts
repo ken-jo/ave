@@ -1302,7 +1302,7 @@ export const en = {
   "be_routineSchedule.sourceDescription": "Optional origin marker for idempotency. Only set this when a system prompt explicitly instructs you to (format 'suggestion:<pluginId>:<intent>'). Leave unset for ordinary user-requested routines.",
   "be_routineSchedule.actionDescription": "add (default) registers a new item. update and remove change only an item connected to this chat, named by routineId (update takes title, prePrompt or schedule). Any other item is the user's to change in the schedule panel.",
   "be_routineSchedule.routineIdDescription": "update/remove only: the id of an item connected to this chat",
-  "be_routineSchedule.connectToThisChatDescription": "add with execution=llm-session only: when true, each run continues in this chat instead of a new conversation. Set it when the user asks for the result here (e.g. 'remind me in this chat').",
+  "be_routineSchedule.connectToThisChatDescription": "Scheduled LLM runs continue in the calling chat by default. Set false to use a separate conversation. Notifications cannot link to a chat.",
 
   // be_runtimeIndex
   "be_runtimeIndex.preparingRuntimeMessage": "Starting extension runtime preparation.",

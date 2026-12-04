@@ -1304,7 +1304,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_routineSchedule.sourceDescription": "멱등성용 출처 마커(선택). 시스템 프롬프트가 명시적으로 지시할 때만 설정하십시오(형식 'suggestion:<pluginId>:<intent>'). 일반 사용자 요청 루틴에서는 미설정.",
   "be_routineSchedule.actionDescription": "add(기본값)는 새 항목을 등록합니다. update·remove 는 routineId 로 지정한, 이 대화에 연결된 항목만 바꿉니다 (update 는 title·prePrompt·schedule). 그 밖의 항목은 사용자가 스케줄 패널에서 바꿉니다.",
   "be_routineSchedule.routineIdDescription": "update/remove 전용: 이 대화에 연결된 항목의 id",
-  "be_routineSchedule.connectToThisChatDescription": "add·execution=llm-session 전용: true 이면 실행마다 새 대화 대신 이 대화에서 이어집니다. 사용자가 결과를 이 대화에서 받기를 원할 때 설정하십시오(예: '이 대화에서 알려줘').",
+  "be_routineSchedule.connectToThisChatDescription": "예약된 LLM 실행은 기본적으로 이 대화에서 이어집니다. 별도 대화를 사용하려면 false로 설정하세요. 알림은 대화에 연결할 수 없습니다.",
 
   // be_runtimeIndex
   "be_runtimeIndex.preparingRuntimeMessage": "익스텐션 런타임 준비를 시작합니다.",

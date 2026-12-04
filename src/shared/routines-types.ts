@@ -261,3 +261,8 @@ export interface RoutineListResult {
 export type ScheduleChatRecordsResult =
   | { ok: true; records: ScheduleRunRecord[]; runnableRoutineIds: string[] }
   | { ok: false; error: string };
+
+/** Whether a schedule add requests the host-resolved calling chat. */
+export function requestsScheduleChatLink(execution: unknown, connectToThisChat: unknown): boolean {
+  return execution === "llm-session" && (connectToThisChat === undefined || connectToThisChat === true);
+}
