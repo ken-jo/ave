@@ -417,6 +417,10 @@ describe("authority from a person's answer", () => {
     const spends = calls("spendStandingAnswer")
       .filter(({ node }) => node.arguments[1]?.getText() === '"rule-save"').map(({ where }) => where);
     expect(spends).toEqual(["permissions/approval-gate.ts#commitStagedAllowSaves"]);
+    expect(sites("rememberAskRuleAnswer")).toEqual([`${OWNER}#saveStandingAnswerRule`]);
+    expect(calls("spendStandingAnswer")
+      .filter(({ node }) => node.arguments[1]?.getText() === '"ask-rule-conversation"').map(({ where }) => where))
+      .toEqual(["permissions/permission-manager.ts#rememberAskRuleAnswer"]);
   });
 
   it("passes transformed requests to the receiving gate only through the named adapter", () => {

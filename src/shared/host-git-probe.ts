@@ -1,5 +1,6 @@
-import { execFileSync, spawn, type ExecFileOptions } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type ExecFileOptions } from "node:child_process";
 import { forceKillManagedChildProcess } from "../main/managed-child-processes.js";
+import { spawnHostGitIfWorkspaceFree } from "./host-git.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 interface ProbeOutput {
@@ -9,6 +10,7 @@ interface ProbeOutput {
 
 type ProbeOptions = Pick<ExecFileOptions, "cwd" | "env">;
 const MAX_STDOUT_BYTES = 4096;
+const MAX_WORKSPACE_STDOUT_BYTES = 1024 * 1024;
 
 export function runGitProbeSync(path: string, args: string[], options: ProbeOptions): ProbeOutput {
   try {
@@ -27,10 +29,28 @@ export function runGitProbeSync(path: string, args: string[], options: ProbeOpti
 }
 
 export function runGitProbeAsync(path: string, args: string[], options: ProbeOptions, deadline?: number): Promise<ProbeOutput> {
-  const timeLeft = () => Math.min(TOOL_TIMEOUT_POLICY.projectGitQueryMs, (deadline ?? Infinity) - performance.now());
-  if (timeLeft() <= 0) return Promise.resolve({ stdout: "" });
+  const probeDeadline = Math.min(performance.now() + TOOL_TIMEOUT_POLICY.projectGitQueryMs, deadline ?? Infinity);
+  return collectGitProbe(() => spawn(path, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }),
+    probeDeadline, MAX_STDOUT_BYTES);
+}
+
+export function runWorkspaceGitProbe(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<ProbeOutput> {
+  const deadline = performance.now() + TOOL_TIMEOUT_POLICY.gitWorkspaceProbeMs;
+  return collectGitProbe(() => spawnHostGitIfWorkspaceFree(cwd, path, args, {
+    cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+  }, deadline), deadline, MAX_WORKSPACE_STDOUT_BYTES, signal);
+}
+
+function collectGitProbe(start: () => ChildProcess | "held" | "no-folder", deadline: number, maxOutputBytes: number, signal?: AbortSignal): Promise<ProbeOutput> {
+  if (performance.now() >= deadline || signal?.aborted) return Promise.resolve({ stdout: "" });
   return new Promise<ProbeOutput>((resolve) => {
-    const child = spawn(path, args, { ...options, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const child = start();
+    if (typeof child === "string") {
+      resolve({ stdout: "" });
+      return;
+    }
+    const stdout = child.stdout;
+    if (!stdout) throw new Error("Git probe must pipe stdout");
     const chunks: Buffer[] = [];
     let bytes = 0;
     let settled = false;
@@ -38,13 +58,14 @@ export function runGitProbeAsync(path: string, args: string[], options: ProbeOpt
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
       resolve(result);
     };
     // A descendant that inherited stdout can hold `close` open indefinitely: settle first, then release the pipe and kill the tree.
     const stop = () => {
       if (settled) return;
       settle({ stdout: "" });
-      child.stdout.destroy();
+      stdout.destroy();
       try {
         // The Windows tree kill runs asynchronously; elsewhere the undetached probe gets a plain signal, keeping sync child APIs off discovery.
         if (process.platform === "win32") void forceKillManagedChildProcess(child, "host git probe stopped");
@@ -53,12 +74,13 @@ export function runGitProbeAsync(path: string, args: string[], options: ProbeOpt
         // The probe has already settled as unavailable.
       }
     };
-    const timer = setTimeout(stop, Math.ceil(timeLeft()));
+    const timer = setTimeout(stop, Math.ceil(deadline - performance.now()));
     timer.unref();
-    child.stdout.on("data", (chunk: Buffer) => {
+    signal?.addEventListener("abort", stop, { once: true });
+    stdout.on("data", (chunk: Buffer) => {
       if (settled) return;
       bytes += chunk.length;
-      if (bytes > MAX_STDOUT_BYTES) stop();
+      if (bytes > maxOutputBytes) stop();
       else chunks.push(chunk);
     });
     child.on("error", () => settle({ stdout: "" }));

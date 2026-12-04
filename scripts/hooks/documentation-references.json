@@ -73,6 +73,7 @@
     "docs/architecture/permission-decision-tree.md": [
       "src/permissions/__tests__/decision-pipeline-cartesian.test.ts",
       "src/permissions/__tests__/decision-pipeline.test.ts",
+      "src/permissions/__tests__/permission-decision-tree.test.ts",
       "src/permissions/__tests__/permission-manager-meta-override.test.ts",
       "src/permissions/__tests__/permission-manager-pipeline.test.ts",
       "src/permissions/__tests__/permission-vocabulary.contract.test.ts",

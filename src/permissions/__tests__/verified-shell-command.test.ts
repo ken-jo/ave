@@ -16,6 +16,10 @@ import { inspectShellCommand } from "../rules/literal-shell-inspection.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
+import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 vi.mock("node:fs", { spy: true });
@@ -25,8 +29,8 @@ vi.mock("node:fs/promises", { spy: true });
 vi.mock("../../shared/host-git-executable.js", { spy: true });
 vi.mock("../../shared/powershell-startup-policy.js", () => ({ isPowerShellStartupPinned: () => true, POWERSHELL_STARTUP_UNPROVEN_REASON: "startup is unproven" }));
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
-/** Answers the asynchronous version probe; an Error models a failed launch, exit, timeout or output limit. */
-function mockGitVersion(output: string | Error): void {
+/** Answers an asynchronous native probe; an Error models a failed launch, exit, timeout or output limit. */
+function mockNativeProbe(output: string | Error): void {
   vi.mocked(childProcess.execFile).mockReset().mockImplementation(((...args: unknown[]) => {
     const callback = args.at(-1) as ExecFileCallback;
     setImmediate(() => typeof output === "string" ? callback(null, output, "") : callback(output, "", ""));
@@ -44,7 +48,7 @@ beforeEach(() => {
   manager = new PermissionManager(join(cwd, "permissions.json"));
   manager.setMode("default");
   vi.mocked(resolveVerifiedExecutableAsync).mockReset().mockImplementation(async (candidates) => candidates[0] === undefined ? null : { executable: candidates[0].executable });
-  mockGitVersion("git version 2.54.0\n");
+  mockNativeProbe("git version 2.54.0\n");
   vi.mocked(fsPromises.lstat).mockClear();
   vi.mocked(childProcess.spawn).mockClear();
   mkdirSync(join(cwd, ".git", "objects"), { recursive: true });
@@ -65,6 +69,32 @@ function permission(command: string, dialect: "bash" | "powershell", handle: Ver
     ...(handle === undefined ? {} : { verifiedShellCommand: handle }),
   });
 }
+
+it.skipIf(originalPlatform === "win32")("declines traversal across a mount even when the device number is unchanged", async () => {
+  setProcessPlatform("darwin");
+  const nested = join(cwd, "nested");
+  mkdirSync(nested);
+  writeFileSync(join(nested, "entry.txt"), "content");
+  const targets = [{ path: ".", access: "metadata", depth: 2 }] as const;
+  const rootMount = "root on / (apfs, local)\n";
+  mockNativeProbe(rootMount);
+  expect(await inspectVerifiedReadInputs(cwd, targets)).toBeDefined();
+  mockNativeProbe(`${rootMount}alias on ${nested} (apfs, local)\n`);
+  expect(await inspectVerifiedReadInputs(cwd, targets)).toBeUndefined();
+});
+
+it.skipIf(originalPlatform === "win32")("declines verified recursive search when ignore rules admit a hidden credential file", async () => {
+  setProcessPlatform("darwin");
+  mockNativeProbe("root on / (apfs, local)\n");
+  writeFileSync(join(cwd, ".ignore"), "!.env\n");
+  writeFileSync(join(cwd, "visible.txt"), "fixture\n");
+  const identity = { command: "rg -F fixture .", dialect: "bash" as const, cwd };
+  const prepare = () => prepareVerifiedShellCommand(identity, undefined, undefined, { canRead: () => true });
+
+  expect(await prepare()).toBeDefined();
+  writeFileSync(join(cwd, ".env"), "fixture\n");
+  expect(await prepare()).toBeUndefined();
+});
 
 describe("bound native command authority", () => {
   it("uses the shared resolver with the protected Git installation policy", async () => {
@@ -226,7 +256,7 @@ describe("bound native command authority", () => {
 
   it("requires a supported protected Git version", async () => {
     vi.mocked(resolveVerifiedExecutableAsync).mockResolvedValue({ executable: "/verified-older-git" });
-    mockGitVersion("git version 2.53.0\n");
+    mockNativeProbe("git version 2.53.0\n");
     expect(await prepareVerifiedShellCommand({ command: "git log", dialect: "bash", cwd })).toBeUndefined();
   });
   it.each([
@@ -239,7 +269,7 @@ describe("bound native command authority", () => {
     for (const dialect of ["bash", "powershell"] as const) {
       // Each installation path has its own cached probe result.
       vi.mocked(resolveVerifiedExecutableAsync).mockResolvedValue({ executable: `/verified-git-${dialect}-${name.replaceAll(" ", "-")}` });
-      mockGitVersion(version);
+      mockNativeProbe(version);
       const handle = await prepareVerifiedShellCommand({ command, dialect, cwd });
       expect(childProcess.execFile).toHaveBeenCalledWith(expect.stringContaining("/verified-git-"), ["--version"], expect.anything(), expect.any(Function));
       expect(handle === undefined).toBe(!admitted);
@@ -300,7 +330,7 @@ describe("asynchronous Git lookup", () => {
   ] as const)("refuses on %s and caches the refusal for that executable", async (name, outcome) => {
     for (const dialect of ["bash", "powershell"] as const) {
       vi.mocked(resolveVerifiedExecutableAsync).mockResolvedValue({ executable: `/verified-git-probe-${dialect}-${name.replaceAll(" ", "-")}` });
-      mockGitVersion(outcome);
+      mockNativeProbe(outcome);
       expect(await prepareVerifiedShellCommand({ command: "git log", dialect, cwd })).toBeUndefined();
       expect(childProcess.execFile).toHaveBeenCalledTimes(1);
       expect(await prepareVerifiedShellCommand({ command: "git log", dialect, cwd })).toBeUndefined();

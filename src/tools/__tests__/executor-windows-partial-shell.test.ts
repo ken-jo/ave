@@ -429,7 +429,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     expect(executed).not.toHaveBeenCalled();
   });
 
-  it("allows and audits a headless explicit host request under a real allow-mode policy", async () => {
+  it("refuses and audits a headless explicit host request in Allow without a saved rule", async () => {
     fullDarwinAsrt();
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
@@ -440,12 +440,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     pm.setMode("allow");
     const executor = new ToolExecutor(registry, undefined, pm, undefined, gate, undefined);
     const result = await executor.executeAll([{ id: "headless-host", name: "bash", input: { command: "echo host", executionMode: "host", justification: "Use the host environment" } }], { sessionId: "executor-windows-partial-shell-session", permissionContext: permissionContext({ headless: true }) });
-    expect(result[0].is_error).toBeUndefined();
+    expect(result[0]).toMatchObject({ is_error: true, content: expect.stringContaining("no matching saved allow rule; do not retry") });
     expect(send).not.toHaveBeenCalled();
-    expect(executed).toHaveBeenCalledOnce();
-    expect(executed.mock.calls[0][0].hostShellExecutionPermit).toBeDefined();
-    expect(capture.events.some((entry) => entry.decision === "allow")).toBe(true);
-    expect(capture.events.some((entry) => entry.decision === "deny")).toBe(false);
+    expect(executed).not.toHaveBeenCalled();
+    expect(capture.events.filter((entry) => entry.decision === "deny")).toHaveLength(1);
   });
 
   it("returns a recoverable tool error for malformed explicit host input", async () => {

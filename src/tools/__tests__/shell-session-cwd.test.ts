@@ -1,8 +1,9 @@
-import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { configureHostResources } from "../../main/host-resources.js";
 
 vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
@@ -28,6 +29,8 @@ import { preparedShellCwdProbe } from "../prepared-shell-invocation.js";
 import { ToolRegistry } from "../registry.js";
 import { _trackShellSessionCwdForTest, BashTool, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
+
+withSourceHostResources();
 
 const SHELL_TIMEOUT_SECONDS = 10;
 
@@ -268,10 +271,8 @@ describe.skipIf(process.platform === "win32")("executor session working director
     const registry = new ToolRegistry();
     registry.register(new BashTool());
     const permissions = new PermissionManager(join(root, "permissions.json"));
-    permissions.setRules([
-      { pattern: "Bash(cd sub)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION },
-      { pattern: "Bash(pwd)", action: "allow", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION },
-    ]);
+    await permissions.addRulePersist({ pattern: "Bash(cd sub)", action: "allow" }, { kind: "user" });
+    await permissions.addRulePersist({ pattern: "Bash(pwd)", action: "allow" }, { kind: "user" });
     const hooks = new HookRunner();
     const preHookInputs = vi.spyOn(hooks, "runPreHooks");
     const executor = new ToolExecutor(

@@ -82,7 +82,7 @@ Plugin-provided MCP tools follow the same MCP row as every other MCP tool: `read
 
 Argument rewriting finishes before authorization. User script `PreToolUse` runs before any target approval and can only block; an allow result means no objection. Exact effect identity, cancellation, manifest capabilities, SSRF and execution-time path checks remain enforced after a permission result. Permission events are emitted as best-effort structured application logs.
 
-Shell analysis below supplies evidence. Historical L2/L6, exact-only host-shell and human-only unproven dispositions are superseded by the decision tree; static proof does not itself grant authority.
+Shell analysis below supplies evidence. The decision tree determines when a native read proof authorizes an ordinary host invocation. Other classifier and static-analysis evidence retains its existing role.
 
 Shell policy consumes the canonical [typed analysis and prepared execution
 contract](architecture.md#process-boundaries). One parse of the original command
@@ -428,11 +428,14 @@ executes as `diff-tree -r --no-commit-id` with the owned metadata-only output
 options. It never uses the porcelain filesystem-comparison fallback when the
 repository disappears; a missing repository fails. This rewrite leaves the
 original raw command as the exact-rule identity. It does not admit arbitrary
-revision syntax, format strings, options or path operands. `status`, cached/staged
-diffs, worktree diffs, patch output, mutation, remote operations, wrappers,
-environment assignments, compounds, pipes and redirects remain unproven. Worktree comparison
-is excluded because attributes and clean filters lack a complete no-execution,
-no-write proof. Cached/staged diff reads can refresh a shared split-index file's
+revision syntax, format strings, options or path operands. The ordinary host
+verifier also checks local `remote -v` and `tag --list`, and admits closed
+`status` forms when it can bind the real full index, prove local worktree
+inputs and rule out clean filters, nested repositories and gitlinks. Status
+disables optional locks and refuses split, sparse and unsupported indexes.
+Cached/staged diffs, worktree diffs, patch output, mutation, remote operations
+that contact a server, wrappers, environment assignments, compounds, pipes
+and redirects remain unproven. Cached/staged diff reads can refresh a shared split-index file's
 mtime even with optional locks disabled. A check-time index inspection cannot
 exclude a later split-index swap, so index comparisons remain unproven.
 Unsupported input offers no checked repository-read proof. Permission routing
@@ -576,7 +579,7 @@ excluded by the host-trust boundary.
 POSIX admission requires root ownership, no group/other write or current write
 access on every ancestor and installation entry. On macOS the fixed system
 helper must return one complete plain permission record per requested entry;
-extended metadata, ACL records, empty, truncated or unfamiliar output refuse.
+attributes may mark the permission row, while extended ACL records, empty, truncated or unfamiliar output refuse.
 Windows admission requires non-reparse native ACL snapshots with only trusted
 system-principal ownership and mutation rights. Symlinks, elevated agents,
 special entries or incomplete evidence refuse. The fixed installation walk has
@@ -1625,37 +1628,32 @@ Bash and PowerShell accept `executionMode: "default" | "host"` and an optional
 `justification`. Omission keeps the default route. An explicit host request
 requires a nonblank justification and foreground execution. The host selects
 the final plan after input hooks and before environment capture and path
-analysis. Outside an operator-attested guest, host mode selects plain execution
-without OS confinement. Following the reference hosts (Claude Code, Codex), a
-user allow rule that matches the command approves it without a prompt;
-otherwise it requires a fresh exact-action `allow-once`, including in allow mode
-or when sandboxing was already disabled. Deny rules still deny, and the shell
-floor (credential paths and the sink catalogue) and ask rules still force the
-per-call modal over any allow rule. Sensitive-path, directory, command and
-dynamic-syntax checks remain mandatory on that route.
+analysis. Outside an operator-attested guest, host mode selects plain execution without
+OS confinement. The ordinary host policy also covers the setting-off route.
+Admission, deny and ask rules, credential restrictions, directory checks and
+forced floors keep the order specified in the decision tree.
+For an attended command, the ordinary rules and mode apply. A verified local
+read may run without a card or review when native proof binds the final argv,
+physical cwd, executable, owned environment and admitted local inputs.
+A native proof miss uses the ordinary mode. A host command that needs an
+explicit host card uses its verified desktop recipient and displays the command,
+cwd and justification.
 
-Without a matching allow rule, only a response from the verified local desktop
-renderer can authorize this explicit request. The approval displays the exact
-command, cwd and justification and states that the command runs once as the
-current user without the OS sandbox. Headless requests are
-denied before approval or rule evaluation. Authenticated, session-bound remote users whose account matches the host-owned owner-identity anchor follow the same rules and approval path as local users; missing, mismatched or revoked identity/authority is admission-denied. The [owner identity decision](permission-decision-tree.md) owns transport evidence and existing-binding revalidation. Automatic, remembered, allow-mode,
-plugin, platform and parent-agent decisions cannot authorize host mode. The
-opaque permit is minted from one of two host-issued, action-bound proofs — the
-signed approval receipt, or the PermissionManager's own layer-3 allow-rule
-decision for the same command and resolved cwd — and is consumed once before
-spawn. Changed commands, cwd, plans or request fields and replayed permits or
-rule decisions fail closed.
+A command with no live approver needs an applicable saved user or project
+allow rule, evaluated by the same matcher used for attended requests. It can
+match an exact or a prefix rule where that recipe supports reuse. Conversation
+and run grants, remembered approvals, read proof, Auto review and mode supply no
+authority for this decision. A scheduled template stage or descendant, a
+headless user-owned surface or a forced floor retains its earlier denial.
 
-An allow-rule proof is issued only for an explicit host execution plan. It
-belongs to the issuing PermissionManager and its policy epoch, including the
-project-rule revision. Rule, mode and relevant settings changes revoke
-outstanding proofs and permits. The proof also captures the cwd's physical
-realpath, device and inode during evaluation. Both proof consumption and the
-permit check immediately before spawn require the same policy epoch and physical
-directory. The checks also re-read hashes of the persisted user and relevant
-project rule stores; another writer's change or a read error revokes authority
-without requiring a cache reload. A changed identity or version rejects
-execution with an error. Rejected authority requires normal authorization again.
+The headless permit is one-use and carries the saved rule decision for the
+exact command, dialect, resolved cwd and host plan. It binds the current user
+and project policy versions, the manager's policy epoch and the physical cwd
+identity. The launch handoff checks the binding again. Attended explicit
+approval and other authorized host decisions use the same permit boundary.
+Authenticated, session-bound remote users retain live admission and recipient
+checks. A change to the command, cwd, plan, policy, or authority refuses the
+launch and requires a fresh decision.
 
 Persisted policy mutations in this host and the final execution grant share a
 serial queue: a queued deny is durable before validation can grant the waiting
@@ -2741,7 +2739,7 @@ The [structured transfer contract](architecture.md#structured-file-transfers) de
 | `auto` | auto | Allow writes behavior plus automatic review for ordinary requests that would ask. LOW/MEDIUM allow; HIGH, error, abort or breaker fallback use a normal card. |
 | `allow` | Allow / 허용 | Allows ordinary requests; admission denies, explicit deny rules and forced one-shot floors remain authoritative. Safe mutating confined shells retain the sandbox-auto outcome. |
 
-Stored IDs are stable. Existing users with persisted `default` keep Allow writes behavior; no existing mode is reset to the new-install default. The complete matrix and precedence live in the [decision tree](permission-decision-tree.md#mode-behaviour-matrix-owner-clarification-2026-10-30). Host/escalated shell state wins over read-only evidence.
+Stored IDs are stable. Existing users with persisted `default` keep Allow writes behavior; no existing mode is reset to the new-install default. The complete matrix and precedence live in the [decision tree](permission-decision-tree.md#mode-behaviour-matrix-owner-clarification-2026-10-30). A verified local read may pass on an attended ordinary host route before mode. The usual mode applies when native proof is unavailable.
 
 ### Project file writes
 
@@ -2832,7 +2830,7 @@ Foreground requests use the bottom-floating, non-modal approval dock. The host b
 
 An owner-away turn with an app approval surface is not headless. Its card waits without a timeout by default. `permissions.ownerAwayAutoSkipMinutes` is a nonnegative integer: `0` means unlimited; a configured positive value denies the unanswered request after that many minutes. Skip is never approval.
 
-True headless execution has no human approver. In auto mode ordinary requests reach the reviewer first; only fallback to a human card denies. Forced one-shot requests deny without reviewer dispatch. A no-approver or configured auto-skip denial tells the model: **Nobody can approve this request; do not retry.** Host-created turn provenance remains unforgeable and cannot be inherited by a later remote turn.
+True headless execution has no eligible human approver. Explicit ask rules and forced floors deny before review. A matching ask rule reaches a human directly when attended and can be answered once or for its exact subject in the acting conversation. Headless ordinary host commands require a current saved allow and live launch binding. Other requests that reach eligible Auto review still deny when a human decision is required. A no-approver or configured auto-skip denial tells the model: **Nobody can approve this request; do not retry.** Host-created turn provenance remains unforgeable and cannot be inherited by a later remote turn.
 
 There is no deferred approval queue. Recently denied stores bounded, DLP-redacted summaries, never raw executable arguments or grants. Legacy `deferred-queue.jsonl` does not authorize anything. A reconstructable entry can be manually rerun with the user as approver: it starts admission again and requires a fresh card, skipping remembered approvals and reviewer automation. The replay retains the original session and turn origin, including other-principal restrictions; the human click adds one-time manual consent without changing the original principal. Bounded live callbacks are one-use and do not survive restart. A persisted non-executable reference may instead resolve the original call from its existing saved transcript after restart; the denial record stores tool-use identity, input/root digests and validated origin metadata, not a second copy of executable arguments. The [replay resolver](../../src/permissions/reviewer/recently-denied-replay.ts) requires one matching call, unchanged project-root identity and input digest, matching tool/source/provider identity, and validation against the current tool schema without coercion. Missing, ambiguous, changed or invalid references, including legacy references without required provenance, make rerun unavailable. A stored denial or digest never becomes permission.
 
