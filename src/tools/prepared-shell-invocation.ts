@@ -112,7 +112,7 @@ export function hostShellAnalysisFacts(handle: PreparedShellInvocation | undefin
 export function hostShellAnalysisFacts(handle: PreparedShellInvocation | undefined, plan: AnalysisPlan | undefined): ShellExecutionFacts | undefined {
   const facts = handle ? stateOf(handle).facts : undefined;
   if (plan?.substrate !== "none") return facts;
-  const sandboxOff = plan.executionRequest === "default" && (plan.fallbackReason === "disabled-by-setting" || plan.fallbackReason === "platform-unsupported");
+  const sandboxOff = plan.executionRequest === "default" && (plan.fallbackReason === "disabled-by-setting" || plan.fallbackReason === "disabled-for-conversation" || plan.fallbackReason === "platform-unsupported");
   return withHostCdFaults(facts, sandboxOff ? "host-unasked" : "host");
 }
 

@@ -1,3 +1,4 @@
+import type { ConversationShellRoute } from "../shared/conversation-shell-route.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { commandRouteOf } from "../shared/shell-execution-environment.js";
 // Path-string ACL grants cannot make one-shot filesystem leases reparse-safe; until handle-bound/no-follow grants exist, the plain-host Windows route requires per-invocation consent.
@@ -27,6 +28,7 @@ type HostShellSubstrate = "asrt" | "mxc" | "none";
 export type HostShellFallbackReason =
   | "none"
   | "disabled-by-setting"
+  | "disabled-for-conversation"
   | "platform-unsupported"
   | "windows-partial-shell-acl-unsafe"
   | "requested-sandbox-unavailable"
@@ -220,6 +222,7 @@ export function buildHostShellExecutionPlan(input: {
   // `acceptMeasuredContainerEgress` for this platform's own backend; absent or rejected means unmeasured: `unknown` raw IP.
   measuredContainerEgress?: EgressProtocolCoverage;
   executionMode?: HostShellExecutionRequest;
+  conversationRoute?: ConversationShellRoute;
   // Boot could not establish Ave home privacy (any category but helper-unavailable, which `unconfinedShellDenied` blocks): every plain host shell
   // then needs a human ask for every command.
   unavailableSandboxRequiresAsk?: boolean;
@@ -262,8 +265,8 @@ export function buildHostShellExecutionPlan(input: {
   const askEveryCommand = input.unavailableSandboxRequiresAsk === true;
   const noConfinementAskSuffix = (input.homePrivacyVerified === true && !askEveryCommand ? EXACT_RULE_PASS_MARKER : "") + ASK_EVERY_COMMAND_SUFFIX;
 
+  const forcedAsk = askEveryCommand || (requestedSandbox && (shellSubstrate === "none" || !hasShellContainment(input.activeCapability)));
   if (executionRequest === "host") {
-    const forcedAsk = askEveryCommand || (requestedSandbox && (shellSubstrate === "none" || !hasShellContainment(input.activeCapability)));
     return Object.freeze({
       version: HOST_SHELL_EXECUTION_PLAN_VERSION,
       platform: input.platform,
@@ -277,6 +280,24 @@ export function buildHostShellExecutionPlan(input: {
       fallbackReason: "none" as const,
       requiresExplicitUserApproval: true,
       identity: HOST_SHELL_EXECUTION_PLAN_VERSION + ":" + input.platform + ":explicit-host" + (forcedAsk ? noConfinementAskSuffix : ""),
+    });
+  }
+
+  if (input.conversationRoute === "host" && (input.platform === "darwin" || input.platform === "linux")) {
+    const fallbackReason = "disabled-for-conversation";
+    return Object.freeze({
+      version: HOST_SHELL_EXECUTION_PLAN_VERSION,
+      platform: input.platform,
+      requestedSandbox,
+      executionRequest,
+      mode: "plain" as const,
+      sandboxed: false,
+      substrate: "none" as const,
+      egressProtocolCoverage: egressProtocolCoverageFor("none"),
+      capability: noneCapability(input.platform, "Isolation is disabled for this conversation."),
+      fallbackReason,
+      requiresExplicitUserApproval: forcedAsk,
+      identity: `${HOST_SHELL_EXECUTION_PLAN_VERSION}:${input.platform}:${fallbackReason}${forcedAsk ? noConfinementAskSuffix : ""}`,
     });
   }
 
