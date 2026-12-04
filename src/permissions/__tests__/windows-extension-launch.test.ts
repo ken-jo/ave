@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -14,6 +14,12 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { initializeAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { createConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import { LocalExecution, type LocalExecutionCandidate } from "../../marketplace/content/local-execution.js";
+import { LocalContent } from "../../marketplace/content/local-content.js";
+import { LocalExtensionExecution } from "../../marketplace/content/local-extension-execution.js";
+import { policySource } from "../../marketplace/__tests__/fixtures/policy.js";
+import { AgentProfileStore } from "../../main/agent-profile-store.js";
+import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
+import { SkillStore } from "../../main/skill-store.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../plugins/isolation/plugin-child-main.js";
@@ -22,7 +28,9 @@ import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-
 import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
 import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
-import { PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
+import type { PluginRuntimeGenerationProjection } from "../../plugins/plugin-host-generation.js";
+import { PluginContributionTrustStore, type LocalExtensionStartBinding } from "../../plugins/plugin-contribution-trust.js";
+import type { RuntimePlugin } from "../../plugins/types.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import type { ConfinedChildSpec, MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
@@ -39,8 +47,10 @@ import { localExtensionPrincipal } from "../../shared/local-extension-principal.
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
+import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
+import { probeExtensionStart } from "../asrt-sandbox.js";
 import { MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import * as mxcExtensionProcess from "../mxc-extension-process.js";
 import { isMcpServerWrapped } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
@@ -784,6 +794,113 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     } finally {
       service.hostGone();
       await capture.release();
+      _resetAveHomePrivacyForTest();
+    }
+  });
+
+  it.each(["retry", "Reload", "unlink", "revoke"] as const)("settles a deferred linked entry after %s", async action => {
+    const home = join(cwd, "p");
+    vi.stubEnv("AVE_HOME", home);
+    runtime.realDacls = true;
+    await initializeAveHomeFixture(home);
+    const limitation = setupProtectedNameLimitation();
+    runtime.resourcePath = undefined;
+    const supervisor = vi.spyOn(mxcExtensionProcess, "assertMxcExtensionSupervisorArtifacts").mockImplementation(() => {});
+    const pluginId = "deferred-entry";
+    const manifest = { id: pluginId, name: pluginId, entry: "entry.cjs", version: "1.0.0", description: "Fixture",
+      requires: { hostProtocol: "5" }, tools: [] };
+    const root = join(cwd, "source");
+    mkdirSync(root);
+    writeFileSync(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: pluginId, version: manifest.version, description: manifest.description,
+      extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Fixture", entry: manifest.entry, tools: [] } },
+    }));
+    const reviewed = "module.exports = async () => ({ handlers: {} });";
+    const sourceEntry = join(root, manifest.entry);
+    writeFileSync(sourceEntry, reviewed);
+    const bootstrap = join(cwd, "child.js");
+    writeFileSync(bootstrap, "fixture bootstrap");
+    mkdirSync(join(cwd, "storage"));
+    const pluginDataDir = join(cwd, "data");
+    const holder = hostJobFixture(() => service.hostGone());
+    const service = servePluginChild(consumePluginChildInput(holder.job.stdin, holder.job.stdout), holder.job.stdout);
+    void holder.stopping.promise.then(holder.verifyExit);
+    const create = vi.fn();
+    runtime.spawn.mockImplementation((admission: Parameters<typeof startWindowsExtensionJob>[0]) => {
+      admission.assertCreate();
+      create(readFileSync(join(admission.cwd, manifest.entry), "utf8"));
+      return holder.job;
+    });
+    const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
+    const activity = createConversationActivityCoordinator();
+    const store = new PluginArtifactStore({ installRoot: join(home, "i"), cacheRoot: join(home, "c") });
+    let admitted: { instance: RuntimePlugin; localCapture: LocalExtensionStartBinding } | undefined;
+    const extensions = new LocalExtensionExecution(store, {
+      activateLocalArtifact: async ({ localCapture, assertPublicationAllowed }) => {
+        const { capture } = localCapture;
+        try {
+          const factory = createOutOfProcessPluginFactory({
+            manifest, localCapture, principal: localExtensionPrincipal(capture.receipt.sourceBinding),
+            launch: { kind: "entry", entryPath: join(capture.pluginRoot, manifest.entry) }, childEntryPath: bootstrap,
+            registerSandboxEnvelope: () => registration, prepareMxcChild: async () => { throw limitation; },
+          });
+          const instance = await factory({
+            pluginId, pluginRoot: capture.pluginRoot, hostRoot: cwd, pluginDataDir, pluginSocketDir: join(cwd, "sockets"),
+            userHome: cwd, aveHome: home, config: {}, hostApi: createNoopHostApiForTests(pluginId, manifest, pluginDataDir),
+          });
+          assertPublicationAllowed();
+          admitted = { instance, localCapture };
+          return { result: undefined, completion: Promise.resolve(), retirement: Promise.resolve(), retirementDeferred: false };
+        } catch (error) {
+          await capture.release();
+          throw error;
+        }
+      },
+      retireLocalArtifact: async () => {
+        await admitted?.instance.stop?.();
+        await admitted?.localCapture.capture.release();
+        admitted = undefined;
+      },
+      getRuntimeGenerationProjection: () => admitted as PluginRuntimeGenerationProjection | undefined,
+    }, activity, new PluginContributionTrustStore("extensionEntry"), () => undefined, (_name, run) => run());
+    const content = new LocalContent({
+      activity, extensions, skills: new SkillStore({ userDir: join(home, "skills") }),
+      prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+      agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+      policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    });
+    const ask = vi.fn();
+    answer("yes", ask);
+    try {
+      const source = await content.add(root, "plugins");
+      const review = (await content.reload())[0]?.extensionBuilds?.[0];
+      if (!review) throw new Error("Local extension review is missing");
+      const decide = async () => true;
+      expect(probeExtensionStart()).toBe("refused");
+      await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, decide);
+      expect(listPendingExtensionStarts()).toHaveLength(1);
+      expect(ask).not.toHaveBeenCalled();
+      writeFileSync(sourceEntry, `${reviewed}\n// Edited source`);
+      if (action === "Reload") await content.reload();
+      if (action === "unlink") await content.detach(source.id);
+      if (action === "revoke") {
+        await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action }, undefined, decide);
+      }
+      const session = { sessionId: "local", attended: true, abortSignal: signal.signal };
+      await runWithWindowsExtensionDesktopOwner(session.sessionId, signal.signal, async () => {
+        await settlePendingExtensionStarts(session);
+        await settlePendingExtensionStarts(session);
+      });
+      expect(listPendingExtensionStarts()).toHaveLength(0);
+      if (action === "retry") expect(create).toHaveBeenCalledExactlyOnceWith(reviewed);
+      else expect(create).not.toHaveBeenCalled();
+      expect(ask).toHaveBeenCalledTimes(action === "retry" ? 1 : 0);
+    } finally {
+      content.close();
+      await extensions.withdraw();
+      service.hostGone();
+      supervisor.mockRestore();
+      __resetExtensionStartsForTest();
       _resetAveHomePrivacyForTest();
     }
   });

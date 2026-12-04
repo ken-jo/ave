@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import { createLogger } from "../../lib/logger.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, pluginChildStartKey } from "../../permissions/extension-start-consent.js";
+import { deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, pluginChildStartKey, TrustedWindowsDesktopRequiredError } from "../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../permissions/asrt-sandbox.js";
 import type { RetainedLocalCapture } from "../../plugins/plugin-artifact-store.js";
 import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
@@ -280,7 +280,9 @@ export class LocalExtensionExecution {
       active.waiting = true;
       deferExtensionStart({
         ...retry, kind: "plugin-child", label: candidate.build.name, cause: error.unconfinedCause,
-        recheck: probeExtensionStart,
+        ...(error instanceof TrustedWindowsDesktopRequiredError
+          ? { trustedWindowsTakeover: error.admission, recheck: error.recheck }
+          : { recheck: probeExtensionStart }),
         retry: async (startSignal) => {
           assertCurrent(workspace);
           const retrySignal = startSignal ? AbortSignal.any([signal, startSignal]) : signal;
