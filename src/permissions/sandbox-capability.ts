@@ -1,6 +1,6 @@
 // Reviewer relaxation requires live OS isolation; none forbids intent-only downgrades from MEDIUM/HIGH to LOW. Inactive gates publish verified none; audit stores the resulting verdict rather than the full capability (docs/architecture/permission-policy-design.md).
 
-import { resolveShell, ShellMismatchError } from "../lib/shell-resolver.js";
+import { getCachedBashInterpreter } from "../lib/shell-resolver.js";
 import { acceptMeasuredContainerEgress, assertSandboxMacExtensionPlan, assertSandboxWindowsExtensionPlan, containerEgressProtocolCoverage, egressProtocolCoverageFor, posixContainerMeasuredEgress } from "../shared/sandbox-capability-info.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
 import { getAveHomePrivacyFailure, isAveHomePrivacyApprovable, isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
@@ -535,14 +535,8 @@ export function getHostShellExecutionPlan(
     ? holderHook && !darwin ? _linuxHolderSupport : containerShellSubstrates[process.platform as "darwin" | "linux"]
     : undefined;
   const containerRawIpProbe = recorded?.state === "available" ? recorded.rawIpProbe : undefined;
-  let bashInterpreter: HostShellExecutionPlan["bashInterpreter"];
-  if (consumer === "bash" && process.platform === "win32" && mxc !== undefined) {
-    try {
-      bashInterpreter = resolveShell("bash");
-    } catch (error) {
-      if (!(error instanceof ShellMismatchError)) throw error;
-    }
-  }
+  const bashInterpreter = consumer === "bash" && process.platform === "win32" && mxc !== undefined
+    ? getCachedBashInterpreter() : undefined;
   const plan = buildHostShellExecutionPlan({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),

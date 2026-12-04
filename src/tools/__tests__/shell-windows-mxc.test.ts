@@ -2049,7 +2049,7 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("refuses a direct Git Bash host launch without an invocation permit", async () => {
     bootMxcShells();
-    vi.spyOn(shellResolver, "resolveShell").mockReturnValue({
+    vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
       cmd: String.raw`C:\Git\bin\bash.exe`, windowsFlavor: "msys", shellArgs: command => ["-c", command],
     });
     const ctx = { ...context("bash-without-permit"), hostShellExecutionPlan: undefined };

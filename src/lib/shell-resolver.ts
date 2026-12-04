@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findHostProgram } from "../shared/host-program-path.js";
@@ -30,6 +31,47 @@ export interface BashCapabilities {
   readonly prefixAssignmentRhs: "incoming" | "sequential";
 }
 const bashCapabilities = new WeakMap<ResolvedShellCommand, Map<string, Readonly<BashCapabilities>>>();
+let bootBashCapabilities: { path: string; stamp: string; locale: string; facts: Readonly<BashCapabilities> } | undefined;
+
+export function shellInterpreterStamp(path: string): string {
+  const stat = statSync(path, { bigint: true });
+  if (!stat.isFile()) throw new Error("The selected Bash interpreter is unavailable");
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+}
+
+function shellLocale(environment: Readonly<Record<string, string>>): string {
+  return JSON.stringify([environment.LC_ALL, environment.LC_CTYPE, environment.LANG]);
+}
+
+/** Run before the Windows container route is published. */
+export function prepareWindowsBashAtBoot(): void {
+  if (cachedErrors.has("bash")) return;
+  try {
+    const shell = resolveShell("bash");
+    if (shell.windowsFlavor !== "msys") return;
+    const stamp = shellInterpreterStamp(shell.cmd);
+    if (bootBashCapabilities?.path === shell.cmd && bootBashCapabilities.stamp === stamp) return;
+    const environment = shellEnvForChild(shell, buildSafeChildEnv());
+    delete environment.PWD;
+    bashCapabilities.delete(shell);
+    const facts = getBashCapabilities(shell, environment, dirname(process.execPath));
+    if (shellInterpreterStamp(shell.cmd) === stamp) {
+      bootBashCapabilities = { path: shell.cmd, stamp, locale: shellLocale(environment), facts };
+    }
+  } catch {
+    // Unavailable observations leave the shell analysis conservative.
+  }
+}
+
+export function getCachedBashInterpreter(): Readonly<ResolvedShellCommand> | undefined {
+  return cachedShells.get("bash");
+}
+
+export function getBootBashCapabilities(path: string, stamp: string | undefined, environment: Readonly<Record<string, string>>): Readonly<BashCapabilities> | undefined {
+  const observation = bootBashCapabilities;
+  return observation?.path === path && observation.stamp === stamp && observation.locale === shellLocale(environment)
+    ? observation.facts : undefined;
+}
 
 /** Probes run fixed native controls, never caller command text. */
 export function getBashCapabilities(
@@ -37,7 +79,7 @@ export function getBashCapabilities(
   environment: Readonly<Record<string, string>>,
   cwd: string,
 ): Readonly<BashCapabilities> {
-  const locale = JSON.stringify([environment.LC_ALL, environment.LC_CTYPE, environment.LANG]);
+  const locale = shellLocale(environment);
   let entries = bashCapabilities.get(shell);
   const cached = entries?.get(locale);
   if (cached) return cached;
@@ -86,6 +128,7 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
       // Non-interactive shell tools must not load login profiles.
       if (dialect === "bash") candidate.shellArgs = (script: string) => ["-c", script];
       const probe = execFileSync(candidate.cmd, candidate.shellArgs(probeCommand), {
+        ...(process.platform === "win32" ? { cwd: dirname(process.execPath) } : {}),
         windowsHide: true,
         stdio: "pipe",
         encoding: "utf-8",
@@ -139,6 +182,7 @@ function detectWindowsShellFlavor(shell: ResolvedShellCommand): WindowsShellFlav
   }
   try {
     const output = execFileSync(shell.cmd, shell.shellArgs("uname -s"), {
+      cwd: dirname(process.execPath),
       windowsHide: true,
       stdio: "pipe",
       encoding: "utf-8",
@@ -226,4 +270,5 @@ function msysPathEntriesForShell(shell: ResolvedShellCommand): string[] {
 export function __resetShellResolverCache(): void {
   cachedShells.clear();
   cachedErrors.clear();
+  bootBashCapabilities = undefined;
 }

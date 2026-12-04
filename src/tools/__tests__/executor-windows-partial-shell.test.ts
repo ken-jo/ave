@@ -64,6 +64,7 @@ import { mxcShellCapability, windowsSubstrateFor } from "../../boot/steps/window
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { __resetShellResolverCache } from "../../lib/shell-resolver.js";
+import * as shellResolver from "../../lib/shell-resolver.js";
 import {
   partialWindowsAsrt,
   requestedSandboxUnavailable,
@@ -181,6 +182,35 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     vi.unstubAllEnvs();
     setProcessPlatform(ORIGINAL_PLATFORM);
     rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  it.each([
+    { scenario: "denied", context: {} },
+    { scenario: "headless", context: { headless: true } },
+    { scenario: "remote", context: { trustOrigin: "tailnet-surface" as const } },
+  ])("starts no Bash process for a $scenario request", async ({ context }) => {
+    partialWindowsAsrt();
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
+      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true }, "srt-win"), mxcShellCapability());
+    const shell = vi.spyOn(shellResolver, "getCachedBashInterpreter").mockReturnValue({
+      cmd: process.execPath, windowsFlavor: "msys", shellArgs: (script) => ["-c", script],
+    });
+    const manager = new PermissionManager(join(testRoot, "permissions.json"));
+    manager.setRules([{ pattern: "bash", action: "deny" }]);
+    const execute = vi.fn();
+    const { gate } = gateResolving("deny-once");
+    try {
+      const executor = new ToolExecutor(shellProbeRegistry(execute), undefined, manager, undefined, gate);
+      const [result] = await executor.executeAll([{ id: "refused", name: "bash", input: { command: "printf ready" } }], {
+        sessionId: "refused", executionCwd: testRoot, permissionContext: permissionContext(context),
+      });
+      expect(result?.is_error).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(childProcessMock.execFileSync.mock.calls.some(([file]) => file === process.execPath)).toBe(false);
+    } finally {
+      shell.mockRestore();
+      gate.disposeAll();
+    }
   });
 
   it.each([

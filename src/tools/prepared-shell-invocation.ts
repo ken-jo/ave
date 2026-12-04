@@ -1,9 +1,10 @@
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { getPolicyHome } from "../shared/policy-home.js";
-import { getBashCapabilities, resolveShell, shellEnvForChild, shellPathForHostPath, shellQuote, type ResolvedShellCommand } from "../lib/shell-resolver.js";
+import { getBashCapabilities, getBootBashCapabilities, resolveShell, shellEnvForChild, shellInterpreterStamp, shellPathForHostPath, shellQuote, type ResolvedShellCommand } from "../lib/shell-resolver.js";
 import { createSandboxProcessHome, type SandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
+import { isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { verifiedShellEnvironment, verifiedShellExecution, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { withHostCdFaults, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { buildHostShellChildEnv, buildSafeChildEnv, captureSandboxEnvironmentBaseline, FORWARD_ENV_KEYS, overlaySandboxChildEnv } from "./safe-env.js";
@@ -43,12 +44,6 @@ interface PreparedState {
 }
 const issued = new WeakMap<PreparedShellInvocation, PreparedState>();
 
-function shellInterpreterStamp(path: string): string {
-  const stat = statSync(path, { bigint: true });
-  if (!stat.isFile()) throw new Error("The selected Bash interpreter is unavailable");
-  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
-}
-
 export function prepareShellInvocation(identity: ShellInvocationIdentity, signal?: AbortSignal): PreparedShellInvocation {
   signal?.throwIfAborted();
   const verifiedIdentity = { command: identity.command, dialect: "bash" as const, cwd: identity.resolvedCwd };
@@ -73,7 +68,9 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
     safe.PWD = shellPathForHostPath(shell, identity.resolvedCwd);
     const environment = Object.freeze(identity.verifiedShellCommand === undefined ? safe
       : verifiedShellEnvironment(identity.verifiedShellCommand, verifiedIdentity, safe));
-    const capabilities = getBashCapabilities(selected, environment, identity.resolvedCwd);
+    const capabilities = isGitBashHostPlan(identity.plan)
+      ? getBootBashCapabilities(shell.cmd, interpreterStamp, environment)
+      : getBashCapabilities(selected, environment, identity.resolvedCwd);
     const argv = Object.freeze([...shell.shellArgs(executionCommand)]);
     const cwdProbe = createShellCwdProbe(executionCommand);
     const probedArgv = cwdProbe === undefined ? argv : Object.freeze([...shell.shellArgs(cwdProbe.script)]);
