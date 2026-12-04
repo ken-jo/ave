@@ -5,6 +5,8 @@ import type { MxcLinuxShellPrograms } from "./mxc-linux.js";
 /** What the boot holder canary proved: the pinned programs, the capture folder and the system bwrap it ran. */
 export interface ProvenLinuxHolderRoute {
   readonly programs: MxcLinuxShellPrograms & { validate(): void };
+  /** Both TCP denials and the bridge-free start were measured on this route. */
+  readonly offlineProven?: true;
   readonly helperSha256: string;
   readonly captureFolder: string;
   readonly bwrap: { readonly path: string; readonly identity: string };
