@@ -5388,6 +5388,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "schedulePanel.runningSince": "{when}에 시작 · 이 대화에서 실행 중",
   "schedulePanel.neverRun": "아직 실행하지 않았습니다.",
   "schedulePanel.firstRun": "첫 실행: {when}",
+  "schedulePanel.previousFailure": "미확인 실패 ({when}).",
   "schedulePanel.dismissFailure": "확인함",
   "schedulePanel.viewRun": "보기",
   "schedulePanel.viewResultInChat": "이 대화에서 결과 보기",

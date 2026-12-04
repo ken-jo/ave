@@ -5386,6 +5386,7 @@ export const en = {
   "schedulePanel.runningSince": "Running since {when} · In this chat",
   "schedulePanel.neverRun": "This schedule has never run.",
   "schedulePanel.firstRun": "First run: {when}",
+  "schedulePanel.previousFailure": "Unacknowledged failure ({when}).",
   "schedulePanel.dismissFailure": "Dismiss",
   "schedulePanel.viewRun": "View",
   "schedulePanel.viewResultInChat": "View result in this chat",

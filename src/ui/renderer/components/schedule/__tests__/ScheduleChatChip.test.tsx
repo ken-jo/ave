@@ -237,3 +237,35 @@ describe("connected schedule results", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith("build");
   });
 });
+
+it("shows the latest skip separately from an older failure and clears the failure on acknowledgement", async () => {
+  const failedAt = localIso("2026-11-04T09:00:00");
+  const skippedAt = localIso("2026-11-05T09:00:00");
+  const item = routine({
+    lastFiredAt: skippedAt,
+    lastSkippedReason: "chat-busy",
+    lastFailure: { kind: "error", firedAt: failedAt, at: failedAt, reason: "Service unavailable" },
+    runs: [
+      { routineId: "build", firedAt: failedAt, status: "failed", reason: "Service unavailable" },
+      { routineId: "build", firedAt: skippedAt, status: "skipped", reason: { code: "chat-busy" } },
+    ],
+  });
+  const { api } = makeApi([item]);
+  api.acknowledgeRoutineFailure = vi.fn(async () => {
+    if (item.lastFailure) item.lastFailure.acknowledgedAt = skippedAt;
+    return { ok: true as const };
+  });
+  const view = render(<ScheduleChatChip api={api} sessionId={CHAT} onOpenRoutine={() => {}} />);
+  const chip = await view.findByTestId("schedule-chat-chip");
+  expect(chip.querySelector('[title="최근 결과"]')).not.toBeNull();
+  openMenu(chip);
+  expect(view.getByTestId("schedule-last-result").textContent).toContain("건너뛰었습니다");
+  expect(view.getByTestId("schedule-previous-failure").textContent).toContain("Service unavailable");
+  fireEvent.click(view.getByRole("menuitem", { name: "확인함" }));
+  await waitFor(() => expect(api.listRoutines).toHaveBeenCalledTimes(3));
+  expect(api.acknowledgeRoutineFailure).toHaveBeenCalledExactlyOnceWith("build", failedAt);
+  openMenu(chip);
+  expect(view.getByTestId("schedule-last-result").textContent).toContain("건너뛰었습니다");
+  expect(view.queryByTestId("schedule-previous-failure")).toBeNull();
+  expect(view.queryByRole("menuitem", { name: "확인함" })).toBeNull();
+});

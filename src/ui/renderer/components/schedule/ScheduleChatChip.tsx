@@ -163,7 +163,10 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
 
   const one = shown.length === 1 ? shown[0] : null;
   const anyRunning = shown.some((r) => running.has(r.id));
-  const anyFailed = shown.some(failed);
+  const anyFailed = shown.some((routine) => {
+    const last = routine.runs?.at(-1);
+    return failed(routine) && (!last || last.firedAt === routine.lastFailure?.firedAt);
+  });
   const allPaused = shown.every((r) => r.pausedAt);
   const label = anyRunning ? t("schedulePanel.chipRunning")
     : anyFailed ? t("schedulePanel.chipFailed")
@@ -272,12 +275,18 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
   onReveal: (firedAt: string) => void;
 }) {
   const failure = failed(routine) ? routine.lastFailure : undefined;
+  const lastFailure = routine.lastFailure;
+  const matchingFailure = last?.status === "failed" && last.firedAt === lastFailure?.firedAt ? lastFailure : undefined;
+  const previousFailure = last && failure && !matchingFailure ? failure : undefined;
+  const resultFailure = last ? matchingFailure : failure;
+  const resultRunningAt = last ? undefined : runningAt;
   const legacyTime = routine.lastFiredAt;
-  const status = runningAt ? "running" : failure ? "failed" : last?.status
+  const status = last?.status ?? (resultRunningAt ? "running" : resultFailure ? "failed" : undefined)
     ?? (routine.lastSkippedReason ? "skipped" : legacyTime ? "done" : undefined);
-  const at = runningAt ?? failure?.firedAt ?? last?.firedAt ?? legacyTime;
-  const label = runningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(runningAt) })
-    : failure ? failure.kind === "error" ? t("schedulePanel.lastRunFailed", { reason: failure.reason }) : t("schedulePanel.lastRunTimedOut")
+  const at = last?.firedAt ?? resultRunningAt ?? resultFailure?.firedAt ?? legacyTime;
+  const label = resultRunningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(resultRunningAt) })
+    : resultFailure?.kind === "shutdown-timeout" ? t("schedulePanel.lastRunTimedOut")
+    : resultFailure?.kind === "error" && (!last || (last.status === "failed" && !last.reason)) ? t("schedulePanel.lastRunFailed", { reason: resultFailure.reason })
     : last ? scheduleRunLabel(last)
     : status === "skipped" ? routine.lastSkippedReason === "chat-busy" && at
       ? t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(at) }) : t("schedulePanel.runSkippedMissingPlugins")
@@ -294,9 +303,18 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
           {status !== "running" && last?.firedAt === at && <RunMetrics metrics={last?.metrics} />}
         </span>
       </div>
-      {!runningAt && failure && (
+      {previousFailure && (
+        <div className="flex items-start gap-1.5 break-words text-xs" data-testid="schedule-previous-failure">
+          <ScheduleRunIcon status="failed" />
+          <span>
+            {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt) })}{" "}
+            {previousFailure.kind === "error" ? previousFailure.reason : t("schedulePanel.lastRunTimedOut")}
+          </span>
+        </div>
+      )}
+      {failure && (
         <div className="flex gap-2">
-          <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt)} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
+          <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || runningAt)} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onDismiss(failure.firedAt)}>{t("schedulePanel.dismissFailure")}</DropdownMenuItem>
         </div>
       )}
