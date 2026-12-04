@@ -394,12 +394,12 @@ describe("GitMarketplaceTab package sheet", () => {
     expect(within(sheet).queryByTestId("git-marketplace:delivery-help")).toBeNull();
   });
 
-  it("passes only separately selected plugin servers with their reviewed digests", async () => {
+  it.each([false, true])("passes only explicitly selected plugin servers with their reviewed digests (%s)", async (approveConstructor) => {
     const item = entry("team", "agent-plugin", "meeting-kit");
     const components = { skills: [], prompts: [], agents: [], routineTemplates: [], hooks: [],
       mcpServers: {
         notes: { transport: "stdio" as const, command: "./server/run", cwd: "${PLUGIN_ROOT}", digest: "a".repeat(64) },
-        remote: { transport: "http" as const, url: "https://example.test/mcp", digest: "b".repeat(64) },
+        constructor: { transport: "http" as const, url: "https://example.test/mcp", digest: "b".repeat(64) },
       } };
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item, { components }) });
@@ -415,9 +415,14 @@ describe("GitMarketplaceTab package sheet", () => {
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
     expect(review).toHaveTextContent("./server/run");
-    fireEvent.click(within(review).getByTestId("git-marketplace:mcp-consent:notes").querySelector('[role="checkbox"]')!);
+    const checkbox = within(within(review).getByTestId("git-marketplace:mcp-consent:constructor")).getByRole("checkbox");
+    expect(checkbox).not.toBeChecked();
+    if (approveConstructor) fireEvent.click(checkbox);
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
-    await waitFor(() => expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1", [{ name: "notes", digest: "a".repeat(64) }]));
+    await waitFor(() => {
+      if (approveConstructor) expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1", [{ name: "constructor", digest: "b".repeat(64) }]);
+      else expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1");
+    });
   });
 
   it("sends only selected hook generations with their reviewed digests", async () => {
@@ -1362,4 +1367,22 @@ describe("PackageSheet: the Installed lookup behind a refused detail decides onl
     expect(await screen.findByTestId("git-marketplace:uninstall")).toBeInTheDocument();
     expect(screen.queryByTestId("git-marketplace:sheet:required")).toBeNull();
   });
+});
+
+
+it("renders installed MCP diagnostics and clears them when the installed snapshot changes", async () => {
+  const item = entry("team", "agent-plugin", "meeting-kit", { state: { state: "installed", version: "1.0.0" } });
+  const fake = fakeMarketplace({ sources: [team], entries: [item] });
+  fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
+  applyInstalledContent({ fonts: [], broken: [], routineTemplates: [], mcpDiagnostics: [
+    { packageName: "meeting-kit", subject: "mcp.json#bad", stage: "discovery", reason: "unsupported-transport", severity: "warning" },
+    { packageName: "another-kit", subject: "mcp.json#other", stage: "discovery", reason: "invalid-server", severity: "warning" },
+  ] });
+  const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:meeting-kit");
+  const diagnostics = await within(sheet).findByTestId("git-marketplace:mcp-diagnostics");
+  expect(diagnostics).toHaveTextContent("mcp.json#bad");
+  expect(diagnostics).not.toHaveTextContent("mcp.json#other");
+  act(() => { applyInstalledContent({ fonts: [], broken: [], routineTemplates: [], mcpDiagnostics: [] }); });
+  expect(within(sheet).queryByTestId("git-marketplace:mcp-diagnostics")).toBeNull();
+  resetInstalledContentForTests();
 });

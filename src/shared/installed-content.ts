@@ -1,3 +1,4 @@
+import { isAgentPluginMcpDiagnostic, type AgentPluginMcpDiagnostic } from "./agent-plugin-mcp-diagnostic.js";
 /** Serve installed assets through launch-token URLs, never filesystem paths; contracts stay process-neutral. */
 import { HOST_FONT_STACK } from "./host-font-stack.js";
 import type { AgentPluginRoutineTemplate } from "./agent-plugin-routine-template.js";
@@ -56,6 +57,7 @@ export interface InstalledContentView {
   fonts: InstalledFontView[];
   routineTemplates: AgentPluginRoutineTemplate[];
   broken: BrokenContentView[];
+  mcpDiagnostics?: AgentPluginMcpDiagnostic[];
   /** Package keys awaiting explicit repair. An empty list denotes a marketplace-wide recovery hold. */
   marketplaceRecoveryPackages?: string[];
   marketplaceRepairPackages?: string[];
@@ -89,6 +91,8 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   if (value.ok !== true || !isRecord(content)) return null;
   const lists = ["fonts", "routineTemplates", "broken"] as const;
   if (!lists.every((key) => Array.isArray(content[key]))) return null;
+  const diagnostics = content.mcpDiagnostics;
+  if (diagnostics !== undefined && (!Array.isArray(diagnostics) || !diagnostics.every(isAgentPluginMcpDiagnostic))) return null;
   const recovery = content.marketplaceRecoveryPackages;
   if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every(isMarketplaceContentKey))) return null;
   const repair = content.marketplaceRepairPackages;

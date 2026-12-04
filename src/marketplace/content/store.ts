@@ -19,7 +19,7 @@ import type { ComponentConsent, ReviewedComponentConsent } from "../../shared/gi
 import { MarketplaceError } from "../errors.js";
 import { readDescriptorAtVersion, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
 import { classifyInstall, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
-import { discoverAgentPluginComponents } from "./agent-plugin-components.js";
+import { discoverAgentPluginComponents, toMcpDiscoveryDiagnostic } from "./agent-plugin-components.js";
 import type { AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
@@ -68,7 +68,8 @@ type StagedAgentPlugin = StagedContent & { authoredVersion: string | null; conte
 
 function projectedContent(projection: InstalledAgentPluginProjection, files: readonly ContentFile[]): StagedAgentPlugin["content"] {
   verifyAgentPluginProjectionFiles(projection, files);
-  return { kind: "agent-plugin", components: projection.components, references: projection.references, files };
+  return { kind: "agent-plugin", components: projection.components, references: projection.references, files,
+    ...(projection.mcpDiagnostics ? { mcpDiagnostics: projection.mcpDiagnostics } : {}) };
 }
 
 /** Stage only the reviewed regular-file projection of a folder capture. */
@@ -89,6 +90,7 @@ export function stageAgentPluginRecord(record: AgentPluginPackageRecord, reviewe
     format: 1, recordDigest: record.recordDigest,
     minAppVersion: reviewedPlan ? descriptor.minAppVersion : record.declaredMinimum, hostProtocol: descriptor.hostProtocol ?? null,
     components: descriptor.payload.components as AgentPluginComponents, references: record.entryReferences(),
+    ...(record.mcpDiagnostics.length ? { mcpDiagnostics: [...record.mcpDiagnostics] } : {}),
     executablePaths: files.filter(({ executable }) => executable).map(({ path }) => path),
     diagnostics: record.diagnostics.map((item) => ({ ...item })), skipped: [...record.skipped],
   };
@@ -119,7 +121,9 @@ export function stageLocalAgentPlugin(
   const version = localAgentPluginVersion(parsed.version, contentSha256);
   const { components, diagnostics } = discoverAgentPluginComponents(files, {}, evidence);
   const captured = files.map((file) => ({ ...file, data: Buffer.from(file.data) }));
-  const content = { kind: "agent-plugin" as const, components, files: captured };
+  const mcpDiagnostics = diagnostics.flatMap(item => toMcpDiscoveryDiagnostic(item) ?? []);
+  const content = { kind: "agent-plugin" as const, components, files: captured,
+    ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}) };
   return {
     plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
       sourceOrigin: null, snapshotCommit: null, packagePath: "",
@@ -353,6 +357,7 @@ export class ContentStore {
       await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
       const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
+      for (const diagnostic of staged.projection?.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
       const state = this.ledger.lifecycle(plan.kind, plan.name);
       const repairing = state.state === "repairing" || state.state === "withheld-ambiguous";
       if ((repairing && (!options.repair || !state.target.canRepair || options.adopt))
@@ -663,7 +668,8 @@ export class ContentStore {
       const dir = this.packageDir(entry);
       if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
         const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir);
-        return { entry, content: { kind: "agent-plugin", components: projection.components, references: projection.references, files }, dir };
+        for (const diagnostic of projection.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
+        return { entry, content: projectedContent(projection, files), dir };
       }
       if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
       const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256);
@@ -683,7 +689,9 @@ export class ContentStore {
       if (entry.kind === "agent-plugin" && entry.origin.sourceId === null) {
         const { components, diagnostics } = discoverAgentPluginComponents(files, context);
         for (const item of diagnostics) log.warn(item, "Agent plugin component refused");
-        return { entry, content: { kind: "agent-plugin", components, files }, dir };
+        const mcpDiagnostics = diagnostics.flatMap(item => toMcpDiscoveryDiagnostic(item) ?? []);
+        return { entry, content: { kind: "agent-plugin", components, files,
+          ...(mcpDiagnostics.length ? { mcpDiagnostics } : {}) }, dir };
       }
       const content = parseContent(entry.kind, files, context);
       return { entry, content, dir };

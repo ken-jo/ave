@@ -536,15 +536,20 @@ it("excludes an indexed descriptor that escapes to a sibling package", async () 
   expect(fs.paths("open")).toEqual([]);
 });
 
-it("refuses an unexplained authored skill claim and a malformed retained MCP document", async () => {
+it("rejects authored mismatches and diagnoses a malformed descriptorless MCP document", async () => {
   const catalog = JSON.parse(DESCRIPTOR);
   catalog.payload.components.skills = [{ name: "demo", hasScripts: false, digest: "a".repeat(64) }];
   const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
     .file("/bundle/ave-package.json", JSON.stringify(catalog)).file("/bundle/skills/demo", "stray");
   await useVolume(fs);
   await expect(preview()).rejects.toMatchObject({ message: expect.stringContaining("components differ") });
-  fs.remove("/bundle/ave-package.json").file("/bundle/mcp.json", "not JSON");
+  fs.file("/bundle/ave-package.json", DESCRIPTOR).file("/bundle/mcp.json", "not JSON");
   await expect(preview()).rejects.toMatchObject({ message: expect.stringContaining("mcp.json") });
+  fs.remove("/bundle/ave-package.json");
+  await expect(preview()).resolves.toMatchObject({ diagnostics: [
+    "skills/demo: File is directly under skills/ and was ignored during discovery",
+    "mcp.json: Invalid MCP configuration document",
+  ] });
 });
 
 it.each([false, true])("projects permitted directory aliases, executable modes and hidden files (authored=%s)", async (authored) => {

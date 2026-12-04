@@ -1,3 +1,4 @@
+import type { AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 /** Apply the same content rules at install and load; modified files become broken rather than active.
  * Strict entry files reject fields their normalizers would discard or rewrite. */
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -52,6 +53,7 @@ interface AgentPluginContent {
   components: AgentPluginComponents;
   files: readonly ContentFile[];
   references?: AgentPluginEntryReferences;
+  mcpDiagnostics?: readonly AgentPluginMcpDiagnostic[];
 }
 
 export type ParsedContent = FontContent | ProviderContent | MessagingConnectionContent | InstructionContent | AgentPluginContent;

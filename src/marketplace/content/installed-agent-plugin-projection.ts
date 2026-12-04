@@ -1,3 +1,4 @@
+import { isAgentPluginMcpDiagnostic, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { sanitizeZipEntryPath } from "../../plugins/zip-entry-path.js";
@@ -20,6 +21,7 @@ export interface InstalledAgentPluginProjection {
   executablePaths: string[];
   diagnostics: Array<{ subject: string; message: string }>;
   skipped: string[];
+  mcpDiagnostics?: AgentPluginMcpDiagnostic[];
 }
 
 export interface FolderAgentPluginReceipt {
@@ -50,7 +52,15 @@ function isStringList(value: unknown): value is string[] {
 }
 
 function isProjection(value: unknown): value is InstalledAgentPluginProjection {
-  return hasFields(value, ["format", "recordDigest", "minAppVersion", "hostProtocol", "components", "references", "executablePaths", "diagnostics", "skipped"])
+  if (!isRecord(value)) return false;
+  const fields = ["format", "recordDigest", "minAppVersion", "hostProtocol", "components", "references", "executablePaths", "diagnostics", "skipped"];
+  if (Object.hasOwn(value, "mcpDiagnostics")) {
+    fields.push("mcpDiagnostics");
+    if (!Array.isArray(value.mcpDiagnostics) || value.mcpDiagnostics.length > 129
+      || !value.mcpDiagnostics.every((item: unknown) => isAgentPluginMcpDiagnostic(item)
+        && (item.stage === "capture" || item.stage === "discovery"))) return false;
+  }
+  return hasFields(value, fields)
     && value.format === 1 && typeof value.recordDigest === "string" && SHA256.test(value.recordDigest)
     && (value.minAppVersion === null || typeof value.minAppVersion === "string")
     && (value.hostProtocol === null || typeof value.hostProtocol === "string")
@@ -64,6 +74,7 @@ export function readFolderAgentPluginProjection(entry: LedgerEntry): InstalledAg
   const receipt: unknown = entry.origin.agentPluginReceipt;
   if (!hasFields(receipt, ["provenance", "projection", "binding"]) || receipt.provenance !== "folder-record"
     || !isProjection(receipt.projection)
+    || receipt.projection.mcpDiagnostics?.some(item => item.packageName !== entry.name)
     || bindFolderAgentPluginProjection(entry, receipt.projection).binding !== receipt.binding) {
     throw new Error("Invalid installed Agent Plugin projection or binding");
   }

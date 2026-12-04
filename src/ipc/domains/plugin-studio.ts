@@ -387,6 +387,7 @@ export function registerPluginStudioHandlers(
         return { kind: "hook", index: item.index, digest: item.digest };
       }
       if (typeof item.name !== "string" || typeof item.digest !== "string"
+        || !Object.hasOwn(components.mcpServers, item.name)
         || components.mcpServers[item.name]?.digest !== item.digest || seenMcp.has(item.name)) {
         throw new Error("MCP approval does not match the reviewed package");
       }

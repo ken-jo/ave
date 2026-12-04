@@ -98,3 +98,29 @@ it("revokes only the selected component and refreshes the local source row", asy
   expect(setContributionTrust).toHaveBeenCalledExactlyOnceWith({ pluginId, kind: "hook", localId: "0", approved: false });
   expect(screen.getByText("fixture · notes")).toBeInTheDocument();
 });
+
+
+it.each([false, true])("submits prototype-like MCP names only after explicit selection (%s)", async (approved) => {
+  const digest = "a".repeat(64);
+  const preview: StudioLocalPreview = {
+    previewId: "review-token", name: "team-kit", authoredVersion: null, generatedReceipt: null, description: "A team plugin",
+    diagnostics: [{ group: "lost", path: "mcp.json#bad", message: "raw diagnostic probe", mcpDiagnostic: {
+      packageName: "team-kit", subject: "mcp.json#bad", severity: "warning", stage: "discovery", reason: "invalid-server",
+    } }],
+    incompatible: null, files: [], treeDigest: digest, expiresAt: "2026-01-01T00:00:00Z",
+    hookConfinement: "user-permissions", components: { skills: [], prompts: [], agents: [], hooks: [], routineTemplates: [],
+      mcpServers: { constructor: { transport: "http" as const, url: "https://example.test/mcp", digest } } },
+  };
+  const installFromFile = vi.fn(async () => ({ ok: true as const, value: { name: "team-kit", version: "1.0.0", sourceId: null } }));
+  render(<LocalPluginPackageSheet api={{ installFromFile } as unknown as PluginStudioApi} preview={preview}
+    onClose={vi.fn()} onInstalled={vi.fn()} />);
+  expect(screen.getByText("mcp.json#bad")).toBeInTheDocument();
+  expect(screen.getByText("mcp.json#bad").parentElement).toHaveTextContent("MCP 서버 선언이 올바르지 않습니다");
+  expect(screen.queryByText("raw diagnostic probe")).toBeNull();
+  const checkbox = screen.getByRole("checkbox");
+  expect(checkbox).not.toBeChecked();
+  if (approved) fireEvent.click(checkbox);
+  fireEvent.click(screen.getByTestId("plugin-studio:install-confirm"));
+  await waitFor(() => expect(installFromFile).toHaveBeenCalledWith("review-token",
+    approved ? [{ name: "constructor", digest }] : []));
+});

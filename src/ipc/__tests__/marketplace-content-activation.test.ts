@@ -4,7 +4,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 useConfigurationOwner();
 withSourceHostResources();
 
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -27,6 +27,12 @@ vi.mock("electron", () => ({
   protocol: { handle: vi.fn() },
 }));
 
+import { ipcMain } from "electron";
+import { hostFrameEvent, isolatedAppFrameEvent } from "../../__tests__/test-helpers.js";
+import { CHANNELS } from "../../contract/app-contract.js";
+import { readLocalAgentPlugin } from "../../studio/package.js";
+import { parseInstalledContentResult } from "../../shared/installed-content.js";
+import { MCP_PROTOCOL_VERSION } from "../../mcp/protocol-constants.js";
 import { SettingsService } from "../../data/settings-store.js";
 import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -42,7 +48,7 @@ import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
 import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
 import { ContentLedger, type LedgerEntry } from "../../marketplace/content/ledger.js";
-import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
+import { ContentStore, stageAgentPluginRecord, type StagedContent } from "../../marketplace/content/store.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { installedFontStack } from "../../shared/installed-content.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
@@ -50,7 +56,7 @@ import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import * as configurationAccess from "../../shared/ave-home-configuration-access.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import type { IpcDeps } from "../types.js";
-import { createContentActivation, removeAgentPluginData } from "../domains/marketplace-content.js";
+import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers, removeAgentPluginData } from "../domains/marketplace-content.js";
 
 const entry = (kind: LedgerEntry["kind"], name: string): LedgerEntry => ({
   kind,
@@ -101,6 +107,107 @@ describe("createContentActivation", () => {
 
   afterEach(async () => {
     await cleanupTmpDir(userDataPath);
+  });
+
+  it("keeps the captured skill and healthy server through selection, guarded IPC and reload", async () => {
+    vi.stubEnv("AVE_HOME", userDataPath);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const source = join(userDataPath, "source");
+    mkdirSync(join(source, "skills", "review"), { recursive: true });
+    mkdirSync(join(source, "server"));
+    const name = "mixed-kit";
+    const schema = "https://agent-plugins.org/schemas/1.0.0";
+    const origin = "https://93.184.216.34";
+    const endpoint = (path: string) => ({ type: "streamable-http", url: `${origin}/${path}` });
+    const writeManifest = (version?: string) => writeFileSync(join(source, "plugin.json"), JSON.stringify({
+      $schema: `${schema}/plugin.schema.json`, name, description: "Review package", ...(version ? { version } : {}),
+    }));
+    writeManifest();
+    writeFileSync(join(source, "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review a note\n---\nReview a note.\n");
+    writeFileSync(join(source, "server", "entry.mjs"), "process.exit(0)");
+    const writeMcp = (mcpServers: Record<string, unknown>) =>
+      writeFileSync(join(source, "mcp.json"), JSON.stringify({ $schema: `${schema}/mcp.schema.json`, mcpServers }));
+    writeMcp({
+      "a-invalid": { type: "stdio", command: ["raw-secret-probe"] },
+      "b-legacy": { type: "sse", url: `${origin}/legacy?key=raw-secret-probe` },
+      "c-cwd": { type: "stdio", command: "node", args: ["./server/entry.mjs"], cwd: "./missing" },
+      "d-fails": endpoint("fails"), "e-health": endpoint("health"), "f-no-consent": endpoint("unchecked"),
+    });
+    const calls: string[] = [];
+    const fetchProbe: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const body = JSON.parse(String(init?.body)) as { method: string; id: number };
+      calls.push(`${url.pathname}:${body.method}`);
+      if (url.pathname === "/fails") return new Response("raw-secret-probe", { status: 500 });
+      if (url.pathname !== "/health") throw new Error("Unexpected endpoint");
+      const result = body.method === "server/discover"
+        ? { supportedVersions: [MCP_PROTOCOL_VERSION], serverInfo: { name: "health", version: "1.0.0" }, capabilities: { tools: {} } }
+        : { tools: [{ name: "read", description: "Read a note", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] };
+      return Response.json({ jsonrpc: "2.0", id: body.id, result });
+    };
+    const registry = new ToolRegistry();
+    const policyPath = join(userDataPath, "policy.json");
+    writeFileSync(policyPath, JSON.stringify({ version: "1.0", defaultPolicy: "deny", servers: [],
+      globalRules: { maxServersTotal: 50, blockedUrlPatterns: [], allowedUrlPatterns: [],
+        policyRefreshIntervalMs: 60_000, allowUserApprovedServers: true } }));
+    const manager = new McpManager(new McpGovernance(policyPath), registry, fetchProbe,
+      join(userDataPath, "mcp-config.json"), undefined, undefined, settingsService);
+    const disconnect = vi.spyOn(McpClient.prototype, "disconnect");
+    const skills = vi.fn((_packages: unknown) => () => undefined);
+    const hostDeps = { ...deps, mcpManager: manager, pluginBundleLifecycle: { listRoutineTemplates: () => [] },
+      skillStore: { setInstalledPackages: vi.fn(), prepareInstalledAgentPlugins: skills } } as unknown as IpcDeps;
+    const token = `t${"1".repeat(32)}`;
+    const loaded = loadInstalledContent(hostDeps, token, join(userDataPath, "packages"));
+    registerMarketplaceContentHandlers(hostDeps, token, () => loaded);
+    const handler = vi.mocked(ipcMain.handle).mock.calls.findLast(([channel]) => channel === CHANNELS.marketplaceContent.installed)?.[1];
+    if (!handler) throw new Error("Installed content handler is missing");
+    const read = async () => parseInstalledContentResult(await handler(hostFrameEvent()));
+    try {
+      const runtime = await loaded;
+      const capture = await readLocalAgentPlugin(source);
+      if (!capture.record) throw new Error("Folder capture did not produce a package record");
+      const staged = stageAgentPluginRecord(capture.record);
+      const consents = ["c-cwd", "d-fails", "e-health"].map(server => {
+        const entry = staged.content.components.mcpServers[server];
+        if (!entry) throw new Error("Missing fixture server");
+        return { name: server, digest: entry.digest };
+      });
+      expect(await handler(isolatedAppFrameEvent())).toMatchObject({ ok: false, error: "unauthorized-frame" });
+      await expect(runtime.store.install(staged, { componentConsents: [{ name: "a-invalid", digest: "a".repeat(64) }] })).rejects.toThrow();
+      expect(calls).toEqual([]);
+      expect(runtime.store.list()).toEqual([]);
+      const installed = await runtime.store.install(staged, { componentConsents: consents });
+      expect(installed.entry.origin.contentSha256).toBe(capture.record.installDigest);
+      expect(installed.entry.origin.authoredVersion).toBeNull();
+      await vi.waitFor(() => expect(registry.listAll()).toHaveLength(1));
+      expect(registry.listAll()[0]?.name).toContain("e_health");
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(["/fails:server/discover", "/health:server/discover", "/health:tools/list"]);
+      expect(skills.mock.calls.at(-1)?.[0]).toMatchObject([{ content: { components: { skills: [{ name: "review" }] } } }]);
+      const result = await read();
+      expect(result).toMatchObject({ ok: true, content: { mcpDiagnostics: [
+        { reason: "invalid-server", subject: "mcp.json#a-invalid" },
+        { reason: "unsupported-transport", subject: "mcp.json#b-legacy" },
+        { reason: "working-directory", subject: "mcp.json#c-cwd" },
+        { reason: "connection_failed", subject: "mcp.json#d-fails" },
+        { reason: "approval-required", subject: "mcp.json#f-no-consent" },
+      ] } });
+      expect(JSON.stringify(result)).not.toContain("raw-secret-probe");
+      await runtime.reload();
+      expect(await read()).toEqual(result);
+      expect(registry.listAll()).toHaveLength(1);
+
+      writeManifest("2.0.0");
+      writeMcp({});
+      const replacement = await readLocalAgentPlugin(source);
+      if (!replacement.record) throw new Error("Replacement capture is missing");
+      await runtime.store.install(stageAgentPluginRecord(replacement.record));
+      expect(await read()).toMatchObject({ ok: true, content: { mcpDiagnostics: [] } });
+      expect(registry.listAll()).toHaveLength(0);
+    } finally {
+      await manager.disconnectAll();
+      disconnect.mockRestore();
+    }
   });
 
   it("removes package data and bundled credentials only when explicitly requested", async () => {
