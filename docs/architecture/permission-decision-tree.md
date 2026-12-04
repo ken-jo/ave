@@ -255,7 +255,7 @@ Notes that are part of the contract:
   cannot tell about, since what it withholds is not exact.
   The macOS and Linux shell's saved-session read is the one exception: a user's deny over it, or inside it, withholds what it
   matches instead of refusing every command, and the command result names that rule once per session.
-- Unenforceable Windows deny: every Windows deny row is admitted to the object it names before any later lookup. A row that cannot
+- Every Windows deny row must be admitted at the path it names before any later lookup, and under the 2026-12-04 owner decision Row 13 claims only PID-based post-launch image observation, with no pre-launch image-identity proof and no name-based deny that follows an object renamed by a same-user host process while the holder lives. A row that cannot
   be admitted (a share, mapped drive or link to a remote target, a device, an unclassifiable reparse point, an incomplete walk, a
   missing helper, a glob whose static base cannot carry the deny) is never dropped or withheld around: boot refuses confinement and
   host shells take the same `sandbox-unavailable` floor (no-confinement floor above). The card names a network location only when every refused row is a

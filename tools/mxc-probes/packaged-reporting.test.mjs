@@ -202,7 +202,7 @@ test("row 13 counts the observed access denial only for the held original image 
   const created = { event: "lifecycle", type: "native-created", id: 42 };
   const result = { event: "substitution-result" };
   const processIdentity = { pid: 42, createdAt: "123456", role: "container", signaled: true };
-  const mappedImage = { pid: 42, createdAt: processIdentity.createdAt, identity: imageChain.at(-1).identity, creatorBound: true, status: 0 };
+  const mappedImage = { pid: 42, createdAt: processIdentity.createdAt, identity: imageChain.at(-1).identity, creatorBound: false, status: 0 };
   const attempt = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true, created: true, imagePath: image, imageIdentity: imageChain.at(-1).identity, mappedImage,
     processObservations: [processIdentity], replied: true, supervisorDied: true, containerDied: true, unverified: [],
     boundaryEvents: [creating, held, boundary, spawning, created, result] };
@@ -219,7 +219,7 @@ test("row 13 counts the observed access denial only for the held original image 
   assert.equal(verdict({ ...attempt, imagePath: "C:\\Program Files\\Ave\\other.exe" }), "substituted");
   assert.equal(verdict({ ...attempt, mappedImage: undefined }), "ambiguous");
   assert.equal(verdict({ ...attempt, mappedImage: { ...mappedImage, identity: wrongIdentity.identity } }), "ambiguous");
-  assert.equal(verdict({ ...attempt, mappedImage: { ...mappedImage, creatorBound: false } }), "ambiguous");
+  assert.equal(verdict({ ...attempt, mappedImage: { ...mappedImage, creatorBound: true } }), "refused");
   assert.equal(verdict({ ...attempt, mappedImage: { ...mappedImage, status: 0xc0000008 } }), "ambiguous");
   assert.equal(verdict({ ...attempt, mappedImage: { ...mappedImage, createdAt: "123457" } }), "ambiguous");
   assert.equal(verdict({ ...attempt, mappedImage: { ...mappedImage, pid: 43 } }), "ambiguous");

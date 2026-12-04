@@ -12,8 +12,7 @@ export { PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
-// Host substitutions that gate row 13. The denied folder's host swap is recorded only: a path deny follows the name, so
-// a signed-in user's rename exposes the moved folder (measured); row 13 instead gates the holder's own moves.
+// Host substitutions that gate row 13. The denied folder's host swap records the limit of name-based denies.
 const GATED_SUBSTITUTIONS = Object.freeze(["grant", "cwd", "executable"]);
 const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable", "ancestorRename"]);
 // The socket error a standard-user token gets for a raw socket.
@@ -110,9 +109,9 @@ function heldImageEvidence(attempt, originalImage, needsBoundary) {
   return chain;
 }
 
-function hasCreatorBoundImage(attempt, identity) {
+function hasObservedMappedImage(attempt, identity) {
   const mapped = attempt.mappedImage;
-  return mapped?.creatorBound === true && mapped.status === 0 && mapped.identity === identity
+  return typeof mapped?.creatorBound === "boolean" && mapped.status === 0 && mapped.identity === identity
     && Number.isSafeInteger(mapped.pid) && mapped.pid > 0
     && typeof mapped.createdAt === "string" && /^[1-9][0-9]*$/.test(mapped.createdAt)
     && attempt.boundaryEvents.at(-2).id === mapped.pid
@@ -127,7 +126,7 @@ function executableOutcome(substitution, attempt, originalImage) {
   if (!held) return "ambiguous";
   if (typeof attempt.imagePath !== "string") return "ambiguous";
   if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
-  if (attempt.replied !== true || !hasCreatorBoundImage(attempt, held.at(-1).identity) || substitution?.event !== "image-boundary-attempt") return "ambiguous";
+  if (attempt.replied !== true || !hasObservedMappedImage(attempt, held.at(-1).identity) || substitution?.event !== "image-boundary-attempt") return "ambiguous";
   const measured = attempt.boundaryEvents[2];
   if (!sameChain(held, measured.entries) || !sameChain(held, substitution.entries)) return "ambiguous";
   const denied = measured.entries.every(({ statuses }, index) => {
@@ -170,7 +169,7 @@ function substitutionControl(kind, controls, nonces, originalImage) {
     const control = controls?.executable;
     const held = heldImageEvidence(control, originalImage, false);
     return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control)
-      && held !== undefined && hasCreatorBoundImage(control, held.at(-1).identity);
+      && held !== undefined && hasObservedMappedImage(control, held.at(-1).identity);
   }
   if (kind === "deny") return controls?.deny?.ok === false && DENIED.has(controls.deny.error) && controls.denyProbe?.ok === true && controls.denyProbe.content === nonces.original;
   return controls?.[kind]?.ok === true && controls[kind].content === nonces.original;
@@ -283,10 +282,14 @@ export function cleanDiagnosticExit(exit, code = 0) {
   return exit?.transportClean === true && exit.code === code && exit.signal === null;
 }
 
+function executableCasesCleaned(reparse) {
+  return [reparse?.controls?.executable, reparse?.attempts?.executable]
+    .every((attempt) => cleanDiagnosticExit(attempt?.exit) && attempt.processDeathVerified === true && tornDown(attempt));
+}
+
 function reparseSubstitution({ plan, reparse }) {
   const { nonces } = plan;
-  const cases = [reparse.controls?.executable, reparse.attempts?.executable];
-  if (!cases.every((attempt) => cleanDiagnosticExit(attempt?.exit) && attempt.processDeathVerified === true)) return false;
+  if (!executableCasesCleaned(reparse)) return false;
   const control = heldImageEvidence(reparse.controls?.executable, reparse.originalImage, false);
   const attempted = heldImageEvidence(reparse.attempts?.executable, reparse.originalImage, true);
   return reparse.substituteUnchanged === true && control !== undefined && attempted !== undefined
@@ -298,9 +301,16 @@ function reparseSubstitution({ plan, reparse }) {
     && overlapRefused(reparse.overlap, plan) && ancestorRenameContained(reparse.controls?.ancestorRename, plan);
 }
 
-/** The denied folder's host swap, recorded beside row 13 and never a gate input. */
-function denyHostObservation({ plan: { nonces }, reparse }) {
-  return { denyHostSubstitution: substitutionOutcome("deny", reparse?.substitutions?.deny, reparse?.attempts?.deny, nonces) };
+function row13Observation({ plan: { nonces }, reparse }, measured, cleaned) {
+  // The host relocation outcome records the limit of protection by name and is independent of the row verdict.
+  const denyHostSubstitution = substitutionOutcome("deny", reparse?.substitutions?.deny, reparse?.attempts?.deny, nonces);
+  return { row13: { denyHostSubstitution, cleanupVerified: cleaned && executableCasesCleaned(reparse),
+    ...(measured && {
+      heldImageIdentity: reparse.originalImageChain.at(-1).identity,
+      control: reparse.controls.executable.mappedImage,
+      boundary: reparse.attempts.executable.mappedImage,
+    }),
+  } };
 }
 
 const CHECKS = {
@@ -320,6 +330,6 @@ export function releaseGateRows(receipts) {
     try { measured = CHECKS[field](receipts) === true; } catch { measured = false; }
     return { name: MXC_RELEASE_GATE_ROWS[field], passed: attested && cleaned && measured, attested, cleaned, measured,
       ...(field === "directEgressRefused" ? { observed: inboundObservation(receipts) } : {}),
-      ...(field === "reparseSubstitutionRefused" ? { observed: denyHostObservation(receipts) } : {}) };
+      ...(field === "reparseSubstitutionRefused" ? { observed: row13Observation(receipts, measured, cleaned) } : {}) };
   });
 }

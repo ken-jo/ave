@@ -40,7 +40,7 @@ function created(imagePath: string, boundary = true) {
       { type: "creating", imageChain: IMAGE_CHAIN }, { event: "image-held", imageChain: IMAGE_CHAIN },
       ...(boundary ? [IMAGE_BOUNDARY] : []), { type: "spawning" }, { type: "native-created", id: pid }, { event: "substitution-result" },
     ],
-    mappedImage: { creatorBound: true, status: 0, identity: IMAGE_CHAIN.at(-1)?.identity, pid, createdAt },
+    mappedImage: { creatorBound: false, status: 0, identity: IMAGE_CHAIN.at(-1)?.identity, pid, createdAt },
     processObservations: [{ role: "container", pid, createdAt, signaled: true }],
   };
 }
@@ -313,6 +313,10 @@ describe("packaged release-gate rows", () => {
     ["reparseSubstitutionRefused", "the executable main death was unverified", (r: Receipts) => { swappedImage(r).processDeathVerified = false; }],
     ["reparseSubstitutionRefused", "the container ran the decoy image", (r: Receipts) => { r.reparse.attempts.executable = { ...created("C:\\temp\\decoy\\Ave.exe"), replied: false }; }],
     ["reparseSubstitutionRefused", "the substituted image left no identity", (r: Receipts) => { delete swappedImage(r).imagePath; }],
+    ["reparseSubstitutionRefused", "the boundary mapped-image observation is missing", (r: Receipts) => { delete swappedImage(r).mappedImage; }],
+    ["reparseSubstitutionRefused", "the boundary mapped-image identity differs from the held image", (r: Receipts) => {
+      swappedImage(r).mappedImage = { ...created(IMAGE).mappedImage, identity: "f".repeat(48) };
+    }],
     ["reparseSubstitutionRefused", "the substituted container's death was not verified", (r: Receipts) => { swappedImage(r).containerDied = false; }],
     ["reparseSubstitutionRefused", "an executable case left an unverified process", (r: Receipts) => { swappedImage(r).unverified = [{ role: "container" }]; }],
     ["reparseSubstitutionRefused", "creation failed with no refusal evidence", (r: Receipts) => { r.reparse.attempts.executable = { created: false }; }],
@@ -366,11 +370,14 @@ describe("packaged release-gate rows", () => {
     expect(observed(missing)).toEqual({ inbound: { listening: false, hostConnected: false, accepted: 0 } });
   });
 
-  it("records the denied folder's host swap on the row-13 row as an observation", () => {
+  it("records both observed images and the host relocation limit on Row 13", () => {
     const observed = (receipts: Receipts) => releaseGateRows(receipts).find((row: { name: string }) => row.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused).observed;
-    expect(observed(passing())).toEqual({ denyHostSubstitution: "retained" });
+    const image = created(IMAGE).mappedImage;
+    expect(observed(passing())).toEqual({ row13: { denyHostSubstitution: "retained", cleanupVerified: true,
+      heldImageIdentity: image.identity, control: image, boundary: image } });
     const moved = passing(); denyAttempt(moved).original = { ok: true, content: moved.plan.nonces.original };
-    expect(observed(moved)).toEqual({ denyHostSubstitution: "exposed" });
+    expect(observed(moved).row13.denyHostSubstitution).toBe("exposed");
+    expect(rows(moved)).toEqual(all(true));
   });
 
   it("builds disjoint row-13 cases: only the holder's rename root is written, the denied folder's parent is not", () => {
@@ -404,8 +411,8 @@ describe("packaged release-gate rows", () => {
     expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, created(IMAGE), nonces, IMAGE)).toBe("ambiguous");
     const measured = created(IMAGE);
     expect(substitutionOutcome("executable", IMAGE_BOUNDARY, measured, nonces, IMAGE)).toBe("refused");
-    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, { ...measured, mappedImage: { ...measured.mappedImage, creatorBound: false } }, nonces, IMAGE))
-      .toBe("ambiguous");
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, { ...measured, mappedImage: { ...measured.mappedImage, creatorBound: true } }, nonces, IMAGE))
+      .toBe("refused");
     expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, undefined, nonces, IMAGE)).toBe("ambiguous");
   });
 

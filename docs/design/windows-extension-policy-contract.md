@@ -220,21 +220,19 @@ must be access denied (5), with sharing violation (32) also accepted for leaf
 DELETE. The boundary and substitution receipts must agree for every entry.
 
 Both cases must launch the original image and return the expected stdio reply.
-The live mapped-image query must match the retained leaf identity and identify
-the same process object as both the transferred pin and a separately sourced
-creator handle. Its PID must match `native-created`, and its PID and creation
-time must match the signaled container at teardown. The retained supervisor
-must also be signaled, every process must be accounted for, and the installed
-image chain and executable hash must be unchanged. For this observation, the
-SDK exposes a PID. Ave's supervisor opens the process using that PID to derive
-the transferred pin. The mapping evidence remains inconclusive, and Step 4
-remains pending.
+Ave's supervisor opens the SDK-returned PID after spawn and transfers the pin
+used to query the live mapped image. The query must match the retained leaf
+identity. Its PID must match `native-created`, and its PID and creation time
+must match the signaled container at teardown. The retained supervisor must also
+be signaled, every process must be accounted for, and the installed image chain
+and executable hash must be unchanged. Both executable observations record
+`creatorBound: false` with the current SDK.
 
 **Known launch-binding limit (owner accepted 2026-11-29).** Ave retains the
 ordinary ancestors and image leaf with read-only sharing and checks the install
 chain and ACLs. It derives the native volume and path from the held leaf handle
 and checks that reopening the exact SDK token yields the same file identity.
-These checks cover Ave's own opens for both SDK calls.
+Under the 2026-12-04 owner decision, these checks cover Ave's own opens for both SDK calls, and Row 13 claims only PID-based post-launch image observation, with no pre-launch image-identity proof and no name-based deny that follows an object renamed by a same-user host process while the holder lives.
 
 If an SDK lookup resolves `GLOBALROOT` through the caller's effective logon
 device map, an ordinary medium-integrity peer in the same logon session that
@@ -349,13 +347,14 @@ including interpreted scripts.
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
-writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
+writes `resources/mxc-release-gate/<arch>.json` (schema 4 with platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
-digest of the probe's observations, fields 8-13 and the inbound observation). The boot identity is each
+digest of the probe's observations, fields 8-13, inbound observation and Row 13
+observations). The boot identity is each
 payload file's size and the sha256 of the `app.asar` header JSON. The writer requires
 a cleanup-verified native receipt for the same architecture, one pass for every
-required observation, the inbound observation and matching pre- and post-probe
-payload measurements. The package ships `<resources>/mxc-release-gate/<arch>.json`.
+required observation, the inbound and Row 13 observations, and matching pre-
+and post-probe payload measurements. The package ships `<resources>/mxc-release-gate/<arch>.json`.
 `scripts/check-mxc-release-gate-package.mjs` verifies the record with the boot
 loader's own parser and remeasures the package. See the
 [Windows release process](../development/release-process.md#windows-release-gates)

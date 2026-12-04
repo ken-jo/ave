@@ -5,6 +5,7 @@ export const MXC_RELEASE_GATE_ROWS = Object.freeze({
   directEgressRefused: "release-gate-direct-egress-refused",
   forgedLabelsAttributed: "release-gate-forged-labels-attributed",
   noWorkerPort: "release-gate-no-worker-port",
+  // Row 13 requires the post-spawn mapped-image observations for both executable cases.
   reparseSubstitutionRefused: "release-gate-reparse-substitution-refused",
 });
 export const MXC_RELEASE_GATE_PROBE = "packaged-extension-process";

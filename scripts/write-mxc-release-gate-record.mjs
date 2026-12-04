@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
-import { readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
+import { MXC_RELEASE_GATE_RECORD_SCHEMA, readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
 
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "./lib/mxc-release-gate-probe-contract.mjs";
 
@@ -35,12 +35,15 @@ function assertProbeOutput(probeOutput, arch, payload) {
     throw new Error("Packaged probe did not pass exactly one of every required observation");
   }
   const egress = observations.find((row) => row?.name === MXC_RELEASE_GATE_ROWS.directEgressRefused);
-  if (readMxcReleaseGateObserved(egress?.observed) === undefined) throw new Error("Release gate recorded no inbound observation");
+  const row13 = observations.find((row) => row?.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused);
+  const observed = readMxcReleaseGateObserved({ inbound: egress?.observed?.inbound, row13: row13?.observed?.row13 });
+  if (observed === undefined) throw new Error("Release gate recorded invalid inbound or Row 13 observations");
   const named = probeOutput.payload;
   if (named === null || typeof named !== "object" || Array.isArray(named) || !sameMxcReleasePayload(named, payload)
     || !probeOutput.payloadAfter || !sameMxcReleasePayload(probeOutput.payloadAfter, payload)) {
     throw new Error("Packaged probe measured another payload than this package");
   }
+  return observed;
 }
 
 export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, payload, identity, pins = PINS }) {
@@ -54,14 +57,14 @@ export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, paylo
   if (sizes === null || typeof sizes !== "object" || names(sizes) !== names(payload)) {
     throw new Error("Payload identity does not name the measured payload");
   }
-  assertProbeOutput(probeOutput, arch, payload);
+  const observed = assertProbeOutput(probeOutput, arch, payload);
   return {
-    schema: 3, platform: "win32", arch, appVersion, launcherSha256,
+    schema: MXC_RELEASE_GATE_RECORD_SCHEMA, platform: "win32", arch, appVersion, launcherSha256,
     payload: Object.fromEntries(Object.keys(payload).sort().map((key) => [key, payload[key]])),
     payloadIdentity: { asarHeaderSha256: identity.asarHeaderSha256, sizes: Object.fromEntries(Object.keys(sizes).sort().map((key) => [key, sizes[key]])) },
     observationsSha256: createHash("sha256").update(JSON.stringify(probeOutput.observations)).digest("hex"),
     evidence: Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((field) => [field, true])),
-    observed: readMxcReleaseGateObserved(probeOutput.observations.find((row) => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused).observed),
+    observed,
   };
 }
 

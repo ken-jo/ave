@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ROW_13_OBSERVATION } from "../../src/__tests__/support/mxc-release-gate-observation.js";
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
@@ -27,7 +28,8 @@ const IDENTITY_A = { asarHeaderSha256: "d".repeat(64), sizes: { "app.asar": 10, 
 const IDENTITY_B = { ...IDENTITY_A, asarHeaderSha256: "e".repeat(64) };
 const RELEASE_ROWS = [
   ...MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
-    ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}) })),
+    ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}),
+  ...(field === "reparseSubstitutionRefused" ? { observed: { row13: ROW_13_OBSERVATION } } : {}) })),
 ];
 const ROWS = [
   ...RELEASE_ROWS,
@@ -72,12 +74,24 @@ describe("release-gate record producer", () => {
   it.each(["x64", "arm64"] as const)("writes a %s record the boot loader accepts for the measured package only", arch => {
     const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch, probeOutput: probeOutput(PAYLOAD_A, arch), payload: PAYLOAD_A, identity: IDENTITY_A });
     expect(record.observationsSha256).toMatch(/^[a-f0-9]{64}$/u);
-    expect(record.observed).toEqual({ inbound: { listening: true, hostConnected: false, accepted: 0 } });
+    expect(record.observed).toEqual({ inbound: { listening: true, hostConnected: false, accepted: 0 }, row13: ROW_13_OBSERVATION });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch, PAYLOAD_A))).toEqual({ ok: true, evidence: OBSERVED });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch, PAYLOAD_B))).toEqual({ ok: false, reason: "build-mismatch" });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), { ...build(arch, PAYLOAD_A), payload: undefined })).toEqual({ ok: true, evidence: OBSERVED });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), { ...build(arch, PAYLOAD_A, "1.2.3", IDENTITY_B), payload: undefined }))
       .toEqual({ ok: false, reason: "build-mismatch" });
+  });
+
+  it.each([
+    ["missing mapped-image observation", { ...ROW_13_OBSERVATION, control: undefined }],
+    ["mismatched mapped-image identity", { ...ROW_13_OBSERVATION, boundary: { ...ROW_13_OBSERVATION.boundary, identity: "b".repeat(48) } }],
+    ["unverified Row 13 cleanup", { ...ROW_13_OBSERVATION, cleanupVerified: false }],
+  ])("refuses a passing Row 13 with %s", (_label, row13) => {
+    const observations = ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused
+      ? { ...row, observed: { row13 } } : row);
+    const output = probeOutput(PAYLOAD_A, "x64", { observations });
+    expect(() => buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "x64", probeOutput: output, payload: PAYLOAD_A, identity: IDENTITY_A }))
+      .toThrow("invalid inbound or Row 13 observations");
   });
 
   it.each([
@@ -91,8 +105,8 @@ describe("release-gate record producer", () => {
     ["a run on another architecture", probeOutput(PAYLOAD_A, "arm64"), "another architecture"],
     ["a failed row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.noWorkerPort ? { ...row, passed: false } : row) }), "did not observe noWorkerPort"],
     ["a missing row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.filter(row => row.name !== MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused) }), "did not observe reparseSubstitutionRefused"],
-    ["a direct-egress row without its inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { name: row.name, passed: true } : row) }), "no inbound observation"],
-    ["a malformed inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { ...row, observed: { inbound: { listening: "yes" } } } : row) }), "no inbound observation"],
+    ["a direct-egress row without its inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { name: row.name, passed: true } : row) }), "invalid inbound or Row 13 observations"],
+    ["a malformed inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { ...row, observed: { inbound: { listening: "yes" } } } : row) }), "invalid inbound or Row 13 observations"],
     ["a repeated row", probeOutput(PAYLOAD_A, "x64", { observations: [...ROWS, ROWS[0]] }), "did not observe ownProxySucceeded"],
     ["only the packaged process rows", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.slice(6) }), "did not observe ownProxySucceeded"],
     ["only release-gate rows", probeOutput(PAYLOAD_A, "x64", { observations: RELEASE_ROWS }), "every required observation"],

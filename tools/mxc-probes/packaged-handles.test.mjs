@@ -10,7 +10,7 @@ import { observeMappedImage } from "./packaged-observer.mjs";
 import { finishPackagedMain, releasePackagedPins } from "./packaged-processes.mjs";
 import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
 
-test("a live mapping match requires independent creator-object proof to qualify", () => {
+test("a live mapping match separately records whether the creator object was verified", () => {
   const leaf = { handle: "retained-file", identity: "original-file-id" };
   const closed = [];
   const native = {

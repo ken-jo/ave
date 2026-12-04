@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ROW_13_OBSERVATION } from "../../src/__tests__/support/mxc-release-gate-observation.js";
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
@@ -18,7 +19,8 @@ import { checkMxcReleaseGatePackage, checkSuppliedMxcReleaseGateRecord, parseArg
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
 const VERSION = "1.2.3";
 const RELEASE_ROWS = MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
-  ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}) }));
+  ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}),
+  ...(field === "reparseSubstitutionRefused" ? { observed: { row13: ROW_13_OBSERVATION } } : {}) }));
 const ROWS = [
   ...RELEASE_ROWS,
   ...PACKAGED_OBSERVATIONS.filter((name) => !RELEASE_ROWS.some((row) => row.name === name)).map((name) => ({ name, passed: true })),

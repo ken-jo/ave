@@ -21,7 +21,7 @@ export type MxcReleaseGateRecordParse =
   | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch" };
 
 export interface MxcReleaseGateRecord {
-  readonly schema: 3;
+  readonly schema: typeof MXC_RELEASE_GATE_RECORD_SCHEMA;
   readonly platform: "win32";
   readonly arch: string;
   readonly appVersion: string;
@@ -37,9 +37,25 @@ export type MxcReleaseGateRecordShape =
   | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" };
 
 export declare function readMxcReleaseGateRecordShape(text: string): MxcReleaseGateRecordShape;
+export declare const MXC_RELEASE_GATE_RECORD_SCHEMA: 4;
 export declare const MXC_RELEASE_GATE_RECORD_MAX_BYTES: number;
 export declare function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateRecordBuild): MxcReleaseGateRecordParse;
+interface MxcMappedImageObservation {
+  readonly pid: number;
+  readonly createdAt: string;
+  readonly identity: string;
+  readonly status: 0;
+  readonly creatorBound: boolean;
+}
+
 export interface MxcReleaseGateObserved {
   readonly inbound: { readonly listening: boolean; readonly hostConnected: boolean; readonly accepted: number };
+  readonly row13: {
+    readonly heldImageIdentity: string;
+    readonly control: MxcMappedImageObservation;
+    readonly boundary: MxcMappedImageObservation;
+    readonly cleanupVerified: true;
+    readonly denyHostSubstitution: "refused" | "retained" | "exposed" | "ambiguous";
+  };
 }
 export declare function readMxcReleaseGateObserved(value: unknown): MxcReleaseGateObserved | undefined;
