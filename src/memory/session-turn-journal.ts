@@ -1,5 +1,5 @@
 // Persist completed rows and an in-flight partial snapshot so mid-turn crashes retain progress.
-import { unlinkSync } from "node:fs";
+import { constants, unlinkSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { writeUtf8FileAtomic } from "../lib/atomic-file.js";
@@ -83,8 +83,8 @@ export interface AppendedTranscriptState {
 }
 
 // Write a missing final newline before appending; a torn fragment must not swallow the next durable record.
-export async function appendJsonlRecords(path: string, records: readonly unknown[]): Promise<AppendedTranscriptState> {
-  const handle = await open(path, "a+", 0o600);
+export async function appendJsonlRecords(path: string, records: readonly unknown[], options?: { existingOnly: boolean }): Promise<AppendedTranscriptState> {
+  const handle = await open(path, options?.existingOnly ? constants.O_RDWR | constants.O_APPEND : "a+", 0o600);
   try {
     const { size } = await handle.stat();
     let prefix = "";

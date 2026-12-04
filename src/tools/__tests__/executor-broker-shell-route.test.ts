@@ -4,7 +4,6 @@ import { lstatSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import {
@@ -132,6 +131,12 @@ describe("executor broker shell route", () => {
   it.each(["allow-once", "deny-once"] as const)("uses the guest card selection for the block after %s", async (choice) => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("default");
+    const sessionId = "guest-card";
+    broker.active = false;
+    manager.setConversationShellRoute(sessionId, "host");
+    broker.active = true;
+    expect(() => manager.setConversationShellRoute(sessionId, "host")).toThrow("The workload broker requires isolated commands");
+    expect(manager.conversationShellRoute(sessionId)).toBe("contained");
     const registry = new ToolRegistry();
     registry.register(new BashTool());
     const requestAndWait = answeringRequestAndWait<ApprovalRequestInput>(() => ({ choice }));
@@ -142,7 +147,7 @@ describe("executor broker shell route", () => {
     }));
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     broker.execute.mockResolvedValueOnce(successfulBrokerResponse("guest completed"));
-    const owner = { sessionId: "guest-card", turnId: "guest-turn" };
+    const owner = { sessionId, turnId: "guest-turn" };
     const [result] = await runWithAgentObservationTurn(owner, () => executor.executeAll([
       { id: "guest-command", name: "bash", input: { command: "rm -rf ./build" } },
     ], { sessionId: owner.sessionId, executionCwd: root,
@@ -154,6 +159,8 @@ describe("executor broker shell route", () => {
     expect(start).toHaveBeenCalledOnce();
     expect(start.mock.calls[0][1].route).toBe(cardRoute);
     expect(start.mock.calls[0][1].cwd).toBe("/app");
+    expect(result?.executionPlan?.fallbackReason).not.toBe("disabled-for-conversation");
+    expect(localSpawn).not.toHaveBeenCalled();
     if (choice === "allow-once") {
       expect(result?.is_error).toBeUndefined();
       expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", status: "completed", exitCode: 0 });
@@ -260,7 +267,6 @@ describe("executor broker shell route", () => {
     registry.register(new BashTool());
     const permissionManager = new PermissionManager(join(root, "permissions.json"));
     permissionManager.setMode("auto");
-    permissionManager.setRules([{ pattern: "bash", action: "ask", source: "builtin" }]);
     const checkDetailed = vi.spyOn(permissionManager, "checkDetailed");
     permissionManager.hasReviewer = () => true;
     const dispatched: unknown[] = [];
@@ -291,7 +297,7 @@ describe("executor broker shell route", () => {
     });
 
     const [result] = await executor.executeAll(
-      [{ id: "tu-broker-guest-probe", name: "bash", input: { command: "uname -m", timeoutSeconds: 30 } }],
+      [{ id: "tu-broker-guest-probe", name: "bash", input: { command: 'probe "$value"', timeoutSeconds: 30 } }],
       {
         sessionId: "sess-broker-guest-probe",
         executionCwd: root,

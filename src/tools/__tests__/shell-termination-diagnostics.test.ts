@@ -11,6 +11,8 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
+import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
+import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 
 const HOST_PLATFORM = process.platform;
@@ -708,6 +710,27 @@ describe.runIf(HOST_PLATFORM !== "win32").each(["darwin", "linux"] as const)("%s
     containerLaunch.settle?.({ code: null, timedOut: false, cancelled: false, rejected: true, cleanupUnverified: false, grantWithheld: true });
     const result = await pending;
     expect(result).toMatchObject({ isError: true, output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, metadata: { sandboxed: false } });
+  });
+
+  it.runIf(platform === "darwin")("withholds the workload grant when the issued conversation route changes", async () => {
+    const routeStore = new ConversationShellRouteStore();
+    const sessionId = "container-grant";
+    const selection = routeStore.select(sessionId, () => routeStore.get(sessionId));
+    onTestFinished(() => selection.release());
+    const plan = getHostShellExecutionPlan("default", "shell", { conversationRoute: selection });
+    const pending = new BashTool().execute({ command: "echo ready", timeoutSeconds: 1 }, {
+      cwd: directory, extraAllowedDirectories: [], metadata: { sessionId }, hostShellExecutionPlan: plan,
+    });
+    const rejected = expect(pending).rejects.toBeInstanceOf(ConversationShellRouteChangedError);
+    await vi.waitFor(() => expect(containerLaunch.settle).toBeTypeOf("function"));
+    routeStore.set(sessionId, "host");
+    const grant = vi.fn(() => true);
+    expect(await containerLaunch.authorize?.(grant)).toBe(false);
+    expect(grant).not.toHaveBeenCalled();
+    containerLaunch.settle?.({
+      code: null, timedOut: false, cancelled: false, rejected: true, cleanupUnverified: false, grantWithheld: true, grantSent: false,
+    });
+    await rejected;
   });
 
   it.runIf(platform === "darwin")("reports a workload's own cwd refusal on an unpermitted launch as not started", async () => {

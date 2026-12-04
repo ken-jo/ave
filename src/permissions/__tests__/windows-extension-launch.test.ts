@@ -56,7 +56,7 @@ const runtime = vi.hoisted(() => {
   }) };
   const probeContainer = vi.fn();
   return {
-    account, container, probeContainer, realEvidence: false, helperIdentity: "fixture helper",
+    account, container, probeContainer, probeAccount: vi.fn(), realEvidence: false, helperIdentity: "fixture helper",
     unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
     offPlan: { selectedBackend: "none", readiness: "off" },
     checkingPlan: { selectedBackend: "none", readiness: "checking" },
@@ -137,7 +137,7 @@ vi.mock("../sandbox-capability.js", async (original) => ({
 vi.mock("../asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../asrt-sandbox.js")>(),
   isPluginWorkerConfinementActive: () => runtime.accountSelected,
-  checkAsrtDependencies: async () => ({ accountBackendAbsent: true, errors: [], warnings: [] }),
+  checkAsrtDependencies: () => runtime.probeAccount(),
   getUserReadDenies: () => runtime.deniedPaths,
   getUserWriteDenies: () => runtime.deniedWritePaths,
 }));
@@ -263,6 +263,7 @@ vi.mock("../windows-extension-trust.js", async (original) => ({
 
 describe.runIf(process.platform === "win32")("ordinary Windows target admission", () => {
   withSourceHostResources();
+
   let cwd: string;
   let command: string;
   let signal: AbortController;
@@ -314,6 +315,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.helperIdentity = "fixture helper";
     runtime.extensionPlan = undefined;
     runtime.account.refresh.mockReset().mockResolvedValue({ epoch: 1, state: "absent" });
+    runtime.probeAccount.mockReset().mockResolvedValue({ accountBackendAbsent: true, errors: [], warnings: [] });
     runtime.probeContainer.mockReset().mockResolvedValue({
       ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false, platformIncompatibility: "mxc-base-container-unavailable",
     });
@@ -1737,7 +1739,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
 
   it.each([
     "all prerequisites", "missing release record", "required isolation", "confined ancestor",
-    "incomplete probe", "undocumented absence", "missing helper",
+    "incomplete probe", "undocumented absence", "missing helper", "residual account state",
   ] as const)("offers only with a completed typed platform probe and eligible confinement (%s)", async prerequisite => {
     runtime.realEvidence = true;
     const launch = {
@@ -1753,11 +1755,30 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     if (prerequisite === "missing helper") runtime.probeContainer.mockResolvedValueOnce({
       state: "unavailable", reason: "binary-missing", windowsBuild: null, detail: "Fixture helper is absent",
     });
-    const ask = vi.fn(async () => new Map<string, "no">());
+    if (prerequisite === "residual account state") {
+      runtime.probeAccount.mockResolvedValue({ errors: [], warnings: [] });
+    }
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(
+      async requests => new Map(requests.map(request => [request.key, "no"])),
+    );
     setExtensionStartAsker({ ask, notify: () => {} });
 
     await expect(begin(launch)).rejects.toThrow();
     expect(ask).toHaveBeenCalledTimes(prerequisite === "all prerequisites" ? 1 : 0);
+    if (prerequisite === "all prerequisites") {
+      expect(ask).toHaveBeenCalledWith([expect.objectContaining({
+        trustedWindows: {
+          source: launch.source,
+          command: launch.command,
+          argv: launch.args,
+          cwd: launch.cwd,
+          reason: "mxc-base-container-unavailable",
+        },
+      })], expect.anything());
+      expect(startMxc).not.toHaveBeenCalled();
+      expect(runtime.accountSpawn).not.toHaveBeenCalled();
+    }
+    if (prerequisite === "residual account state") expect(runtime.probeAccount).toHaveBeenCalledOnce();
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 

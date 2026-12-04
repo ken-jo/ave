@@ -6,7 +6,7 @@ import { broadcastSettingsSnapshot, rendererSettingsSnapshot } from "./settings.
 /** Permissions domain IPC handlers. Covers: ave:permission:*, ave:approval:*, ave:policy:* */
 import { isBrowserSiteChoice, isExtensionStartChoices } from "../../shared/permissions-events.js";
 import { ipcMain, session, type IpcMainInvokeEvent } from "electron";
-import { isRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
+import { isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
 import { validatePermissionRule } from "../../permissions/rules/rule-files.js";
 import { ProjectRuleScopeChangedError } from "../../permissions/rules/project-rule-files.js";
 import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
@@ -28,7 +28,7 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, removeAveHomeTrustItem, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { getWindowsProfileReadDenyWarnings } from "../../permissions/asrt-sandbox.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
@@ -48,7 +48,11 @@ import {
 } from "../gated.js";
 import { buildApprovalScopeOptions } from "../../permissions/approval-scope-options.js";
 import type { ApprovalRequestFacts } from "../../permissions/reviewer/approval-sentence-selector.js";
-import { sendToWindow } from "../safe-send.js";
+import { sendToWebContents, sendToWindow } from "../safe-send.js";
+import { findSessionMainWindowContents } from "../../main/app-state.js";
+import type { ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
+import { isValidSessionId } from "../../shared/session-id.js";
+import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { getWorkspaceRootLifecycle } from "../../permissions/workspace-root-lifecycle.js";
 import { createLogger } from "../../lib/logger.js";
 import type { IpcDeps } from "../types.js";
@@ -101,7 +105,7 @@ import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host
 
 const log = createLogger("ave");
 
-function validateRulePatternInput(pattern: unknown): { ok: true; pattern: string } | { ok: false; error: string; message: string } {
+function validateRulePatternInput(pattern: unknown, action: "allow" | "ask" | "deny" = "deny"): { ok: true; pattern: string } | { ok: false; error: string; message: string } {
   if (typeof pattern !== "string") {
     return { ok: false, error: "invalid-pattern", message: "pattern must be a string" };
   }
@@ -110,7 +114,10 @@ function validateRulePatternInput(pattern: unknown): { ok: true; pattern: string
     return { ok: false, error: "invalid-pattern", message: "pattern must be non-empty" };
   }
   if (isRuleSpecifier(normalized)) {
-    try { validatePermissionRule({ pattern: normalized, action: "deny" }); } catch {
+    try {
+      const spec = parseRuleSpecifier(normalized);
+      validatePermissionRule({ pattern: normalized, action: spec.kind === "bash" && spec.gitBash !== undefined ? action : "deny" });
+    } catch {
       return { ok: false, error: "invalid-pattern", message: "Invalid command rule" };
     }
     return { ok: true, pattern: normalized };
@@ -271,6 +278,18 @@ function broadcastSandboxCapabilityChanged(deps: PermissionConfigBroadcastTarget
   }
 }
 
+function conversationShellRouteStatus(manager: PermissionManager, sessionId: string): ConversationShellRouteStatus {
+  const supported = process.platform === "darwin" || process.platform === "linux";
+  const blocker = manager.conversationShellRouteBlocker(sessionId);
+  const availability = !supported ? "hidden"
+    : blocker === "workload-broker-active" ? blocker
+    : !isShellSandboxRequestedAtBoot() ? "hidden"
+    : envForcedValueForSettingsPath("features.osToolSandbox") === true ? "environment-forced"
+    : isAveHomeTrustPendingAtBoot() ? "home-trust-pending"
+    : blocker ?? "available";
+  return { sessionId, route: manager.conversationShellRoute(sessionId), availability };
+}
+
 export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { conversationLoop, approvalGate } = deps;
   // The status snapshot can change after the first renderer read (the Windows MXC start probe settles seconds after boot); push a hint on every change.
@@ -281,6 +300,45 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const windows = deps.getAppWindows?.() ?? [deps.getMainWindow()];
     return windows.some((window) => window && !window.isDestroyed() && window.webContents === event.sender);
   };
+
+  function admitConversationRouteRequest(event: IpcMainInvokeEvent, channel: string, sessionId: unknown) {
+    if (!validateHostRendererSender(event) || !isNativeApprovalFrame(event)) {
+      auditUnauthorized(channel);
+      return { ok: false, error: UNAUTHORIZED_FRAME.error } as const;
+    }
+    if (!isValidSessionId(sessionId) || findSessionMainWindowContents(sessionId) !== event.sender) {
+      return { ok: false, error: "session-changed" } as const;
+    }
+    const manager = conversationLoop.permissionManager;
+    if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" } as const;
+    return { ok: true, manager, sessionId } as const;
+  }
+
+  ipcMain.handle(PERMISSIONS.getConversationShellRoute, (event, sessionId: unknown): ConversationShellRouteResult => {
+    const admitted = admitConversationRouteRequest(event, PERMISSIONS.getConversationShellRoute, sessionId);
+    if (!admitted.ok) return admitted;
+    return { ok: true, status: conversationShellRouteStatus(admitted.manager, admitted.sessionId) };
+  });
+
+  ipcMain.handle(PERMISSIONS.setConversationShellRoute, (event, payload: unknown): ConversationShellRouteResult => {
+    const { sessionId, route, intent } = payloadRecord(payload);
+    const channel = PERMISSIONS.setConversationShellRoute;
+    const admitted = admitConversationRouteRequest(event, channel, sessionId);
+    if (!admitted.ok) return admitted;
+    if (route !== "host" && route !== "contained") return { ok: false, error: "invalid-conversation-shell-route" };
+    const status = conversationShellRouteStatus(admitted.manager, admitted.sessionId);
+    if (status.availability !== "available") {
+      return { ok: false, error: status.availability === "hidden" ? "conversation-shell-route-unavailable" : status.availability };
+    }
+    if (!hasUserKeyboardIntent(intent)
+      || !securitySettingsGestures.consume(event.sender, { channel, payload: [admitted.sessionId, route] })) {
+      return { ok: false, error: "user-keyboard-required" };
+    }
+    admitted.manager.setConversationShellRoute(admitted.sessionId, route);
+    const updated = conversationShellRouteStatus(admitted.manager, admitted.sessionId);
+    sendToWebContents(event.sender, PERMISSIONS.conversationShellRouteChanged, updated);
+    return { ok: true, status: updated };
+  });
 
   ipcMain.handle(PERMISSIONS.getMode, (e) => {
     if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.getMode); return UNAUTHORIZED_FRAME; }
@@ -738,7 +796,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (action !== "allow" && action !== "deny" && action !== "ask") {
       return { ok: false, error: "invalid-action", message: `invalid action: '${action}' (allowed: allow, deny, ask)` };
     }
-    const validated = validateRulePatternInput(body.pattern);
+    const validated = validateRulePatternInput(body.pattern, action);
     if (!validated.ok) return validated;
     const parsed: Pick<ScopedPermissionRule, "pattern" | "action"> = { pattern: validated.pattern, action };
     const pm = conversationLoop.permissionManager;
@@ -779,7 +837,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (action !== "allow" && action !== "deny" && action !== "ask") {
       return { ok: false, error: "invalid-action", message: `invalid action: '${action}' (allowed: allow, deny, ask)` };
     }
-    const validated = validateRulePatternInput(body.pattern);
+    const validated = validateRulePatternInput(body.pattern, action);
     if (!validated.ok) return validated;
     const pm = conversationLoop.permissionManager;
     if (!pm) return { ok: false, error: "no-permission-manager", message: "permission manager not initialized" };

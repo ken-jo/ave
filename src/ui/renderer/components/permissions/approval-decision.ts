@@ -44,7 +44,7 @@ interface DecisionOption {
 
 export interface ApprovalDecisionModel {
   /** Which approval type the row was built for; also the bar's `data-approval-variant`. */
-  readonly variant: "shell" | "network" | "exact" | "path-grant" | "one-shot";
+  readonly variant: "shell" | "git-bash" | "network" | "exact" | "path-grant" | "one-shot";
   readonly options: Readonly<Record<RememberingChoice, DecisionOption>>;
   /** An edited allow that is a wildcard runs only sandboxed commands; the card says so while the rule is edited. */
   readonly warnsOnWildcardAllow: boolean;
@@ -90,6 +90,24 @@ export function offersFloorSessionWaiver(rule: ShellRuleApproval | undefined): b
 
 /** A bash or PowerShell card: every remembering choice saves a `Bash(...)` / `PowerShell(...)` rule, editable in the card. Always deny saves the command's literal argv, or a rule the person writes when there is none. */
 export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): ApprovalDecisionModel {
+  if (rule.gitBashPrefixRule !== undefined) {
+    const unavailable = (choice: RememberingChoice) => refused("toolApprovalDialog.persistentUnavailableOneShot", label(choice));
+    const choice = (pattern: string | null, editing: RuleEditing, labelKey: string) => pattern !== null && rule.persistentAllowed
+      ? offered(pattern, editing, labelKey)
+      : refused("toolApprovalDialog.shellExactRuleUnavailable", labelKey);
+    return {
+      variant: "git-bash",
+      options: {
+        "deny-always": unavailable("deny-always"),
+        "allow-session": unavailable("allow-session"),
+        "allow-run": NO_RUN_ALLOW,
+        "allow-project": choice(rule.exactRule, null, "toolApprovalDialog.gitBashAllowExact"),
+        "allow-everywhere": choice(rule.gitBashPrefixRule, "inline", "toolApprovalDialog.gitBashAllowPrefix"),
+      },
+      warnsOnWildcardAllow: false,
+      allowChoices: ["allow-project", "allow-everywhere"],
+    };
+  }
   if (rule.floorSessionOnly === true) {
     // The host saves the session grant it holds for this card; there is no rule to show or edit.
     const once = (choice: RememberingChoice) => refused("toolApprovalDialog.persistentUnavailableOneShot", label(choice));
@@ -227,7 +245,14 @@ export function oneShotDecisionModel(reasonKey: string): ApprovalDecisionModel {
   };
 }
 
-/** What the middle button does with nothing selected: the first allow its dropdown offers (Allow for session when offered). */
+export function conversationAskDecisionModel(conversation: boolean): ApprovalDecisionModel {
+  const model = oneShotDecisionModel("toolApprovalDialog.persistentUnavailableOneShot");
+  if (!conversation) return model;
+  return { ...model, allowChoices: ["allow-session"],
+    options: { ...model.options, "allow-session": offered(null, null, "toolApprovalDialog.decisionAllowConversation") } };
+}
+
+/** What the middle button does with nothing selected: the first allow its dropdown offers. */
 export function defaultAllowChoice(model: ApprovalDecisionModel): RememberingChoice | null {
   return allowMenuChoices(model).find((choice) => model.options[choice].offered) ?? null;
 }

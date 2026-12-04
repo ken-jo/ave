@@ -11,6 +11,7 @@ import { ipcRenderer } from "electron";
 import { appearanceApiSurface } from "./appearance-api-surface.js";
 import { hasActiveUserGesture } from "./user-activation.js";
 import { workBoardApiSurface } from "./work-board-api-surface.js";
+import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../shared/conversation-shell-route.js";
 import { consumeUserKeyboardIntent } from "./gesture-intent.js";
 import type { UserKeyboardIntentSnapshot } from "../shared/chat-origin.js";
 import type { SideChatOperationFailure } from "../shared/side-chat-operation.js";
@@ -662,6 +663,15 @@ export function buildInternalApiSurface() {
       return () =>
         ipcRenderer.removeListener(PERMISSIONS.configChanged, listener);
     },
+    getConversationShellRoute: (sessionId: string): Promise<ConversationShellRouteResult> =>
+      ipcRenderer.invoke(PERMISSIONS.getConversationShellRoute, sessionId),
+    setConversationShellRoute: (sessionId: string, route: ConversationShellRoute): Promise<ConversationShellRouteResult> =>
+      ipcRenderer.invoke(PERMISSIONS.setConversationShellRoute, { sessionId, route, intent: ipcUserKeyboardIntent() }),
+    onConversationShellRouteChanged: (cb: (status: ConversationShellRouteStatus) => void) => {
+      const listener = (_event: unknown, status: ConversationShellRouteStatus) => cb(status);
+      ipcRenderer.on(PERMISSIONS.conversationShellRouteChanged, listener);
+      return () => ipcRenderer.removeListener(PERMISSIONS.conversationShellRouteChanged, listener);
+    },
     /** Read-only: honest OS sandbox capability for the current platform. */
     sandboxCapability: async () => ipcRenderer.invoke(PERMISSIONS.sandboxCapability),
     /** Hint event; the sandbox status snapshot changed in main (for example the Windows MXC check settled). Listeners re-read `sandboxCapability`. */
@@ -884,10 +894,11 @@ export function buildInternalApiSurface() {
 
   // routine_schedule; persistent routine list + lifecycle
   // With a project, only that project's items plus the unscoped ones stored before projects existed.
-  listRoutines: async (filter?: { projectRoot?: string }) => ipcRenderer.invoke(ROUTINES.list, filter),
+  listScheduleRunRecords: async (sessionId: string) => ipcRenderer.invoke(ROUTINES.listChatRecords, sessionId),
+  listRoutines: async (filter?: { projectRoot?: string; targetSessionId?: string; includeCompletedConnected?: boolean }) => ipcRenderer.invoke(ROUTINES.list, filter),
 
   removeRoutine: async (id: string) => ipcRenderer.invoke(ROUTINES.remove, id),
-  triggerRoutineNow: async (id: string) => ipcRenderer.invoke(ROUTINES.triggerNow, id),
+  triggerRoutineNow: async (id: string, expectedChatId?: string) => ipcRenderer.invoke(ROUTINES.triggerNow, id, expectedChatId),
   listPendingRoutineResults: async () =>
     ipcRenderer.invoke(ROUTINES.pendingResults) as Promise<
       import("../shared/routines-types.js").RoutineFiredPayload[]

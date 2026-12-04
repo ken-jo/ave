@@ -4,6 +4,8 @@ import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 import { PermissionTestResources } from "./test-resources.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +14,8 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { UnavailableRiskClassifier, RuleBasedRiskClassifier, _internal, type ToolInvocationContext } from "../reviewer/risk-classifier.js";
 import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
+
+withSourceHostResources();
 
 const resources = new PermissionTestResources();
 const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true,
@@ -126,9 +130,9 @@ describe("confined shell mode and review policy", () => {
       for (const pattern of ["bash", ...(command.startsWith("rm") ? ["Bash(rm *)"] : [])]) {
         manager.setRules([{ pattern, action }]);
         const result = check(command);
-        expect(result).toMatchObject(action === "deny" ? { decision: "deny" } : { decision: "ask", reviewer: { route: "foreground-auto" } });
+        expect(result).toMatchObject(action === "deny" ? { decision: "deny" } : { decision: "ask", reasonCode: "rule-ask" });
         expect(result.forceModal).toBeUndefined();
-        if (action === "deny") expect(result.reviewer).toBeUndefined();
+        expect(result.reviewer).toBeUndefined();
       }
     }
   });

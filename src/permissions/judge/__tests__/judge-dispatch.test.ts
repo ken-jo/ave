@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { setReviewerForTest } from "../../../__tests__/support/reviewer-judge.js";
 import { ApprovalGate, type ApprovalRequest } from "../../approval-gate.js";
 import { sentApprovalCards } from "../../../__tests__/test-helpers.js";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../../main/host-resources.js";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+withSourceHostResources();
+
 import { PermissionManager, type PermissionCheckContext } from "../../permission-manager.js";
 import { readJudgeSettings } from "../../permission-settings-store.js";
 import { PermissionTestResources } from "../../__tests__/test-resources.js";
@@ -172,10 +174,9 @@ describe("judge approval-path placement", () => {
     const subject = makeSubject();
     const provider = external(subject, { decision: "allow", rationale: "permitted" });
     subject.manager.setRules([{ pattern: "bash", action }]);
-    // Ask rules enter mode/human; only allow and deny rules are final here.
-    expect((await checkAndDispatch(subject)).decision).toBe(action === "ask" ? "allow" : action);
-    expect(provider.requests).toHaveLength(action === "ask" ? 1 : 0);
-    expect(judgeRecords(subject.audit)).toHaveLength(action === "ask" ? 1 : 0);
+    expect((await checkAndDispatch(subject)).decision).toBe(action);
+    expect(provider.requests).toHaveLength(0);
+    expect(judgeRecords(subject.audit)).toHaveLength(0);
   });
 
   it.each([

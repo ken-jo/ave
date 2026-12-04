@@ -1,9 +1,10 @@
+import { isRoutinePanelRequest } from "../shared/routine-panel-request.js";
 // Persist future-triggered routines across restarts; calendar-event lookup belongs to plugins.
 import { t } from "../i18n/index.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { RoutinesStore } from "../main/routines-store.js";
 import type { RoutineExecution, RoutineRepeat, RoutineSchedule } from "../main/routines-store.js";
-import type { RoutineEditPatch } from "../shared/routines-types.js";
+import { requestsScheduleChatLink, type RoutineEditPatch } from "../shared/routines-types.js";
 import {
   MAX_CRON_EXPR_LENGTH,
   MAX_FUTURE_OFFSET_MS,
@@ -107,7 +108,7 @@ function routineScheduleApprovalCacheKey(rawInput: unknown): string {
   if (!action) return "action:invalid";
   // An agent update or remove only ever reaches an item connected to its own chat.
   if (action !== "add") return `action:${action}:connect:this-chat:item:${typeof input.routineId === "string" ? input.routineId : "invalid"}`;
-  const connect = input.connectToThisChat === true ? "this-chat" : "no";
+  const connect = !isRoutinePanelRequest() && requestsScheduleChatLink(input.execution, input.connectToThisChat) ? "this-chat" : "no";
   const allowedPlugins = parseAllowedPlugins(input.allowedPlugins);
   if (!allowedPlugins) return `action:add:connect:${connect}:scope:invalid`;
   if (allowedPlugins.length === 0) return `action:add:connect:${connect}:scope:deny-all`;
@@ -258,12 +259,15 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
 
       // 대화에 연결: the host binds the calling chat; a session id in the input is never read.
       let targetSessionId: string | undefined;
-      if (a.connectToThisChat === true) {
-        if (a.execution !== "llm-session") return errorResult("connectToThisChat needs execution='llm-session': a notification has no turn");
-        targetSessionId = typeof sessionId === "string" && sessionId ? deps.chatForSession(sessionId) : undefined;
-        if (!targetSessionId) return errorResult("connectToThisChat needs a saved chat to connect to");
-      } else if (a.connectToThisChat !== undefined && a.connectToThisChat !== false) {
+      if (a.connectToThisChat !== undefined && typeof a.connectToThisChat !== "boolean") {
         return errorResult("connectToThisChat must be a boolean");
+      }
+      if (a.connectToThisChat === true && a.execution !== "llm-session") {
+        return errorResult("connectToThisChat needs execution='llm-session': a notification has no turn");
+      }
+      if (typeof sessionId === "string" && !isRoutinePanelRequest() && requestsScheduleChatLink(a.execution, a.connectToThisChat)) {
+        targetSessionId = deps.chatForSession(sessionId);
+        if (!targetSessionId && a.connectToThisChat === true) return errorResult("connectToThisChat needs a saved chat to connect to");
       }
 
       const execution = a.execution;

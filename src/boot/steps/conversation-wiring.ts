@@ -69,10 +69,10 @@ const log = createLogger("ave");
 /** Read loops lazily and report only sessions held by a different loop. */
 export function sessionHeldByOtherLoop(
   loops: () => Iterable<ConversationLoop>,
-  self: () => ConversationLoop,
-): (sessionId: string) => boolean {
-  return (sessionId) => {
-    const me = self();
+  self: () => ConversationLoop | undefined,
+): (sessionId: string, includeSelf?: boolean) => boolean {
+  return (sessionId, includeSelf) => {
+    const me = includeSelf ? undefined : self();
     for (const loop of loops()) {
       if (loop !== me && (loop.getSessionId() === sessionId || loop.getSessionLoadTarget?.() === sessionId)) return true;
     }
@@ -288,8 +288,11 @@ export async function wireConversation(
   // Main, group and routine loops share storage, so held-session checks must inspect every other loop. A routine loop holds a chat only
   // while a connected schedule runs in it.
   const groupLoops = new Map<string, ConversationLoop>();
-  const sessionHeldElsewhereFor = (self: () => ConversationLoop) =>
-    sessionHeldByOtherLoop(() => [conversationLoop, ...groupLoops.values(), ...routineEngine.liveLoops()], self);
+  const sessionHeldElsewhereFor = (self: () => ConversationLoop) => {
+    const heldByOtherLoop = sessionHeldByOtherLoop(() => [conversationLoop, ...groupLoops.values(), ...routineEngine.liveLoops()], self);
+    return (sessionId: string, includeSelf?: boolean): boolean =>
+      memoryManager.sessions.isSessionDeletionActive(sessionId) || heldByOtherLoop(sessionId, includeSelf);
+  };
   const rationaleBindings = createLoopRationaleBindings({
     service: rationaleHostService,
     permissionManager,

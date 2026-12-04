@@ -15,6 +15,7 @@ import { CONNECTED_BAR } from "./chat-link.js";
 import type { PlannedScheduleCard, RunningScheduleCard, BoardScheduleCards } from "./board-schedule.js";
 
 function runsAs(routine: RoutineRecord): string {
+  if (routine.chatDeletionStatus) return t(routine.chatDeletionStatus === "failed" ? "schedulePanel.chatDeletionFailed" : "schedulePanel.chatDeletionFinalizing");
   if (routine.execution === "notification-only") return t("schedulePanel.runsAsNotification");
   return t(routine.targetSessionId ? "schedulePanel.runsInConnectedChat" : "schedulePanel.runsInNewChat");
 }

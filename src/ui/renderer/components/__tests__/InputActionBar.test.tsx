@@ -8,6 +8,7 @@ import { ComposerSandboxRow, ComposerStatusRow, InputActionBar } from "../InputA
 import { SessionGoalPanel } from "../SessionGoalPanel.js";
 import { SessionTasksPanel } from "../SessionTasksPanel.js";
 import { MAIN_WINDOW_MIN_WIDTH } from "../../../../shared/shell-geometry.js";
+import type { ConversationShellRoute, ConversationShellRouteStatus } from "../../../../shared/conversation-shell-route.js";
 import type { AveApi } from "../../types.js";
 import type { RolePreset } from "../../../../data/role-presets.js";
 import type {
@@ -152,7 +153,7 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number)
     onOpenModelSettings: vi.fn(),
   };
   const rowKeys = new Set<string>([
-    "statusRow", "ringSlot", "tasksSlot", "goalSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
+    "sessionId", "statusRow", "ringSlot", "tasksSlot", "goalSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
     "enableThinkingChat", "reasoningAvailable", "onToggleThinking",
   ]);
   for (const [key, value] of Object.entries(overrides)) {
@@ -1413,4 +1414,106 @@ describe("localized configured route billing accessibility", () => {
       }
     });
   }
+});
+
+describe("conversation shell route control", () => {
+  function mockRoutes(availability: ConversationShellRouteStatus["availability"] = "available") {
+    let listener: ((status: ConversationShellRouteStatus) => void) | undefined;
+    const routes = new Map<string, ConversationShellRoute>();
+    const status = (sessionId: string): ConversationShellRouteStatus => ({
+      sessionId, route: routes.get(sessionId) ?? "contained", availability,
+    });
+    const setConversationShellRoute = vi.fn(async (sessionId: string, route: ConversationShellRoute) => {
+      routes.set(sessionId, route);
+      listener?.(status(sessionId));
+      return { ok: true as const, status: status(sessionId) };
+    });
+    Object.assign(window.ave.permission, {
+      getConversationShellRoute: vi.fn(async (sessionId: string) => ({ ok: true, status: status(sessionId) })),
+      setConversationShellRoute,
+      onConversationShellRouteChanged: (callback: typeof listener) => {
+        listener = callback;
+        return () => { listener = undefined; };
+      },
+    });
+    return { setConversationShellRoute, publish: (sessionId: string) => listener?.(status(sessionId)), routes };
+  }
+
+  it("turns on in the popover and turns off from the persistent chip", async () => {
+    const route = mockRoutes();
+    const view = renderBar({ sessionId: "first" });
+    fireEvent.click(view.getByTestId("iab-status-permission"));
+    const toggle = await view.findByRole("checkbox", { name: t("inputActionBar.conversationIsolationLabel") });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(await view.findByText(t("inputActionBar.conversationIsolationEffect"))).toBeVisible();
+    expect(route.setConversationShellRoute).toHaveBeenLastCalledWith("first", "host");
+    expect(toggle).toBeChecked();
+    expect(view.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(view.getByTestId("iab-status-permission"));
+    const chip = view.getByTestId("composer-host-commands");
+    expect(chip).toBeVisible();
+    fireEvent.click(chip);
+    await waitFor(() => expect(view.queryByTestId("composer-host-commands")).toBeNull());
+    expect(route.setConversationShellRoute).toHaveBeenLastCalledWith("first", "contained");
+  });
+
+  it("shows a restore failure beside the chip with the permissions popover closed", async () => {
+    const route = mockRoutes();
+    route.routes.set("first", "host");
+    route.setConversationShellRoute.mockRejectedValueOnce(new Error("Fixture IPC failure"));
+    const view = renderBar({ sessionId: "first" });
+    const chip = await view.findByTestId("composer-host-commands");
+    fireEvent.click(chip);
+    const error = t("inputActionBar.conversationIsolationUpdateFailed");
+    expect(await view.findByRole("alert")).toHaveTextContent(error);
+    expect(chip).toHaveAccessibleDescription(error);
+    expect(chip).toBeEnabled();
+    expect(view.queryByTestId("conversation-shell-route-row")).toBeNull();
+    fireEvent.click(chip);
+    await waitFor(() => expect(view.queryByTestId("composer-host-commands")).toBeNull());
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("follows the active session and ignores route updates for other sessions", async () => {
+    const route = mockRoutes();
+    route.routes.set("first", "host");
+    const row = (sessionId: string) => (
+      <TooltipProvider>
+        <ComposerStatusRow sessionId={sessionId} ringSlot={<span />} enableThinkingChat={false}
+          onToggleThinking={vi.fn()} statusRow={defaultStatusRow} onOpenModelSettings={vi.fn()} />
+      </TooltipProvider>
+    );
+    const view = render(row("first"));
+    expect(await view.findByTestId("composer-host-commands")).toBeVisible();
+    view.rerender(row("second"));
+    act(() => route.publish("first"));
+    expect(view.queryByTestId("composer-host-commands")).toBeNull();
+    route.routes.set("second", "host");
+    act(() => route.publish("second"));
+    expect(await view.findByTestId("composer-host-commands")).toBeVisible();
+  });
+
+  it.each([
+    ["workload-broker-active", "inputActionBar.conversationIsolationWorkloadBroker"],
+    ["environment-forced", "inputActionBar.conversationIsolationEnvironmentForced"],
+    ["home-trust-pending", "inputActionBar.conversationIsolationHomeTrustPending"],
+    ["session-authority-withheld", "inputActionBar.conversationIsolationWithheld"],
+  ] as const)("shows why the control is disabled when %s", async (availability, reason) => {
+    const route = mockRoutes(availability);
+    const view = renderBar({ sessionId: "first" });
+    fireEvent.click(view.getByTestId("iab-status-permission"));
+    const toggle = await view.findByRole("checkbox", { name: t("inputActionBar.conversationIsolationLabel") });
+    expect(toggle).toBeDisabled();
+    expect(view.getByText(t(reason))).toBeVisible();
+    expect(route.setConversationShellRoute).not.toHaveBeenCalled();
+  });
+
+  it("hides the conversation control when the boot route cannot be toggled", async () => {
+    mockRoutes("hidden");
+    const view = renderBar({ sessionId: "first" });
+    fireEvent.click(view.getByTestId("iab-status-permission"));
+    await view.findByTestId("permission-quick-picker-sandbox");
+    expect(view.queryByTestId("conversation-shell-route-row")).toBeNull();
+  });
 });

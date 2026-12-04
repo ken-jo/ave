@@ -10,13 +10,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../../../components/ui/dropdown-menu.js";
-import type { RoutineRecord } from "../../../../shared/routines-types.js";
+import { scheduleRunKey, type RoutineRecord, type RoutineRun } from "../../../../shared/routines-types.js";
 import { isRecord } from "../../../../shared/is-record.js";
 import { formatLocalClock, formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { AveApi } from "../../types.js";
 import { formatIpcError } from "../../format-ipc-error.js";
+import { reasonText } from "../../hooks/use-work-board-run.js";
+
 import { describeSchedule } from "../RoutinePanel.js";
-import { routineTitle } from "./ScheduleItemPopover.js";
+import { ScheduleRecentRuns, ScheduleRunIcon, scheduleRunLabel } from "./ScheduleRecentRuns.js";
+import { RunMetrics } from "./RunMetrics.js";
+import { routineTitle }
+ from "./ScheduleItemPopover.js";
 
 /** As long as the panel's: the delete commits when it runs out. */
 const CHIP_UNDO_MS = 6_000;
@@ -25,7 +30,7 @@ const CHIP_REFRESH_MS = 30_000;
 
 type ChipApi = Pick<AveApi,
   | "listRoutines" | "pauseRoutine" | "resumeRoutine" | "triggerRoutineNow" | "updateRoutine" | "removeRoutine"
-  | "onRoutineFired" | "onRoutineRunningStarted" | "onRoutineRunningFinished" | "onRoutineFailed">;
+  | "acknowledgeRoutineFailure" | "onRoutinesChanged" | "onRoutineFired" | "onRoutineRunningStarted" | "onRoutineRunningFinished" | "onRoutineFailed">;
 
 /** "매일 09:00": the item's repeat and time, short enough for a header chip. */
 function chipSchedule(routine: Pick<RoutineRecord, "schedule" | "trigger">): string {
@@ -49,20 +54,28 @@ const failed = (r: RoutineRecord) => Boolean(r.lastFailure && !r.lastFailure.ack
  * `refreshKey` changes (a turn ended, or the chat came back into view). */
 function useConnectedItems(api: ChipApi, sessionId: string | null | undefined, refreshKey: unknown, onRead: () => void) {
   const [items, setItems] = useState<RoutineRecord[]>([]);
-  const [running, setRunning] = useState<ReadonlySet<string>>(() => new Set());
+  const [running, setRunning] = useState<ReadonlyMap<string, string>>(() => new Map());
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  const readSequence = useRef(0);
+  const activeSession = useRef(sessionId);
+  activeSession.current = sessionId;
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const onReadRef = useRef(onRead);
   onReadRef.current = onRead;
   const refresh = useCallback(async () => {
+    const sequence = ++readSequence.current;
     if (!sessionId) { setItems([]); return; }
     try {
-      const list = await api.listRoutines();
-      if (!mounted.current) return;
-      setItems(list.routines.filter((r) => r.targetSessionId === sessionId && !r.dismissedAt));
+      const list = await api.listRoutines({ targetSessionId: sessionId });
+      if (!mounted.current || activeSession.current !== sessionId || readSequence.current !== sequence) return;
+      setItems(list.routines.filter((r) => r.targetSessionId === sessionId));
+      if (list.running) setRunning(new Map(list.running.map(({ routineId, firedAt }) => [routineId, firedAt])));
       onReadRef.current();
     } catch {
-      if (mounted.current) setItems([]);
+      if (mounted.current && activeSession.current === sessionId && readSequence.current === sequence) setItems([]);
     }
   }, [api, sessionId]);
   useEffect(() => { void refresh(); }, [refresh, refreshKey]);
@@ -73,11 +86,12 @@ function useConnectedItems(api: ChipApi, sessionId: string | null | undefined, r
   }, [refresh, sessionId]);
   useEffect(() => {
     const unsubs = [
+      api.onRoutinesChanged?.(() => void refresh()),
       api.onRoutineFired?.(() => void refresh()),
       api.onRoutineFailed?.(() => void refresh()),
-      api.onRoutineRunningStarted?.(({ routineId }) => { setRunning((prev) => new Set(prev).add(routineId)); void refresh(); }),
+      api.onRoutineRunningStarted?.(({ routineId, firedAt }) => { setRunning((prev) => new Map(prev).set(routineId, firedAt)); void refresh(); }),
       api.onRoutineRunningFinished?.((routineId) => {
-        setRunning((prev) => { const next = new Set(prev); next.delete(routineId); return next; });
+        setRunning((prev) => { const next = new Map(prev); next.delete(routineId); return next; });
         void refresh();
       }),
     ];
@@ -137,7 +151,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
     setPendingDelete(id);
   };
 
-  const shown = items.filter((r) => r.id !== pendingDelete);
+  const shown = items.filter((r) => r.targetSessionId === sessionId && r.id !== pendingDelete);
   const undo = pendingDelete ? (
     <span role="status" className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" data-testid="schedule-chip-undo">
       {t("schedulePanel.deleted")}
@@ -151,7 +165,10 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
 
   const one = shown.length === 1 ? shown[0] : null;
   const anyRunning = shown.some((r) => running.has(r.id));
-  const anyFailed = shown.some(failed);
+  const anyFailed = shown.some((routine) => {
+    const last = routine.runs?.at(-1);
+    return failed(routine) && (!last || last.firedAt === routine.lastFailure?.firedAt);
+  });
   const allPaused = shown.every((r) => r.pausedAt);
   const label = anyRunning ? t("schedulePanel.chipRunning")
     : anyFailed ? t("schedulePanel.chipFailed")
@@ -161,6 +178,10 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
   const tone = anyFailed && !anyRunning ? "border-destructive/(--opacity-strong) text-destructive"
     : allPaused && !anyRunning ? "border-border text-muted-foreground"
     : "border-info/(--opacity-medium) bg-info/(--opacity-subtle) text-info";
+  const latest = shown.flatMap((routine) => routine.runs?.at(-1) ?? []).sort((a, b) => b.firedAt.localeCompare(a.firedAt))[0];
+  const dot = !anyRunning && !anyFailed
+    ? latest?.status === "done" ? "bg-success" : latest?.status === "skipped" ? "bg-warning" : undefined
+    : undefined;
   const Icon = anyFailed && !anyRunning ? AlertCircle : allPaused && !anyRunning ? Pause : AlarmClock;
 
   return (
@@ -175,51 +196,73 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
           >
             <Icon className="h-3.5 w-3.5" aria-hidden />
             <span className="truncate">{label}</span>
+            {dot && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} title={t("schedulePanel.lastResult")} />}
             <ChevronDown className="h-3 w-3" aria-hidden />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-80" data-testid="schedule-chat-chip-menu">
-          {shown.map((routine, index) => (
-            <Fragment key={routine.id}>
-              {index > 0 && <DropdownMenuSeparator />}
-              <div className="space-y-0.5 px-2 py-1.5">
-                <div className="flex items-center gap-1 text-sm font-semibold text-info">
-                  <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="truncate">{routineTitle(routine)} · {chipSchedule(routine)}</span>
+        <DropdownMenuContent align="start" className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-80 overflow-y-auto" data-testid="schedule-chat-chip-menu">
+          {shown.map((routine, index) => {
+            const runningAt = running.get(routine.id);
+            const runs = [...(routine.runs ?? [])].reverse();
+            return (
+              <Fragment key={routine.id}>
+                {index > 0 && <DropdownMenuSeparator />}
+                <div className="space-y-0.5 px-2 py-1.5">
+                  <div className="flex items-center gap-1 text-sm font-semibold text-info">
+                    <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    <span className="truncate">{routineTitle(routine)} · {chipSchedule(routine)}</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {routine.dismissedAt ? t("schedulePanel.runDone") : routine.pausedAt ? t("schedulePanel.nextRunPaused")
+                      : routine.schedule?.at ? t("schedulePanel.chipNext", { when: formatMediumDateTime(routine.schedule.at) })
+                      : describeSchedule(routine)}
+                    {" · "}{t("schedulePanel.chipConnected")}
+                  </p>
+                  {routine.chatDeletionStatus === "failed" && (
+                    <p className="text-xs text-warning" role="status">{t("schedulePanel.chatDeletionFailed")}</p>
+                  )}
+                  {routine.prePrompt ? <p className="line-clamp-2 text-xs text-foreground">{routine.prePrompt}</p> : null}
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  {routine.pausedAt ? t("schedulePanel.nextRunPaused")
-                    : routine.schedule?.at ? t("schedulePanel.chipNext", { when: formatMediumDateTime(routine.schedule.at) })
-                    : describeSchedule(routine)}
-                  {" · "}{t("schedulePanel.chipConnected")}
-                </p>
-                {routine.prePrompt ? <p className="line-clamp-2 text-xs text-foreground">{routine.prePrompt}</p> : null}
-              </div>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => onOpenRoutine(routine.id)}>
-                <CalendarDays className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipOpenInSchedule")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id))}>
-                <Play className="mr-2 h-4 w-4" aria-hidden />
-                <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void runAction(() => routine.pausedAt ? api.resumeRoutine(routine.id) : api.pauseRoutine(routine.id))}>
-                {routine.pausedAt ? <Play className="mr-2 h-4 w-4" aria-hidden /> : <Pause className="mr-2 h-4 w-4" aria-hidden />}
-                {t(routine.pausedAt ? "schedulePanel.resume" : "schedulePanel.pause")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onOpenRoutine(routine.id)}>
-                <Pencil className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipEdit")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void runAction(() => api.updateRoutine(routine.id, { targetSessionId: null }))}>
-                <Unlink className="mr-2 h-4 w-4" aria-hidden />
-                <span className="flex flex-col"><span>{t("schedulePanel.chipUnlink")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipUnlinkHint")}</span></span>
-              </DropdownMenuItem>
-              <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => startDelete(routine.id)}>
-                <Trash2 className="mr-2 h-4 w-4" aria-hidden />
-                <span className="flex flex-col"><span>{t("schedulePanel.chipDelete")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipDeleteHint")}</span></span>
-              </DropdownMenuItem>
-            </Fragment>
-          ))}
+                <ScheduleLastResult routine={routine} last={runs[0]} runningAt={runningAt}
+                  onRun={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}
+                  onDismiss={(firedAt) => void runAction(() => api.acknowledgeRoutineFailure(routine.id, firedAt))}
+                  onReveal={(firedAt) => requestAnimationFrame(() => {
+                    document.getElementById(scheduleRunKey(routine.id, firedAt))?.scrollIntoView?.({ block: "center" });
+                  })} />
+                <div className="px-2 py-1.5">
+                  <ScheduleRecentRuns runs={runs} runningAt={runningAt} limit={4}
+                    renderAction={() => (
+                      <DropdownMenuItem className="px-0 py-0 text-xs underline" onSelect={() => onOpenRoutine(routine.id)}>
+                        {t("schedulePanel.viewRun")}
+                      </DropdownMenuItem>
+                    )} />
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => onOpenRoutine(routine.id)}>
+                  <CalendarDays className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipOpenInSchedule")}
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}>
+                  <Play className="mr-2 h-4 w-4" aria-hidden />
+                  <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={Boolean(routine.dismissedAt)} onSelect={() => void runAction(() => routine.pausedAt ? api.resumeRoutine(routine.id) : api.pauseRoutine(routine.id))}>
+                  {routine.pausedAt ? <Play className="mr-2 h-4 w-4" aria-hidden /> : <Pause className="mr-2 h-4 w-4" aria-hidden />}
+                  {t(routine.pausedAt ? "schedulePanel.resume" : "schedulePanel.pause")}
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={Boolean(routine.dismissedAt)} onSelect={() => onOpenRoutine(routine.id)}>
+                  <Pencil className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipEdit")}
+                </DropdownMenuItem>
+                <DropdownMenuItem disabled={Boolean(routine.dismissedAt)} onSelect={() => void runAction(() => api.updateRoutine(routine.id, { targetSessionId: null }))}>
+                  <Unlink className="mr-2 h-4 w-4" aria-hidden />
+                  <span className="flex flex-col"><span>{t("schedulePanel.chipUnlink")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipUnlinkHint")}</span></span>
+                </DropdownMenuItem>
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => startDelete(routine.id)}>
+                  <Trash2 className="mr-2 h-4 w-4" aria-hidden />
+                  <span className="flex flex-col"><span>{t("schedulePanel.chipDelete")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipDeleteHint")}</span></span>
+                </DropdownMenuItem>
+              </Fragment>
+            );
+          })}
         </DropdownMenuContent>
       </DropdownMenu>
       {undo}
@@ -228,7 +271,73 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
   );
 }
 
-/** Under a routine_schedule add's tool row (boards 15 and 21): "스케줄 추가됨 · 이 대화에 연결 · 다음 …" with 스케줄에서 보기. A
+function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReveal }: {
+  routine: RoutineRecord;
+  last?: RoutineRun;
+  runningAt?: string;
+  onRun: () => void;
+  onDismiss: (firedAt: string) => void;
+  onReveal: (firedAt: string) => void;
+}) {
+  const failure = failed(routine) ? routine.lastFailure : undefined;
+  const lastFailure = routine.lastFailure;
+  const matchingFailure = last?.status === "failed" && last.firedAt === lastFailure?.firedAt ? lastFailure : undefined;
+  const previousFailure = last && failure && !matchingFailure ? failure : undefined;
+  const resultFailure = last ? matchingFailure : failure;
+  const resultRunningAt = last ? undefined : runningAt;
+  const legacyTime = routine.lastFiredAt;
+  const status = last?.status ?? (resultRunningAt ? "running" : resultFailure ? "failed" : undefined)
+    ?? (routine.lastSkippedReason ? "skipped" : legacyTime ? "done" : undefined);
+  const at = last?.firedAt ?? resultRunningAt ?? resultFailure?.firedAt ?? legacyTime;
+  const failureReason = (last?.status === "failed" ? last.reason : undefined)
+    ?? (resultFailure?.kind === "error" ? resultFailure.reason : undefined);
+  const label = resultRunningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(resultRunningAt) })
+    : resultFailure?.kind === "shutdown-timeout" ? t("schedulePanel.lastRunTimedOut")
+    : status === "failed" ? failureReason
+      ? t("schedulePanel.lastRunFailed", { reason: reasonText(failureReason) ?? failureReason })
+      : t("schedulePanel.lastRunFailedWithoutReason")
+    : last ? scheduleRunLabel(last)
+    : status === "skipped" ? routine.lastSkippedReason === "chat-busy" && at
+      ? t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(at) }) : t("schedulePanel.runSkippedMissingPlugins")
+    : status === "done" ? t("schedulePanel.runDone") : t("schedulePanel.neverRun");
+  return (
+    <div className="space-y-1 px-2 py-1.5" data-testid="schedule-last-result">
+      <div className="text-xs font-medium text-muted-foreground">{t("schedulePanel.lastResult")}</div>
+      <div className="flex items-start gap-1.5 break-words text-xs">
+        {status && <ScheduleRunIcon status={status} />}
+        <span>
+          {label}
+          {at && status !== "running" && status !== "skipped" && <> · {formatMediumDateTime(at)}</>}
+          {!status && routine.schedule?.at && <> · {t("schedulePanel.firstRun", { when: formatMediumDateTime(routine.schedule.at) })}</>}
+          {status !== "running" && last?.firedAt === at && <RunMetrics metrics={last?.metrics} />}
+        </span>
+      </div>
+      {previousFailure && (
+        <div className="flex items-start gap-1.5 break-words text-xs" data-testid="schedule-previous-failure">
+          <ScheduleRunIcon status="failed" />
+          <span>
+            {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt) })}{" "}
+            {previousFailure.kind === "error" ? previousFailure.reason : t("schedulePanel.lastRunTimedOut")}
+          </span>
+        </div>
+      )}
+      {failure && (
+        <div className="flex gap-2">
+          <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onDismiss(failure.firedAt)}>{t("schedulePanel.dismissFailure")}</DropdownMenuItem>
+        </div>
+      )}
+      {status === "done" && last && (
+        <DropdownMenuItem className="px-0 py-0 text-xs underline" onSelect={() => onReveal(last.firedAt)}>
+          {t("schedulePanel.viewResultInChat")}
+        </DropdownMenuItem>
+      )}
+    </div>
+  );
+}
+
+/** Under a routine_schedule
+ add's tool row (boards 15 and 21): "스케줄 추가됨 · 이 대화에 연결 · 다음 …" with 스케줄에서 보기. A
  * change, a removal and a failed call keep only their tool row. */
 export function ScheduleToolResultLine({ name, input, result, failed, onOpenRoutine }: {
   name: string;

@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
@@ -8,6 +9,8 @@ import { homedir, platform } from "node:os";
 import { RoutinesStore, MAX_PERSISTED_ROUTINES, MAX_LLM_SESSION_ROUTINES, MAX_CRON_EXPR_LENGTH, MAX_ROUTINE_SOURCE_LENGTH, MAX_ROUTINE_FAILURE_REASON_LENGTH } from "../routines-store.js";
 import { futureIso, tempRoutinesStore } from "./routines-fixture.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
+
+withSourceHostResources();
 
 describe("RoutinesStore v2 — basic persistence", () => {
   it("adds a notification-only routine and reads it back", withRoutinesStore(async ({ store }) => {
@@ -1003,14 +1006,14 @@ describe("routine run metrics", () => {
     const second = new Date().toISOString();
     await store.update(item.id, { lastFiredAt: second });
     const metrics = { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } };
-    await store.recordRunOutcome(item.id, second, { ok: true }, { ...metrics, startedAt: second }, "chat");
-    await store.recordRunOutcome(item.id, first, { ok: false, kind: "error", reason: "failed after spend" }, metrics, "chat");
+    await store.recordRunOutcome(item.id, second, { ok: true }, { ...metrics, startedAt: second }, "chat", "chat");
+    await store.recordRunOutcome(item.id, first, { ok: false, kind: "error", reason: "failed after spend" }, metrics, "chat", "chat");
     metrics.tokens.input = 1;
     const reloaded = new RoutinesStore(filePath);
     await reloaded.load();
     expect(reloaded.list()[0]!.runs).toEqual([
-      { routineId: item.id, firedAt: first, status: "failed", sessionId: "chat", metrics: { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
-      { routineId: item.id, firedAt: second, status: "done", sessionId: "chat", metrics: { startedAt: second, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
+      { routineId: item.id, firedAt: first, status: "failed", reason: "failed after spend", sessionId: "chat", owningChatId: "chat", metrics: { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
+      { routineId: item.id, firedAt: second, status: "done", sessionId: "chat", owningChatId: "chat", metrics: { startedAt: second, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
     ]);
     expect(reloaded.list()[0]!.lastFailure).toBeUndefined();
     reloaded.list()[0]!.runs![0]!.metrics!.tokens!.input = 2;
@@ -1028,7 +1031,7 @@ describe("routine run metrics", () => {
 
   it("rejects invalid metrics rather than persisting silent defaults", withRoutinesStore(async ({ store }) => {
     const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "n", schedule: { at: futureIso() } });
-    await expect(store.recordRunOutcome(item.id, "2026-11-05T00:00:00.000Z", { ok: true }, { startedAt: "invalid", durationMs: -1 })).rejects.toThrow("Invalid routine run metrics");
+    await expect(store.recordRunOutcome(item.id, "2026-11-05T00:00:00.000Z", { ok: true }, { startedAt: "invalid", durationMs: -1 })).rejects.toThrow("Invalid routine run outcome");
   }));
 });
 
@@ -1084,5 +1087,45 @@ describe("routine metrics retention", () => {
     expect(recorded.lastFailure).toBeUndefined();
     expect(recorded.dismissedAt).toBe(fired!.dismissedAt);
     expect(recorded.runs![0]).toMatchObject({ status: "done", metrics: { durationMs: 12 } });
+  }));
+});
+
+describe("schedule run history", () => {
+  it("reloads legacy outcomes and retains new skip and failure reasons", withRoutinesStore(async ({ store, dir }) => {
+    const routine = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Check status",
+      schedule: { at: futureIso(), repeat: { kind: "daily" } } });
+    const anchor = Date.now() - 3_600_000;
+    const fireAt = (offset: number) => new Date(anchor + offset).toISOString();
+    const [done, failed, skipped, failedWithReason] = [fireAt(0), fireAt(1), fireAt(2), fireAt(3)] as const;
+    const file = join(dir, "routines.json");
+    writeFileSync(file, JSON.stringify({ version: 2, routines: [{ ...routine, lastFiredAt: skipped, runs: [
+      { routineId: routine.id, firedAt: done, status: "done" },
+      { routineId: routine.id, firedAt: failed, status: "failed" },
+    ] }] }));
+    await store.load();
+    await store.markChatBusy(routine.id, skipped, null);
+    await store.recordRunOutcome(routine.id, failedWithReason, { ok: false, kind: "error", reason: "Service unavailable" });
+    await store.load();
+    expect(store.list()[0]?.runs).toEqual([
+      { routineId: routine.id, firedAt: done, status: "done" },
+      { routineId: routine.id, firedAt: failed, status: "failed" },
+      { routineId: routine.id, firedAt: skipped, status: "skipped", reason: { code: "chat-busy" }, owningChatId: null },
+      { routineId: routine.id, firedAt: failedWithReason, status: "failed", reason: "Service unavailable", owningChatId: null },
+    ]);
+  }));
+
+  it("keeps valid rows and the routine after rejecting an unknown run status", withRoutinesStore(async ({ store, dir }) => {
+    const good = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Valid routine", schedule: { at: futureIso() } });
+    const id = "unknown-run-status";
+    const before = { routineId: id, firedAt: "2026-11-04T09:00:00.000Z", status: "done" };
+    const after = { routineId: id, firedAt: "2026-11-06T09:00:00.000Z", status: "failed" };
+    writeFileSync(join(dir, "routines.json"), JSON.stringify({ version: 2, routines: [good, {
+      ...good, id, runs: [before, { ...before, status: "unrecognized" }, after],
+    }] }));
+    await store.load();
+    expect(store.list().find((routine) => routine.id === id)?.runs).toEqual([before, after]);
+    await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Another routine", schedule: { at: futureIso() } });
+    await store.load();
+    expect(store.list().find((routine) => routine.id === id)?.runs).toEqual([before, after]);
   }));
 });

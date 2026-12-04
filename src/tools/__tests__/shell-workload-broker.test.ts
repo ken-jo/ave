@@ -885,7 +885,7 @@ describe("brokered workload shell execution", () => {
 
     const result = await new BashTool().execute(
       { command: "printf host-ok", timeoutSeconds: 10 },
-      context({ cwd: process.cwd() }),
+      context({ legacyPlan: getHostShellExecutionPlan(), cwd: process.cwd() }),
     );
 
     expect(result).toMatchObject({ output: "host-ok", isError: false });

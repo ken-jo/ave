@@ -49,6 +49,29 @@ function request(evidence: Partial<PermissionDecisionRequest> = {}): PermissionD
   return { tool: READ, mode: "default", headless: false, ...evidence };
 }
 
+describe("Windows Git Bash host decisions", () => {
+  const saved = { gitBashHostRule: "GitBashPrefix(git status)" };
+  const floor = { code: "sandbox-unavailable", reason: "This Bash interpreter needs local approval." } as const;
+  const check = (overrides: Partial<PermissionDecisionRequest> = {}) =>
+    decidePermission(request({ tool: SHELL, mode: "allow", floor, rules: saved, ...overrides }));
+
+  it("accepts an eligible saved project rule on the sole floor", () => {
+    expect(check()).toMatchObject({ outcome: "allow", reasonCode: "git-bash-host-rule" });
+  });
+
+  it("keeps deny, ask, and fresh-human decisions above a saved project rule", () => {
+    expect(check({ rules: { ...saved, deny: "Bash(git status)" } }).outcome).toBe("deny");
+    expect(check({ rules: { ...saved, ask: "Bash(git status)" } }).outcome).toBe("ask-forced");
+    expect(check({ manualRerun: true }).outcome).toBe("ask-forced");
+    expect(check({ competingFloor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
+  });
+
+  it("does not let ordinary allow rules or modes pass the floor", () => {
+    expect(check({ rules: { allow: "Bash(git *)" } }).outcome).toBe("ask-forced");
+    expect(check({ headless: true }).outcome).toBe("deny");
+  });
+});
+
 describe("permission decision mode matrix", () => {
   for (const row of ACTION_ROWS) {
     for (const [index, mode] of MODES.entries()) {
@@ -115,10 +138,11 @@ describe("ordered admission, floors and explicit rules", () => {
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, deny: "Deny rule." } }).reasonCode).toBe("rule-deny");
       expect(decidePermission({ ...evidence, headless: true })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
     });
-    it(`ordinary ask rules reach mode handling before read and grants in ${mode}`, () => {
+    it(`ask rules reach a human before mode and grants in ${mode}`, () => {
       const result = decidePermission(request({ mode, rules: { ask: "Ask before reading.", allow: "Tool grant.", remembered: "Prior grant." } }));
-      expect(result.outcome).toBe(["ask", "ask", "ask", "allow"][index]);
-      expect(result.reviewRequired).toBe(mode === "auto" ? true : undefined);
+      expect(result).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
+      expect(result.reviewRequired).toBeUndefined();
+      expect(decidePermission(request({ mode, headless: true, rules: { ask: "Ask.", allow: "Allow." } }))).toMatchObject({ outcome: "deny", reasonCode: "rule-ask-no-approver" });
     });
     for (const kind of ["allow", "remembered"] as const) {
       it(`${kind} explicit grant precedes secret classification in ${mode}`, () => {
@@ -375,5 +399,64 @@ describe("plugin read declarations at the existing ordinary-read edge", () => {
   });
   it.each(["write", "shell", "network"] as const)("never lets a hint bypass effective %s classification", (kind) => {
     expect(decidePermission(request({ tool: { ...tool, kind }, mode: "strict" })).outcome).toBe("ask");
+  });
+});
+
+describe("ordinary host commands without an approver", () => {
+  it.each(MODES)("requires a saved rule before grants and mode in %s", mode => {
+    const host = request({
+      mode, headless: true, tool: SHELL,
+      shell: { ...SAFE_SHELL, sandboxed: false, ordinaryHost: true },
+      rules: { allow: "Process-local rule", remembered: "Previous approval" },
+      reviewer: { status: "success", level: "low" },
+    });
+    expect(decidePermission(host)).toMatchObject({ outcome: "deny", reasonCode: "headless-host-rule-required" });
+    const saved = { ...host, rules: { ...host.rules, savedHostAllow: "Bash(echo *)" } };
+    expect(decidePermission(saved)).toMatchObject({ outcome: "allow", reasonCode: "headless-host-saved-rule" });
+    expect(decidePermission({ ...saved, rules: { ...saved.rules, ask: "Ask." } })).toMatchObject({ outcome: "deny", reasonCode: "rule-ask-no-approver" });
+    expect(decidePermission({ ...saved, floor: { code: "sandbox-unavailable", reason: "Unavailable." } })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    expect(decidePermission({ ...saved, userOwnedSurface: { kind: "host-terminal", choice: "allow" } })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+  });
+});
+
+describe("verified ordinary host reads", () => {
+  it.each(MODES)("uses native read proof before the ordinary mode in %s", mode => {
+    const host = request({ tool: SHELL, mode, shell: {
+      ...SAFE_SHELL, sandboxed: false, ordinaryHost: true, verifiedHostRead: true,
+    } });
+    expect(decidePermission(host)).toMatchObject({ outcome: "allow", reasonCode: mode === "allow" ? "allow-mode" : "verified-host-read" });
+    expect(decidePermission({ ...host, headless: true })).toMatchObject({ outcome: "deny", reasonCode: "headless-host-rule-required" });
+    expect(decidePermission({ ...host, rules: { ask: "Ask." } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
+  });
+});
+
+describe("ordinary host permission matrix", () => {
+  const ordinaryHost = { sandboxed: false, readOnlyProven: false, unproven: true, destructive: false, ordinaryHost: true } as const;
+  const cases = [
+    { name: "unverified", evidence: {}, cells: ["ask/shell-approval", "ask/shell-approval", "ask/review-required/review", "allow/allow-mode"] },
+    { name: "verified", evidence: { shell: { ...ordinaryHost, verifiedHostRead: true } },
+      cells: ["allow/verified-host-read", "allow/verified-host-read", "allow/verified-host-read", "allow/allow-mode"] },
+    { name: "matching ask", evidence: { rules: { ask: "Saved ask", allow: "Saved allow", remembered: "Prior approval" } },
+      cells: ["ask/rule-ask", "ask/rule-ask", "ask/rule-ask", "ask/rule-ask"] },
+    { name: "unreadable restriction", evidence: { ruleAnalysisAsk: "Uninspected restriction" },
+      cells: ["ask/rule-analysis-ask", "ask/rule-analysis-ask", "ask/review-required/review", "allow/allow-mode"] },
+    { name: "headless saved", evidence: { headless: true, rules: { allow: "Saved allow", savedHostAllow: "Saved allow" } },
+      cells: MODES.map(() => "allow/headless-host-saved-rule") },
+    { name: "headless unsaved", evidence: { headless: true, rules: { allow: "Memory allow" } },
+      cells: MODES.map(() => "deny/headless-host-rule-required") },
+  ] satisfies readonly { name: string; evidence: Partial<PermissionDecisionRequest>; cells: readonly string[] }[];
+
+  it.each(cases)("$name follows the four mode cells", ({ evidence, cells }) => {
+    expect(MODES.map(mode => {
+      const decision = decidePermission(request({ tool: SHELL, shell: ordinaryHost, mode, ...evidence }));
+      return [decision.outcome, decision.reasonCode, ...(decision.reviewRequired ? ["review"] : [])].join("/");
+    })).toEqual(cells);
+  });
+
+  it("keeps admission, floors and matching asks above the analysis-only mode decision", () => {
+    const analysis = request({ tool: SHELL, shell: ordinaryHost, mode: "allow", ruleAnalysisAsk: "Uninspected restriction" });
+    expect(decidePermission({ ...analysis, admissionDenial: { code: "shell-analysis-limit", reason: "Cannot check deny rules." } }).outcome).toBe("deny");
+    expect(decidePermission({ ...analysis, floor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
+    expect(decidePermission({ ...analysis, rules: { ask: "Saved ask" } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
   });
 });

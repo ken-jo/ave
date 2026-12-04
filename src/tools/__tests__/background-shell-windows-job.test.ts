@@ -1,3 +1,5 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
@@ -5,8 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
-import { configureHostResources } from "../../main/host-resources.js";
-import { projectRoot } from "../../main/main-paths.js";
 import { resolveWindowsJobLauncher } from "../../main/windows-job-launcher.js";
 import { backgroundShellManager as manager, BashTool } from "../shell-tools.js";
 
@@ -32,13 +32,14 @@ if (role === 'root') {
 }
 `;
 
+withSourceHostResources();
+
 describe.skipIf(process.platform !== "win32")("BashTool Windows background job ownership", () => {
   let dir: string;
   let nodeExecutable: string;
 
   beforeEach(() => {
     dir = "";
-    configureHostResources({ resourcePath: join(projectRoot, "resources"), isPackaged: false });
     // This suite requires the real native asset; missing build setup must fail.
     expect(existsSync(resolveWindowsJobLauncher())).toBe(true);
     const node = process.env.AVE_TEST_NODE_EXEC_PATH;
@@ -90,7 +91,7 @@ describe.skipIf(process.platform !== "win32")("BashTool Windows background job o
     const command = `${executable} ${fixture} ${shellQuote(mode)}; exit $?`;
     const result = await new BashTool().execute(
       { command, run_in_background: true },
-      { cwd: dir, extraAllowedDirectories: [dirname(nodeExecutable)], metadata: { sessionId: dir } },
+      { cwd: dir, hostShellExecutionPlan: getHostShellExecutionPlan(), extraAllowedDirectories: [dirname(nodeExecutable)], metadata: { sessionId: dir } },
     );
     expect(result.isError, result.output).toBe(false);
     expect(result.metadata?.backgrounded).toBe(true);

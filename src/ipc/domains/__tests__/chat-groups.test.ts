@@ -288,6 +288,40 @@ describe("ave:chat:* with chat groups", () => {
     expect(main.abortCurrentTurn).not.toHaveBeenCalled();
   });
 
+  it("keeps a panel schedule unlinked when the model omits the link option", async () => {
+    const { tempRoutinesStore, futureIso } = await import("../../../main/__tests__/routines-fixture.js");
+    const { createRoutineScheduleTool } = await import("../../../tools/routine-schedule.js");
+    const { toolExecutionContext } = await import("../../../tools/__tests__/tool-context-fixture.js");
+    const { store, cleanup } = tempRoutinesStore();
+    onTestFinished(cleanup);
+    const { invoke, main } = await registerWithGroups();
+    const sessionId = main.getSessionId();
+    const tool = createRoutineScheduleTool(store, {
+      projectRootForSession: () => process.cwd(),
+      chatForSession: () => sessionId,
+      removeRoutine: async () => false,
+    });
+    main.hasProvider.mockReturnValue(true);
+    const runTurn = vi.fn(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const outcome = await tool.execute({ execution: "llm-session", schedule: { at: futureIso() }, prePrompt: "Check the build" },
+        { ...toolExecutionContext(), metadata: { sessionId } });
+      expect(outcome.isError).toBe(false);
+      return { text: "Done", toolCalls: [], route: "llm", stopReason: "end_turn" };
+    });
+    Object.assign(main, { runTurn });
+    await expect(invoke(CHANNELS.chat.sendRoutineRequest, "Check every day", false, MAIN_CHAT_GROUP_ID))
+      .resolves.toEqual({ ok: false, error: "invalid-content" });
+    expect(runTurn).not.toHaveBeenCalled();
+    await invoke(CHANNELS.chat.sendRoutineRequest, "Check every day", true, MAIN_CHAT_GROUP_ID);
+    const [panel] = store.list();
+    expect(panel).toBeDefined();
+    expect(panel?.targetSessionId).toBeUndefined();
+
+    await invoke(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "Check every day", panel: true }, MAIN_CHAT_GROUP_ID);
+    expect(store.list().find(({ id }) => id !== panel?.id)?.targetSessionId).toBe(sessionId);
+  });
+
   it("names its group or is refused — there is no default tile", async () => {
     const { invoke, resolveChatGroupLoop } = await registerWithGroups();
     await expect(invoke(CHANNELS.chat.hasProvider)).rejects.toThrow("chat-group-required");

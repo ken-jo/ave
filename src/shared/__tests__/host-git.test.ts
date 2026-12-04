@@ -228,6 +228,7 @@ describe("host git starts only where the hold is asked", () => {
     ["sandbox/wrap-bundled-command.ts", "spawnWindowsBundledProcess"],
     ["shared/host-git-probe.ts", "runGitProbeAsync"],
     ["shared/host-git-probe.ts", "runGitProbeSync"],
+    ["shared/host-git-probe.ts", "runWorkspaceGitProbe"],
     ["shared/host-git.ts", "spawnHostGitIfWorkspaceFree"],
     ["tools/shell-tools.ts", "_spawnPowerShellForTest"],
     ["tools/shell-tools.ts", "spawnWithSandbox"],
@@ -238,6 +239,7 @@ describe("host git starts only where the hold is asked", () => {
     ["shared/host-git-executable.ts", ["runGitProbeAsync", "runGitProbeSync"]],
     ["marketplace/git/marketplace-git.ts", ["GitRunner", "readCopiedCredentialConfig"]],
     ["memory/project-agents-md.ts", ["spawnHostGitIfWorkspaceFree"]],
+    ["permissions/verified-shell-command.ts", ["runWorkspaceGitProbe"]],
     ["work-board/workflow/host-git.ts", ["spawnHostGitIfWorkspaceFree"]],
   ]);
   const productSources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
@@ -272,7 +274,8 @@ describe("host git starts only where the hold is asked", () => {
     if ((sources.get("shared/host-git.ts") ?? "").match(/\bspawn\(/gu)?.length !== 1) found.push("shared/host-git.ts: starts git other than in the one start");
     const shellTools = sources.get("tools/shell-tools.ts") ?? "";
     const hostBash = shellTools.slice(shellTools.indexOf("async function spawnWithTimeout("), shellTools.indexOf("function reportedHostCwd("));
-    if (!/const launch = \(\)[\s\S]*?assertPreparedShellAvailable\(prepared\);\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*child = spawn\(target\.executable, target\.args,/u.test(hostBash)) {
+    // Require the Git hold check and the live route check in the same synchronous launch sequence.
+    if (!/const launch = \(\)[\s\S]*?assertPreparedShellAvailable\(prepared\);\s*const target = launchHold\?\.command\(shell\.cmd, argv\) \?\? \{ executable: shell\.cmd, args: \[\.\.\.argv\] \};\s*if \(prelude === undefined && authorizeShellStart\(plan\) === "route-changed"\) throw new ConversationShellRouteChangedError\(\);\s*child = spawn\(target\.executable, target\.args,/u.test(hostBash)) {
       found.push("tools/shell-tools.ts: starts verified Bash without checking the hold at launch");
     }
     return found;
@@ -307,6 +310,18 @@ describe("host git starts only where the hold is asked", () => {
     const sources = tree();
     const file = "tools/shell-tools.ts";
     sources.set(file, (sources.get(file) ?? "").replace("assertPreparedShellAvailable(prepared);", ""));
+    expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
+  });
+
+  it("refuses a Bash launch with the route check removed", () => {
+    const sources = tree();
+    const file = "tools/shell-tools.ts";
+    const source = sources.get(file) ?? "";
+    const foreground = source.indexOf("async function spawnWithTimeout(");
+    sources.set(file, source.slice(0, foreground) + source.slice(foreground).replace(
+      'if (prelude === undefined && authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();',
+      "",
+    ));
     expect(problems(sources)).toContain(`${file}: starts verified Bash without checking the hold at launch`);
   });
 
