@@ -42,10 +42,17 @@ describe("post-package release-gate check", () => {
     const resources = packageResources();
     const file = join(resources, "app.asar");
     const manifest = "dist/src/main/bundle-manifest.json";
-    plainFs.writeFileSync(file, asarFixture(manifest, JSON.stringify({ mxcVerificationBuild: false })));
-    expect(() => assertOrdinaryMxcReleaseArchive(resources)).not.toThrow();
-    plainFs.writeFileSync(file, asarFixture(manifest, JSON.stringify({ mxcVerificationBuild: true })));
-    expect(() => assertOrdinaryMxcReleaseArchive(resources)).toThrow("Diagnostic archive");
+    // Match the plain Node release scripts: the archive reader needs the physical file.
+    const previousNoAsar = process.noAsar;
+    process.noAsar = true;
+    try {
+      plainFs.writeFileSync(file, asarFixture(manifest, JSON.stringify({ mxcVerificationBuild: false })));
+      expect(() => assertOrdinaryMxcReleaseArchive(resources)).not.toThrow();
+      plainFs.writeFileSync(file, asarFixture(manifest, JSON.stringify({ mxcVerificationBuild: true })));
+      expect(() => assertOrdinaryMxcReleaseArchive(resources)).toThrow("Diagnostic archive");
+    } finally {
+      process.noAsar = previousNoAsar;
+    }
   });
 
   async function shipRecord(resources: string, arch = "x64", edit: (record: Record<string, unknown>) => unknown = record => record): Promise<string> {
