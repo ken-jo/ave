@@ -453,6 +453,8 @@ export async function runOneHookScript(
               allowWrite: confinement ? [confinement.dataDir] : [projectDir],
               ownedReadRoots: confinement ? [confinement.generationRoot] : [],
               egressOwner: hookEgressOwner,
+              replacementScope: JSON.stringify(["hook", confinement?.pluginId, runnable.id,
+                process.platform === "win32" ? projectDir.toLowerCase() : projectDir]),
               ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
               ...(admission.allowExternalImageLimitation ? { allowExternalImageLimitation: true } : {}),
               workspaceRoots: confinement ? [] : [projectDir],
@@ -704,10 +706,21 @@ export async function runOneHookScript(
   }
 }
 
-function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string): Promise<void> {
-  return holder.release().catch((error: unknown) => {
+async function observeHookRelease(release: Promise<void>): Promise<"released" | "pending"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([release.then(() => "released" as const), new Promise<"pending">((resolvePending) => {
+      timer = setTimeout(() => resolvePending("pending"), containerHolderStopMs());
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string): Promise<void> {
+  try {
+    if (await observeHookRelease(holder.release()) === "pending") log.warn("hook holder cleanup pending: %s", hookId);
+  } catch (error) {
     log.warn("hook holder termination unverified: %s (%s)", hookId, (error as Error).message);
-  });
+  }
 }
 
 type HookResultForensics = Pick<ScriptHookInvocationResult, "hookPath" | "hookType" | "source" | "commandIdentity" | "pluginOwner">;
@@ -898,15 +911,21 @@ async function runContainedHook(input: {
   });
   let timedOut = false;
   let cancelled = false;
-  const stop = (): void => { void holder.release().catch(() => {}); };
+  let releasing: Promise<void> | undefined;
+  const release = () => releasing ??= holder.release();
+  const stop = (): void => { void release().catch(() => {}); };
   const timer = setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs);
-  const onAbort = (): void => { cancelled = true; stop(); };
+  let settleCancelled!: (result: "cancelled") => void;
+  const cancellation = new Promise<"cancelled">((resolveCancelled) => { settleCancelled = resolveCancelled; });
+  const onAbort = (): void => { cancelled = true; stop(); settleCancelled("cancelled"); };
   input.abortSignal?.addEventListener("abort", onAbort, { once: true });
   if (input.abortSignal?.aborted) onAbort();
   let writeError: Error | undefined;
   try {
-    owned.stdin.write(input.stdinJson);
-    owned.stdin.end();
+    if (!cancelled) {
+      owned.stdin.write(input.stdinJson);
+      owned.stdin.end();
+    }
   } catch (error) {
     writeError = error as Error;
     stop();
@@ -921,7 +940,11 @@ async function runContainedHook(input: {
     settleTimer = setTimeout(() => resolveUnsettled("unsettled"), settleBudgetMs);
   });
   try {
-    const result = await Promise.race([owned.completion, unsettled]);
+    const result = await Promise.race([owned.completion, unsettled, cancellation]);
+    if (result === "cancelled") {
+      await observeHookRelease(release()).catch(() => {});
+      return deny("Hook execution cancelled");
+    }
     if (result === "unsettled") {
       stop();
       return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: settleBudgetMs, code: "hook-settle-deadline" }),
@@ -938,7 +961,10 @@ async function runContainedHook(input: {
   }
   await Promise.race([stdoutEnded, new Promise<void>((resolveLate) => setTimeout(resolveLate, 1_000).unref())]);
   try {
-    await holder.release();
+    if (await observeHookRelease(release()) === "pending") {
+      return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: containerHolderStopMs(), code: "hook-settle-deadline" }),
+        { rawStdout: stdout.text(), timedOut });
+    }
   } catch (error) {
     return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }),
       { rawStdout: stdout.text(), timedOut });

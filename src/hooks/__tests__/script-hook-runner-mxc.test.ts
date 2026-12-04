@@ -269,27 +269,51 @@ describe("plugin hook under a selected container backend", () => {
     expect(cancelled.holder.release).toHaveBeenCalled();
   });
 
-  it("waits for holder release when cancellation arrives before hook input", async () => {
+  it.each([
+    ["cancelled", "Hook execution cancelled"],
+    ["stale", "hook shell execution policy changed before spawn"],
+    ["refresh denied", "hook command denied before spawn:"],
+  ] as const)("returns the %s denial when release stalls after prepare", async (scenario, reason) => {
     const fake = fakeHolder({ hang: true });
     const controller = new AbortController();
     const terminated = deferred<void>();
-    fake.holder.release.mockReturnValue(terminated.promise);
+    const releaseStarted = deferred<void>();
+    const options = admitUnder(shellPlan("mxc"));
+    let prepared = false;
+    fake.holder.release.mockImplementation(() => {
+      releaseStarted.resolve();
+      return terminated.promise;
+    });
     state.holderSpawn.mockImplementationOnce(async () => {
-      controller.abort();
+      prepared = true;
+      if (scenario === "cancelled") controller.abort();
+      if (scenario === "stale") state.shellPlan = shellPlan("asrt");
       return fake.holder;
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let settled = false;
-    const pending = runOneHookScript(pluginHook(), PAYLOAD, { abortSignal: controller.signal })
-      .finally(() => { settled = true; });
+    const pending = runOneHookScript(userHook(["powershell.exe", "-File", "C:\\hooks\\check.ps1"]), PAYLOAD, {
+      ...options, abortSignal: controller.signal,
+      authorizeCommand: async () => ({ ...await options.authorizeCommand(), refreshAllowed: async () => {
+        if (prepared && scenario === "refresh denied") throw new Error("Authority withdrawn");
+      } }),
+    }).finally(() => { settled = true; });
     try {
-      await vi.waitFor(() => expect(fake.holder.release).toHaveBeenCalledOnce());
+      await releaseStarted.promise;
+      const budget = TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs;
+      await vi.advanceTimersByTimeAsync(budget - 1);
       expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({ decision: "deny", reason: expect.stringContaining(reason) });
+      expect(fake.holder.release).toHaveBeenCalledOnce();
       expect(fake.input()).toBe("");
+      expect(state.legacySpawn).not.toHaveBeenCalled();
+      expect(state.plainSpawn).not.toHaveBeenCalled();
     } finally {
       terminated.resolve();
       await pending;
+      vi.useRealTimers();
     }
-    expect(await pending).toMatchObject({ decision: "deny", reason: "Hook execution cancelled" });
   });
 
   it("denies with the lease held when completion never settles, instead of waiting on it", async () => {

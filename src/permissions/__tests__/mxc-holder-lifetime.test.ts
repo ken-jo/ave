@@ -31,6 +31,22 @@ describe("container holder lifetime ownership", () => {
     expect(a).toHaveBeenCalledTimes(2); expect(b).toHaveBeenCalledTimes(2); expect(successful).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a failed scoped stop owned and refuses a fresh incarnation", async () => {
+    const { registerMxcHolderLifetime, drainMxcHolderLifetimes } = await import("../mxc-holder-lifetime.js");
+    const cleanup = vi.fn(async () => { throw new Error("Native termination unverified"); });
+    const revoke = vi.fn();
+    const options = { replacementScope: "hook:fixture", revoke };
+    const old = registerMxcHolderLifetime("first", cleanup, options);
+    const stop = old.release();
+    expect(revoke).toHaveBeenCalledOnce();
+    await expect(stop).rejects.toThrow("Native termination unverified");
+    expect(old.release()).toBe(stop);
+    await expect(old.termination).resolves.toBe(false);
+    expect(() => registerMxcHolderLifetime("replacement", async () => {}, options)).toThrow("scope is still owned");
+    await expect(drainMxcHolderLifetimes()).rejects.toThrow("cleanup is unverified");
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   it("shares concurrent release attempts and closes admission before shutdown drain", async () => {
     const { registerMxcHolderLifetime, sealMxcHolderLifetimeAdmission, drainMxcHolderLifetimes } = await import("../mxc-holder-lifetime.js");
     const stopping = deferred<void>();

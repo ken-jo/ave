@@ -202,6 +202,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   /** The holder's host-minted staging root, the one write grant inside the container's own state. */
   readonly stagingRoot?: string;
   readonly dataOnlyDirectory?: string;
+  readonly replacementScope?: string;
+  readonly releaseStaging?: () => Promise<void>;
   readonly holder: object;
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
@@ -375,6 +377,7 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  if (spec.replacementScope !== undefined) assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const assertRoleAdmission = (): void => {
     assertExtensionStartAllowed(process.platform === "darwin" && userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
@@ -655,6 +658,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
   }
   if (dataDirectory !== undefined) admitWindowsRequest("http://127.0.0.1:65535", spec.signal);
+  assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
   const egress = openEgressInvocation(spec.egressOwner, { abortSignal: signal });
@@ -678,8 +682,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   try {
     lifetime = registerMxcHolderLifetime(spec.label, async () => {
       spec.signal?.removeEventListener("abort", releaseOnAbort);
-      if (binding) binding.active = false;
-      controller.abort();
       // Start cancellation immediately, then retain ownership until startup adopts
       // any late native handle and settles. Parent teardown owns this pending slot.
       const earlyDispose = native?.dispose();
@@ -698,9 +700,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       // Guarded, not optional-chained: elsewhere the release below runs in the same turn as on main.
       if (linuxStaging) await linuxStaging.remove();
       egress.release();
-      admittedNativeHolderIdentities.delete(spec.holder);
-      liveHolderFootprints.delete(ownRoots);
-      if (spec.parent) nativeHolderBindings.get(spec.parent)?.children.delete(lifetime);
       // Holder release is a detection point. A holder has no command result: the next sandboxed command's result carries the receipt.
       try {
         const notice = await watchedClaim?.release();
@@ -708,7 +707,18 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       } catch (error) {
         log.warn(errorMessage(error));
         if (error instanceof WatchedQuarantineError) deferWatchedReceipt(error.message);
+        if (spec.replacementScope !== undefined) throw error;
       }
+      await spec.releaseStaging?.();
+      admittedNativeHolderIdentities.delete(spec.holder);
+      liveHolderFootprints.delete(ownRoots);
+      if (spec.parent) nativeHolderBindings.get(spec.parent)?.children.delete(lifetime);
+    }, {
+      ...(spec.replacementScope === undefined ? {} : { replacementScope: spec.replacementScope }),
+      revoke: () => {
+        if (binding) binding.active = false;
+        controller.abort();
+      },
     });
     admittedNativeHolderIdentities.add(spec.holder);
     // Owned from registration until verified termination, so a concurrent admission sees these roots.

@@ -149,10 +149,13 @@ vi.mock("../shell-working-directory-identity.js", async (original) => {
   return { ...actual, pinShellWorkingDirectory: vi.fn(async () => ({ isHeld: () => true, release: async () => {} })) };
 });
 vi.mock("../../main/managed-child-processes.js", () => ({ assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen }));
-vi.mock("../mxc-holder-lifetime.js", async original => ({
-  ...await original<typeof import("../mxc-holder-lifetime.js")>(),
-  assertMxcHolderLifetimeAdmissionOpen: state.assertHolderAdmissionOpen,
-}));
+vi.mock("../mxc-holder-lifetime.js", async original => {
+  const actual = await original<typeof import("../mxc-holder-lifetime.js")>();
+  return { ...actual, assertMxcHolderLifetimeAdmissionOpen: (scope?: string) => {
+    state.assertHolderAdmissionOpen();
+    actual.assertMxcHolderLifetimeAdmissionOpen(scope);
+  } };
+});
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
   // Synthetic Windows paths: canonical spelling is the lexical one, and the executable's file identity is a fixture stamp.
@@ -229,6 +232,7 @@ import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, 
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
 import { mxcShellCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import * as quarantine from "../sandbox-quarantine.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import * as watchedRows from "../windows-watched-rows.js";
 import { hasWatchedWork, sweepWatchedRows, WatchedQuarantineError, watchedProtectedRows } from "../windows-watched-rows.js";
 
@@ -1771,6 +1775,48 @@ describe("co-holder nesting and executable identity", () => {
       claim.mockRestore();
     }
     await expect(sweepWatchedRows({ commandId: "next-command" })).resolves.toBe(`[fixture] holder quarantine ${kind === "failure" ? "failed" : "receipt"}`);
+  });
+
+  it.runIf(process.platform === "win32")("blocks a fresh hook incarnation until native stop, watched sweep and staging settle", async () => {
+    const children = ["D:\\work\\.ave\\commands", "D:\\work\\.ave\\hooks"];
+    state.missing.add("D:\\work\\.ave");
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"],
+      allowWrite: ["D:\\work"], denyRead: [], denyWrite: children, requiredWriteDenies: children, protectedFloor: [] }), assertStillValid: state.validate });
+    const stop = deferred<void>();
+    const sweep = deferred<void>();
+    const staging = deferred<void>();
+    const releaseWatch = vi.fn(async () => { await sweep.promise; return undefined; });
+    const releaseStaging = vi.fn(() => staging.promise);
+    const claim = vi.spyOn(watchedRows, "claimMxcWatchedRows").mockReturnValue({
+      start: (assertStillValid) => assertStillValid?.(), release: releaseWatch,
+    });
+    const freshSpec = () => ({ ...spec(), replacementScope: "hook:fixture", releaseStaging });
+    const first = await spawnMxcConfinedChild(freshSpec());
+    vi.mocked(first.process.dispose).mockReturnValue(stop.promise);
+    const cleanup = first.release();
+    try {
+      expect(first.release()).toBe(cleanup);
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(releaseWatch).not.toHaveBeenCalled();
+      stop.resolve();
+      await vi.waitFor(() => expect(releaseWatch).toHaveBeenCalledOnce());
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(releaseStaging).not.toHaveBeenCalled();
+      sweep.resolve();
+      await vi.waitFor(() => expect(releaseStaging).toHaveBeenCalledOnce());
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(state.spawn).toHaveBeenCalledOnce();
+      staging.resolve();
+      await cleanup;
+      const replacement = await spawnMxcConfinedChild(freshSpec());
+      await replacement.release();
+      expect(state.spawn).toHaveBeenCalledTimes(2);
+      expect(first.process.dispose).toHaveBeenCalledOnce();
+    } finally {
+      stop.resolve(); sweep.resolve(); staging.resolve();
+      await cleanup;
+      claim.mockRestore();
+    }
   });
 
   it("binds ranked write grants, HOME and temp to the captured write roots and the staging layout", async () => {
