@@ -461,7 +461,9 @@ export class ConversationLoop {
 
   // Append varying turn context only inside a request user message; never persist it.
   buildTurnContext(memoryQuery: string, originSource: string | null, memoryUse?: TurnMemoryUse): string {
-    return this.deps.systemPromptBuilder.buildTurnContext?.(memoryQuery, originSource, memoryUse) ?? "";
+    const context = this.deps.systemPromptBuilder.buildTurnContext?.(memoryQuery, originSource, memoryUse) ?? "";
+    if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return context;
+    return [context, t("shellExecution.conversationHostContext")].filter(Boolean).join("\n\n");
   }
 
   estimateCurrentRequestProjection(params: {

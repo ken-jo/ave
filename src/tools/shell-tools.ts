@@ -1880,6 +1880,10 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     ctx: ToolExecutionContext,
   ): Promise<ToolExecutionResult> {
     ctx.abortSignal?.throwIfAborted();
+    const suppliedHostShellPlan = ctx.hostShellExecutionPlan;
+    if (suppliedHostShellPlan === undefined && ctx.metadata.sessionId !== undefined && isCanonicalBashTool(this)) {
+      throw new Error("Conversation shell execution requires a host-issued plan.");
+    }
     // Preflight: interactive scaffolds would hang on stdin.
     const preflightError = preflightInteractiveCommand(input.command);
     if (preflightError !== null) {
@@ -1910,7 +1914,6 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     // §691: the executor seals the host-shell substrate before permission
     // routing. The supplied plan must come from the live host provider; a
     // structural lookalike cannot downgrade an active ASRT route to plain spawn.
-    const suppliedHostShellPlan = ctx.hostShellExecutionPlan;
     if (
       suppliedHostShellPlan !== undefined &&
       !isIssuedHostShellExecutionPlan(suppliedHostShellPlan)
@@ -2122,7 +2125,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       assertShellRemoteAuthority();
       const result = await spawnBackground(input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd,
         sessionIdFromContext(ctx), prepared, hostSpawnAuthorization, ctx.abortSignal);
-      return disposableExecution ? withDisposableExecutionMetadata(result) : result;
+      return disposableExecution ? withDisposableExecutionMetadata(result) : withUnsandboxedExecutionPlan(result, hostShellPlan);
     }
 
     const checked = await checkedShellResult(() => spawnWithTimeout(
@@ -2144,21 +2147,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         input.run_in_background === true,
       );
     }
-    if (!recordsUnsandboxedExecutionPlan(hostShellPlan)) {
-      return withBackgroundUnavailable(plainResult, input.run_in_background === true);
-    }
-    return withBackgroundUnavailable(
-      {
-        ...plainResult,
-        metadata: {
-          ...plainResult.metadata,
-          sandboxed: false,
-          isolation: "none",
-          sandboxExecutionPlan: getHostShellExecutionPlanAuditProjection(hostShellPlan),
-        },
-      },
-      input.run_in_background === true,
-    );
+    return withBackgroundUnavailable(withUnsandboxedExecutionPlan(plainResult, hostShellPlan), input.run_in_background === true);
     } finally {
       disposePreparedShellInvocation(prepared);
     }
@@ -2178,6 +2167,19 @@ function recordsUnsandboxedExecutionPlan(plan: HostShellExecutionPlan): boolean 
   return plan.fallbackReason !== "none"
     && plan.fallbackReason !== "disabled-by-setting"
     && plan.fallbackReason !== "platform-unsupported";
+}
+
+function withUnsandboxedExecutionPlan<T extends ToolExecutionResult>(result: T, plan: HostShellExecutionPlan): T {
+  if (!recordsUnsandboxedExecutionPlan(plan)) return result;
+  return {
+    ...result,
+    metadata: {
+      ...result.metadata,
+      sandboxed: false,
+      isolation: "none",
+      sandboxExecutionPlan: getHostShellExecutionPlanAuditProjection(plan),
+    },
+  };
 }
 
 function withoutReportedCwd(result: SpawnResult): SpawnResult {
@@ -3878,11 +3880,14 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     ctx: ToolExecutionContext,
   ): Promise<ToolExecutionResult> {
     ctx.abortSignal?.throwIfAborted();
+    const suppliedHostShellPlan = ctx.hostShellExecutionPlan;
+    if (suppliedHostShellPlan === undefined && ctx.metadata.sessionId !== undefined && isCanonicalPowerShellTool(this)) {
+      throw new Error("Conversation shell execution requires a host-issued plan.");
+    }
     const resolvedCwd = resolveHostShellWorkingDirectory(ctx.cwd, input.cwd);
     // §691: the executor seals the host-shell substrate before permission
     // routing. The supplied plan must come from the live host provider; a
     // structural lookalike cannot downgrade an active ASRT route to plain spawn.
-    const suppliedHostShellPlan = ctx.hostShellExecutionPlan;
     if (
       suppliedHostShellPlan !== undefined &&
       !isIssuedHostShellExecutionPlan(suppliedHostShellPlan)
@@ -4128,16 +4133,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (checked.refused) return checked.result;
     const plainResult = checked.result;
     if (disposableExecution) return withDisposableExecutionMetadata(plainResult);
-    if (!recordsUnsandboxedExecutionPlan(hostShellPlan)) return plainResult;
-    return {
-      ...plainResult,
-      metadata: {
-        ...plainResult.metadata,
-        sandboxed: false,
-        isolation: "none",
-        sandboxExecutionPlan: getHostShellExecutionPlanAuditProjection(hostShellPlan),
-      },
-    };
+    return withUnsandboxedExecutionPlan(plainResult, hostShellPlan);
   }
 }
 

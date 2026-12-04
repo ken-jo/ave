@@ -514,6 +514,7 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
 export function getHostShellExecutionPlan(
   executionMode: HostShellExecutionRequest = "default",
   consumer: "shell" | "hook" = "shell",
+  options?: { conversationRoute?: import("../shared/conversation-shell-route.js").ConversationShellRoute },
 ): HostShellExecutionPlan {
   const generation = getSandboxGeneration();
   const darwin = process.platform === "darwin";
@@ -543,6 +544,7 @@ export function getHostShellExecutionPlan(
       ? getWindowsMxcShellEgressMeasurement()?.coverage
       : posixContainerMeasuredEgress(containerRawIpProbe),
     executionMode,
+    conversationRoute: consumer === "shell" ? options?.conversationRoute : undefined,
     unavailableCauses: _bootOutcome?.causes,
     unavailableSandboxRequiresAsk: privacyFailure !== undefined || windowsDenyUnenforceableAtBoot() !== undefined,
     unconfinedShellDenied: privacyFailure !== undefined && !isAveHomePrivacyApprovable(privacyFailure.category),

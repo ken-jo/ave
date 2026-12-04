@@ -1179,7 +1179,9 @@ async function runToolInvocationAttempt(
       : parseHostShellExecutionInput(finalInput);
     const hostShellExecutionPlan =
       hostShellInput !== undefined
-        ? getHostShellExecutionPlan(hostShellInput.executionMode)
+        ? getHostShellExecutionPlan(hostShellInput.executionMode, "shell", {
+            conversationRoute: services.permissionManager?.conversationShellRoute(sessionId),
+          })
         : undefined;
     const shellPlanProjection = hostShellExecutionPlan === undefined
       ? undefined
@@ -1216,7 +1218,7 @@ async function runToolInvocationAttempt(
       // Shell calls load them on first use; both remain cached after that.
       const router = await import("../permissions/execution-router.js");
       const brokeredWorkloadCapability = await acquireConfiguredBrokerCapability();
-      const operatorAcquisition = brokeredWorkloadCapability === null
+      const operatorAcquisition = brokeredWorkloadCapability === null && hostShellExecutionPlan.fallbackReason !== "disabled-for-conversation"
         ? await (await import("../permissions/operator-container-attestation.js"))
             .acquirePublishedOperatorContainerCapabilityForGrant()
         : null;
