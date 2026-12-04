@@ -61,7 +61,7 @@ import {
 } from "../permissions/windows-acl-grant-holder.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
-import { assertMxcHolderStaging, MXC_HOLDER_WRITE_LEAF } from "../permissions/mxc-filesystem-ownership.js";
+import { assertMxcHolderStaging } from "../permissions/mxc-filesystem-ownership.js";
 import { mxcStagingParent } from "../permissions/mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { renameDirectory, renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
@@ -655,8 +655,7 @@ const liveStaging = new Set<string>();
 const probedStagingParents = new Set<string>();
 
 /**
- * Windows enumerates only `<staging parent>\<opaque-id>`, whose sole child `w` is the write root.
- * On POSIX, `<opaque-id>` is itself the write root. The shared staging parent is
+ * `<staging parent>\<opaque-id>\{home,temp}`: enumeration stays inside this holder's tree. The parent is
  * the platform's (`mxcStagingParent`), under the runtime root outside the Ave home, which every Ave home and running
  * instance of this account shares. A sibling `<id>.owner` therefore records this process before the directory exists,
  * so a crash never leaves an unmarked tree. The marker sits in the staging parent, which no holder is granted.
@@ -665,26 +664,24 @@ function createHolderStaging(): HolderStaging {
   const parent = mxcStagingParent(process.platform);
   sweepHolderStaging(parent);
   const dir = hostPath().join(parent, randomBytes(16).toString("hex"));
-  const writeRoot = windowsHost() ? hostPath().join(dir, MXC_HOLDER_WRITE_LEAF) : dir;
-  const home = hostPath().join(writeRoot, "home");
-  const temp = hostPath().join(writeRoot, "temp");
+  const home = hostPath().join(dir, "home");
+  const temp = hostPath().join(dir, "temp");
+  // The shared staging-shape check (also the plugin-child adapter's): exactly <staging parent>\<32-hex>\{home,temp}.
   const root = assertMxcHolderStaging({ stagingParent: parent, home, temp });
   const owner: StagingOwner = { pid: process.pid, start: resolvedHostProcessOwner()?.startTime ?? null, instance: STAGING_INSTANCE };
   // The sweep ran since the parent was resolved: the runtime root's path is read again right before the tree is created.
   assertSameStagingParent(parent);
-  writeFileSync(`${dir}${STAGING_OWNER_SUFFIX}`, JSON.stringify(owner), { flag: "wx" });
-  liveStaging.add(dir);
+  writeFileSync(`${root}${STAGING_OWNER_SUFFIX}`, JSON.stringify(owner), { flag: "wx" });
+  liveStaging.add(root);
   try {
     // Exclusive: an existing entry under a fresh random name is not this holder's.
-    mkdirSync(dir);
-    if (root !== dir) mkdirSync(root);
-    for (const directory of [home, temp]) mkdirSync(directory);
+    for (const directory of [root, home, temp]) mkdirSync(directory);
     // Ave owns this fresh staging directory and can prepare the carrier here. Windows denies the absent name instead, so
     // no writable directory sits between the staging root and a protected .ave child (confined-child.ts).
     if (!windowsHost()) mkdirSync(hostPath().join(root, ".ave"));
   } catch (error) {
-    liveStaging.delete(dir);
-    try { removeStagingTree(dir); } catch { /* the marked remainder is left for a sweep */ }
+    liveStaging.delete(root);
+    try { removeStagingTree(root); } catch { /* the marked remainder is left for a sweep */ }
     throw error;
   }
   try {
@@ -692,7 +689,7 @@ function createHolderStaging(): HolderStaging {
     assertSameStagingParent(parent);
   } catch (error) {
     // Nothing is removed through a path that no longer leads to the root; the marked tree is left for a sweep.
-    liveStaging.delete(dir);
+    liveStaging.delete(root);
     throw error;
   }
   // The one directory under the runtime root this holder may use as its working directory.
@@ -743,10 +740,9 @@ function removeStagingTree(root: string): void {
 /** Remove a dead holder's staging tree. It is first renamed to its `.retired` sibling, so nothing can reach it by its
  * granted name mid-removal. The rename retries Windows lock codes, which a just-exited holder's handles can still
  * raise. A partial failure leaves the marked remainder for the next sweep. */
-async function removeHolderStaging(writeRoot: string, requireComplete = false): Promise<void> {
-  const root = windowsHost() ? hostPath().dirname(writeRoot) : writeRoot;
+async function removeHolderStaging(root: string, requireComplete = false): Promise<void> {
   if (!liveStaging.delete(root)) return;
-  forgetIssuedContainerHome(hostPath().join(writeRoot, "home"));
+  forgetIssuedContainerHome(hostPath().join(root, "home"));
   try {
     try {
       await renameDirectory(root, `${root}${STAGING_RETIRED_SUFFIX}`);

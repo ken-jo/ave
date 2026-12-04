@@ -1418,7 +1418,7 @@ describe("native confined holder admission", () => {
 
 describe("the container runtime root", () => {
   const RUNTIME_ROOT = String.raw`C:\ave-cache\mxc-runtime`;
-  const STAGING = String.raw`C:\ave-cache\mxc-runtime\staging\0123456789abcdef0123456789abcdef\w`;
+  const STAGING = String.raw`C:\ave-cache\mxc-runtime\staging\0123456789abcdef0123456789abcdef`;
   const WORK = String.raw`D:\work`;
   // A holder laid out as its adapters lay it out: HOME and temp in its own staging directory under the root.
   function staged(cwd: string, writes = [WORK, STAGING]): MxcConfinedChildSpec {
@@ -1489,7 +1489,7 @@ describe("the container runtime root", () => {
 
 describe("the HOME a confined child writes", () => {
   const RUNTIME_ROOT = String.raw`C:\ave-cache\mxc-runtime`;
-  const STAGING = String.raw`C:\ave-cache\mxc-runtime\staging\0123456789abcdef0123456789abcdef\w`;
+  const STAGING = String.raw`C:\ave-cache\mxc-runtime\staging\0123456789abcdef0123456789abcdef`;
   const HOME = `${STAGING}\\home`;
   const WORK = String.raw`D:\work`;
   const staged = (): MxcConfinedChildSpec => ({ ...spec(), cwd: WORK, home: HOME, temp: `${STAGING}\\temp`,

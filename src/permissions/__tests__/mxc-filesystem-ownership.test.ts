@@ -1,4 +1,3 @@
-import { win32 as winPath } from "node:path";
 import { describe, expect, it } from "vitest";
 import { assertMxcExtensionFilesystemOwnership, assertMxcHolderPrivateDirectories, assertMxcHolderStaging } from "../mxc-filesystem-ownership.js";
 
@@ -89,14 +88,13 @@ describe("holder HOME and temp placement", () => {
 
 describe("holder staging layout under the Windows runtime root", () => {
   const stagingParent = "C:\\Users\\example\\AppData\\Local\\ai.agent-connector.ave\\mxc-runtime\\staging";
-  const S = `${stagingParent}\\0123456789abcdef0123456789abcdef\\w`;
+  const S = `${stagingParent}\\0123456789abcdef0123456789abcdef`;
 
   it("accepts exactly S\\home and S\\temp and returns S", () => {
     expect(assertMxcHolderStaging({ stagingParent, home: `${S}\\home`, temp: `${S}\\temp` })).toBe(S);
   });
 
   it.each([
-    ["the old layout without a write leaf", `${winPath.dirname(S)}\\home`, `${winPath.dirname(S)}\\temp`],
     ["case alias of the same leaf", `${S}\\home`, `${S}\\HOME`],
     ["upper-case home leaf", `${S}\\HOME`, `${S}\\temp`],
     ["dot segment", `${S}\\.`, `${S}\\temp`],
@@ -110,8 +108,8 @@ describe("holder staging layout under the Windows runtime root", () => {
     ["shared HOME and temp", `${S}\\home`, `${S}\\home`],
     ["swapped leaves", `${S}\\temp`, `${S}\\home`],
     ["nested below the leaf", `${S}\\home\\deeper`, `${S}\\temp`],
-    ["different staging directories", `${S}\\home`, `${stagingParent}\\fedcba9876543210fedcba9876543210\\w\\temp`],
-    ["upper-case id", `${stagingParent}\\0123456789ABCDEF0123456789ABCDEF\\w\\home`, `${stagingParent}\\0123456789ABCDEF0123456789ABCDEF\\w\\temp`],
+    ["different staging directories", `${S}\\home`, `${stagingParent}\\fedcba9876543210fedcba9876543210\\temp`],
+    ["upper-case id", `${stagingParent}\\0123456789ABCDEF0123456789ABCDEF\\home`, `${stagingParent}\\0123456789ABCDEF0123456789ABCDEF\\temp`],
     ["plugin-named id", `${stagingParent}\\native-probe\\home`, `${stagingParent}\\native-probe\\temp`],
     ["under the Ave home", `C:\\Users\\example\\.ave\\mxc-staging\\0123456789abcdef0123456789abcdef\\home`, `C:\\Users\\example\\.ave\\mxc-staging\\0123456789abcdef0123456789abcdef\\temp`],
   ])("refuses %s", (_label, home, temp) => {

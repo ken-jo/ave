@@ -12,7 +12,7 @@ import { aveHome } from "../../../shared/ave-home.js";
 import * as policyHome from "../../../shared/policy-home.js";
 import { makeTestPluginRuntime, servedAgentPluginsDocument } from "../../__tests__/test-helpers.js";
 import { nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
-import { mxcStagingParentFor, removeSuiteMxcStagingParent } from "../../../__tests__/support/mxc-staging-parent.js";
+import { mxcStagingParentFor } from "../../../__tests__/support/mxc-staging-parent.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../isolation/plugin-child-main.js";
 import { createOutOfProcessPluginFactory, type ChosenSandboxGrant } from "../../isolation/out-of-process-plugin.js";
@@ -22,7 +22,7 @@ import type { PluginRuntime } from "../../runtime.js";
 import type { PluginManifest } from "../../types.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
-afterAll(removeSuiteMxcStagingParent);
+afterAll(async () => { await rm(stagingParent(), { recursive: true, force: true }); });
 
 vi.mock("@anthropic-ai/sandbox-runtime", () => ({ SandboxManager: {
   setParentProxyRouter: () => undefined,

@@ -2,7 +2,7 @@ import { win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import { assertMxcHolderStaging } from "./mxc-filesystem-ownership.js";
-import { isWindowsPathAtOrUnder } from "./mxc-windows.js";
+import { isWindowsPathAtOrUnder, strictlyUnder } from "./mxc-windows.js";
 
 type RequestFilesystem = NonNullable<ContainerRequest["filesystem"]>;
 type ValidatedMxcExtensionRequest = ContainerRequest & {
@@ -51,21 +51,20 @@ export function assertMxcExtensionRequest(value: unknown): asserts value is Vali
   const enumeratePaths = config!.filesystem!.enumeratePaths!;
   if (enumeratePaths.length !== 0) {
     const { HOME: home, TEMP: temp, LOCALAPPDATA: localAppData } = environment!;
-    const privateParent = winPath.dirname(winPath.dirname(home ?? ""));
-    const stagingParent = winPath.dirname(privateParent);
+    const stagingParent = winPath.dirname(winPath.dirname(home ?? ""));
     if (!home || !temp || localAppData !== home) fail();
     // The sealed environment comes from the holder adapter. The shared HOME/temp layout identifies its exact write grant.
     let staging: string;
     try { staging = assertMxcHolderStaging({ stagingParent, home: home!, temp: temp! }); }
     catch { return fail(); }
-    const writeIndex = filesystem.readwritePaths!.indexOf(staging);
-    if (writeIndex < 0 || enumeratePaths.length !== 1 || enumeratePaths[0] !== privateParent
-      || !/^[a-z]:\\/i.test(privateParent) || winPath.normalize(privateParent) !== privateParent
-      || /[<>:"|?*\0\r\n]|[. ](?:\\|$)/u.test(privateParent.slice(2))
-      || winPath.basename(stagingParent) !== "staging"
-      || roots.some((root, index) => index !== writeIndex
-        && (isWindowsPathAtOrUnder(root, privateParent) || isWindowsPathAtOrUnder(privateParent, root)))
-      || filesystem.deniedPaths!.some((deny) => isWindowsPathAtOrUnder(privateParent, deny))) fail();
+    if (!filesystem.readwritePaths!.includes(staging)) fail();
+    for (const path of enumeratePaths) {
+      if (typeof path !== "string" || !/^[a-z]:\\/i.test(path) || winPath.normalize(path) !== path
+        || /[<>:"|?*\0\r\n]|[. ](?:\\|$)|\\$/u.test(path.slice(2))
+        || !isWindowsPathAtOrUnder(path, staging)
+        || roots.some((root) => strictlyUnder(root, path))
+        || filesystem.deniedPaths!.some((deny) => isWindowsPathAtOrUnder(path, deny))) fail();
+    }
   }
   const network = request.network;
   if (!network || Object.keys(network).some((key) => !["egress", "ingress", "runtimeConfig"].includes(key))

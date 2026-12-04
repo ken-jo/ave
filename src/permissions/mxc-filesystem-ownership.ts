@@ -74,31 +74,28 @@ export function assertMxcHolderPrivateDirectories(input: {
   }
 }
 
-export const MXC_HOLDER_WRITE_LEAF = "w";
-
-/** Holder adapters place HOME and temp directly in the write root. On Windows it is
- * `<staging parent>\<opaque-id>\w`; on POSIX it is `<staging parent>/<opaque-id>`.
- * The staging parent comes from `mxcStagingParent` and the id is 32 lowercase hex digits. Every
+/** Holder adapters (rows 3–5) place HOME and temp at exactly `<staging parent>/<opaque-id>/home` and `…/temp`, where
+ * the staging parent is the platform's (`mxcStagingParent`: `<runtime root>/staging`, outside the Ave home, on every
+ * platform) and the id is 32 lowercase hex digits (no plugin ID or other name). Every
  * spelling the platform would alias is refused: each path must already be in normalized form (no `.`/`..`; on Windows
  * no forward slash) with no trailing separator, which `normalize` keeps, the leaf names are the exact lowercase
  * literals (no case alias, trailing dot or space, or `:` stream suffix), and the parent is compared exactly. The
- * planner forms these with the same `join` and passes them on unchanged. Returns the holder's private write root. */
+ * planner forms these with the same `join` and passes them on unchanged. Returns the staging directory, which the
+ * adapter grants as the holder's private write root. */
 export function assertMxcHolderStaging(input: { readonly stagingParent: string; readonly home: string; readonly temp: string }): string {
   // The parent's own form names the path rules. `win32.join` never yields a leading forward slash, and every absolute
   // POSIX path has one.
   const windows = !input.stagingParent.startsWith("/");
   const path = windows ? winPath : posixPath;
   const staging = path.dirname(input.home);
-  const privateParent = windows ? path.dirname(staging) : staging;
-  const id = path.basename(privateParent);
+  const id = path.basename(staging);
   const canonical = (value: string): boolean => path.normalize(value) === value && !/[\\/]$/u.test(value);
   if (!canonical(input.home) || !canonical(input.temp)
       || path.basename(input.home) !== "home" || path.basename(input.temp) !== "temp"
       || path.dirname(input.temp) !== staging || !/^[0-9a-f]{32}$/u.test(id)
-      || privateParent !== path.join(input.stagingParent, id)
-      || (windows && path.basename(staging) !== MXC_HOLDER_WRITE_LEAF)) {
+      || staging !== path.join(input.stagingParent, id)) {
     throw new MxcProcessContractError(windows
-      ? "Container HOME and temp must be <runtime-root>\\staging\\<opaque-id>\\w\\home and \\temp"
+      ? "Container HOME and temp must be <runtime-root>\\staging\\<opaque-id>\\home and \\temp"
       : "Container HOME and temp must be <runtime-root>/staging/<opaque-id>/home and /temp");
   }
   return staging;

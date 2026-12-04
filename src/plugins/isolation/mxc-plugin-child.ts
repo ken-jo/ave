@@ -26,10 +26,10 @@ const log = createLogger("mxc-plugin-child");
 /** The backend planner's part of one incarnation's admission, never supplied by a manifest or a child message. The command,
  * arguments, cwd, environment and grants are not here: the adapter derives them from the host's intent and envelope. */
 export interface MxcPluginChildLaunch {
-  /** Windows: `<staging parent>\<opaque-id>\w\home`. See `assertMxcHolderStaging` for the platform layout. */
+  /** `<staging parent>\<opaque-id>\…` (`mxcStagingParent`), see `assertMxcHolderStaging`. */
   readonly home: string;
   readonly temp: string;
-  /** Captured by the host from the owning incarnation. Its write roots must contain the staging write root and every
+  /** Captured by the host from the owning incarnation. Its write roots must contain the staging directory and every
    * envelope write root, or row-2 admission refuses the spawn. */
   readonly filesystemOwnership: MxcExtensionFilesystemOwnership;
   readonly signal: AbortSignal;

@@ -1260,7 +1260,7 @@ describe("the browser download staging folder in a container holder's native req
       }
       // Its staging root has no .ave carrier: the absent name is denied, children included.
       const stagingRoot = sent.environment?.HOME?.replace(/\\home$/u, "");
-      expect(stagingRoot).toMatch(/\\[0-9a-f]{32}\\w$/u);
+      expect(stagingRoot).toMatch(/\\[0-9a-f]{32}$/u);
       for (const name of [".agents", ".ave", ".ave\\commands", ".ave\\hooks"]) {
         expect(containerAccess(sent.filesystem, `${stagingRoot}\\${name}`)).toBe("denied");
       }
