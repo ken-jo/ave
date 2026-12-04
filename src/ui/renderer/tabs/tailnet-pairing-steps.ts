@@ -14,6 +14,7 @@ type StepReason =
   | "own-device" | "await-visit" | "approve" | "no-active-pairing" | "create-share" | "no-devices";
 type Step = { readonly status: StepStatus; readonly reason?: StepReason };
 
+/** Summarizes progress for display. Controls use the original host snapshots. */
 export function projectTailnetPairingSteps(input: {
   observer: TailnetObserverSnapshot | null | undefined;
   sharing: TailnetSharingSnapshot | null;
@@ -37,26 +38,26 @@ export function projectTailnetPairingSteps(input: {
     : { status: "blocked", reason: "web-unavailable" };
 
   // A configured listener may still support native invites and sharing when its phone URL is unavailable.
-  const sharingBlock: Step | null = sharing?.ownerIdentityError ? { status: "blocked", reason: "identity" }
+  const sharingStatus: Step | null = sharing?.ownerIdentityError ? { status: "blocked", reason: "identity" }
     : sharing === null && loading ? { status: "waiting", reason: "checking" }
     : sharing === null ? { status: origin === null ? "waiting" : "blocked", reason: "sharing-unavailable" }
     : null;
   const ownDevice = observer?.ownDeviceAdmission === true;
-  const invite: Step = sharingBlock ?? (hasInvitation ? { status: "current", reason: "enter-code" }
+  const invite: Step = sharingStatus ?? (hasInvitation ? { status: "current", reason: "enter-code" }
     : pairings.length > 0 ? { status: "done", reason: "paired" }
     : ownDevice ? { status: "done", reason: "own-device" }
     : origin === null ? { status: "waiting", reason: "web-unavailable" }
     : { status: "waiting", reason: "create-code" });
-  const approval: Step = sharingBlock ?? (pending.length > 0 ? { status: "current", reason: "approve" }
+  const approval: Step = sharingStatus ?? (pending.length > 0 ? { status: "current", reason: "approve" }
     : ownDevice ? { status: "done", reason: "own-device" }
     : active.length > 0 ? done
     : { status: "waiting", reason: origin === null ? "web-unavailable" : "await-visit" });
-  const share: Step = sharingBlock ?? (sharingCurrentConversation ? done
+  const share: Step = sharingStatus ?? (sharingCurrentConversation ? done
     : active.length === 0 ? { status: "waiting", reason: "no-active-pairing" }
     : { status: "current", reason: "create-share" });
-  const devices: Step = sharingBlock ?? (active.length > 0 && shares.length > 0 ? done
+  const devices: Step = sharingStatus ?? (active.length > 0 && shares.length > 0 ? done
     : pairings.length > 0 ? { status: "waiting", reason: pending.length > 0 ? "approve" : "create-share" }
     : { status: "waiting", reason: "no-devices" });
 
-  return { origin, sharingCurrentConversation, setup, invite, approval, share, devices, pending, active, pairings, shares, sharingBlock };
+  return { origin, sharingCurrentConversation, setup, invite, approval, share, devices, pending, active, shares };
 }

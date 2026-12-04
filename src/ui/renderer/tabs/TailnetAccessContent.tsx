@@ -249,7 +249,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   }, [api, handleObserverSnapshot, issuedInvitationId]);
 
   const steps = projectTailnetPairingSteps({ observer, sharing: snapshot, loading, now });
-  const activePairings = steps.active;
+  const pendingPairings = snapshot?.pairings.filter(pairing => pairing.state === "pending") ?? [];
+  const activePairings = snapshot?.pairings.filter(pairing => pairing.state === "active") ?? [];
   const visibleInvitation = issuedInvitation !== null && issuedInvitation.expiresAt > now
     && snapshot?.invitations.some(entry => entry.id === issuedInvitation.id)
     ? issuedInvitation : null;
@@ -373,14 +374,13 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               onSnapshot={handleObserverSnapshot}
               refreshVersion={refreshVersion}
               admissionTarget={admissionTarget}
-              canGrantOwnDeviceAdmission={steps.sharingBlock === null}
               onCreateInvitation={focusInvitationControl}
               {...(onCompleted ? { onSetupClosed: onCompleted } : {})}
             />
           </PairingStepRow>
 
           <PairingStepRow step={steps.invite} number={2} title={t("tailnetAccessTab.inviteTitle")} reason={reason(steps.invite)}>
-            {steps.sharingBlock === null ? <>
+            {snapshot ? <>
             <div className="flex flex-wrap items-end gap-3">
               <label htmlFor={invitationDurationId} className="grid gap-1 text-xs font-medium">
                 <span>{t("tailnetAccessTab.inviteDurationLabel")}</span>
@@ -436,9 +436,9 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
 
           <PairingStepRow step={steps.approval} number={3} title={t("tailnetAccessTab.pairingsTitle")} reason={reason(steps.approval)}>
             <div ref={setAdmissionTarget} />
-            {steps.sharingBlock === null && steps.pending.length > 0 ? (
+            {pendingPairings.length > 0 ? (
               <ul className="space-y-2" data-testid="tailnet-access-pairings">
-                {steps.pending.map(pairing => (
+                {pendingPairings.map(pairing => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                     <div className="min-w-0">
                       <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
@@ -457,7 +457,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           </PairingStepRow>
 
           <PairingStepRow step={steps.share} number={4} title={t("tailnetAccessTab.shareTitle")} reason={reason(steps.share)}>
-            {steps.sharingBlock === null && activePairings.length > 0 ? <>
+            {activePairings.length > 0 ? <>
               <p className="mb-2 text-xs text-muted-foreground">{t("tailnetAccessTab.shareDescription")}</p>
             <div className="mb-3 flex flex-wrap items-end gap-3">
               <label htmlFor={sharePermissionId} className="grid gap-1 text-xs font-medium">
@@ -497,7 +497,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               </label>
             </div>
 
-            {activePairings.length > 0 ? (
               <ul className="space-y-2" data-testid="tailnet-access-active-pairings">
                 {activePairings.map((pairing) => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
@@ -541,14 +540,13 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                   </li>
                 ))}
               </ul>
-            ) : null}
-
-            <div className="mt-4">
-              {steps.shares.length === 0 ? (
+            </> : null}
+            {snapshot ? <div className="mt-4">
+              {snapshot.shares.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.noShares")}</p>
               ) : (
                 <ul className="space-y-2" data-testid="tailnet-access-shares">
-                  {steps.shares.map((share) => (
+                  {snapshot.shares.map((share) => (
                     <li key={share.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
                       <div className="min-w-0">
                                                 <p className="text-xs font-medium">
@@ -567,21 +565,20 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                   ))}
                 </ul>
               )}
-            </div>
-            </> : null}
+            </div> : null}
           </PairingStepRow>
 
           <PairingStepRow step={steps.devices} number={5} title={t("tailnetAccessTab.devicesTitle")} reason={reason(steps.devices)}>
-            {steps.sharingBlock === null && steps.pairings.length > 0 ? (
+            {snapshot && snapshot.pairings.length > 0 ? (
               <ul className="space-y-2" data-testid="tailnet-access-devices">
-                {steps.pairings.map(pairing => (
+                {snapshot.pairings.map(pairing => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                     <div className="min-w-0">
                       <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
                       <p className="text-xs text-muted-foreground">
                         <code className="font-mono">Tailnet · {pairing.actorFingerprint}</code>
                         {" · "}{t(pairing.state === "active" ? "tailnetAccessTab.active" : "tailnetAccessTab.pending")}
-                        {" · "}{t("tailnetAccessTab.shareCount", { count: steps.shares.filter(share => share.pairingId === pairing.id).length })}
+                        {" · "}{t("tailnetAccessTab.shareCount", { count: snapshot.shares.filter(share => share.pairingId === pairing.id).length })}
                       </p>
                       <p className="text-xs text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
                         time: formatPairingTime(pairing.lastSeenAt, t("tailnetAccessTab.unknownTime")),

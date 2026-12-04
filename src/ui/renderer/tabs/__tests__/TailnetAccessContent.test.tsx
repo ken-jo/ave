@@ -384,14 +384,45 @@ describe("TailnetAccessContent", () => {
     const release = await screen.findByTestId("tailnet-own-device-admission-release");
     expect(warning).toBeVisible();
     expect(release).toBeEnabled();
-    expect(screen.queryByTestId("tailnet-access-create-invitation")).toBeNull();
-    expect(screen.queryByTestId("tailnet-access-create-share")).toBeNull();
+    expect(screen.getByTestId("tailnet-access-create-invitation")).toBeEnabled();
+    expect(screen.getByTestId("tailnet-access-create-share")).toBeEnabled();
 
     fireEvent.click(release);
     expect(setOwnDeviceAdmission).toHaveBeenCalledWith(false);
     await waitFor(() => expect(release).not.toBeInTheDocument());
-    expect(screen.queryByTestId("tailnet-own-device-admission-allow")).toBeNull();
+    expect(screen.getByTestId("tailnet-own-device-admission-allow")).toBeEnabled();
     expect(warning).toBeVisible();
+  });
+
+  it("sends Allow to the host while the sharing snapshot is unavailable", async () => {
+    const { api } = makeApi();
+    vi.mocked(api.tailnetSharing.snapshot).mockResolvedValue({ ok: false, error: "tailnet-sharing-unavailable" });
+    render(<TailnetAccessContent api={api} />);
+
+    const approval = within(screen.getByTestId("tailnet-access-step-3"));
+    const allow = await approval.findByTestId("tailnet-own-device-admission-allow");
+    expect(approval.getByText(t("tailnetAccessTab.disabled"))).toBeVisible();
+    expect(allow).toBeEnabled();
+
+    await act(async () => { fireEvent.click(allow); });
+    expect(api.tailnetObserver.setOwnDeviceAdmission).toHaveBeenCalledWith(true);
+  });
+
+  it("creates an invitation after identity recovers without a sharing snapshot refresh first", async () => {
+    const { api, snapshot, createInvitation } = makeApi();
+    snapshot.mockResolvedValueOnce({
+      ok: true, snapshot: { ...SAFE_SNAPSHOT, ownerIdentityError: "tailnet-owner-identity-unavailable" },
+    });
+    render(<TailnetAccessContent api={api} />);
+
+    const invitation = within(screen.getByTestId("tailnet-access-step-2"));
+    await invitation.findByText(t("tailnetAccessTab.errorOwnerIdentityUnavailable"));
+    const create = invitation.getByTestId("tailnet-access-create-invitation");
+    expect(create).toBeEnabled();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    fireEvent.click(create);
+    expect(createInvitation).toHaveBeenCalledWith("10m");
+    expect(await invitation.findByTestId("tailnet-access-invitation-code")).toBeVisible();
   });
 
   it.each([
@@ -428,16 +459,16 @@ describe("Tailnet pairing step projection", () => {
   if (pairing === undefined) throw new Error("Missing fixture pairing");
   const pending: TailnetSharingSnapshot = {
     ...empty,
-    pairings: [{ ...pairing, state: "pending", expiresAt: 2000 }],
+    pairings: [{ ...pairing, state: "pending", expiresAt: INVITATION_EXPIRES_AT }],
   };
   const shared: TailnetSharingSnapshot = {
     ...SAFE_SNAPSHOT,
     shares: [{
       id: "33333333-3333-4333-8333-333333333333", pairingId: PAIRING_ID,
-      actorFingerprint: "a1b2c3d4e5f6", permission: "observe", expiresAt: 2000, isCurrentConversation: true,
+      actorFingerprint: "a1b2c3d4e5f6", permission: "observe", expiresAt: INVITATION_EXPIRES_AT, isCurrentConversation: true,
     }],
   };
-  it.each([
+  const cases = [
     ["checking", undefined, null, true, ["checking", "checking", "checking", "checking", "checking"]],
     ["unavailable", null, null, false, ["observer-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable"]],
     ["no tailnet", { ...setup, verifiedWebOrigin: null, environment: { ...setup.environment, state: "cli-not-found" as const } }, null, false, ["tailnet-not-ready", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable", "sharing-unavailable"]],
@@ -451,7 +482,9 @@ describe("Tailnet pairing step projection", () => {
     ["automatic", { ...setup, ownDeviceAdmission: true }, empty, false, [undefined, "own-device", "own-device", "no-active-pairing", "no-devices"]],
     ["ready to share", setup, { ...SAFE_SNAPSHOT, invitations: [] }, false, [undefined, "paired", undefined, "create-share", "create-share"]],
     ["shared", setup, { ...shared, invitations: [] }, false, [undefined, "paired", undefined, undefined, undefined]],
-  ] as const)("%s", (_name, observer, sharing, loading, reasons) => {
+  ] as const;
+
+  it.each(cases)("%s", (_name, observer, sharing, loading, reasons) => {
     const steps = projectTailnetPairingSteps({ observer, sharing, loading, now: 1000 });
     expect([steps.setup, steps.invite, steps.approval, steps.share, steps.devices].map(step => step.reason)).toEqual(reasons);
     if (_name === "create code") expect(steps.invite.status).toBe("waiting");
@@ -459,12 +492,84 @@ describe("Tailnet pairing step projection", () => {
     if (_name === "identity unavailable") expect(steps.approval.status).toBe("blocked");
   });
 
+  const parityCases = [
+    ...cases.map(([name, observer, sharing, loading]) => ({ name, observer, sharing, loading })),
+    { name: "observer checking with sharing ready", observer: undefined, sharing: shared, loading: false },
+    { name: "sharing checking with observer ready", observer: setup, sharing: null, loading: true },
+    {
+      name: "identity warning alongside existing pairing and share actions", observer: setup, loading: false,
+      sharing: {
+        ...shared, ownerIdentityError: "tailnet-owner-identity-mismatch" as const,
+        pairings: [pairing, ...pending.pairings.map(entry => ({ ...entry, id: INVITATION_ID }))],
+      },
+    },
+    {
+      name: "expired pairings and share still in the snapshot", observer: setup, loading: false,
+      sharing: {
+        ...shared,
+        pairings: [{ ...pairing, expiresAt: 2000 }, ...pending.pairings.map(entry => ({ ...entry, id: INVITATION_ID, expiresAt: 2000 }))],
+        shares: shared.shares.map(share => ({ ...share, expiresAt: 2000 })),
+      },
+    },
+    {
+      name: "share still in the snapshot without an active pairing", observer: setup, loading: false,
+      sharing: { ...shared, pairings: [] },
+    },
+  ];
+
+  it.each(parityCases)("keeps every action main enables for $name", async ({ name, observer, sharing, loading }) => {
+    const { api } = makeApi();
+    const observerReply = vi.mocked(api.tailnetObserver.snapshot);
+    if (observer === undefined) observerReply.mockReturnValue(deferred<Awaited<ReturnType<typeof observerReply>>>().promise);
+    else observerReply.mockResolvedValue(observer === null
+      ? { ok: false, error: "tailnet-observer-unavailable" }
+      : { ok: true, snapshot: observer });
+
+    const sharingReply = vi.mocked(api.tailnetSharing.snapshot);
+    if (loading) sharingReply.mockReturnValue(deferred<Awaited<ReturnType<typeof sharingReply>>>().promise);
+    else sharingReply.mockResolvedValue(sharing === null
+      ? { ok: false, error: name === "sharing disabled" ? "tailnet-sharing-disabled" : "tailnet-sharing-unavailable" }
+      : { ok: true, snapshot: sharing });
+
+    await act(async () => { render(<TailnetAccessContent api={api} />); });
+
+    // Main makes setup actions from the observer reply and sharing actions from the unfiltered sharing reply.
+    const expected: string[] = [];
+    if (observer?.effective.enabled && observer.listeningPort !== null) {
+      expected.push(t("tailnetSetup.reconfigure"), t("tailnetSetup.manualShow"));
+      if (observer.derivedWebOrigin !== null) expected.push(t("tailnetObserver.copy"));
+      if (observer.effective.pairedSharingEnabled) {
+        expected.push(t(observer.ownDeviceAdmission ? "tailnetSetup.ownDeviceAdmissionRelease" : "tailnetSetup.ownDeviceAdmissionAllow"));
+      }
+    } else if (observer !== undefined) {
+      expected.push(t("tailnetSetup.connect"));
+      if (observer?.environment.state === "ready") expected.push(t("tailnetSetup.manualShow"));
+    }
+    if (!loading) {
+      expected.push(t("tailnetAccessTab.refresh"));
+      if (sharing) {
+        expected.push(t("tailnetAccessTab.createInvitation"));
+        for (const entry of sharing.pairings) {
+          if (entry.state === "pending") expected.push(t("tailnetAccessTab.activate"));
+          else expected.push(t("tailnetAccessTab.createShare"), t("tailnetAccessTab.revokePairing"));
+        }
+        expected.push(...sharing.shares.map(() => t("tailnetAccessTab.revokeShare")));
+      }
+    }
+
+    const enabled = screen.queryAllByRole("button")
+      .filter(button => !button.matches(':disabled, [data-testid="settings-section-help"]'));
+    for (const action of new Set(expected)) {
+      const count = expected.filter(name => name === action).length;
+      expect(enabled.filter(button => button.textContent?.trim() === action).length, action).toBeGreaterThanOrEqual(count);
+    }
+  });
+
   it("stops projecting expired invitations, pending approvals and shares", () => {
-    const snapshot = { ...pending, invitations: [{ id: INVITATION_ID, expiresAt: 2000 }] };
-    const expired = projectTailnetPairingSteps({ observer: setup, sharing: snapshot, loading: false, now: 2000 });
+    const expired = projectTailnetPairingSteps({ observer: setup, sharing: { ...pending, invitations: SAFE_SNAPSHOT.invitations }, loading: false, now: INVITATION_EXPIRES_AT });
     expect(expired.invite.reason).toBe("create-code");
     expect(expired.pending).toEqual([]);
-    const expiredShare = projectTailnetPairingSteps({ observer: setup, sharing: shared, loading: false, now: 2000 });
+    const expiredShare = projectTailnetPairingSteps({ observer: setup, sharing: shared, loading: false, now: INVITATION_EXPIRES_AT });
     expect(expiredShare.share.reason).toBe("create-share");
     expect(expiredShare.shares).toEqual([]);
   });
