@@ -1,4 +1,5 @@
 // Egress scopes must be among those offered by the gate; terminal asks stay in the owning window/tab. Grants belong to the egress store, never user-decision memory.
+import { isDirectRuleAsk } from "./decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, type PendingAnswerCard, personAnswerStands, saveStandingAnswerRule } from "./pending-answer-policy.js";
 import type { NetworkPermissionEvaluation, NetworkRuleScope, PermissionManager } from "./permission-manager.js";
 import type { EgressGrantScope } from "../shared/egress-grant-scopes.js";
@@ -82,6 +83,7 @@ export function createApprovalGateEgressRequester(
     const toolName = terminal ? TERMINAL_EGRESS_TOOL_NAME : request.toolName;
     let reviewerVerdict;
     let forced = false;
+    let directAsk = false;
     let card: PendingAnswerCard | undefined;
     let recheckedRule: NetworkPermissionEvaluation["rule"];
     if (request.origin === "shell") {
@@ -94,7 +96,8 @@ export function createApprovalGateEgressRequester(
           permissionContext: request.permissionContext, onNoApprover: request.onNoApprover } });
       if (evaluated.destination.host !== host || evaluated.destination.port !== port) throw new Error("Network permission destination changed");
       let permission = evaluated.permission;
-      forced = permission.forceModal === true;
+      directAsk = isDirectRuleAsk(permission.reasonCode);
+      forced = permission.forceModal === true || directAsk;
       if (permission.reviewer && permission.decision === "ask" && !permission.forceModal) {
         const review = await permissionManager.dispatchReviewer("sandbox_network", {
           permissionDecision: permission,
@@ -110,7 +113,7 @@ export function createApprovalGateEgressRequester(
       }
       if (permission.decision === "allow" && request.scopes.includes("once")) return { allow: true, scope: "once", oneConnection: true };
       if (permission.decision === "deny") {
-        if (permission.reasonCode === "no-approver") request.onNoApprover?.();
+        if (permission.reasonCode === "no-approver" || permission.reasonCode === "rule-ask-no-approver") request.onNoApprover?.();
         return { allow: false, reason: permission.reason };
       }
       if (headless) { request.onNoApprover?.(); return { allow: false, reason: NO_APPROVER_MESSAGE }; }
@@ -153,7 +156,7 @@ export function createApprovalGateEgressRequester(
         scopes: forced ? ["once"] : [...request.scopes],
         network: request.network,
         // Host rules are shell-origin; a terminal tab's connections are decided by its grants alone.
-        rule: terminal ? null : exactNetworkRule(host, port),
+        rule: terminal || directAsk ? null : exactNetworkRule(host, port),
         ...(terminal ? { terminalTabId: request.tabId } : {}),
         ...(!terminal && !forced && request.scopes.includes("project") && request.workspaceRoot !== undefined ? { projectCwd: request.workspaceRoot } : {}),
       },
@@ -174,7 +177,7 @@ export function createApprovalGateEgressRequester(
       if (!terminal) request.onNoApprover?.();
       return { allow: false, reason: NO_APPROVER_MESSAGE, settledRefusal: true };
     }
-    if (answer?.choice === "allow-once" && decision.egressScope !== undefined && request.scopes.includes(decision.egressScope)) {
+    if ((answer?.choice === "allow-once" || directAsk && answer?.choice === "allow-session") && decision.egressScope !== undefined && request.scopes.includes(decision.egressScope)) {
       if (forced && decision.egressScope !== "once") return { allow: false, reason: "A forced network approval is valid for one connection only." };
       if (!terminal) {
         if (request.abortSignal?.aborted) return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.cancelled };

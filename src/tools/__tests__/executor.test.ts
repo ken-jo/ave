@@ -478,8 +478,8 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-shell-approval-"));
     try {
       const permMgr = new PermissionManager(join(dir, "permissions.json"));
-      const firstInput = { command: "echo safe", timeoutSeconds: 1 };
-      const secondInput = { command: "echo different", timeoutSeconds: 1 };
+      const firstInput = { command: "printf safe", timeoutSeconds: 1 };
+      const secondInput = { command: "printf different", timeoutSeconds: 1 };
       const firstApprovalCacheKey = approvalCacheKeyFor(
         bash,
         firstInput,
@@ -505,7 +505,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
       expect(grantOnly[0].is_error).toBeUndefined();
       expect(grantOnly[0].content).toContain("safe");
 
-      await permMgr.addRulePersist({ pattern: "Bash(echo safe)", action: "allow" }, { kind: "user" });
+      await permMgr.addRulePersist({ pattern: "Bash(printf safe)", action: "allow" }, { kind: "user" });
       const first = await run("tu-shell-1", firstInput);
       expect(first[0].is_error).toBeUndefined();
       expect(first[0].content).toContain("safe");
@@ -3707,7 +3707,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       // The overlay card's Deny is judged by its bound check too, so the MCP call's check is the last.
       expect(checked).toHaveBeenCalledTimes(3);
       expect(checked.mock.calls[2]?.[4]?.ruleSubject).toEqual({ kind: "mcp", server: "generic-mcp", tool: "mcp_network", nonDestructive: false });
-      expect(checked.mock.results[2]?.value).toMatchObject({ decision: "deny", reasonCode: "no-approver", pipelineRequest: { rules: { ask: "Mcp(generic-mcp:mcp_network)" } } });
+      expect(checked.mock.results[2]?.value).toMatchObject({ decision: "deny", reasonCode: "rule-ask-no-approver", pipelineRequest: { rules: { ask: "Mcp(generic-mcp:mcp_network)" } } });
       expect(mcpHeadlessResult[0].is_error).toBe(true);
       expect(mcpHeadlessResult[0].content).toContain("do not retry");
       expect(executeSpy).not.toHaveBeenCalled();

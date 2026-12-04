@@ -1728,9 +1728,7 @@ export function powerShellMxcCommandLine(systemRoot: string, command: string, cw
 export const MXC_BASH_UNAVAILABLE_MESSAGE =
   "Bash cannot run in the Windows sandbox on this host: Ave confines shell commands with " +
   "Microsoft Execution Containers here, and Git Bash (MSYS2) cannot start inside a container " +
-  "(it is denied the named-object directory it creates at startup). Use the PowerShell tool " +
-  "for this command. To run it in Git Bash anyway, retry with executionMode \"host\" and a " +
-  "justification; that runs it unsandboxed after your approval.";
+  "(it is denied the named-object directory it creates at startup). Use the PowerShell tool for isolated execution.";
 
 async function sha256OfFile(path: string): Promise<string> {
   const [{ createHash }, { readFile }] = await Promise.all([import("node:crypto"), import("node:fs/promises")]);

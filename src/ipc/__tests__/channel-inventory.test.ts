@@ -587,6 +587,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:routines:ack-result",
         "ave:routines:add",
         "ave:routines:list",
+        "ave:routines:list-chat-records",
         "ave:routines:list-occurrences",
         "ave:routines:pause",
         "ave:routines:pending-results",

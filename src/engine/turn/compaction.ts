@@ -342,6 +342,7 @@ export async function manualCompact(self: ConversationLoop, callbacks?: ManualCo
       const compactNum = self.compactNum + 1;
       const result = await compactWithBoundary({
         messages: messagesBefore,
+        buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId),
         memoryReviewer,
         preserveRecentTokens,
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
@@ -644,6 +645,7 @@ export async function runPreflightGuard(
       return false;
     }
 
+    const sessionId = self.sessionId;
     const messagesBefore = self.history.getMessages();
     const requestProjection = projectionContext.estimateCurrent();
     const estimated = requestProjection.totalTokens;
@@ -705,13 +707,14 @@ export async function runPreflightGuard(
       const tokensBefore = estimated;
       const compactResult = await compactWithBoundary({
         messages: messagesBefore,
+        buildProviderMessages: (messages) => self.buildProviderMessages(messages, sessionId),
         memoryReviewer,
         preserveRecentTokens,
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
         // In-turn preservation counts tool rounds; a user-turn floor would prevent all reduction.
         ...(options?.intraTurn ? { preserveUnit: "tool-rounds" as const } : {}),
         compactNum: self.compactNum + 1,
-        sessionId: self.sessionId,
+        sessionId,
         preflightTokens: preflight,
         summaryInputTokens: compactionInputBudget(self, preflight),
         ...(abortSignal !== undefined && { abortSignal }),

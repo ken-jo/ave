@@ -1,5 +1,6 @@
 // Reviewer relaxation requires live OS isolation; none forbids intent-only downgrades from MEDIUM/HIGH to LOW. Inactive gates publish verified none; audit stores the resulting verdict rather than the full capability (docs/architecture/permission-policy-design.md).
 
+import { getCachedBashInterpreter } from "../lib/shell-resolver.js";
 import { acceptMeasuredContainerEgress, assertSandboxMacExtensionPlan, assertSandboxWindowsExtensionPlan, containerEgressProtocolCoverage, egressProtocolCoverageFor, posixContainerMeasuredEgress } from "../shared/sandbox-capability-info.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
 import { getAveHomePrivacyFailure, isAveHomePrivacyApprovable, isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
@@ -514,7 +515,7 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
 // Resolve the boot-sealed shell plan from the capability that applies to the selected child.
 export function getHostShellExecutionPlan(
   executionMode: HostShellExecutionRequest = "default",
-  consumer: "shell" | "hook" = "shell",
+  consumer: "shell" | "hook" | "bash" = "shell",
   options?: { conversationRoute?: import("../shared/conversation-shell-route.js").ConversationShellRoute | ConversationShellRouteSelection },
 ): HostShellExecutionPlan {
   const generation = getSandboxGeneration();
@@ -526,7 +527,7 @@ export function getHostShellExecutionPlan(
   // existing sandbox.
   const holderHook = posix && consumer === "hook" && isContainerHolderRouteEnabled(process.platform);
   const holderReady = darwin ? _macHolderCapability?.state === "ready" : _linuxHolderSupport?.state === "available";
-  const selectsPosixContainer = posix && (consumer === "shell" || holderHook) && isContainerShellRouteEnabled(process.platform);
+  const selectsPosixContainer = posix && (consumer !== "hook" || holderHook) && isContainerShellRouteEnabled(process.platform);
   const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();
   const mxc = holderHook && !holderReady ? undefined : shellContainer;
   const privacyFailure = getAveHomePrivacyFailure();
@@ -536,8 +537,10 @@ export function getHostShellExecutionPlan(
     ? holderHook && !darwin ? _linuxHolderSupport : containerShellSubstrates[process.platform as "darwin" | "linux"]
     : undefined;
   const containerRawIpProbe = recorded?.state === "available" ? recorded.rawIpProbe : undefined;
-  const conversationRoute = consumer === "shell" ? options?.conversationRoute : undefined;
+  const conversationRoute = consumer !== "hook" ? options?.conversationRoute : undefined;
   const selection = typeof conversationRoute === "object" ? conversationRoute : undefined;
+  const bashInterpreter = consumer === "bash" && process.platform === "win32" && mxc !== undefined
+    ? getCachedBashInterpreter() : undefined;
   const plan = buildHostShellExecutionPlan({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
@@ -548,6 +551,7 @@ export function getHostShellExecutionPlan(
       : posixContainerMeasuredEgress(containerRawIpProbe),
     executionMode,
     conversationRoute: typeof conversationRoute === "object" ? conversationRoute.route : conversationRoute,
+    ...(bashInterpreter === undefined ? {} : { bashInterpreter }),
     unavailableCauses: _bootOutcome?.causes,
     unavailableSandboxRequiresAsk: privacyFailure !== undefined || windowsDenyUnenforceableAtBoot() !== undefined,
     unconfinedShellDenied: privacyFailure !== undefined && !isAveHomePrivacyApprovable(privacyFailure.category),

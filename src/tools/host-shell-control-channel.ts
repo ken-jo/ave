@@ -4,7 +4,7 @@ import type { HostShellExecutionPlan } from "../permissions/host-shell-execution
 import { isIssuedConversationShellRouteCurrent, issuedHostShellExecutionPlanGeneration } from "../permissions/host-shell-execution-plan-issuance.js";
 import type { ChildProcess } from "node:child_process";
 import type { Duplex } from "node:stream";
-import { withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from "../permissions/host-shell-execution-permit.js";
+import { HeadlessHostRuleRequiredError, withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from "../permissions/host-shell-execution-permit.js";
 
 /** Check the issued route synchronously at the spawn or grant that releases user code. */
 export function authorizeShellStart(plan: HostShellExecutionPlan): "start" | "route-changed" {
@@ -22,6 +22,7 @@ type ShellGrantResult = ReturnType<typeof authorizeShellStart> | "refused";
 export function hostShellGrantAuthorizer(
   authorization: HostShellSpawnAuthorization | undefined,
   plan: HostShellExecutionPlan,
+  validateInputs?: () => Promise<boolean>,
 ): (grant: () => boolean) => Promise<ShellGrantResult> {
   const gate = currentEffectGateContext();
   const authority = gate?.permissionContext?.remoteControllerAuthority;
@@ -40,7 +41,7 @@ export function hostShellGrantAuthorizer(
       await refresh();
       return grantCurrent();
     }
-    const result = await withHostShellExecutionHandoff(authorization, grantCurrent, refresh);
+    const result = await withHostShellExecutionHandoff(authorization, grantCurrent, refresh, validateInputs);
     // A route flip can revoke an allow-rule permit before the queue reaches its callback.
     if (result === undefined && isRemoteControllerBoundToSession(authority, sessionId) &&
         authorizeShellStart(plan) === "route-changed") return "route-changed";
@@ -54,10 +55,12 @@ export function attachHostShellControlChannel(
   authorization: HostShellSpawnAuthorization,
   plan: HostShellExecutionPlan,
   signal?: AbortSignal,
-): { readonly rejected: boolean; readonly ready: Promise<ShellGrantResult>; dispose(): void } {
-  const authorize = hostShellGrantAuthorizer(authorization, plan);
+  validateInputs?: () => Promise<boolean>,
+): { readonly rejected: boolean; readonly ruleRefusal: HeadlessHostRuleRequiredError | undefined; readonly ready: Promise<ShellGrantResult>; dispose(): void } {
+  const authorize = hostShellGrantAuthorizer(authorization, plan, validateInputs);
   const channel = child.stdio[3] as Duplex | null | undefined;
   let state: "waiting" | "validating" | "granted" | "rejected" = "waiting";
+  let ruleRefusal: HeadlessHostRuleRequiredError | undefined;
   let finish!: (result: ShellGrantResult) => void;
   const ready = new Promise<ShellGrantResult>((resolve) => { finish = resolve; });
   const reject = (result: "refused" | "route-changed" = "refused"): void => {
@@ -86,7 +89,10 @@ export function attachHostShellControlChannel(
         signal?.removeEventListener("abort", refuse);
         finish("start");
         return true;
-      }).then(result => { if (result !== "start") reject(result); }, refuse);
+      }).then(result => { if (result !== "start") reject(result); }, (error: unknown) => {
+        if (state === "validating" && error instanceof HeadlessHostRuleRequiredError) ruleRefusal = error;
+        reject();
+      });
     });
     channel.on("end", refuse);
     channel.on("error", refuse);
@@ -94,6 +100,7 @@ export function attachHostShellControlChannel(
   }
   return {
     get rejected() { return state !== "granted"; },
+    get ruleRefusal() { return ruleRefusal; },
     ready,
     dispose() {
       reject();

@@ -605,6 +605,7 @@ describe("preload contextBridge world shape lock", () => {
           "listPluginUiExtensions": "function",
           "listRoutineOccurrences": "function",
           "listRoutines": "function",
+          "listScheduleRunRecords": "function",
           "listSessionTasks": "function",
           "listSkills": "function",
           "listWorkApprovals": "function",

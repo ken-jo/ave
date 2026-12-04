@@ -1,3 +1,4 @@
+import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
 import { appendRequestOnlyText } from "./turn/request-only-text.js";
@@ -466,6 +467,12 @@ export class ConversationLoop {
     return [context, t("shellExecution.conversationHostContext")].filter(Boolean).join("\n\n");
   }
 
+  buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
+    if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return history;
+    const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
+    return records.length === 0 ? history : projectScheduleRunHistory(history, records);
+  }
+
   estimateCurrentRequestProjection(params: {
     systemPrompt: string;
     toolSchemas: ToolSchema[];
@@ -474,9 +481,9 @@ export class ConversationLoop {
     const history = this.history.getMessages();
     return this.projectProviderRequestInput({
       systemPrompt: params.systemPrompt,
-      messages: params.turnContext && history[history.length - 1]?.role === "user"
+      messages: this.buildProviderMessages(params.turnContext && history.at(-1)?.role === "user"
         ? appendRequestOnlyText(history, [params.turnContext])
-        : history,
+        : history),
       toolSchemas: params.toolSchemas,
     });
   }

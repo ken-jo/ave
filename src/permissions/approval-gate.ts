@@ -27,7 +27,7 @@ import {
 import type { PermissionEvaluationContext } from "./evaluation-context.js";
 import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type ReviewerDispatchOutcome } from "./permission-manager.js";
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
-import { pendingAnswerDefersAllowSaves, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
+import { pendingAnswerDefersAllowSaves, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
 import { NO_APPROVER_MESSAGE, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
@@ -38,7 +38,9 @@ import type { WorkDecisionAuthority } from "../work-board/work-decision-authorit
 import { runSessionOf } from "./run-grants.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isSessionOnlyApprovalMemoryScope, isUserOwnedSurface, isUserOwnedSurfaceChoice, resolveUserApprovalVerdict, type ApprovalMemory, type UserOwnedSurface, type UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
+import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { buildShellRuleApproval, type HostTerminalApprovalBinding } from "./rules/shell-rule-approval.js";
+import { resolveGitBashExecutable, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
 import { captureProjectRuleRootBinding, type ProjectRuleRootBinding } from "./rules/project-rule-files.js";
 import type { ShellRuleApproval } from "../shared/permissions-events.js";
 import { captureApprovalWorkingDirectory } from "./user-approval-store.js";
@@ -247,6 +249,7 @@ export interface ApprovalRequest {
   createdAt: number;
 
   requireExplicit: boolean;
+  explicitAskRule?: true;
   // Permission policy.5 — Layer 1 directory-confirm payload. Present iff `kind === "out-of-allowed-dir"`. Carries the candidate parent path + adjacency warnings so the renderer can render the auto-suggest UI without re-running validation.
   outOfAllowedDir?: {
     candidatePath: string;
@@ -319,7 +322,7 @@ export function signApprovalRequest(
 // Input accepted by ApprovalGate.requestAndWait before the host seals nonce/HMAC and derives the renderer-facing `requireExplicit` field. `forceExplicit` is deliberately one-way: callers can only make a prompt stricter than the current policy, never relax it. It is used by execution routes whose substrate requires per-invocation, affirmative consent.
 export type ApprovalRequestInput = Omit<
   ApprovalRequest,
-  "requireExplicit" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
+  "requireExplicit" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
 > & {
   // Host-only: the tool call this card asks about. Its accepted answer is bound to it and never sent to the renderer.
   readonly invocationToolUseId?: string;
@@ -341,6 +344,7 @@ export type ApprovalRequestInput = Omit<
   readonly durableApprovalRecordAllowed?: boolean;
   // Host-only binding for an explicit plain-shell fallback permit. It is retained only in the pending entry and never serialized to the renderer or audit payload.
   readonly hostShellExecutionPermitBinding?: HostShellExecutionPermitBinding;
+  readonly gitBashRuleEnvironment?: Readonly<Record<string, string | undefined>>;
   readonly processCwd?: { readonly directory: ShellApprovalDirectory } | { readonly guestRoute: ExecutionPlan };
   // Host-only: the forced card answers the sandbox-unavailable floor alone (`offersFloorSessionAllow`), so later shells and hooks of this conversation may also pass that floor.
   readonly floorSessionAllowed?: true;
@@ -820,6 +824,7 @@ interface PendingEntry {
   requestedOutput?: { invocation: RequestedOutputApproval; deadline: number; resolvedBy?: RequestedOutputCardResolution };
   /** The pending-answer owner judges this card: an allow its person asks to remember is held until that answer stands. */
   defersAllowSaves?: true;
+  explicitAskRule?: true;
   stagedAllowSave?: StagedAllowSave;
   turnSignal?: AbortSignal;
   /** Unattributed cards stay with their recipient until that window leaves. */
@@ -887,6 +892,7 @@ interface PendingEntry {
   runStage: ApprovalRequest["runStage"];
   shellRule?: ShellRuleApproval;
   shellRuleProjectRoot?: ProjectRuleRootBinding;
+  gitBashExecutable?: GitBashExecutableProof;
   // Host-only: the floor a "This session" save on this card answers (never sent to the renderer).
   floorSessionGrant?: FloorSessionGrant & { policyEpoch: string; plan: NonNullable<ApprovalRequestInput["hostShellExecutionPlan"]> };
   hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
@@ -927,6 +933,7 @@ export interface PendingApprovalView {
 
 // Host-internal observer of the gate's pending set. `onPending` fires when a request is parked for an interactive answer — after transport and card-integrity checks, so an observer can never offer a decision the desk was never offered. `onSettled` fires exactly when the parked request stops being answerable, whatever settled it: a desk answer, a remote answer, the timeout, a turn abort, a cancel, or shutdown. Observers must tolerate `onSettled` for ids they never saw and must never throw; a throwing observer is swallowed so it cannot alter approval flow.
 export interface PendingApprovalObserver {
+  canReceiveToolApproval?(sessionId: string, authority: RemoteControllerAuthority): boolean;
   onPending(view: PendingApprovalView): void;
   onSettled(requestId: string, decision: ApprovalDecision): void;
 }
@@ -1254,6 +1261,14 @@ export class ApprovalGate {
     return this.pending.get(requestId)?.defersAllowSaves === true;
   }
 
+  hasHumanApprovalAnswer(decision: ApprovalDecision): boolean {
+    const handle = answeredDecisionHandles.get(decision);
+    if (handle === undefined) return false;
+    const answer = answeredProvenanceRecord(handle);
+    return answer.decision === "allow" && answer.answerer !== "headless-exec" &&
+      answer.requestId === decision.requestId && answer.choice === decision.choice;
+  }
+
   /** Hold one validated allow save on its live card. A second save is refused. */
   stageAllowSave(requestId: string, save: StagedAllowSave): boolean {
     const entry = this.pending.get(requestId);
@@ -1452,6 +1467,17 @@ export class ApprovalGate {
     return surface && !surface.isDestroyed() ? surface : null;
   }
 
+  hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
+    if (!sessionId || !authority || this.lifetime.signal.aborted || !isRemoteControllerBoundToSession(authority, sessionId)) return false;
+    return [...this.pendingObservers].some(observer => observer.canReceiveToolApproval?.(sessionId, authority) === true);
+  }
+
+  hasToolApprovalRecipient(sessionId: string | undefined): boolean {
+    if (this.lifetime.signal.aborted) return false;
+    const project = this.resolveSurface?.projectOf?.(sessionId);
+    return this.liveSurfaceFor(sessionId) !== null || project !== undefined && this.projectRecipient(project) !== null;
+  }
+
   private projectRecipient(project: WorkBoardApprovalProject): WebContents | null {
     const candidate = this.resolveSurface?.findProjectRecipient?.(project.projectRoot);
     return candidate && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
@@ -1593,6 +1619,7 @@ export class ApprovalGate {
       readjudication: _requestedReadjudication,
       verifiedShellCommand,
       hostShellExecutionPlan,
+      gitBashRuleEnvironment,
       invocationToolUseId,
       ...request
     } = req as ApprovalRequestInput & { hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
@@ -1631,7 +1658,8 @@ export class ApprovalGate {
         ...(serviceEndpoint === undefined ? {} : { serviceEndpoint }),
         ...(target === undefined ? {} : { target }), ...(canonicalTarget === undefined ? {} : { canonicalTarget }) };
     }
-    const forceExplicit = requestedForceExplicit || childProvenance !== undefined || requestedOutput !== undefined;
+    const ruleAsk = pendingRuleAsk(req, this);
+    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined || requestedOutput !== undefined;
     if ((requestedUserOwnedSurface !== undefined && (!isUserOwnedSurface(requestedUserOwnedSurface) || !req.sessionId)) ||
       (requestedSurfaceReviewFallback !== undefined && (requestedSurfaceReviewFallback !== true || requestedUserOwnedSurface === undefined))) {
       return rejectBeforeAnswer("Invalid user-owned surface approval");
@@ -1670,7 +1698,7 @@ export class ApprovalGate {
       requestedDurableApprovalRecordAllowed !== false;
     const hasOneShotHostShellApprovalContract =
       forceExplicit === true &&
-      hasOneShotApprovalChoiceContract;
+      (hasOneShotApprovalChoiceContract || ruleAsk !== undefined);
     const rawShellArgs = req.args && typeof req.args === "object" && !Array.isArray(req.args)
       ? req.args as Record<string, unknown> : undefined;
     // A regular builtin command dock may save an escape rule and then answer allow-once. Its native action still uses the same authenticated receipt.
@@ -1740,6 +1768,12 @@ export class ApprovalGate {
       return rejectBeforeAnswer("execution plan did not match the host shell binding", request, boundExecutionPlan);
     }
     const executionPlanAudit = boundExecutionPlan ?? suppliedExecutionPlan;
+    const gitBashHost = isGitBashHostPlan(executionPlanAudit);
+    if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless || req.ownerUnattended ||
+        remoteControllerAuthority !== undefined || req.trustOrigin === "tailnet-surface" || req.trustOrigin === "platform-bridge")) {
+      return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
+    }
+    const gitBashPlan = gitBashHost ? oneShotPermitBinding?.plan : undefined;
     let shellDirectory: ShellApprovalDirectory | undefined;
     if (req.source === "builtin" && req.toolCategory === "shell" &&
       (req.toolName === "bash" || req.toolName === "powershell")) {
@@ -1762,7 +1796,7 @@ export class ApprovalGate {
     if (outputInvocation && !requestedOutput && deliveryProject !== undefined && !this.projectRecipient(deliveryProject)) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE);
     }
-    if (executionPlanAudit?.executionRequest === "host") {
+    if (executionPlanAudit?.executionRequest === "host" || gitBashHost) {
       const hasDesktopDelivery = deliveryProject !== undefined
         || this.liveSurfaceFor(req.sessionId, req.egressHost?.terminalTabId) !== null;
       if (oneShotPermitBinding === undefined || !hasDesktopDelivery) {
@@ -1798,7 +1832,7 @@ export class ApprovalGate {
     const riskCeilingAtApproval = verifiedApprovalBasis?.ruleVerdict;
     // One-shot requests never persist a working-directory identity. Do not make their approval depend on validating an unrelated persistent-store scope.
     const boundShellCwd = shellDirectory?.binding.cwdIdentity?.realpath;
-    const { workingDirectory, persistentAllowAllowed, readjudication, shellRule, shellRuleProjectRoot } = withLocalityDecision(() => {
+    const { workingDirectory, persistentAllowAllowed, readjudication, shellRule, shellRuleProjectRoot, gitBashExecutable } = withLocalityDecision(() => {
       const shellRuleCwd = boundShellCwd ?? req.evaluationContext?.executionCwd;
       const workingDirectory = canRememberRequest
         ? verifiedApprovalBasis?.workingDirectory ?? (shellRuleCwd
@@ -1817,10 +1851,11 @@ export class ApprovalGate {
         (req.kind === undefined || req.kind === "tool") && req.category === "tool" &&
         typeof rawShellArgs?.command === "string" && shellRuleCwd
         ? buildShellRuleApproval(shellRuleDialect, rawShellArgs.command, shellRuleCwd, {
-          allow: shellRuleSaveAllowed,
+          allow: gitBashHost ? gitBashRuleEnvironment !== undefined && boundShellCwd !== undefined &&
+            exactRulePassesUnsandboxedShellAsk(gitBashPlan) : shellRuleSaveAllowed,
           // A forced one-shot card cannot create remembered authority.
           deny: !forceExplicit,
-        }, req.sessionId, verifiedShellCommand, hostShellExecutionPlan)
+        }, req.sessionId, verifiedShellCommand, gitBashPlan ?? hostShellExecutionPlan)
         : undefined;
       // The floor's session allow covers this conversation's later shells and hooks on this floor, saved by the host from the pending card: no rule text, no project or global rule.
       const terminalFloorContext = hostTerminal !== undefined && floorSessionGrant !== undefined ? {
@@ -1831,12 +1866,20 @@ export class ApprovalGate {
         projectRoot: hostTerminal.physicalCwd,
       } : undefined;
       const floorRuleContext = builtShellRule ?? terminalFloorContext;
+      const gitBashExecutable = gitBashHost && builtShellRule?.persistentAllowed && gitBashRuleEnvironment !== undefined &&
+          boundShellCwd !== undefined && oneShotPermitBinding !== undefined && typeof rawShellArgs?.command === "string"
+        ? resolveGitBashExecutable({ command: rawShellArgs.command, cwd: boundShellCwd, projectRoot: builtShellRule.projectRoot,
+          environment: gitBashRuleEnvironment, allowedDirectories: oneShotPermitBinding.allowedDirectories,
+          sessionId: req.sessionId, verifiedCommand: verifiedShellCommand })
+        : undefined;
       const shellRule: ShellRuleApproval | undefined = floorRuleContext !== undefined && floorSessionGrant !== undefined
         ? { ...floorRuleContext, exactRule: null, sessionAllowed: true, persistentAllowed: false, floorSessionOnly: true }
-        : builtShellRule;
+        : gitBashHost && builtShellRule !== undefined && gitBashExecutable === undefined
+          ? { ...builtShellRule, exactRule: null, gitBashPrefixRule: null, persistentAllowed: false }
+          : builtShellRule;
       const projectRootBinding = shellRule?.persistentAllowed ? captureProjectRuleRootBinding(shellRule.projectCwd) : undefined;
       const shellRuleProjectRoot = projectRootBinding?.path === shellRule?.projectRoot ? projectRootBinding : undefined;
-      return { workingDirectory, persistentAllowAllowed, readjudication, shellRule, shellRuleProjectRoot };
+      return { workingDirectory, persistentAllowAllowed, readjudication, shellRule, shellRuleProjectRoot, gitBashExecutable };
     });
     // One approval lane per stage session: the card names the stage of the run member that asked. "Allow for this run" is offered where
     // this card's session allow is: a shell card's session rule, any other card's remembered exact allow. A scope that only ever lives
@@ -1852,6 +1895,7 @@ export class ApprovalGate {
     });
     const fullReq: ApprovalRequest = {
       ...request,
+      ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
       ...(runStage === undefined ? {} : { runStage }),
       ...(readjudication === undefined ? {} : { args: JSON.parse(exactCanonicalStringify(req.args)) }),
       ...(requestingAgentTitle === undefined ? {} : { requestingAgentTitle: maskSensitiveData(requestingAgentTitle).masked.slice(0, 240) }),
@@ -1881,9 +1925,10 @@ export class ApprovalGate {
           }
         : {}),
       allowedChoices:
-        userOwnedSurface !== undefined || hostTerminal !== undefined || forceExplicit
-          ? ["allow-once", "deny-once"]
-          : req.allowedChoices,
+        ruleAsk?.conversation ? ["allow-once", "allow-session", "deny-once"]
+          : userOwnedSurface !== undefined || hostTerminal !== undefined || forceExplicit
+            ? ["allow-once", "deny-once"]
+            : req.allowedChoices,
       persistentAllowAllowed,
       ...(readjudication === undefined ? {} : { readjudication }),
       exactRecordAllowed: durableApprovalRecordAllowed,
@@ -1895,7 +1940,10 @@ export class ApprovalGate {
 
     // A project ask can wait for its desktop surface to open.
     const canDeliverToPhone = () => requestedOutput !== undefined && this.hasRequestedOutputPage(requestedOutput.projectRoot);
-    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId) === null && !canDeliverToPhone()) {
+    const canDeliverRemotely = () => req.category === "tool" && (req.kind === undefined || req.kind === "tool") &&
+      hostTerminal === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" &&
+      this.hasRemoteToolApprovalRecipient(req.sessionId, remoteControllerAuthority);
+    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
       if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
@@ -2078,6 +2126,7 @@ export class ApprovalGate {
       const trustedWindowsStartIds = new Set(extensionRows?.filter(row => row.trustedWindows !== undefined).map(row => row.id));
       this.pending.set(fullReq.id, {
         ...(outputEntry === undefined ? {} : { requestedOutput: outputEntry }),
+        ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
         ...(defersAllowSaves ? { defersAllowSaves: true as const } : {}),
         ...(projectDelivery === undefined ? {} : { projectDelivery }),
         ...(fullReq.browserSite === undefined ? {} : { browserSite: fullReq.browserSite }),
@@ -2135,9 +2184,10 @@ export class ApprovalGate {
         runStage,
         shellRule,
         ...(shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot }),
+        ...(gitBashExecutable === undefined ? {} : { gitBashExecutable }),
         ...(floorSessionGrant !== undefined && shellRule?.sessionAllowed === true ? { floorSessionGrant } : {}),
         verifiedShellCommand,
-        hostShellExecutionPlan,
+        hostShellExecutionPlan: gitBashPlan ?? hostShellExecutionPlan,
         ...(invocationToolUseId === undefined ? {} : { invocationToolUseId }),
         projectCwd: workingDirectory?.path,
         workingDirectoryIdentity: workingDirectory?.identity,
@@ -2159,7 +2209,7 @@ export class ApprovalGate {
 
       // Announce the parked request to host-internal observers. Positioned after `pending.set` so an observer's answer through `resolve` finds the entry, and below every host-only short circuit above (which all returned before a pending entry existed).
       // Desktop-only requests are never announced to host-internal observers (Telegram and other remote surfaces answer through them).
-      if (trustedWindowsStartIds.size === 0 && requestedOutput === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" && hostTerminal === undefined) this.notifyPendingParked({
+      if (trustedWindowsStartIds.size === 0 && requestedOutput === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" && !gitBashHost && hostTerminal === undefined) this.notifyPendingParked({
         requestId: fullReq.id,
         toolName: fullReq.toolName,
         ...(req.invocationToolUseId === undefined ? {} : { toolUseId: req.invocationToolUseId }),
@@ -2256,7 +2306,7 @@ export class ApprovalGate {
         // Resolve the live owner again before sending; a conversation may have moved.
         const surface = this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId);
         if (!surface) {
-          if (canDeliverToPhone()) return;
+          if (canDeliverToPhone() || canDeliverRemotely()) return;
           surfaceUnavailable = true;
           throw new Error("no approval surface");
         }
@@ -2287,7 +2337,7 @@ export class ApprovalGate {
         sentTo = surface;
         requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq);
       } catch (sendErr) {
-        if (!canDeliverToPhone()) denySendFailure(sendErr, surfaceUnavailable);
+        if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
       }
     });
     // The wait wrapper can throw before running the callback (a budget that cannot pause), so the catch sits outside it.
@@ -2445,7 +2495,7 @@ export class ApprovalGate {
     if (!isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId)) {
       return this.refuseRevokedController(requestId, entry);
     }
-    if ((entry.browserSite !== undefined || entry.userOwnedSurface !== undefined || entry.hostShellExecutionPermitBinding?.executionMode === "host" || entry.hostTerminal !== undefined) && !nativeRenderer) {
+    if ((entry.browserSite !== undefined || entry.userOwnedSurface !== undefined || entry.hostShellExecutionPermitBinding?.executionMode === "host" || isGitBashHostPlan(entry.hostShellExecutionPermitBinding?.plan) || entry.hostTerminal !== undefined) && !nativeRenderer) {
       // Signed card contents authenticate a request, not the answering surface. Reject plugin/platform answers while keeping the desktop request pending.
       logPermissionEvent("approval_native_desktop_required", {
         requestId: permissionLogId(requestId, "uuid"),
@@ -2521,7 +2571,7 @@ export class ApprovalGate {
     }
     if (entry.kind === "egress-host" && decision.choice !== "deny-once") {
       const offered = entry.egressScopes ?? [];
-      const problem = decision.choice !== "allow-once"
+      const problem = decision.choice !== "allow-once" && !(entry.explicitAskRule && decision.choice === "allow-session")
           ? "egress approval choice must be allow-once with a scope"
           : decision.egressScope === undefined || !offered.includes(decision.egressScope)
             ? "egress approval scope not offered"
@@ -2745,6 +2795,7 @@ export class ApprovalGate {
     projectCwd: string | undefined;
     shellRule: ShellRuleApproval | undefined;
     shellRuleProjectRoot?: ProjectRuleRootBinding;
+    gitBashExecutable?: GitBashExecutableProof;
     floorSessionGrant?: PendingEntry["floorSessionGrant"];
     hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
     verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
@@ -2772,6 +2823,7 @@ export class ApprovalGate {
       projectCwd: entry.projectCwd,
       shellRule: entry.shellRule,
       ...(entry.shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot: entry.shellRuleProjectRoot }),
+      ...(entry.gitBashExecutable === undefined ? {} : { gitBashExecutable: entry.gitBashExecutable }),
       ...(entry.floorSessionGrant === undefined ? {} : { floorSessionGrant: entry.floorSessionGrant }),
       ...(entry.hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan: entry.hostShellExecutionPlan }),
       ...(entry.verifiedShellCommand === undefined ? {} : { verifiedShellCommand: entry.verifiedShellCommand }),

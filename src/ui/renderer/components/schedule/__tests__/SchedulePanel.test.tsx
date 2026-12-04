@@ -59,7 +59,7 @@ describe("SchedulePanel", () => {
     const empty = await view.findByTestId("schedule-empty");
     expect(empty.textContent).toContain("아직 스케줄이 없습니다");
     expect(within(empty).getByRole("button", { name: /스케줄 추가/ })).toBeTruthy();
-    expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/checkout" });
+    expect(api.listRoutines).toHaveBeenCalledWith({ projectRoot: "/work/checkout", includeCompletedConnected: true });
     expect(api.listRoutineOccurrences).toHaveBeenCalledWith({
       projectRoot: "/work/checkout",
       from: new Date(2026, 10, 2).toISOString(),
@@ -372,6 +372,28 @@ describe("SchedulePanel focus target (확인 필요 → 스케줄에서 열기)"
     await waitFor(() => expect(onFocusConsumed).toHaveBeenCalledTimes(1));
     expect(document.activeElement?.getAttribute("data-testid")).toBe("schedule-attention-row");
     expect(view.queryByTestId("schedule-item-popover")).toBeNull();
+  });
+
+  it("opens a linked routine's archived result when its run is outside the calendar range", async () => {
+    const firedAt = new Date(2026, 9, 19, 9).toISOString();
+    const target = routine({
+      id: "archived-schedule", title: "외부 범위 결과",
+      targetSessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      schedule: { at: firedAt, repeat: { kind: "none" } },
+      lastFiredAt: firedAt, dismissedAt: firedAt,
+      runs: [{ routineId: "archived-schedule", firedAt, status: "done" }],
+    });
+    const api = makeApi({ routines: [target] });
+    const onFocusConsumed = vi.fn();
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} focusRoutineId={target.id} onFocusConsumed={onFocusConsumed} />);
+    const detail = await view.findByTestId("schedule-item-popover");
+    expect(within(detail).getByText("외부 범위 결과")).toBeTruthy();
+    expect(within(detail).getByTestId("schedule-recent-runs").textContent).toContain("완료");
+    expect(within(detail).getByTestId("schedule-edit-prompt").matches(":disabled")).toBe(true);
+    expect(within(detail).getByTestId("schedule-chat-link").matches(":disabled")).toBe(true);
+    expect(within(detail).getByRole("button", { name: "저장" }).matches(":disabled")).toBe(true);
+    expect(within(detail).queryByRole("button", { name: "일시정지" })).toBeNull();
+    expect(onFocusConsumed).toHaveBeenCalledTimes(1);
   });
 
   it("consumes a request for an item that is gone without focusing anything", async () => {

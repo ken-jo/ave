@@ -8,6 +8,7 @@ import { createDynamicTool } from "../../tools/base.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -42,6 +43,7 @@ function makeLoop(opts: {
   headless?: boolean;
   inactivePluginIds?: Set<string>;
   extraMeetingTools?: number;
+  listScheduleRunRecords?: () => ScheduleRunRecord[];
 }): ConversationLoop {
   const toolRegistry = new ToolRegistry();
   toolRegistry.register(
@@ -102,6 +104,7 @@ function makeLoop(opts: {
       sessions: {
         saveSession: () => {},
         listSessions: () => [],
+        listScheduleRunRecords: opts.listScheduleRunRecords,
       },
     },
     pluginRuntime: {
@@ -245,6 +248,40 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
     expect(provider.observedToolNames[0]).not.toContain("meeting_stop");
     expect(provider.observedToolNames[0]).toContain(TOOL_SEARCH_TOOL_NAME);
     expect(provider.observedToolNames[1]).toContain("meeting_stop");
+  });
+
+  it("includes a schedule result recorded during the final tool round in the cap finalizer", async () => {
+    const requests: StreamTurnParams[] = [];
+    const records: ScheduleRunRecord[] = [];
+    const provider: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn(params) {
+        requests.push(params);
+        if (requests.length === 1) {
+          records.push({
+            kind: "schedule-run", id: "busy-result", title: "Status check", recordedAt: Date.now(),
+            run: { routineId: "status", firedAt: new Date().toISOString(), status: "skipped", reason: { code: "chat-busy" } },
+          });
+          yield { type: "tool_call", id: "search", name: TOOL_SEARCH_TOOL_NAME, input: { query: "meeting_stop" } };
+          yield { type: "message_complete", stopReason: "tool_use" };
+        } else {
+          yield { type: "text_delta", text: "Final summary" };
+          yield { type: "message_complete", stopReason: "end_turn" };
+        }
+      },
+    };
+    const loop = makeLoop({
+      provider, extraMeetingTools: EAGER_TOOL_EXPOSURE_CEILING, headless: true,
+      listScheduleRunRecords: () => records,
+    });
+
+    const result = await loop.runTurn("Summarize the meeting", undefined, undefined, { ...userKeyboardTurn(), maxRounds: 1 });
+    expect(result).toMatchObject({ text: "Final summary", stopReason: "round-cap" });
+    expect(requests).toHaveLength(2);
+    expect(requests.map(({ messages }) => messages.flatMap(({ meta }) =>
+      meta?.scheduleRunId === undefined ? [] : [meta.scheduleRunId]))).toEqual([[], ["busy-result"]]);
+    expect(JSON.stringify(requests[1]?.messages)).toContain("chat-busy");
+    expect(requests[1]?.tools).toBeUndefined();
   });
 
   it("reports the promotion as a loop decision so the round it bought is attributable", async () => {

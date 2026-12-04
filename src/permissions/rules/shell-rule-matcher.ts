@@ -243,7 +243,7 @@ export function proveLiteralShell(input: ShellCommandInput, cwd?: string): { pro
 // Exact/prefix match on static argv (allow semantics: no wrapper stripping, no basename folding).
 function matchesBashRuleExact(spec: BashRuleSpecifier, argv: readonly (string | undefined)[]): boolean {
   if (argv.length < spec.tokens.length) return false;
-  if (!spec.wildcard && argv.length !== spec.tokens.length) return false;
+  if (!spec.wildcard && spec.gitBash !== "prefix" && argv.length !== spec.tokens.length) return false;
   return spec.tokens.every((token, index) => argv[index] === token);
 }
 
@@ -326,21 +326,26 @@ export interface ShellRuleSet {
   allow: readonly ShellRuleInput[];
 }
 
-export type ShellRuleEvaluation =
-  | { decision: "deny" | "ask"; pattern: string; reason: string }
-  | { decision: "ask"; pattern: null; reason: string }
-  | { decision: "allow"; patterns: readonly string[]; reason: string }
-  | { decision: null; reason: string };
+export type ShellRuleEvaluation = {
+  // Whether the applicable restrictive rules could inspect every command.
+  analysisComplete: boolean;
+  reason: string;
+} & (
+  | { decision: "deny"; pattern: string; askMatch?: never }
+  | { decision: "ask"; askMatch: string }
+  | { decision: "allow"; patterns: readonly string[]; askMatch?: never }
+  | { decision: null; askMatch?: never }
+);
 
 export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet, cwd?: string): ShellRuleEvaluation {
   const parsed = asParsedShellCommand(input);
   const command = parsed.command;
   const hasRestrictions = rules.deny.length > 0 || rules.ask.length > 0;
-  if (!hasRestrictions && rules.allow.length === 0) return { decision: null, reason: "no shell rules" };
+  if (!hasRestrictions && rules.allow.length === 0) return { decision: null, analysisComplete: true, reason: "no shell rules" };
   const proofLimited = command.length > MAX_LITERAL_COMMAND_LENGTH;
   // Restrictive rules use the bounded syntax even when reusable identity is too long.
   const isWindows = process.platform === "win32";
-  if (isWindows && proofLimited && !hasRestrictions) return { decision: null, reason: "literal command length limit exceeded" };
+  if (isWindows && proofLimited && !hasRestrictions) return { decision: null, analysisComplete: true, reason: "literal command length limit exceeded" };
   const shape = isWindows
     ? syntaxShapeOf(parsed)
     : hasRestrictions && proofLimited
@@ -348,7 +353,7 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       : analyzeShellForRules(parsed, cwd);
 
   if (hasRestrictions) {
-    // deny > ask: a deny rule that matches a visible command wins even when another part of the input is hidden; hidden code then asks, because a deny rule the matcher could not evaluate must not be bypassed.
+    // A match on a visible command survives an opaque stage. Deny still takes precedence.
     const visible = shape.ok ? shape.commands : [];
     const ruleLiterals = new Map<BashRuleSpecifier, readonly (string | undefined)[]>();
     const optionSuffixes = new Map<ShellRuleCommand, Map<string, Map<number, number>>>();
@@ -364,59 +369,60 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
         return matchesBashRuleForRestriction(rule.spec, cmd.argv, tokens, suffixes);
       });
     });
+    const analysisComplete = shape.ok && shape.hidden.length === 0;
     const deny = matching(rules.deny);
-    if (deny) return { decision: "deny", pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    if (!shape.ok || shape.hidden.length > 0) {
+    if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
+    const ask = matching(rules.ask);
+    if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
+    if (!analysisComplete) {
       return {
-        decision: "ask",
-        pattern: null,
+        decision: null,
+        analysisComplete,
         reason: `shell rules could not inspect every command (${shape.ok ? shape.hidden[0] : shape.reason})`,
       };
     }
-    const ask = matching(rules.ask);
-    if (ask) return { decision: "ask", pattern: ask.pattern, reason: `ask rule ${ask.pattern}` };
   }
 
-  if (proofLimited) return { decision: null, reason: "literal command length limit exceeded" };
-  if (rules.allow.length === 0) return { decision: null, reason: "no allow rule" };
-  if (!shape.ok) return { decision: null, reason: `unparseable: ${shape.reason}` };
-  if (shape.hidden.length > 0) return { decision: null, reason: shape.hidden[0]! };
-  if (shape.allowBlockers.length > 0) return { decision: null, reason: shape.allowBlockers[0]! };
-  if (shape.commands.length === 0) return { decision: null, reason: "no command" };
+  if (proofLimited) return { decision: null, analysisComplete: true, reason: "literal command length limit exceeded" };
+  if (rules.allow.length === 0) return { decision: null, analysisComplete: true, reason: "no allow rule" };
+  if (!shape.ok) return { decision: null, analysisComplete: true, reason: `unparseable: ${shape.reason}` };
+  if (shape.hidden.length > 0) return { decision: null, analysisComplete: true, reason: shape.hidden[0]! };
+  if (shape.allowBlockers.length > 0) return { decision: null, analysisComplete: true, reason: shape.allowBlockers[0]! };
+  if (shape.commands.length === 0) return { decision: null, analysisComplete: true, reason: "no command" };
   const floor = inspectShellCommand(parsed, cwd);
-  if (floor.sensitive) return { decision: null, reason: `sensitive path (floor): ${floor.sensitive}` };
+  if (floor.sensitive) return { decision: null, analysisComplete: true, reason: `sensitive path (floor): ${floor.sensitive}` };
   // Floor: destructive text anywhere is never covered by an allow rule.
   // An approved literal-evaluation payload is opaque. Its complete raw text is
   // the exact identity, while destructive checks still inspect the outer argv.
   if ((!floor.exactLiteralEvaluation && (isDestructiveShellText(command)
       || shape.commands.some((cmd) => isDestructiveShellText(cmd.raw))))
     || shape.commands.some((cmd) => isDestructiveShellArgv(floor.exactLiteralEvaluation ? cmd.argv.slice(0, 1) : cmd.argv))) {
-    return { decision: null, reason: "destructive command (floor)" };
+    return { decision: null, analysisComplete: true, reason: "destructive command (floor)" };
   }
   // Irreversible forms remain outside reusable command permission.
   for (const cmd of shape.commands) {
     const unreusable = noReusableRuleReason(floor.exactLiteralEvaluation ? cmd.argv.slice(0, 1) : cmd.argv);
-    if (unreusable) return { decision: null, reason: `${unreusable} (no allow rule covers it)` };
+    if (unreusable) return { decision: null, analysisComplete: true, reason: `${unreusable} (no allow rule covers it)` };
   }
   if (floor.outcome === "unproven" && !floor.exactLiteralEvaluation) {
-    return { decision: null, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
+    return { decision: null, analysisComplete: true, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
   }
   if (floor.exactLiteralEvaluation) {
     if (shape.commands.length !== 1 || shape.commands[0]!.allowBlockers.length > 0) {
-      return { decision: null, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
+      return { decision: null, analysisComplete: true, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
     }
-    const rule = rules.allow.find((candidate) => !candidate.spec.wildcard
+    const rule = rules.allow.find((candidate) => !candidate.spec.wildcard && candidate.spec.gitBash !== "prefix"
       && matchesBashRuleExact(candidate.spec, shape.commands[0]!.rawWords));
     return rule
-      ? { decision: "allow", patterns: [rule.pattern], reason: `allow rules ${rule.pattern}` }
-      : { decision: null, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
+      ? { decision: "allow", analysisComplete: true, patterns: [rule.pattern], reason: `allow rules ${rule.pattern}` }
+      : { decision: null, analysisComplete: true, reason: floor.ordinaryAsk ?? "Shell command requires runtime evaluation" };
   }
   const patterns: string[] = [];
   for (const cmd of shape.commands) {
-    if (cmd.allowBlockers.length > 0) return { decision: null, reason: cmd.allowBlockers[0]! };
+    if (cmd.allowBlockers.length > 0) return { decision: null, analysisComplete: true, reason: cmd.allowBlockers[0]! };
     const rule = rules.allow.find((candidate) => matchesBashRuleExact(candidate.spec, cmd.rawWords));
-    if (!rule) return { decision: null, reason: "a subcommand is not covered by any allow rule" };
+    if (!rule) return { decision: null, analysisComplete: true, reason: "a subcommand is not covered by any allow rule" };
     if (!patterns.includes(rule.pattern)) patterns.push(rule.pattern);
   }
-  return { decision: "allow", patterns, reason: `allow rules ${patterns.join(", ")}` };
+  return { decision: "allow", analysisComplete: true, patterns, reason: `allow rules ${patterns.join(", ")}` };
 }

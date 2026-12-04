@@ -1,3 +1,4 @@
+import { HEADLESS_HOST_RULE_REQUIRED_CODE } from "../permissions/decision-pipeline.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 /**
  * RoutineEngine — routine execution engine.
@@ -15,6 +16,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { errorMessage } from "../shared/error-message.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
+import { routineTurnFailure } from "./routine-turn-outcome.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -49,6 +51,7 @@ export interface RoutineResult {
   sessionId?: string;
   /** No turn ran: another conversation holds the connected chat. */
   skipped?: "chat-busy";
+  failureReason?: string;
 }
 
 export interface RoutineEngineDeps {
@@ -347,23 +350,32 @@ export class RoutineEngine {
 
       observeRoutineSession(sessionId);
       let summary = "";
+      let failureReason: string | undefined;
+      const skippedHostCalls = new Set<string>();
       try {
-        const result = await loop.runTurn(input.prePrompt, undefined, input.signal, {
+        const result = await loop.runTurn(input.prePrompt, {
+          onToolEnd: (_name, _result, isError, meta) => {
+            if (isError && meta.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE) skippedHostCalls.add(meta.toolUseId);
+          },
+        }, input.signal, {
           inputOrigin: "plugin-emitted",
           ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
         });
         summary = extractSummaryTag(result.text ?? "");
+        if (input.targetSessionId) failureReason = routineTurnFailure(result);
       } catch (err) {
         log.warn("runRoutine error (id=%s): %s", input.id, errorMessage(err));
         summary = t("be_routineEngine.runRoutineError", { message: errorMessage(err) });
+        if (input.targetSessionId) failureReason = errorMessage(err);
       }
 
       return {
         routineId: input.id,
         trigger: input.trigger,
-        summary,
+        summary: [summary, ...Array.from(skippedHostCalls, () => t("be_executor.headlessHostRuleRequired"))].filter(Boolean).join("\n"),
         generatedAt,
         sessionId,
+        ...(failureReason !== undefined ? { failureReason } : {}),
       };
     } finally {
       this.activeLoops.delete(loop);

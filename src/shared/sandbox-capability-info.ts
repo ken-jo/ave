@@ -157,6 +157,7 @@ export interface ShellSandboxStatusInput {
     | "disabled-for-conversation"
     | "platform-unsupported"
     | "windows-partial-shell-acl-unsafe"
+    | "git-bash-host"
     | "requested-sandbox-unavailable"
     | "active-sandbox-not-shell-contained"
     | "home-privacy-helper-unavailable";

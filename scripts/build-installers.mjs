@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { hostRuntimeAssetSummary } from "./packaged-runtime-assets.mjs";
 import { installerUvTargetFor } from "./uv-targets.mjs";
@@ -71,7 +71,7 @@ function usage() {
   ].join("\n");
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const selected = new Set();
   let publish = "never";
   let skipBuild = false;
@@ -456,7 +456,9 @@ async function main() {
   process.stdout.write(`[installer] done. Artifacts in ${fast ? fastOutputDir : "release"}/\n`);
 }
 
-main().catch((err) => {
-  process.stderr.write(`[installer] FAILED: ${err.message}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch((err) => {
+    process.stderr.write(`[installer] FAILED: ${err.message}\n`);
+    process.exit(1);
+  });
+}
