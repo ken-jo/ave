@@ -86,10 +86,11 @@ describe("portable MCP configuration", () => {
   });
 
   it("keeps server names that overlap object prototype members", () => {
-    const parsed = parsePortableMcp(`{"$schema":"${SCHEMA}","mcpServers":{"constructor":{"type":"stdio","command":"./server/run"},"toString":{"type":"stdio","command":"./server/run"}}}`);
+    const parsed = parsePortableMcp(`{"$schema":"${SCHEMA}","mcpServers":{"__proto__":{"type":"stdio","command":"./server/run"},"constructor":{"type":"stdio","command":"./server/run"},"toString":{"type":"stdio","command":"./server/run"}}}`);
     const projected = projectPortableMcp(parsed);
-    expect(Object.keys(projected)).toEqual(["constructor", "toString"]);
-    expect(Object.keys(exportPortableMcp(projected).mcpServers)).toEqual(["constructor", "toString"]);
+    expect(Object.getPrototypeOf(projected)).toBeNull();
+    expect(Object.keys(projected)).toEqual(["__proto__", "constructor", "toString"]);
+    expect(Object.keys(exportPortableMcp(projected).mcpServers)).toEqual(["__proto__", "constructor", "toString"]);
   });
 
   it("does not read inherited credential declarations", () => {

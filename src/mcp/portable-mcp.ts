@@ -1,7 +1,6 @@
 import { mcpDiagnosticSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
 import packageSchema from "../../schemas/marketplace/package.schema.json" with { type: "json" };
 import { isRecord } from "../shared/is-record.js";
-import { holdsCredential } from "../shared/dlp.js";
 import * as Ajv2020Module from "ajv/dist/2020.js";
 import portableMcpSchema from "../../schemas/agent-plugins-mcp.schema.json" with { type: "json" };
 import { isSafeMcpEnvironmentName, HTTP_HEADER_NAME_RE, MAX_NAME_LEN, RESERVED_HEADERS } from "./safe-names.js";
@@ -79,7 +78,7 @@ function readEntries(servers: Record<string, unknown>) {
   for (const [index, name] of names.entries()) {
     const server = servers[name];
     const ordinal = index + 1;
-    if (!validateEntry(server) || !SERVER_NAME.test(name) || name.trim() !== name || holdsCredential(name)) {
+    if (!validateEntry(server) || !SERVER_NAME.test(name) || name.trim() !== name) {
       failures.push({ name, ordinal, reason: "invalid-server", message: "Invalid MCP server declaration" });
       continue;
     }
