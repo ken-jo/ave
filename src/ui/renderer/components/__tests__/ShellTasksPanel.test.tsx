@@ -19,10 +19,11 @@ const runningCommand: ShellTask = {
 function renderHelp(
   chatListShellTasks: AveApi["chatListShellTasks"],
   chatControlShellTask = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: true, shellId: "shell" })),
+  shellTasks?: AveApi["shellTasks"],
 ) {
   render(
     <TooltipProvider>
-      <ComposerShellTasksHelp api={{ chatListShellTasks, chatControlShellTask }} sessionId="session" composerRef={{ current: null }} />
+      <ComposerShellTasksHelp api={{ chatListShellTasks, chatControlShellTask, shellTasks }} sessionId="session" composerRef={{ current: null }} />
     </TooltipProvider>,
   );
   return screen.getByTestId("composer-shortcuts-button");
@@ -35,6 +36,25 @@ function setHelpLocale(locale: string) {
 }
 
 describe("command tasks", () => {
+  it("groups the desktop-wide list and scopes Stop all to the selected conversation view", async () => {
+    setHelpLocale("en");
+    const list = vi.fn(async () => [{ ...runningCommand, sessionId: "other-session", conversationTitle: "Other conversation" }]);
+    const stop = vi.fn(async () => ({ ok: true }));
+    const trigger = renderHelp(vi.fn(async () => [runningCommand]), undefined, { list, stop });
+    expect(await screen.findByRole("button", { name: t("shellTasks.runningCount", { count: 1 }) })).toBeVisible();
+    fireEvent.click(trigger);
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    fireEvent.click(help.getByRole("button", { name: "Commands" }));
+    fireEvent.click(help.getByRole("button", { name: "Stop all" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith({ sessionId: "session" }));
+    fireEvent.click(help.getByRole("button", { name: "All conversations" }));
+    expect(await help.findByRole("heading", { name: "Other conversation" })).toBeVisible();
+    fireEvent.click(help.getByRole("button", { name: "Stop command" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith({ sessionId: "other-session", shellId: "shell" }));
+    fireEvent.click(help.getByRole("button", { name: "Stop all" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith("all"));
+  });
+
   it("waits for the first list before showing an empty command state", async () => {
     setHelpLocale("en");
     const first = deferred<ShellTask[]>();

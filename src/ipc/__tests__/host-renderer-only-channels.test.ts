@@ -161,6 +161,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["chat", CHANNELS.chat.decideTurnReview, ["s", { action: "undo", scope: "turn" }, "main"]],
   ["chat", CHANNELS.chat.listShellTasks, ["main", "11111111-1111-4111-8111-111111111111"]],
   ["chat", CHANNELS.chat.controlShellTask, ["main", "11111111-1111-4111-8111-111111111111", "background"]],
+  ["chat", CHANNELS.chat.listAllShellTasks, []],
+  ["chat", CHANNELS.chat.stopShellTasks, ["all"]],
   ["chat", CHANNELS.memory.detailGet, ["11111111-1111-4111-8111-111111111111", {}]],
   ["chat", CHANNELS.memory.summariesGet, [{}]],
   ["chat", CHANNELS.skillMemory.list, []],

@@ -92,6 +92,8 @@ export const CHANNELS = {
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.
     listShellTasks: "ave:chat:list-shell-tasks",
     controlShellTask: "ave:chat:control-shell-task",
+    listAllShellTasks: "ave:chat:list-all-shell-tasks",
+    stopShellTasks: "ave:chat:stop-shell-tasks",
     new: "ave:chat:new",
     sessions: "ave:chat:sessions",
     compact: "ave:chat:compact",

@@ -9,7 +9,7 @@ import { createWindowsSessionsSearchHandler } from './sessions-search-win32.js';
 import { readMemoryDetail, readMemorySummaries } from "../../memory/memory-detail.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
-import { controlShellTask, endShellSession, listShellTasks, ShellSessionCleanupError } from "../../tools/shell-tools.js";
+import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
 import { isRewindMode } from "../../shared/code-rewind.js";
 import {
   BRANCH_CONTINUATION_REFUSED, hasUserKeyboardIntent, mintUserKeyboardIntent, USER_KEYBOARD_REQUIRED, type VerifiedUserKeyboardIntent,
@@ -1170,6 +1170,35 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const result = controlShellTask(sessionId, action, shellId as string | undefined);
     logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
     return result;
+  });
+
+  ipcMain.handle(CHANNELS.chat.listAllShellTasks, (event) => {
+    if (!validateHostRendererSender(event)) { auditUnauthorized(CHANNELS.chat.listAllShellTasks); return []; }
+    const titles = new Map<string, string | undefined>();
+    return listAllShellTasks().map((task) => {
+      if (!titles.has(task.sessionId)) {
+        titles.set(task.sessionId, memoryManager.sessions.loadSessionMetadata(task.sessionId)?.title);
+      }
+      return { ...task, conversationTitle: titles.get(task.sessionId) };
+    });
+  });
+
+  ipcMain.handle(CHANNELS.chat.stopShellTasks, (event, target: unknown) => {
+    if (!validateHostRendererSender(event)) { auditUnauthorized(CHANNELS.chat.stopShellTasks); return UNAUTHORIZED_FRAME; }
+    if (target === "all") stopAllShellTasks();
+    else if (typeof target === "object" && target !== null && "sessionId" in target &&
+      typeof target.sessionId === "string" && target.sessionId.length > 0 && target.sessionId.length <= 128) {
+      const shellId = "shellId" in target ? target.shellId : undefined;
+      if (shellId === undefined) stopAllShellTasks(target.sessionId);
+      else {
+        if (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128) return { ok: false, error: "invalid-shell-action" };
+        const result = controlShellTask(target.sessionId, "stop", shellId);
+        logPermissionEvent("shell_task_control", { sessionId: permissionLogId(target.sessionId, "session"), action: "stop", ok: result.ok });
+        return result;
+      }
+    } else return { ok: false, error: "invalid-shell-action" };
+    logPermissionEvent("shell_task_control", { action: "stop-all", ok: true });
+    return { ok: true };
   });
 
   ipcMain.handle(CHANNELS.chat.new, async (e, rawProject?: unknown, chatGroupId?: unknown) => {

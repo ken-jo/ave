@@ -536,6 +536,7 @@ export type AvePreloadApi = {
    * — production preload always defines it.
    */
   terminal?: import("../../shared/terminal-session.js").TerminalApi;
+  shellTasks?: import("../../shared/shell-tasks.js").DesktopShellTasksApi;
   /**
    * Side chat (workspace rail) — a second, independently-streaming chat session
    * driven by a dedicated ConversationLoop in main. `onStream` / `onFallback`

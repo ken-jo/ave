@@ -337,6 +337,7 @@ function SideChatSession({
   const shellTasksApi = useMemo(() => ({
     chatListShellTasks: sideChat.listShellTasks,
     chatControlShellTask: sideChat.controlShellTask,
+    shellTasks: window.aveApi?.shellTasks,
   }), [sideChat]);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
