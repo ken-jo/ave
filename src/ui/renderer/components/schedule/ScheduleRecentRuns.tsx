@@ -10,7 +10,7 @@ export function scheduleRunLabel(run: RoutineRun): string {
   switch (run.status) {
     case "done": return t("schedulePanel.runDone");
     case "failed": return run.reason
-      ? t("schedulePanel.lastRunFailed", { reason: reasonText(run.reason) ?? run.reason })
+      ? t("schedulePanel.runFailedWithReason", { reason: reasonText(run.reason) ?? run.reason })
       : t("schedulePanel.runFailed");
     case "skipped":
       if (run.reason.code === "chat-busy") return t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(run.firedAt) });

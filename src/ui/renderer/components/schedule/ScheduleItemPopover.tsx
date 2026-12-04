@@ -206,7 +206,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
       {failure && (
         <p className="flex items-start gap-1 break-words text-xs text-destructive" role="status">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          {failure.kind === "error" ? t("schedulePanel.lastRunFailed", { reason: reasonText(failure.reason) ?? failure.reason }) : t("schedulePanel.lastRunTimedOut")}
+          {failure.kind === "error" ? t("schedulePanel.runFailedWithReason", { reason: reasonText(failure.reason) ?? failure.reason }) : t("schedulePanel.lastRunTimedOut")}
         </p>
       )}
 

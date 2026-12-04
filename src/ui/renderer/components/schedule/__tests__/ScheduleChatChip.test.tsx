@@ -1,4 +1,6 @@
 import "../../../../../../test/renderer/setup.js";
+import { setLocale } from "../../../../../i18n/runtime.js";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { ScheduleChatChip } from "../ScheduleChatChip.js";
@@ -196,7 +198,7 @@ describe("connected schedule results", () => {
   const run = { routineId: "build", firedAt };
   const cases: Array<[string, Partial<RoutineRecord>, boolean, RegExp]> = [
     ["success", { runs: [{ ...run, status: "done" }] }, false, /완료/],
-    ["failure", { runs: [{ ...run, status: "failed", reason: "429" }], lastFailure: { kind: "error", firedAt, at: firedAt, reason: "429" } }, false, /429/],
+    ["failure", { runs: [{ ...run, status: "failed", reason: "429" }], lastFailure: { kind: "error", firedAt, at: firedAt, reason: "429" } }, false, /최근 실행 실패: 429/],
     ["skip", { runs: [{ ...run, status: "skipped", reason: { code: "chat-busy" } }] }, false, /건너뛰었습니다/],
     ["running", {}, true, /이 대화에서 실행 중/],
     ["never run", {}, false, /아직 실행하지 않았습니다/],
@@ -268,4 +270,30 @@ it("shows the latest skip separately from an older failure and clears the failur
   expect(view.getByTestId("schedule-last-result").textContent).toContain("건너뛰었습니다");
   expect(view.queryByTestId("schedule-previous-failure")).toBeNull();
   expect(view.queryByRole("menuitem", { name: "확인함" })).toBeNull();
+});
+
+it.each([
+  { locale: "ko", historical: "실행 실패", latest: "최근 실행 실패" },
+  { locale: "en", historical: "Run failed", latest: "Last run failed" },
+] as const)("labels a historical failure per run after a later success ($locale)", async ({ locale, historical, latest }) => {
+  setLocale(locale);
+  try {
+    const failedAt = localIso("2026-11-04T09:00:00");
+    const doneAt = localIso("2026-11-05T09:00:00");
+    const { api } = makeApi([routine({
+      lastFiredAt: doneAt,
+      runs: [
+        { routineId: "build", firedAt: failedAt, status: "failed", reason: "Service unavailable", owningChatId: CHAT },
+        { routineId: "build", firedAt: doneAt, status: "done", owningChatId: CHAT },
+      ],
+    })]);
+    const view = render(<ScheduleChatChip api={api} sessionId={CHAT} onOpenRoutine={() => {}} />);
+    openMenu(await view.findByTestId("schedule-chat-chip"));
+    const history = (await view.findByTestId("schedule-recent-runs")).textContent;
+    expect(history).toContain(`${historical}: Service unavailable`);
+    expect(history).not.toContain(latest);
+    expect(view.getByTestId("schedule-last-result").textContent).not.toContain(historical);
+  } finally {
+    setLocale("ko");
+  }
 });

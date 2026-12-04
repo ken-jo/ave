@@ -15,6 +15,8 @@ import { isRecord } from "../../../../shared/is-record.js";
 import { formatLocalClock, formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { AveApi } from "../../types.js";
 import { formatIpcError } from "../../format-ipc-error.js";
+import { reasonText } from "../../hooks/use-work-board-run.js";
+
 import { describeSchedule } from "../RoutinePanel.js";
 import { ScheduleRecentRuns, ScheduleRunIcon, scheduleRunLabel } from "./ScheduleRecentRuns.js";
 import { RunMetrics } from "./RunMetrics.js";
@@ -284,9 +286,13 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
   const status = last?.status ?? (resultRunningAt ? "running" : resultFailure ? "failed" : undefined)
     ?? (routine.lastSkippedReason ? "skipped" : legacyTime ? "done" : undefined);
   const at = last?.firedAt ?? resultRunningAt ?? resultFailure?.firedAt ?? legacyTime;
+  const failureReason = (last?.status === "failed" ? last.reason : undefined)
+    ?? (resultFailure?.kind === "error" ? resultFailure.reason : undefined);
   const label = resultRunningAt ? t("schedulePanel.runningSince", { when: formatMediumDateTime(resultRunningAt) })
     : resultFailure?.kind === "shutdown-timeout" ? t("schedulePanel.lastRunTimedOut")
-    : resultFailure?.kind === "error" && (!last || (last.status === "failed" && !last.reason)) ? t("schedulePanel.lastRunFailed", { reason: resultFailure.reason })
+    : status === "failed" ? failureReason
+      ? t("schedulePanel.lastRunFailed", { reason: reasonText(failureReason) ?? failureReason })
+      : t("schedulePanel.lastRunFailedWithoutReason")
     : last ? scheduleRunLabel(last)
     : status === "skipped" ? routine.lastSkippedReason === "chat-busy" && at
       ? t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(at) }) : t("schedulePanel.runSkippedMissingPlugins")
