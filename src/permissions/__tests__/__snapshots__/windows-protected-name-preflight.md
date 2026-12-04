@@ -14,7 +14,9 @@
 | 8 | caller request mismatch | Fixture request mismatch |
 | 9 | missing supervisor | Native extension supervisor is unavailable |
 | 9 | unmeasurable release root | ENOENT: |
-| 9a | obstructed supervisor state | Native extension supervisor state path is not a directory |
+| 9 | closed managed-process admission | after shutdown started |
+| 9 | closed holder-lifetime admission | Container holder admission is closed: fixture shutdown |
+| 9a | obstructed supervisor state | EEXIST: file already exists, mkdir |
 | 10 | required process isolation | writable-deny-ancestor |
 | G1 | oversized supervisor frame | Supervisor frame exceeds limit |
 | G2 | invalid static payload | Native payload hash mismatch |

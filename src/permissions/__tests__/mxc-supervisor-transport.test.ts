@@ -520,7 +520,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       preflight();
       expect(existsSync(state)).toBe(false);
       writeFileSync(state, "file occupying the supervisor-state directory");
-      expect(preflight).toThrow("Native extension supervisor state path is not a directory");
+      expect(preflight).toThrow(expect.objectContaining({ constructor: Error, code: "EEXIST" }));
+      expect(readFileSync(state, "utf8")).toBe("file occupying the supervisor-state directory");
     });
   });
 

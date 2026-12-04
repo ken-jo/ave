@@ -40,6 +40,7 @@ import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.j
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 
 const FIXTURE_RESOURCES = join(process.cwd(), "fixture-ave", "resources");
+const PREFLIGHT_PROTECTED_NAME = "D:\\work\\.ave\\commands";
 
 const state = vi.hoisted(() => ({
   plan: { selectedBackend: "mxc", readiness: "ready" },
@@ -55,6 +56,8 @@ const state = vi.hoisted(() => ({
   resolveSupervisor: vi.fn(),
   supervisorStateObstructed: false,
   supervisorArtifactMissing: false,
+  assertManagedAdmissionOpen: vi.fn<(label: string) => void>(),
+  assertHolderAdmissionOpen: vi.fn<() => void>(),
   useRealConsent: false,
   spawnBundledHolder: vi.fn(),
   spawnPluginChild: vi.fn(),
@@ -145,7 +148,11 @@ vi.mock("../shell-working-directory-identity.js", async (original) => {
   const actual = await original<typeof import("../shell-working-directory-identity.js")>();
   return { ...actual, pinShellWorkingDirectory: vi.fn(async () => ({ isHeld: () => true, release: async () => {} })) };
 });
-vi.mock("../../main/managed-child-processes.js", () => ({ assertManagedChildProcessAdmissionOpen: vi.fn() }));
+vi.mock("../../main/managed-child-processes.js", () => ({ assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen }));
+vi.mock("../mxc-holder-lifetime.js", async original => ({
+  ...await original<typeof import("../mxc-holder-lifetime.js")>(),
+  assertMxcHolderLifetimeAdmissionOpen: state.assertHolderAdmissionOpen,
+}));
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
   // Synthetic Windows paths: canonical spelling is the lexical one, and the executable's file identity is a fixture stamp.
@@ -161,8 +168,9 @@ vi.mock("node:fs", async (original) => {
     return path;
   };
   const realpathSync = Object.assign(canonical, { native: canonical });
-  const lstatSync = (path: string) => {
+  const lstatSync = (path: string, options?: { throwIfNoEntry?: boolean }) => {
     if (state.nativeRoot !== undefined && path.startsWith(state.nativeRoot)) return actual.lstatSync(path);
+    if (options?.throwIfNoEntry === false && path === PREFLIGHT_PROTECTED_NAME && state.missing.has(path)) return undefined;
     canonical(path);
     const directory = !path.endsWith(".exe") && path !== "D:\\work\\entry.js";
     if (!directory) state.onExecutableStat?.();
@@ -567,7 +575,9 @@ describe("native confined holder admission", () => {
     { row: "8", scenario: "caller request mismatch", message: "Fixture request mismatch" },
     { row: "9", scenario: "missing supervisor", message: "Native extension supervisor is unavailable" },
     { row: "9", scenario: "unmeasurable release root", message: "ENOENT:" },
-    { row: "9a", scenario: "obstructed supervisor state", message: "Native extension supervisor state path is not a directory" },
+    { row: "9", scenario: "closed managed-process admission", message: "after shutdown started" },
+    { row: "9", scenario: "closed holder-lifetime admission", message: "Container holder admission is closed: fixture shutdown" },
+    { row: "9a", scenario: "obstructed supervisor state", message: "EEXIST: file already exists, mkdir" },
     { row: "10", scenario: "required process isolation", message: "writable-deny-ancestor" },
     { row: "G1", scenario: "oversized supervisor frame", message: "Supervisor frame exceeds limit" },
     { row: "G2", scenario: "invalid static payload", message: "Native payload hash mismatch" },
@@ -591,7 +601,7 @@ describe("native confined holder admission", () => {
   ] as const).flatMap(egressOwner => protectedNamePreflightCases.map(row => ({ ...row, egressOwner }))))(
     "F $row refuses $scenario before protected-name classification ($egressOwner.role)",
     async ({ egressOwner, scenario, message }) => {
-    const deny = "D:\\work\\.ave\\commands";
+    const deny = PREFLIGHT_PROTECTED_NAME;
     state.missing.add(deny);
     state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
       allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
@@ -621,6 +631,14 @@ describe("native confined holder admission", () => {
     });
     state.supervisorArtifactMissing = scenario === "missing supervisor";
     state.supervisorStateObstructed = scenario === "obstructed supervisor state";
+    if (scenario === "closed managed-process admission") {
+      state.assertManagedAdmissionOpen.mockImplementationOnce(() => {}).mockImplementation(label => {
+        throw new Error(`[managed-child] refusing to spawn '${label}' after shutdown started`);
+      });
+    }
+    if (scenario === "closed holder-lifetime admission") {
+      state.assertHolderAdmissionOpen.mockImplementation(() => { throw new Error(message); });
+    }
     if (scenario === "required process isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
     const launch = spec();
     if (scenario === "working directory missing") state.missing.add(launch.cwd);
@@ -646,9 +664,13 @@ describe("native confined holder admission", () => {
         ...(scenario === "oversized supervisor frame" ? { holderEnv: { TEST: "x".repeat(66_000) } } : {}),
         ...(scenario === "caller request mismatch" ? { assertRequest: () => { throw new Error(message); } } : {}),
       };
+      let mxcRefusal: unknown;
       const atMxcBoundary = async (allowProtectedNameLimitation: boolean) => {
         if (scenario !== "configured loader environment") {
-          return spawnMxcConfinedChild({ ...input, allowProtectedNameLimitation });
+          return spawnMxcConfinedChild({ ...input, allowProtectedNameLimitation }).catch((error: unknown) => {
+            mxcRefusal = error;
+            throw error;
+          });
         }
         const baseEnv = { ...input.baseEnv, NODE_OPTIONS: "--trace-warnings" };
         if (egressOwner.role === "plugin-child") {
@@ -737,6 +759,12 @@ describe("native confined holder admission", () => {
       const failure = await runWithWindowsExtensionDesktopOwner("fixture", undefined, startFixture).catch((error: unknown) => error);
       expect(failure).not.toBeInstanceOf(MxcProtectedNameLimitationError);
       expect(failure).toMatchObject({ message: expect.stringContaining(message) });
+      if (scenario === "obstructed supervisor state") {
+        expect(mxcRefusal).toMatchObject({ constructor: Error, code: "EEXIST" });
+        if (egressOwner.role !== "hook" || ORIGINAL_PLATFORM !== "win32") {
+          expect(failure).toMatchObject({ constructor: Error, code: "EEXIST" });
+        }
+      }
       expect(liveEgressInvocationCount()).toBe(egressBefore);
       expect(state.lease).not.toHaveBeenCalled();
       expect(state.spawn).not.toHaveBeenCalled();
@@ -748,6 +776,8 @@ describe("native confined holder admission", () => {
       state.spawnPluginChild.mockReset();
       setExtensionStartAsker(undefined);
       state.resolveSupervisor.mockReset();
+      state.assertManagedAdmissionOpen.mockReset();
+      state.assertHolderAdmissionOpen.mockReset();
       vi.unstubAllEnvs();
       configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     }

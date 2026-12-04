@@ -505,9 +505,9 @@ exports[`ordinary Windows trace at b06e62407 > ordinary MCP MXC reports obstruct
     "prepare mcp:parity-obstructed-supervisor-state",
   ],
   "failure": {
-    "code": null,
-    "message": "Native extension supervisor state path is not a directory",
-    "name": "MxcProcessContractError",
+    "code": "EEXIST",
+    "message": "EEXIST: file already exists, mkdir '<state>'",
+    "name": "Error",
   },
   "tools": [],
 }

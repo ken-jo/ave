@@ -415,7 +415,7 @@ export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest,
   const stateDirectory = winPath.join(mxcStagingParent("win32"), "supervisor-state");
   const state = statSync(stateDirectory, { throwIfNoEntry: false }) ?? lstatSync(stateDirectory, { throwIfNoEntry: false });
   if (state !== undefined && !state.isDirectory()) {
-    throw new MxcProcessContractError("Native extension supervisor state path is not a directory");
+    throw Object.assign(new Error(`EEXIST: file already exists, mkdir '${stateDirectory}'`), { code: "EEXIST" });
   }
   assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }

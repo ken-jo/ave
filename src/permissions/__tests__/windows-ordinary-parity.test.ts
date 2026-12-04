@@ -31,7 +31,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { spawnMxcConfinedChild } from "../confined-child.js";
 import { ExtensionStartConsentRequiredError, listPendingExtensionStarts, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { mxcSupervisorEnvironment } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { registerMxcHolderLifetime } from "../mxc-holder-lifetime.js";
@@ -604,19 +604,25 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     const registry = new ToolRegistry();
     const client = new McpClient({ id, transport: "stdio", command, args: ["parity-mcp"] },
       governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), registry, unusedNetworkFetch);
+    const root = scenario === "obstructed supervisor state" ? mkdtempSync(join(tmpdir(), "ave-parity-supervisor-")) : undefined;
+    const state = root === undefined ? undefined : join(root, "supervisor-state");
     observed.holder = label => {
       observed.events.push(`prepare ${label}`);
-      if (scenario === "missing supervisor") throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
-      throw new MxcProcessContractError("Native extension supervisor state path is not a directory");
+      if (state === undefined) throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
+      mxcSupervisorEnvironment({ SystemRoot: "C:\\Windows" }, state);
+      throw new Error("Obstructed supervisor state unexpectedly initialized");
     };
     let failure: object | undefined;
     try {
+      if (state !== undefined) writeFileSync(state, "fixture");
       await client.connect();
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      failure = { ...errorIdentity(error), message: error.message };
+      if (state !== undefined) expect(error).toMatchObject({ constructor: Error, code: "EEXIST" });
+      failure = { ...errorIdentity(error), message: state === undefined ? error.message : error.message.replace(state, "<state>") };
     } finally {
       await client.disconnect();
+      if (root !== undefined) await cleanupTmpDir(root);
     }
     expect({ failure, creates: observed.next, tools: registry.listAll().map(tool => tool.name), events: observed.events }).toMatchSnapshot();
   });
