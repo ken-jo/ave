@@ -14,6 +14,7 @@ import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-names
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as networkGuard from "../../core/network-guard.js";
@@ -21,6 +22,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { McpManager } from "../mcp-manager.js";
 import { McpGovernance } from "../mcp-governance.js";
 import { bundledConfigId } from "../bundled-credential.js";
+import * as agentPluginMcp from "../agent-plugin-mcp.js";
 import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../plugin-mcp-projection.js";
 import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
 import type { InstalledAgentPluginRuntime } from "../../marketplace/content/service.js";
@@ -270,26 +272,26 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 }
 
 describe("remote authorization", () => {
+  withSourceHostResources();
   useConfigurationOwner();
 
   it.runIf(process.platform === "win32").each(["held response", "refresh on reply", "reconnect", "unleased reconnect"] as const)("handles bundled OAuth predecessors across %s", async (outcome) => {
     const isReconnect = outcome === "reconnect" || outcome === "unleased reconnect";
     const root = mkdtempSync(join(tmpdir(), "bundled-oauth-lease-"));
     const boundary = bootWindowsHomeDriftFixture(root);
-    const configPath = join(boundary.home, "mcp", "servers.json");
+    const { home } = boundary;
+    const configPath = join(home, "mcp", "servers.json");
     const issuer = "https://oauth.example.test";
     const url = `${issuer}/mcp`;
     const digest = "b".repeat(64);
     const declaration = { transport: "http", url, auth: "oauth", oauth: { clientId: "fixture" } } as const;
-    // Exercise the activation lease port with a host-owned OAuth projection
-    // supplied directly, outside the portable package parser.
-    const item = {
+    const item: InstalledAgentPluginRuntime = {
       name: "oauth-kit", version: "1.0.0", dir: root, generationId: "a".repeat(64),
-      content: { kind: "agent-plugin", files: [], components: {
+      content: { kind: "agent-plugin", mcpSubjects: { remote: "mcp.json#remote" }, files: [], components: {
         skills: [], prompts: [], agents: [], routineTemplates: [], hooks: [],
-        mcpServers: { remote: { ...declaration, digest } },
+        mcpServers: { remote: { transport: "http", url, digest } },
       } },
-    } as unknown as InstalledAgentPluginRuntime;
+    };
     const stableId = bundledConfigId({ kind: "agent-plugin", name: item.name }, "remote");
     const key = tryMcpOAuthCredentialKey({ id: stableId, ...declaration });
     if (key === undefined) throw new Error("Missing fixture credential key");
@@ -363,13 +365,20 @@ describe("remote authorization", () => {
       await fetch(redirect);
       await login.completion;
     };
-    const manager = new McpManager(new McpGovernance(join(boundary.home, "policy.json")), registry, networkFetch, configPath,
+    const manager = new McpManager(new McpGovernance(join(home, "policy.json")), registry, networkFetch, configPath,
       undefined, undefined, secrets, { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl });
     const runtime = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
     if (isReconnect) manager.registerBundledCredentialSource("agent-plugin", {
       installedPackages: async () => new Set([item.name]),
       list: () => [{ ...declaration, packageName: item.name, serverName: "remote" }],
       reconnect: () => runtime.reconnect(item),
+    });
+    const resolveRuntimeMcp = agentPluginMcp.resolveRuntimeMcp;
+    // Exercise lease handoff with host-owned OAuth after validating the portable package projection.
+    const resolveProjection = vi.spyOn(agentPluginMcp, "resolveRuntimeMcp").mockImplementation((servers, activation) => {
+      const prepared = resolveRuntimeMcp(servers, activation);
+      return { ...prepared, projections: prepared.projections.map(({ owner, approvalDigest }) =>
+        prepareBundledMcpProjection(owner, declaration, approvalDigest)) };
     });
     try {
       await runtime.activate(item, [{ name: "remote", digest }]);
@@ -418,6 +427,7 @@ describe("remote authorization", () => {
         lastLease?.release();
       }
     } finally {
+      resolveProjection.mockRestore();
       await manager.disconnectAll();
       dns.mockRestore();
       transportGuard.mockRestore();

@@ -1,3 +1,4 @@
+import type { AgentPluginMcpDiagnostic } from "./agent-plugin-mcp-diagnostic.js";
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
 import type { McpServerConfigDto } from "../mcp/types.js";
 import type { ImportedHookEntry } from "../hooks/hook-import-export.js";
@@ -14,6 +15,7 @@ export interface StudioDiagnostic {
   group: "lost" | "rewritten" | "needs-input";
   path: string;
   message: string;
+  mcpDiagnostic?: AgentPluginMcpDiagnostic;
 }
 export interface StudioLintFinding { path: string; matched: string; message: string }
 export interface StudioDraft {

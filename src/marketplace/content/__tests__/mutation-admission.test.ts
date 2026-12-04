@@ -75,7 +75,8 @@ describe("installed content mutation admission", () => {
         content: { kind: "font", family: "Fixture Sans", faces: [{ file: "files/fixture.woff2", format: "woff2", weight: "400", style: "normal" }] },
       }, {
         entry: { kind: "agent-plugin", name: "team-kit", version, origin }, dir,
-        content: { kind: "agent-plugin", files: [{ path: "ai.agent-connector.ave/routines.json", data: routines }],
+        content: { kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" },
+          files: [{ path: "ai.agent-connector.ave/routines.json", data: routines }],
           components: { skills: [], agents: [], prompts: [], hooks: [],
             routineTemplates: [{ id: "daily", title: label, trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", digest: "a".repeat(64) }],
             mcpServers: { notes: { transport: "http", url: "https://notes.example.test/mcp", auth: "api-key", apiKeyHeader: `X-${label}`, digest: "a".repeat(64) } },
@@ -212,7 +213,8 @@ describe("installed content mutation admission", () => {
         content: { kind: "font", family: "Fixture Sans", faces: [{ file: "files/fixture.woff2", format: "woff2", weight: "400", style: "normal" }] },
       }, {
         entry: { kind: "agent-plugin", name: "team-kit", version, origin }, dir,
-        content: { kind: "agent-plugin", files: [{ path: "ai.agent-connector.ave/routines.json", data: routines }],
+        content: { kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" },
+          files: [{ path: "ai.agent-connector.ave/routines.json", data: routines }],
           components: { skills: [], agents: [], prompts: [], hooks: [],
             routineTemplates: [{ id: "daily", title: label, trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", digest: "a".repeat(64) }],
             mcpServers: { notes: { transport: "http", url: "https://notes.example.test/mcp", auth: "api-key", apiKeyHeader: `X-${label}`, digest: "a".repeat(64) } },

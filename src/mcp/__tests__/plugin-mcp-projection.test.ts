@@ -1,3 +1,4 @@
+import { MxcProcessCleanupError } from "../../permissions/mxc-extension-errors.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -6,6 +7,8 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createDynamicTool } from "../../tools/base.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const connect = vi.fn(async () => undefined);
 const construct = vi.fn();
@@ -14,7 +17,7 @@ const getState = vi.fn(() => ({ id: "plugin", status: "connected" as const, regi
 
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
-    constructor() { construct(); }
+    constructor(config: { id: string }, _governance: unknown, registry: ToolRegistry) { construct(config, registry); }
     connect = connect;
     disconnect = disconnect;
     getState = getState;
@@ -24,7 +27,7 @@ vi.mock("../mcp-client.js", () => ({
 
 import { McpManager } from "../mcp-manager.js";
 import { McpGovernance } from "../mcp-governance.js";
-import { PluginMcpTrustStore, preparePluginMcpGeneration as prepareWithDigests } from "../plugin-mcp-projection.js";
+import { PluginMcpTrustStore, prepareBundledMcpProjection, preparePluginMcpGeneration as prepareWithDigests } from "../plugin-mcp-projection.js";
 
 function preparePluginMcpGeneration(generation: ActivePluginGeneration, root: string) {
   return prepareWithDigests(generation, root, new Map(generation.contributions.map((contribution) =>
@@ -92,7 +95,7 @@ const scopedRuntimeApproval = vi.fn(() => ({
   applyToolNamespace: (_serverId: string, toolName: string) => toolName,
 }));
 
-function manager(): McpManager {
+function manager(registry = new ToolRegistry()): McpManager {
   return new McpManager(
     {
       registerRuntimeApproval,
@@ -104,7 +107,7 @@ function manager(): McpManager {
       isRuntimeApprovalAdmitted: () => true,
       applyToolNamespace: (_serverId: string, toolName: string) => toolName,
     } as never,
-    new ToolRegistry(),
+    registry,
     unusedNetworkFetch,
     configPath,
   );
@@ -384,5 +387,63 @@ describe("plugin-owned MCP projections", () => {
     expect(governance.validateServer(projection.config)).toEqual({ valid: true });
     governance.unregisterRuntimeApproval(projection.serverId);
     expect(governance.validateServer(projection.config).valid).toBe(false);
+  });
+});
+
+describe("portable bundled inventory isolation", () => {
+  withSourceHostResources();
+
+  const owner = { pluginId: "agent-plugin/fixture-kit", generationId: "activation" };
+
+  const projection = (localId: string) => prepareBundledMcpProjection({
+    pluginId: owner.pluginId, activationId: owner.generationId, generationId: "b".repeat(64),
+    pluginVersion: "1.0.0", localId, diagnosticSubject: `mcp.json#${localId}`, fingerprint: "a".repeat(64),
+  }, { transport: "http", url: "https://example.test/mcp" }, "c".repeat(64));
+
+  it("discards each conflicting candidate before reserving or publishing surviving tools", async () => {
+    const registry = new ToolRegistry();
+    const mgr = manager(registry);
+    const candidates = ["a", "b", "healthy", "unchecked"].map(projection);
+    const trust = new PluginMcpTrustStore();
+    for (const candidate of candidates.slice(0, 3)) trust.approve(candidate);
+    for (const name of ["mcp_shared_read", "mcp_shared_read", "mcp_healthy_read"]) {
+      construct.mockImplementationOnce((config: { id: string }, staging: ToolRegistry) => {
+        staging.register(createDynamicTool({ name, description: "Read", jsonSchema: { type: "object" },
+          source: "mcp", category: "network", mcpServerId: config.id,
+          execute: async () => ({ output: "read", isError: false }) }));
+      });
+    }
+    const prepared = await mgr.prepareBundledGeneration(owner, candidates, trust);
+    try {
+      expect(connect).toHaveBeenCalledTimes(3);
+      expect(disconnect).toHaveBeenCalledTimes(2);
+      expect(registry.listAll()).toEqual([]);
+      expect(prepared.degraded.map(({ localId, code }) => [localId, code])).toEqual([
+        ["unchecked", "approval-required"], ["a", "tool-name-conflict"], ["b", "tool-name-conflict"],
+      ]);
+      mgr.publishBundledGeneration(prepared);
+      expect(registry.listAll().map(({ name }) => name)).toEqual(["mcp_healthy_read"]);
+      expect(mgr.bundledServerIdsForPlugin(owner.pluginId)).toEqual([projection("healthy").serverId]);
+    } finally {
+      await mgr.disconnectAll();
+    }
+  });
+
+  it.each([false, true])("refuses the generation on unverified cleanup (native verdict: %s)", async (native) => {
+    const registry = new ToolRegistry();
+    const mgr = manager(registry);
+    const candidates = ["a", "healthy"].map(projection);
+    const trust = new PluginMcpTrustStore();
+    for (const candidate of candidates) trust.approve(candidate);
+    const cleanupError = new MxcProcessCleanupError("Native cleanup unverified");
+    connect.mockRejectedValueOnce(native ? cleanupError : new Error("Handshake refused"));
+    if (!native) disconnect.mockRejectedValueOnce(new Error("Cleanup failed"));
+    try {
+      await expect(mgr.prepareBundledGeneration(owner, candidates, trust)).rejects.toThrow(native ? "Native cleanup unverified" : /connection and cleanup failed/u);
+      expect(connect).toHaveBeenCalledOnce();
+      expect(registry.listAll()).toEqual([]);
+    } finally {
+      await mgr.disconnectAll();
+    }
   });
 });

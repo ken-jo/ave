@@ -235,7 +235,7 @@ describe("package repair publication", () => {
     } as unknown as IpcDeps, assetToken, async () => ({
       store: installed.store, service: new InstalledContentService(installed.store, assetToken),
       reload: async () => {}, removeAgentPluginData: async () => {},
-      componentApprovals: async () => ({ hooks: [], mcpServers: [] }), callsInFlight: () => false,
+      componentApprovals: async () => ({ hooks: [], mcpServers: [] }), callsInFlight: () => false, mcpDiagnostics: () => [],
     }));
     const bridge = buildInstalledContentApiSurface();
     const rendererRecovery = () => {
