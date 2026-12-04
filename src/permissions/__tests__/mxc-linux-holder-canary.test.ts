@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import type { ExecFileOptions } from "node:child_process";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import type { ListenOptions, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PosixFilesystemGrants, PosixPolicyLookups } from "../mxc-posix.js";
 import type { ProvenLinuxHolderRoute } from "../linux-holder-route.js";
@@ -13,8 +14,22 @@ import { _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _runLinuxHolderCanaryForTest } 
 
 const hooks = vi.hoisted(() => ({
   start: vi.fn(), validate: vi.fn(), recordHolder: vi.fn(), release: vi.fn(), warn: vi.fn(),
-  ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
+  connect: vi.fn(), realSockets: false, ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
 }));
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const runFile = promisify(actual.execFile);
+  const execFile = Object.assign(actual.execFile.bind(undefined), {
+    [promisify.custom]: async (file: string, args: string[], options: ExecFileOptions) => {
+      if (!hooks.realSockets && file === "/bin/bash" && args[2] === "connect") {
+        hooks.connect(...args);
+        return { stdout: "", stderr: "" };
+      }
+      return runFile(file, args, options);
+    },
+  });
+  return { ...actual, execFile };
+});
 vi.mock("node:net", async importOriginal => {
   const net = await importOriginal<typeof import("node:net")>();
   return {
@@ -24,16 +39,29 @@ vi.mock("node:net", async importOriginal => {
       const listen = server.listen.bind(server);
       vi.spyOn(server, "listen").mockImplementation((...args: unknown[]) => {
         const options = args[0] as ListenOptions;
-        if (options?.host === "::1") {
+        const host = options?.host;
+        if (host !== "::1" && host !== "127.0.0.1") return Reflect.apply(listen, server, args);
+        const ipv6 = host === "::1";
+        expect(options.ipv6Only).toBe(ipv6);
+        if (ipv6) {
           hooks.ipv6 = server;
-          expect(options.ipv6Only).toBe(true);
           if (hooks.ipv6Unavailable) {
             queueMicrotask(() => server.emit("error", new Error("EADDRNOTAVAIL")));
             return server;
           }
-          server.on("connection", () => { hooks.ipv6Connections++; });
+          if (hooks.realSockets) server.on("connection", () => { hooks.ipv6Connections++; });
         }
-        return Reflect.apply(listen, server, args);
+        if (hooks.realSockets) return Reflect.apply(listen, server, args);
+
+        const address = { address: host, family: ipv6 ? "IPv6" : "IPv4", port: ipv6 ? 41006 : 41004 };
+        const reportAddress = vi.spyOn(server, "address").mockReturnValue(address);
+        vi.spyOn(server, "close").mockImplementation(() => {
+          reportAddress.mockReturnValue(null);
+          return server;
+        });
+        const onListening = args[1] as () => void;
+        queueMicrotask(onListening);
+        return server;
       });
       return server;
     },
@@ -93,6 +121,21 @@ async function stubCanaryHolder(requestPath: string, { online, cwd }: { online: 
   };
 }
 
+async function canBindIpv6Loopback(): Promise<boolean> {
+  const { createServer } = await vi.importActual<typeof import("node:net")>("node:net");
+  const server = createServer();
+  return new Promise((resolve, reject) => {
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EAFNOSUPPORT" || error.code === "EADDRNOTAVAIL" || error.code === "EPROTONOSUPPORT") resolve(false);
+      else reject(error);
+    });
+    server.listen({ port: 0, host: "::1", ipv6Only: true }, () => server.close(error => {
+      if (error) reject(error);
+      else resolve(true);
+    }));
+  });
+}
+
 describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecycle", () => {
   let root: string;
   beforeEach(async () => {
@@ -100,6 +143,7 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     hooks.start.mockImplementation(stubCanaryHolder);
     hooks.recordHolder.mockImplementation(() => writeFileSync(join(root, "holder-marker"), "owned"));
     hooks.release.mockImplementation(() => rmSync(join(root, "holder-marker"), { force: true }));
+    hooks.realSockets = false;
     hooks.ipv6Unavailable = false;
     hooks.ipv6 = undefined;
     hooks.ipv6Connections = 0;
@@ -109,18 +153,34 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     await rm(root, { recursive: true, force: true });
   });
 
-  it("connects to an IPv6-only host listener before starting offline and keeps that port live for the offline probe", async () => {
+  it("requires the IPv6 loopback control before offline start and keeps its port through disposal", async () => {
+    hooks.start.mockImplementation(async (path, options) => {
+      const holder = await stubCanaryHolder(path, options);
+      if (options.online) return holder;
+      expect(hooks.connect.mock.calls).toEqual([
+        ["-c", _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, "connect", "127.0.0.1", "41004"],
+        ["-c", _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, "connect", "::1", "41006"],
+      ]);
+      const { process: { commandLine } } = JSON.parse(await readFile(path, "utf8"));
+      expect(commandLine).toContain('blocked ::1 "$3"');
+      expect(commandLine).toMatch(/ '41004' '41006'$/u);
+      holder.dispose.mockImplementation(async () => {
+        expect(hooks.ipv6?.address()).toEqual({ address: "::1", family: "IPv6", port: 41006 });
+      });
+      return holder;
+    });
+    await expect(_runLinuxHolderCanaryForTest(root, route)).resolves.toMatchObject({ offlineProven: true });
+    expect(hooks.ipv6?.address()).toBeNull();
+  });
+
+  it("connects to a real IPv6-only listener before the offline launch", async (context) => {
+    if (!await canBindIpv6Loopback()) context.skip("The host cannot bind an IPv6-only listener on ::1");
+    hooks.realSockets = true;
     hooks.start.mockImplementation(async (path, options) => {
       if (!options.online) {
         expect(hooks.ipv6Connections).toBe(1);
         expect(hooks.ipv6?.listening).toBe(true);
-        const address = hooks.ipv6?.address();
-        expect(address).toMatchObject({ address: "::1", family: "IPv6" });
-        if (!address || typeof address === "string") throw new Error("IPv6 listener has no port");
-        const { process: { commandLine } } = JSON.parse(await readFile(path, "utf8"));
-        expect(commandLine).toContain('blocked ::1 "$3"');
-        expect(commandLine).toMatch(new RegExp(` '${address.port}'$`, "u"));
-        execFileSync("/bin/bash", ["-c", _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, "connect", "::1", String(address.port)]);
+        expect(hooks.ipv6?.address()).toMatchObject({ address: "::1", family: "IPv6" });
       }
       return stubCanaryHolder(path, options);
     });
