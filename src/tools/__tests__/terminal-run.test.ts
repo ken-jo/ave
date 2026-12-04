@@ -2,9 +2,8 @@ import { typeLineAtPrompt } from "../../main/terminal/pty-manager.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { terminalSessionFixture } from "../../__tests__/support/terminal-session-fixtures.js";
-/** terminal_run: type one approved command into the invoking conversation's isolated terminal. */
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +16,6 @@ import {
   terminalCommandScopeOf,
   type TerminalRunToolDeps,
   type TerminalCommandMismatch,
-  type TypeTerminalCommand,
 } from "../terminal-run.js";
 import {
   TerminalBlockTracker,
@@ -40,7 +38,7 @@ import { loadLocaleMessages } from "../../i18n/messages/index.js";
 import { t } from "../../i18n/index.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
 
 describe("terminal executable registries", () => {
   it.each(TERMINAL_REGISTRY_COMMANDS)("refuses mutation: %s", (command) => {
@@ -108,23 +106,13 @@ function runOutput(command: string, output: string, exit: number, cwd = "/repo")
 }
 
 function depsWith(overrides: Partial<TerminalRunToolDeps> = {}): TerminalRunToolDeps & {
-  typed: Array<[string, number, string]>;
   mismatches: TerminalCommandMismatch[];
 } {
-  const typed: Array<[string, number, string]> = [];
   const mismatches: TerminalCommandMismatch[] = [];
-  const typeCommand: TypeTerminalCommand = async (tabId, windowId, line) => {
-    typed.push([tabId.tabId, windowId, line]);
-    return { ok: true, firstBlockId: 1 };
-  };
   return {
     windowIdForHostedSession: (sessionId) => (sessionId === "main" ? WINDOW : null),
     liveOriginSessionId: (sessionId) => (sessionId === "child" ? "main" : undefined),
     boundSurface: () => undefined,
-    ensureConversationTerminal: async (sessionId) => terminalSessionFixture(sessionId === "child" ? "terminal:child" : "terminal:aaaaaaaa-1"),
-    typeCommand,
-    // The operating system agrees with whatever the markers report.
-    verifyShell: async (_tabId, _windowId, reportedCwd) => ({ ok: true, cwd: reportedCwd }),
     auditMismatch: (mismatch) => { mismatches.push(mismatch); },
     // No host terminal is available unless a test provides one.
     host: {
@@ -136,7 +124,6 @@ function depsWith(overrides: Partial<TerminalRunToolDeps> = {}): TerminalRunTool
       typeCommand: async () => ({ ok: false, reason: "no-terminal", message: "no host terminal" }),
       waitDisclosure: async () => undefined,
     },
-    typed,
     mismatches,
     ...overrides,
   };
@@ -149,7 +136,7 @@ const ctxFor = (scope: ApprovalMemoryScope | undefined, sessionId = "main", sign
     sessionId,
     ...(scope === undefined ? {} : { [APPROVAL_MEMORY_SCOPE_METADATA_KEY]: scope }),
   },
-  // The sealed host execution route the invocation runner hands a host command (ignored by the isolated lane).
+  // The sealed host execution route the invocation runner hands a host command.
   hostTerminalRoute: { recheck, refusal: () => undefined, onLeaseAbandoned: () => false },
   ...(signal ? { abortSignal: signal } : {}),
 }) as unknown as ToolExecutionContext;
@@ -167,6 +154,25 @@ afterEach(() => {
 });
 
 describe("terminal_run", () => {
+  it.each([
+    ["macOS", "darwin"], ["Linux x64", "linux"], ["Linux arm64", "linux"], ["Windows", "win32"],
+  ] as const)("%s refuses terminal_run without a bound pane in attended and headless turns", async (_name, platform) => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+    try {
+      const tool = createTerminalRunTool(depsWith());
+      for (const turn of [{ sessionId: "main", turnId: "turn-1" }, undefined]) {
+        await runWithHostTerminalTurn(turn, async () => {
+          await expect(tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" }))
+            .rejects.toThrow(ToolUnavailableError);
+          await expect(tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" }))
+            .rejects.toThrow(/\bbash\b/);
+        });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("is a canonical builtin in the shell category", () => {
     const tool = createTerminalRunTool(depsWith());
     expect(tool).toMatchObject({ name: "terminal_run", source: "builtin", category: "shell" });
@@ -190,143 +196,6 @@ describe("terminal_run", () => {
     } finally { setLocale(previous); }
   });
 
-  describe("target, sealed before approval", () => {
-    it("resolves the conversation terminal and seals its id and directory", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker("/repo/app"), WINDOW);
-      const tool = createTerminalRunTool(depsWith());
-      await expect(Promise.resolve(tool.approvalMemoryScope!({ command: "npm test" }, { cwd: "/workspace", sessionId: "main" }))).resolves.toEqual({
-        kind: "terminal-command",
-        lane: "agent", terminalSessionId: "terminal:aaaaaaaa-1/agent", sandboxGeneration: "0",
-        commandSha256: sha256Hex("npm test"),
-        tabId: "terminal:aaaaaaaa-1",
-        cwd: "/repo/app",
-        cwdForMatch: "/repo/app",
-      });
-    });
-
-    it("refuses an unavailable bound host terminal without falling back to an isolated terminal", async () => {
-      const ensureConversationTerminal = vi.fn(async () => terminalSessionFixture("terminal:aaaaaaaa-1"));
-      const deps = depsWith({ boundSurface: () => ({ kind: "terminal", tabId: "terminal:host" }), ensureConversationTerminal });
-      const tool = createTerminalRunTool(deps);
-      await expect(tool.approvalMemoryScope!({ command: "ls", tabId: "terminal:aaaaaaaa-1" }, { cwd: "/workspace", sessionId: "main" }))
-        .rejects.toThrow(/only into this pane chat's own terminal/);
-      for (const tabId of [undefined, "terminal:host"]) {
-        await expect(runWithHostTerminalTurn({ sessionId: "main", turnId: "turn-1" },
-          async () => tool.approvalMemoryScope!({ command: "ls", ...(tabId ? { tabId } : {}) }, { cwd: "/workspace", sessionId: "main" })))
-          .rejects.toThrow(/not available for agent commands/);
-      }
-      // Outside a user turn the bound pane chat is refused before anything else, and still never falls back.
-      await expect(tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })).rejects.toThrow(/Only a message the user typed/);
-      expect(ensureConversationTerminal).not.toHaveBeenCalled();
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("refuses a host session returned by the conversation backend", async () => {
-      const deps = depsWith({ ensureConversationTerminal: async () => terminalSessionFixture("terminal:host", "manual") });
-      const tool = createTerminalRunTool(deps);
-      await expect(tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })).rejects.toThrow(/requires an isolated agent terminal/);
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("uses the isolated conversation terminal for a browser pane", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const tool = createTerminalRunTool(depsWith({ boundSurface: () => ({ kind: "browser", tabId: "browser:page" }) }));
-      expect(await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })).toMatchObject({ tabId: "terminal:aaaaaaaa-1" });
-    });
-
-    it("passes the actual child session and main-derived cwd without borrowing its parent's terminal or pane", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:child"), readyTracker("/child"), WINDOW);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker("/parent"), WINDOW);
-      const ensureConversationTerminal = vi.fn(async (sessionId: string) => terminalSessionFixture(sessionId === "child" ? "terminal:child" : "terminal:aaaaaaaa-1"));
-      const boundSurface = vi.fn((_windowId: number, sessionId: string) => sessionId === "main" ? { kind: "terminal" as const, tabId: "terminal:host" } : undefined);
-      const tool = createTerminalRunTool(depsWith({ ensureConversationTerminal, boundSurface }));
-      expect(await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace/child", sessionId: "child" })).toMatchObject({ tabId: "terminal:child", cwd: "/child" });
-      expect(boundSurface).toHaveBeenCalledWith(WINDOW, "child");
-      expect(ensureConversationTerminal).toHaveBeenCalledWith("child", WINDOW, "/workspace/child");
-      await expect(tool.approvalMemoryScope!({ command: "ls", tabId: "terminal:aaaaaaaa-1" }, { cwd: "/workspace", sessionId: "child" })).rejects.toThrow(/cannot target a host terminal or another conversation/);
-    });
-
-    it("refuses host and foreign terminal IDs even in the same window, and sessions without a window", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:host", "manual"), readyTracker(), WINDOW);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:foreign"), readyTracker(), WINDOW);
-      const deps = depsWith();
-      const tool = createTerminalRunTool(deps);
-      for (const tabId of ["terminal:host", "terminal:foreign", "terminal:missing"]) {
-        await expect(tool.approvalMemoryScope!({ command: "ls", tabId }, { cwd: "/workspace", sessionId: "main" })).rejects.toThrow(/cannot target a host terminal or another conversation/);
-      }
-      await expect(tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "routine" })).rejects.toThrow(/this session has no terminals/);
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("reports a terminal that cannot run here as unavailable, and a terminal the arguments may not name as bad input", async () => {
-      const failure = (scope: Promise<unknown> | unknown) => Promise.resolve(scope).then(() => undefined, (err: unknown) => err);
-      const sandboxOff = createTerminalRunTool(depsWith({ ensureConversationTerminal: async () => {
-        throw new Error("Terminal requires the OS tool sandbox with filesystem and process isolation active");
-      } }));
-      const unavailable = await failure(sandboxOff.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" }));
-      expect(unavailable).toBeInstanceOf(ToolUnavailableError);
-      expect((unavailable as Error).message).toMatch(/requires the OS tool sandbox/);
-      expect(await failure(sandboxOff.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "routine" }))).toBeInstanceOf(ToolUnavailableError);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const foreign = await failure(createTerminalRunTool(depsWith())
-        .approvalMemoryScope!({ command: "ls", tabId: "terminal:foreign" }, { cwd: "/workspace", sessionId: "main" }));
-      expect((foreign as Error).message).toMatch(/cannot target a host terminal or another conversation/);
-      expect(foreign).not.toBeInstanceOf(ToolUnavailableError);
-      const paneForeign = await failure(createTerminalRunTool(depsWith({ boundSurface: () => ({ kind: "terminal", tabId: "terminal:host" }) }))
-        .approvalMemoryScope!({ command: "ls", tabId: "terminal:aaaaaaaa-1" }, { cwd: "/workspace", sessionId: "main" }));
-      expect((paneForeign as Error).message).toMatch(/only into this pane chat's own terminal/);
-      expect(paneForeign).not.toBeInstanceOf(ToolUnavailableError);
-    });
-
-  });
-
-  describe("busy terminal", () => {
-    it.each([
-      ["a command is running", (t: TerminalBlockTracker) => t.recordOutput(`vim\r\n${mark("C;cmdline_url=vim")}~\r\n`), /command or full-screen program is running/],
-      ["the user typed at the prompt", (t: TerminalBlockTracker) => t.recordOutput("git sta"), /holds text they typed/],
-      ["the shell exited", (t: TerminalBlockTracker) => t.recordExit(), /shell has exited/],
-    ])("refuses before any approval when %s", async (_label, mutate, reason) => {
-      const tracker = readyTracker();
-      mutate(tracker);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-      const tool = createTerminalRunTool(depsWith());
-      await expect(Promise.resolve().then(() => tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })))
-        .rejects.toThrow(reason);
-    });
-
-    it("tells a shell still drawing its first prompt to retry, and fish that it is unsupported", async () => {
-      const starting = new TerminalBlockTracker({ nonce: NONCE, marksPromptEnd: true });
-      starting.recordOutput(`${mark("P;Cwd=/repo;Keys=emacs;Paste=1")}${mark("A")}$ `);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), starting, WINDOW);
-      const tool = createTerminalRunTool(depsWith());
-      const scopeOf = () => Promise.resolve().then(() => tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" }));
-      await expect(scopeOf()).rejects.toThrow(/still starting.*retry in a moment/);
-      const fish = new TerminalBlockTracker({ nonce: NONCE, marksPromptEnd: false });
-      fish.recordOutput(`${mark("P;Cwd=/repo;Keys=emacs;Paste=1")}${mark("A")}$ `);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), fish, WINDOW);
-      await expect(scopeOf()).rejects.toThrow(/\(fish\).*needs zsh or bash/);
-    });
-
-    it("refuses a shell without command markers", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), new TerminalBlockTracker({ nonce: NONCE, marksPromptEnd: true }), WINDOW);
-      const tool = createTerminalRunTool(depsWith());
-      await expect(Promise.resolve().then(() => tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })))
-        .rejects.toThrow(/reports no command markers/);
-    });
-
-    it("reports a terminal that became busy while the card was open, typing nothing", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const deps = depsWith({
-        typeCommand: async () => ({ ok: false, reason: "command-running", message: "a command is running in the foreground of the terminal" }),
-      });
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      const result = await tool.execute({ command: "ls" }, ctxFor(scope));
-      expect(result.isError).toBe(true);
-      expect(JSON.parse(result.output as string).error).toMatch(/nothing was typed into terminal terminal:aaaaaaaa-1: a command is running/);
-    });
-  });
-
   describe("text that would act as keys", () => {
     it.each([
       ["a newline", "ls\nrm -rf ~"],
@@ -343,13 +212,11 @@ describe("terminal_run", () => {
       ["a trailing backslash", "echo hi \\"],
       ["a here-document", "cat <<EOF"],
     ])("refuses %s before any approval is asked", async (_label, command) => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
       const deps = depsWith();
       const tool = createTerminalRunTool(deps);
       await expect(Promise.resolve().then(() => tool.approvalMemoryScope!({ command }, { cwd: "/workspace", sessionId: "main" }))).rejects.toThrow();
       const result = await tool.execute({ command }, ctxFor(undefined));
       expect(result.isError).toBe(true);
-      expect(deps.typed).toEqual([]);
     });
 
     // Each of these reads differently to the permission rules (bash) than to the terminal's interactive zsh, hides from the card, or outlives the command in the user's shell.
@@ -475,16 +342,12 @@ describe("terminal_run", () => {
       ["the marker nonce", "echo $__ave_nonce", /shell-integration names/],
       ["a shell-integration function", "__ave_precmd", /shell-integration names/],
     ])("refuses %s before any approval is asked", async (_label, command, reason) => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
       const deps = depsWith();
       const tool = createTerminalRunTool(deps);
       await expect(Promise.resolve().then(() => tool.approvalMemoryScope!({ command }, { cwd: "/workspace", sessionId: "main" }))).rejects.toThrow(reason);
-      expect(deps.typed).toEqual([]);
     });
 
     it("accepts quoted #, mid-word #, non-ASCII words and command-scoped variables", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const tool = createTerminalRunTool(depsWith());
       for (const command of [
         "echo 'a # b'",
         "echo \"#hash\"",
@@ -518,259 +381,14 @@ describe("terminal_run", () => {
         "export FOO=1 BAR",
         "echo $PATH $PSX",
       ]) {
-        await expect(Promise.resolve(tool.approvalMemoryScope!({ command }, { cwd: "/workspace", sessionId: "main" }))).resolves.toMatchObject({ kind: "terminal-command" });
+        expect(terminalCommandTextProblem(command)).toBeNull();
       }
     });
 
     it("accepts ordinary one-line commands, including a test's ! and a != comparison", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const tool = createTerminalRunTool(depsWith());
       for (const command of ["npm test -- --watch=false", "[ ! -f x ] && echo missing", "test \"$a\" != b", "git log --oneline | head -5", "echo 'it''s'"]) {
-        await expect(Promise.resolve(tool.approvalMemoryScope!({ command }, { cwd: "/workspace", sessionId: "main" }))).resolves.toMatchObject({ kind: "terminal-command" });
+        expect(terminalCommandTextProblem(command)).toBeNull();
       }
-    });
-  });
-
-  describe("execute", () => {
-    it("refuses remote typing when identity changes while ensuring the terminal", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      let current = true, executing = false;
-      const binding = { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" };
-      const refreshCurrent = vi.fn(async () => current);
-      const authority = bindRemoteControllerToSession({ kind: "tailnet-controller", actorId: "tailnet:owner", pairedShare: binding, pairedShareGuard: { isCurrent: () => true, refreshCurrent } }, "main");
-      const deps = depsWith({ ensureConversationTerminal: async () => { if (executing) current = false; return terminalSessionFixture("terminal:aaaaaaaa-1"); } });
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      executing = true;
-      const result = await runWithEffectGateContext({ headless: false, toolName: "terminal_run", sessionId: "main", permissionContext: { remoteControllerAuthority: authority } }, () => tool.execute({ command: "ls" }, ctxFor(scope)));
-      expect(result.isError).toBe(true);
-      expect(result.output).toContain("remote-controller-revoked");
-      expect(refreshCurrent).toHaveBeenCalledOnce();
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("includes the full Linux window when changed Git protection refuses typing", async () => {
-      const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
-      try {
-        registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-        const deps = depsWith({ typeCommand: async () => ({ ok: false, reason: "cwd-unverified", message: t("sandboxPolicy.terminalChanged") }) });
-        const tool = createTerminalRunTool(deps);
-        const scope = await tool.approvalMemoryScope!({ command: "git status" }, { cwd: "/workspace", sessionId: "main" });
-        const result = await tool.execute({ command: "git status" }, ctxFor(scope));
-        expect(result.isError).toBe(true);
-        expect(JSON.parse(result.output as string)).toMatchObject({
-          error: expect.stringContaining(t("sandboxPolicy.terminalChanged")),
-          sandboxNotice: t("sandboxPolicy.terminalWindow"),
-        });
-        expect(deps.typed).toEqual([]);
-      } finally { Object.defineProperty(process, "platform", descriptor); }
-    });
-
-    it("types the exact command into the sealed terminal and returns its finished block", async () => {
-      const tracker = readyTracker();
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-      const deps = depsWith({
-        typeCommand: async (_tabId, _windowId, line) => {
-          // The shell echoes and runs it a moment later.
-          setTimeout(() => tracker.recordOutput(runOutput(line, "3 passed\r\n", 0)), 5);
-          return { ok: true, firstBlockId: 1 };
-        },
-      });
-      const typeSpy = vi.spyOn(deps, "typeCommand");
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "npm test" }, { cwd: "/workspace", sessionId: "main" });
-      const result = await tool.execute({ command: "npm test" }, ctxFor(scope));
-      expect(result.isError).toBe(false);
-      expect(typeSpy).toHaveBeenCalledWith(expect.objectContaining({ tabId: "terminal:aaaaaaaa-1", lane: "agent", terminalSessionId: "terminal:aaaaaaaa-1/agent" }), WINDOW, "npm test", "/repo", undefined);
-      const parsed = body(result.output as string);
-      expect(parsed).toMatchObject({ tabId: "terminal:aaaaaaaa-1", typed: true, finished: true });
-      expect(parsed.block).toMatchObject({ id: 1, command: "npm test", exitCode: 0, status: "done", cwd: "/repo", output: "3 passed\n" });
-    });
-
-    it("keeps typing into the sealed terminal when the user switches terminals while the card is open", async () => {
-      vi.useFakeTimers();
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-2"), readyTracker(), WINDOW);
-      const deps = depsWith();
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      const pending = tool.execute({ command: "ls", waitSeconds: 0 }, ctxFor(scope));
-      await vi.runAllTimersAsync();
-      await pending;
-      expect(deps.typed).toEqual([["terminal:aaaaaaaa-1", WINDOW, "ls"]]);
-    });
-
-    it("refuses an approved isolated command if the actual conversation becomes host-bound", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      let hostBound = false;
-      const deps = depsWith({ boundSurface: () => hostBound ? { kind: "terminal", tabId: "terminal:host" } : undefined });
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      hostBound = true;
-      const result = await tool.execute({ command: "ls" }, ctxFor(scope));
-      expect(result.isError).toBe(true);
-      expect(result.output).toContain("isolated approval no longer applies");
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("rejects a parent's sealed command when invoked by its child", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:child"), readyTracker(), WINDOW);
-      const deps = depsWith();
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      const result = await tool.execute({ command: "ls" }, ctxFor(scope, "child"));
-      expect(result.isError).toBe(true);
-      expect(result.output).toContain("approved agent terminal changed");
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("fails as not verified when the shell never reports starting the typed command", async () => {
-      vi.useFakeTimers();
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const deps = depsWith();
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      const pending = tool.execute({ command: "ls", waitSeconds: 0 }, ctxFor(scope));
-      await vi.runAllTimersAsync();
-      const result = await pending;
-      expect(deps.typed).toEqual([["terminal:aaaaaaaa-1", WINDOW, "ls"]]);
-      expect(result.isError).toBe(true);
-      expect(body(result.output as string)).toMatchObject({ typed: true, finished: false, error: expect.stringContaining("terminal:aaaaaaaa-1") });
-      expect(body(result.output as string)).not.toHaveProperty("block");
-    });
-
-    it("reports, audits and fails a run whose shell record names another command than the approved one", async () => {
-      const tracker = readyTracker();
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-      const deps = depsWith({
-        // A line editor that read part of the paste as keys ran something else.
-        typeCommand: async () => {
-          setTimeout(() => tracker.recordOutput(runOutput("[200~echo hi~", "zsh: bad pattern\r\n", 1)), 5);
-          return { ok: true, firstBlockId: 1 };
-        },
-      });
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "echo hi" }, { cwd: "/workspace", sessionId: "main" });
-      const result = await tool.execute({ command: "echo hi" }, ctxFor(scope));
-      expect(result.isError).toBe(true);
-      const parsed = body(result.output as string);
-      expect(parsed).toMatchObject({ typed: true, block: { command: "[200~echo hi~" } });
-      expect(String(parsed.error)).toContain("terminal:aaaaaaaa-1");
-      expect(deps.mismatches).toEqual([{
-        sessionId: "main",
-        tabId: "terminal:aaaaaaaa-1", lane: "agent", terminalSessionId: "terminal:aaaaaaaa-1/agent",
-        approvedSha256: sha256Hex("echo hi"),
-        ranSha256: sha256Hex("[200~echo hi~"),
-      }]);
-    });
-
-    it.each(["en", "ko"] as const)("keeps the handler and explains its removal in %s", async (locale) => {
-      const previous = getLocale();
-      try {
-        await loadLocaleMessages(locale);
-        setLocale(locale);
-        const tracker = readyTracker("/repo");
-        tracker.recordOutput(promptIn("/repo").replace("NotFound=0", "NotFound=1"));
-        registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-        const deps = depsWith();
-        const tool = createTerminalRunTool(deps);
-        const request = () => Promise.resolve().then(() => tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" }));
-        await expect(request()).rejects.toThrow("unset -f command_not_found_handle");
-        await expect(request()).rejects.toThrow("unfunction command_not_found_handler");
-        await expect(request()).rejects.toThrow(locale === "ko" ? "사용자에게" : "Ask the user");
-        expect(deps.typed).toEqual([]);
-        expect(tracker.promptState()).toBe("not-found-handler");
-      } finally { setLocale(previous); }
-    });
-
-    it("refuses before any card when the operating system disagrees with the terminal's markers", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker("/repo"), WINDOW);
-      for (const message of [
-        "the terminal reported \"/repo\" as its directory, but its shell is in \"/etc\"",
-        "the terminal's foreground process is \"python3\", not its zsh shell",
-      ]) {
-        const deps = depsWith({ verifyShell: async () => ({ ok: false, reason: "cwd-mismatch", message }) });
-        const tool = createTerminalRunTool(deps);
-        await expect(Promise.resolve().then(() => tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })))
-          .rejects.toThrow(message);
-        expect(deps.typed).toEqual([]);
-      }
-    });
-
-    it("takes the directory the card compares from the operating system", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker("/repo"), WINDOW);
-      const tool = createTerminalRunTool(depsWith({ verifyShell: async () => ({ ok: true, cwd: "/private/Repo" }) }));
-      await expect(Promise.resolve(tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" })))
-        .resolves.toMatchObject({ cwd: "/repo", cwdForMatch: process.platform === "linux" ? "/private/Repo" : "/private/repo" });
-    });
-
-    it("rejects the old approval when the isolated shell incarnation or sandbox generation changes", async () => {
-      for (const changed of [{ terminalSessionId: "replacement" }, { sandboxGeneration: "1" }]) {
-        const tracker = readyTracker("/repo");
-        registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-        let info = terminalSessionFixture("terminal:aaaaaaaa-1");
-        const deps = depsWith({ ensureConversationTerminal: async () => info });
-        const tool = createTerminalRunTool(deps);
-        const scope = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-        info = { ...info, ...changed };
-        const result = await tool.execute({ command: "ls" }, ctxFor(scope));
-        expect(result.isError).toBe(true);
-        expect(deps.typed).toEqual([]);
-      }
-    });
-
-    it("refuses when the terminal's shell moved to another directory after approval", async () => {
-      const tracker = readyTracker("/repo");
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-      const deps = depsWith();
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "rm -rf build" }, { cwd: "/workspace", sessionId: "main" });
-      tracker.recordOutput(runOutput("cd /", "", 0, "/"));
-      const result = await tool.execute({ command: "rm -rf build" }, ctxFor(scope));
-      expect(result.isError).toBe(true);
-      expect(JSON.parse(result.output as string).error).toMatch(/moved from \/repo to \/ after approval; nothing was typed/);
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("refuses a call whose authorized scope is missing or names another command", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const deps = depsWith();
-      const tool = createTerminalRunTool(deps);
-      const other = await tool.approvalMemoryScope!({ command: "ls" }, { cwd: "/workspace", sessionId: "main" });
-      for (const scope of [undefined, other]) {
-        const result = await tool.execute({ command: "rm -rf build" }, ctxFor(scope));
-        expect(result.isError).toBe(true);
-        expect(JSON.parse(result.output as string).error).toMatch(/not authorized for a terminal; nothing was typed/);
-      }
-      expect(deps.typed).toEqual([]);
-    });
-
-    it("returns a still-running block when the wait ends first", async () => {
-      vi.useFakeTimers();
-      const tracker = readyTracker();
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), tracker, WINDOW);
-      const deps = depsWith({
-        typeCommand: async (_tabId, _windowId, line) => {
-          tracker.recordOutput(`${line}\r\n${mark(`C;cmdline_url=${encodeURIComponent(line)}`)}building…\r\n`);
-          return { ok: true, firstBlockId: 1 };
-        },
-      });
-      const tool = createTerminalRunTool(deps);
-      const scope = await tool.approvalMemoryScope!({ command: "make" }, { cwd: "/workspace", sessionId: "main" });
-      const pending = tool.execute({ command: "make", waitSeconds: 2 }, ctxFor(scope));
-      await vi.advanceTimersByTimeAsync(2_000);
-      const parsed = body((await pending).output as string);
-      expect(parsed).toMatchObject({ finished: false, block: { id: 1, status: "running", output: "building…\n" } });
-      expect(parsed.continuation).toEqual({ tabId: "terminal:aaaaaaaa-1", terminalSessionId: "terminal:aaaaaaaa-1/agent", blockId: 1 });
-    });
-
-    it("rejects a wait outside the policy bounds", async () => {
-      registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-      const tool = createTerminalRunTool(depsWith());
-      await expect(Promise.resolve().then(() => tool.approvalMemoryScope!({ command: "ls", waitSeconds: 101 }, { cwd: "/workspace", sessionId: "main" })))
-        .rejects.toThrow(/waitSeconds must be an integer from 0 to 100/);
     });
   });
 
@@ -812,9 +430,7 @@ describe("terminal_run into a pane chat's own host terminal", () => {
     // The user turn the calls run inside; undefined runs them in a turn that is not the user's (a routine, a plugin message, a sub-agent).
     const turn: { id: string | undefined } = { id: "turn-1" };
     const effectChecks: Array<{ ok: true } | { ok: false; message: string }> = [];
-    const ensureConversationTerminal = vi.fn(async () => terminalSessionFixture("terminal:aaaaaaaa-1"));
     const deps = depsWith({
-      ensureConversationTerminal,
       // Only the exact pane chat "main" is bound; its sub-agent "child" is not.
       boundSurface: (_windowId, sessionId) => {
         const tabId = sessionId === "main" ? (options.bound ?? (() => HOST))() : undefined;
@@ -851,11 +467,11 @@ describe("terminal_run into a pane chat's own host terminal", () => {
       approvalMemoryScope: (input, context) => inTurn(async () => raw.approvalMemoryScope!(input, context)),
       execute: (input, context) => inTurn(() => raw.execute(input, context)),
     };
-    return { deps, tool, hostTyped, control, tracker, ensureConversationTerminal, turn, effectChecks };
+    return { deps, tool, hostTyped, control, tracker, turn, effectChecks };
   }
 
-  it("seals the bound host target, shell, physical directory identity and control generation, without touching an isolated terminal", async () => {
-    const { tool, ensureConversationTerminal } = hostDeps();
+  it("seals the bound host target, shell, physical directory identity and control generation", async () => {
+    const { tool } = hostDeps();
     const scope = await tool.approvalMemoryScope!({ command: "npm test" }, { cwd: "/workspace", sessionId: "main" });
     expect(scope).toEqual({
       kind: "terminal-command", lane: "manual", commandSha256: sha256Hex("npm test"), tabId: HOST, terminalSessionId: `${HOST}/manual`,
@@ -865,11 +481,12 @@ describe("terminal_run into a pane chat's own host terminal", () => {
       sessionId: "main", shell: "zsh", cwd: hostDir, physicalCwd: canonicalizePathForMatch(hostDir), cwdDevice: identity.dev.toString(), cwdInode: identity.ino.toString(),
       turnId: "turn-1", controlGeneration: 4, cwdForMatch: expect.any(String),
     });
-    expect(ensureConversationTerminal).not.toHaveBeenCalled();
-    // The pane chat's sub-agent is not the pane chat: it gets its own isolated terminal.
-    registerTerminalBlockTracker(terminalSessionFixture("terminal:aaaaaaaa-1"), readyTracker(), WINDOW);
-    expect(await tool.approvalMemoryScope!({ command: "npm test" }, { cwd: "/workspace", sessionId: "child" })).toMatchObject({ lane: "agent", tabId: "terminal:aaaaaaaa-1" });
-    expect(ensureConversationTerminal).toHaveBeenCalledWith("child", WINDOW, "/workspace");
+  });
+
+  it("refuses terminal_run when the requesting child has no binding of its own", async () => {
+    const { tool } = hostDeps();
+    await expect(tool.approvalMemoryScope!({ command: "npm test" }, { cwd: "/workspace", sessionId: "child" }))
+      .rejects.toThrow(ToolUnavailableError);
   });
 
   it("refuses a startup question before the first marked prompt, a taken-over terminal and an unsupported shell, with clear reasons", async () => {

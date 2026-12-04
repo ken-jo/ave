@@ -125,9 +125,6 @@ export async function createPaneHostTerminalLoop(
     windowIdForHostedSession: (sessionId) => (sessionId === paneSession() ? WINDOW : null),
     liveOriginSessionId: () => undefined,
     boundSurface: (_windowId, sessionId) => (sessionId === paneSession() ? { kind: "terminal", tabId: HOST } : undefined),
-    ensureConversationTerminal: async () => { throw new Error("a pane chat never reaches an isolated terminal"); },
-    typeCommand: async () => { throw new Error("a pane chat never types into an isolated terminal"); },
-    verifyShell: async () => { throw new Error("unused"); },
     auditMismatch: () => {},
     host: {
       session: (tabId) => (tabId === HOST ? session : undefined),

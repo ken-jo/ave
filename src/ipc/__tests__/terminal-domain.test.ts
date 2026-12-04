@@ -253,7 +253,7 @@ describe("terminal preview display boundary", () => {
     const preview = handlers.get(CHANNELS.terminal.preview)!;
     expect(await preview(from(windowOne), { tabId })).toEqual({ ok: true, command: "make build" });
     expect(await preview(from(windowTwo), { tabId })).toEqual({ ok: false, error: "not-owner" });
-    const tool = createTerminalReadTool({ windowIdForHostedSession: () => 1, liveOriginSessionId: () => undefined, conversationTerminalRef: () => undefined, hostDisclosure: () => undefined });
+    const tool = createTerminalReadTool({ windowIdForHostedSession: () => 1, liveOriginSessionId: () => undefined, hostDisclosure: () => undefined });
     const result = await tool.execute({}, { metadata: { sessionId: "conversation" } } as never);
     expect(result.output).not.toContain("make build");
     expect(result.output).not.toContain("private output");

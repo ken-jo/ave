@@ -217,9 +217,6 @@ async function run(command: string, options: {
     windowIdForHostedSession: (candidate) => (candidate === sessionId ? WINDOW : null),
     liveOriginSessionId: () => undefined,
     boundSurface: (_windowId, candidate) => (candidate === sessionId ? { kind: "terminal", tabId: HOST } : undefined),
-    ensureConversationTerminal: async () => { throw new Error("a pane chat never reaches an isolated terminal"); },
-    typeCommand: async () => { throw new Error("a pane chat never types into an isolated terminal"); },
-    verifyShell: async () => { throw new Error("unused"); },
     auditMismatch: () => {},
     host: {
       session: (tabId) => (tabId === HOST ? session : undefined),
