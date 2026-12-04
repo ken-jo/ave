@@ -1,4 +1,5 @@
 import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
+import { queryWindowsDocumentsDirectorySync } from "../main/windows-path-kind-launcher.js";
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
@@ -521,6 +522,16 @@ export async function runWithSandboxWritePreflight<T>(signal: AbortSignal | unde
   return windowsDocumentsPathScope.run({ session, resolvePath }, compose);
 }
 
+/** Final host-create proof must use a new Documents answer in the same synchronous turn as policy composition. */
+export function runWithSandboxWritePreflightSync<T>(signal: AbortSignal | undefined, compose: () => T): T {
+  signal?.throwIfAborted();
+  const session = sandboxSession;
+  if (session?.queryWindowsDocumentsPath === undefined) return compose();
+  const path = queryWindowsDocumentsDirectorySync();
+  assertWindowsSession(session);
+  return windowsDocumentsPathScope.run({ session, resolvePath: () => path }, compose);
+}
+
 function assertWindowsDenyProtection(): void {
   if (sandboxSession?.windowsDenyFailure !== undefined) throw sandboxSession.windowsDenyFailure;
 }
@@ -935,6 +946,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
   stagingRoot?: string): {
   /** The holder's admitted policy as rows, every path literal. */
   readonly model: PolicyModel;
+  readonly configuredWriteDenies: readonly string[];
   readonly assertStillValid: () => void;
 } {
   if (process.platform !== "win32") throw new Error("Container filesystem admission requires win32");
@@ -1038,7 +1050,10 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
     assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot);
   });
   assertStillValid();
-  return { model, assertStillValid };
+  return {
+    model, assertStillValid,
+    get configuredWriteDenies() { return literalDenies(_baseTrustedSettings?.denyWrite ?? [], true); },
+  };
 }
 
 export function buildPerCommandSandboxCustomConfig(
@@ -1527,6 +1542,12 @@ export function isWindowsUserHookAccountRouteActive(): boolean {
 export function isPluginWorkerConfinementActive(): boolean {
   if (getWindowsNoRecordPolicy() !== undefined || getAveHomePrivacyFailure() !== undefined) return false;
   return active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal;
+}
+
+export function isWindowsExtensionAccountConfinementActive(): boolean {
+  const plan = getExtensionBackendPlan();
+  return process.platform === "win32" && plan?.selectedBackend === "srt-win" && plan.readiness === "fallback"
+    && isPluginWorkerConfinementActive();
 }
 
 /** What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it. */
@@ -2087,7 +2108,7 @@ function readGrantsOutsideReadDenies(
 // the package does. A character class has no reading in the shared grammar, so it is read as any run, which can only widen the
 // match: no match means the deny cannot cover the path, and a match means it may (`certain: false`). The floor keeps its own
 // stricter matcher, where a class covers everything: it only withholds, never refuses.
-function userReadDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPath: string) => { readonly rule: string; readonly certain: boolean } | undefined {
+export function userReadDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPath: string) => { readonly rule: string; readonly certain: boolean } | undefined {
   const matchers = denied.map((entry) => {
     if (typeof entry !== "string") {
       const literal = canonicalizePathForMatch(entry.path).replace(/\/+$/, "");

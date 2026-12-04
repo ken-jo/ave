@@ -18,7 +18,8 @@ import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { type PendingExtensionStart, __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartIdentity, mcpStdioStartKey, presentExtensionStartConsent,
-  setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant } from "../../../permissions/extension-start-consent.js";
+  getTrustedWindowsRetry, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
+  TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner } from "../../../permissions/extension-start-consent.js";
 import * as sandbox from "../../../permissions/asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { createDynamicTool } from "../../../tools/base.js";
@@ -39,7 +40,8 @@ import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
-  connect: vi.fn<(config: McpServerConfig, signal?: AbortSignal) => Promise<void>>(async () => {}),
+  connect: vi.fn<(config: McpServerConfig, signal?: AbortSignal, admitStart?: () => void) => Promise<void>>(async () => {}),
+  windowsProjects: vi.fn(),
   disconnect: vi.fn(),
   audit: vi.fn(),
 }));
@@ -49,9 +51,13 @@ vi.mock("../../../lib/permission-log.js", async (original) => ({
 }));
 vi.mock("../../../mcp/mcp-client.js", () => ({
   McpClient: class {
-    constructor(private readonly config: McpServerConfig, _policy: unknown, private readonly registry: ToolRegistry) {}
+    constructor(private readonly config: McpServerConfig, _policy: unknown, private readonly registry: ToolRegistry,
+      _fetch?: unknown, _auth?: unknown, _inputs?: unknown, _secret?: unknown, private readonly admitStart?: () => void,
+      windowsProject?: unknown) {
+      calls.windowsProjects(windowsProject);
+    }
     async connect(signal?: AbortSignal) {
-      await calls.connect(this.config, signal);
+      await calls.connect(this.config, signal, this.admitStart);
       signal?.throwIfAborted();
       this.registry.register(createDynamicTool({
         name: this.config.transport === "http" && this.config.url.includes("other.test") ? "mcp_local_other" : "mcp_local_review", description: "Fixture tool", source: "mcp", category: "read",
@@ -117,6 +123,7 @@ function candidate(hook: string, auth?: "api-key"): LocalExecutionCandidate {
     name: "local-fixture", path: workspace, version: "1.0.0",
     source: {
       sourceId: "source", scope: "project", source: "linked", workspace,
+      project: { id: "physical-project", root: workspace },
       receiptScope: { child: "", physicalPath: workspace },
       isCurrent: (cwd) => scopeAllowed && cwd === workspace,
       refreshPolicy: async () => {},
@@ -451,6 +458,66 @@ it("uses an attended one-start answer for local stdio and withdraws the question
   expect(listPendingExtensionStarts()).toHaveLength(1);
   await runtime.withdraw("source");
   expect(listPendingExtensionStarts()).toEqual([]);
+});
+
+it.runIf(process.platform === "win32").each(["current", "stopped"] as const)("rechecks a %s local Windows takeover after the approval card", async (state) => {
+  const item = candidate("fixture");
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  vi.spyOn(sandbox, "probeExtensionStart").mockReturnValue("no-backend");
+  const ask = vi.fn(async (starts: readonly PendingExtensionStart[]) => new Map(starts.map(({ key }) => [key, "yes"] as const)));
+  setExtensionStartAsker({ ask, notify: () => {} });
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  const admission = {
+    cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: "sealed-reload",
+  } as const;
+  const offered = deferred<string>();
+  const answer = deferred<void>();
+  const nativeStart = vi.fn();
+  calls.connect.mockImplementationOnce(async config => {
+    throw new TrustedWindowsDesktopRequiredError(
+      { key: mcpStdioStartKey(config.id), identity: "reviewed-reload" }, admission, () => "no-backend",
+    );
+  }).mockImplementationOnce(async (config, _signal, admitStart) => {
+    expect(getTrustedWindowsRetry(mcpStdioStartKey(config.id))).toEqual(admission);
+    offered.resolve(config.id);
+    await answer.promise;
+    admitStart?.();
+    nativeStart();
+  });
+  await runtime.replace(item, reloadSignal);
+  expect(listPendingExtensionStarts()).toHaveLength(1);
+  await settlePendingExtensionStarts({ sessionId: "fixture", attended: true });
+  expect(ask).not.toHaveBeenCalled();
+  expect(calls.connect).toHaveBeenCalledTimes(2);
+
+  const retry = trustedWindowsDesktopOwner.run({ sessionId: "fixture" },
+    () => settlePendingExtensionStarts({ sessionId: "fixture", attended: true }));
+  try {
+    const serverId = await Promise.race([offered.promise, retry]);
+    if (serverId === undefined) throw new Error("Local takeover did not reach approval");
+    if (state === "stopped") await manager.killSwitch(serverId);
+  } finally {
+    answer.resolve();
+    await retry;
+  }
+  expect(ask).not.toHaveBeenCalled();
+  expect(calls.connect).toHaveBeenCalledTimes(3);
+  expect(nativeStart).toHaveBeenCalledTimes(state === "stopped" ? 0 : 1);
+  expect(manager.listServers()).toHaveLength(state === "stopped" ? 0 : 1);
+});
+
+it.runIf(process.platform === "win32")("passes the admitted Windows project identity to the staged MCP client", async () => {
+  const item = candidate("fixture");
+  const project = { id: "physical-project", root: workspace };
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  await runtime.replace({ ...item, source: { ...item.source, project } }, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  expect(calls.windowsProjects).toHaveBeenLastCalledWith(project);
 });
 
 it("rotates one credential from its activated seal without starting another connector", async () => {

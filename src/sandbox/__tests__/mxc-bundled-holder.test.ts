@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   spawn: vi.fn(),
   files: new Set<string>(),
   dirs: new Set<string>(),
+  replacedDirs: new Set<string>(),
   links: new Map<string, string>(),
   removed: [] as string[],
   readonly: new Set<string>(),
@@ -133,7 +134,10 @@ vi.mock("node:fs", async (original) => {
     lstatSync: ((path: unknown, options?: unknown) => {
       if (!isDrive(path)) return actual.lstatSync(path as string, options as never);
       if (linkOf(path) !== undefined) return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
-      if (has(state.dirs, path)) return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
+      if (has(state.dirs, path)) return {
+        isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false,
+        dev: 1n, ino: state.replacedDirs.has(fold(path)) ? 2n : 1n,
+      };
       if (has(state.files, path)) {
         return { isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, nlink: 1, size: state.contents.get(fold(path))?.length ?? 0 };
       }
@@ -220,7 +224,8 @@ const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { resolvePluginHostStorageDir } = await import("../../plugins/plugin-storage-layout.js");
 const { planWindowsExtensionHolder } = await import("../../permissions/mxc-extension-readiness.js");
-const { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError } = await import("../../permissions/mxc-extension-errors.js");
+const { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError }
+  = await import("../../permissions/mxc-extension-errors.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 const { WorkerTransportUnsupportedError, MxcNativeEntryRequiredError, MxcExtensionReadinessRefusedError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
 const { PluginChildTerminationUnverifiedError } = await import("../../plugins/isolation/plugin-child-transport.js");
@@ -266,6 +271,7 @@ beforeEach(() => {
     "C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files\\nodejs\\npx.cmd", "D:\\work\\tool.exe", "C:\\ave\\mcp\\fs\\sandbox\\tool.exe"]);
   // The drive roots exist, so write admission can resolve any missing path under them.
   state.dirs = new Set(["C:\\", "D:\\", "C:\\ave\\mcp\\fs\\sandbox", "C:\\ave\\plugins\\fs\\gen", "D:\\work"]);
+  state.replacedDirs.clear();
   state.links = new Map();
   state.removed = [];
   state.readonly = new Set();
@@ -858,6 +864,13 @@ describe("teardown", () => {
     await expect(spawnMxcBundledHolder(input())).rejects.toBeInstanceOf(MxcProcessContractError);
     const removed = (state.spawn.mock.calls[1]![0] as Spec).home;
     expect(state.dirs.has(removed)).toBe(false);
+  });
+
+  it("removes preflight staging before returning a typed limitation", async () => {
+    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
+    state.spawn.mockRejectedValueOnce(limitation);
+    await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true }))).rejects.toBe(limitation);
+    expect(state.dirs.has(lastSpec().home)).toBe(false);
   });
 });
 

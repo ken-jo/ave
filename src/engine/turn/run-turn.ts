@@ -54,6 +54,7 @@ import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journa
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { hookInfluenceContext } from "../../hooks/hook-influence.js";
+import { runWithWindowsExtensionDesktopOwner } from "../../permissions/windows-extension-launch.js";
 import { settlePendingExtensionStarts } from "../../permissions/extension-start-consent.js";
 
 const log = createLogger("ave");
@@ -247,19 +248,22 @@ async function runTurnInSpan(
     // Extension starts nothing confines wait for a person: a verified local turn asks one card each, a turn nobody can answer starts none.
     // Any other turn only runs the ones a backend has come to confine since.
     const personPresent = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !noApprover;
-    void settlePendingExtensionStarts(personPresent || noApprover ? { sessionId: effectiveSessionId, attended: personPresent } : undefined);
+    const runWithLocalOwner = <T>(operation: () => T): T => personPresent
+      ? runWithWindowsExtensionDesktopOwner(effectiveSessionId, turnSignal, operation)
+      : operation();
+    void runWithLocalOwner(() => settlePendingExtensionStarts(personPresent || noApprover ? { sessionId: effectiveSessionId, attended: personPresent } : undefined));
     const runLifecycle = <T>(operation: () => Promise<T>): Promise<T> => {
       const inherited = turnExtensionPolicyContext.getStore();
       const otherPrincipal = lifecycleProvenance.toolTrustOrigin === "file-content" || lifecycleProvenance.toolTrustOrigin === "agent-message" ||
         lifecycleProvenance.approvalReasonPrefix !== undefined || memoryCaptureTaint.has("staged-guidance");
-      return turnExtensionPolicyContext.run(Object.freeze({
+      return runWithLocalOwner(() => turnExtensionPolicyContext.run(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
         headless: self.deps.headless, ownerUnattended: options.unattendedAuthority !== undefined,
         approvalSurface: self.deps.approvalSurface, remoteControllerAuthority: options.remoteControllerAuthority,
         floor: inherited?.floor ?? (otherPrincipal ? { code: "other-principal" as const, reason: lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action." } : undefined),
         overlayTriggerOrigin: lifecycleProvenance.overlayTriggerOrigin, abortSignal: turnSignal,
-      }), operation);
+      }), operation));
     };
     let initialGuidanceId: string | null = null;
     let agentMessageInputId: string | null = null;
@@ -714,7 +718,7 @@ async function runTurnInSpan(
       ),
     )));
     if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
-    const runQuery = () => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext();
+    const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
     result = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);

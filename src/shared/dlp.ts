@@ -50,7 +50,7 @@ const CREDENTIAL_WORDS = [
 ] as const;
 
 /** Match credential words or whole auth/pat segments, never incidental substrings such as author or path. */
-function isCredentialKey(key: string): boolean {
+export function isCredentialKey(key: string): boolean {
   // Markers inside keys are not key material; marker-only keys fail closed as credential names.
   const stripped = key.replace(/\[REDACTED:[A-Z_]+\]/gu, "");
   if (stripped !== key && stripped.trim() === "") return true;

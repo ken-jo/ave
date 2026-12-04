@@ -57,6 +57,51 @@ function track(child) {
   active.push({ child, closed: new Promise(resolve => child.once('close', resolve)) });
 }
 try {
+  const startExtension = (args) => {
+    const child = spawn(helper, ['--extension-stdio-v2', process.execPath, '-e', ...args],
+      { cwd: directory, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true });
+    track(child);
+    return child;
+  };
+  const readyRecord = Buffer.from('41564a31030000000000000000000000', 'hex');
+  const neverStarted = join(directory, 'revoked target started');
+  const revoked = startExtension(['require("node:fs").writeFileSync(process.argv[1], "started");', neverStarted]);
+  const revokedClosed = once(revoked, 'close');
+  const revokedReports = [];
+  revoked.stdio[4].on('data', data => revokedReports.push(data));
+  assert.deepEqual((await deadline(once(revoked.stdio[4], 'data')))[0], readyRecord);
+  revoked.stdin.end();
+  assert.equal((await deadline(revokedClosed))[0], 125);
+  assert.deepEqual(Buffer.concat(revokedReports), Buffer.concat([
+    readyRecord, Buffer.from('41564a3102000000000000007d000000', 'hex'),
+  ]));
+  assert.equal(existsSync(neverStarted), false);
+  console.log('PASS closing the owner pipe after readiness prevents target creation');
+
+  const extension = startExtension([
+    'process.stdin.once("data", data => { process.stdout.write(data); process.stdin.resume(); });'],
+  );
+  const extensionClosed = once(extension, 'close');
+  const reports = [];
+  extension.stdio[4].on('data', data => reports.push(data));
+  assert.deepEqual((await deadline(once(extension.stdio[4], 'data')))[0], readyRecord);
+  extension.stdin.write('AVJC');
+  const echoed = once(extension.stdout, 'data');
+  extension.stdio[3].write('extension stdio');
+  assert.equal(String((await deadline(echoed))[0]), 'extension stdio');
+  extension.stdin.end();
+  assert.equal((await deadline(extensionClosed))[0], 130);
+  const report = Buffer.concat(reports).subarray(readyRecord.length);
+  assert.equal(report.length, 32);
+  assert.equal(report.toString('ascii', 0, 4), 'AVJ1');
+  assert.equal(report.readUInt32LE(4), 1);
+  assert.ok(report.readUInt32LE(8) > 0);
+  assert.equal(report.toString('ascii', 16, 20), 'AVJ1');
+  assert.equal(report.readUInt32LE(20), 2);
+  assert.equal(report.readUInt32LE(24), report.readUInt32LE(8));
+  assert.equal(report.readUInt32LE(28), 130);
+  console.log('PASS extension target stdio and verified owner-exit teardown');
+
   const buildRoot = join(directory, '검증 %TEST% path');
   mkdirSync(join(buildRoot, 'scripts'), { recursive: true });
   mkdirSync(join(buildRoot, 'native/windows-job'), { recursive: true });

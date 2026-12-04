@@ -1,5 +1,6 @@
 /** Owns plugin admission, generation publication, dispatch, and retirement for one runtime lifetime. */
 
+import { TrustedWindowsDesktopRequiredError } from "../../permissions/extension-start-consent.js";
 import type { PluginAccessSpec, PluginManifest, PluginHostApi, PluginToolHandler, RuntimePlugin, RuntimePluginFactory, PluginAuthSpec, PluginConfigSchema, PluginOnboardingSpec, PluginUiExtension, PluginRegistryTrust } from "../types.js";
 import { parsePluginJson, buildManifestValidator, recordManifestDocument } from "./manifest-validation.js";
 import { flattenAgentPluginsManifest, pluginEntryKind } from "../public-contract.js";
@@ -2746,7 +2747,9 @@ abstract class PluginRuntimeState {
       label: pluginStartLabel(manifest.id, manifest.name),
       cause: error.unconfinedCause,
       retry: async () => { await this.addPlugin(manifest.id); },
-      recheck: () => probeExtensionStart(),
+      ...(error instanceof TrustedWindowsDesktopRequiredError
+        ? { trustedWindowsTakeover: error.admission, recheck: error.recheck }
+        : { recheck: () => probeExtensionStart() }),
     });
     return true;
   }

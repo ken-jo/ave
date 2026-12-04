@@ -677,6 +677,7 @@ export function buildInternalApiSurface() {
     /** Read-only: the shell egress grants for a conversation, a terminal tab, a workspace or always. */
     egressGrantsList: async () => ipcRenderer.invoke(PERMISSIONS.egressGrantsList),
     /** MUTATING: revoke one shell egress grant (user-keyboard intent attached). */
+    windowsExtensionTrustRevoke: async () => ipcRenderer.invoke(PERMISSIONS.windowsExtensionTrustRevoke, { intent: ipcUserKeyboardIntent() }),
     egressGrantRevoke: async (grant: RevocableEgressGrant) => ipcRenderer.invoke(PERMISSIONS.egressGrantRevoke, { ...grant, intent: ipcUserKeyboardIntent() }),
     /** Read-only: protected paths a contained process created, moved to quarantine. */
     watchedQuarantineList: async () => ipcRenderer.invoke(PERMISSIONS.watchedQuarantineList),

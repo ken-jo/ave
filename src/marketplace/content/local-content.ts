@@ -762,6 +762,7 @@ export class LocalContent {
       const workspace = source.registration?.workspace;
       const executionSource = {
         sourceId: source.id, scope: workspace ? "project" as const : "profile" as const, workspace: workspace?.path,
+        ...(workspace ? { project: Object.freeze({ id: workspace.identity, root: workspace.physicalPath }) } : {}),
         receiptScope: { child: key, physicalPath: folder.root.path },
         source: source.studioGuard ? "studio" as const : source.automatic ? "discovered" as const : "linked" as const,
         refreshPolicy: this.checkPolicy,

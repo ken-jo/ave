@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, statSync } from "node:fs";
 import { join, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { getHostResources } from "../main/host-resources.js";
@@ -13,11 +13,12 @@ import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confi
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
-import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
-import { MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
-import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
-import { createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
+import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
+import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
+import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
+import PINS from "./mxc-launcher-pins.json" with { type: "json" };
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -156,6 +157,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
                 throw new MxcProcessContractError("Extension admission check must be synchronous");
               }
             } catch (cause) {
+              if (cause instanceof WindowsExtensionDefinitionChangedError) throw cause;
               throw new MxcProcessContractError("Extension admission revalidation failed", { cause });
             }
             if (this.stopping || this.failure) throw new MxcProcessContractError("Extension start was cancelled");
@@ -350,8 +352,7 @@ interface MxcNativeSpawnOptions {
 /** The supervisor's own environment. No loader override reaches it, OS tools resolve before anything else on PATH,
  * and the runtime's per-user state lands beside the holder staging (`mxcStagingParent`) instead of the account's
  * application data. */
-export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> = buildSafeChildEnv(),
-  stateDirectory: string = winPath.join(mxcStagingParent("win32"), "supervisor-state")): Record<string, string> {
+function composeMxcSupervisorEnvironment(base: Readonly<Record<string, string>>, stateDirectory: string): Record<string, string> {
   const env: Record<string, string> = {};
   let systemRoot: string | undefined, path = "";
   for (const [key, value] of Object.entries(base)) {
@@ -362,20 +363,77 @@ export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> 
     env[key] = value;
   }
   if (!systemRoot || !winPath.isAbsolute(systemRoot)) throw new MxcCapabilityUnavailableError("Native extension supervisor needs the Windows directory");
-  mkdirSync(stateDirectory, { recursive: true });
   return { ...env, PATH: [winPath.join(systemRoot, "System32"), systemRoot, ...path.split(";").filter(Boolean)].join(";"),
     LOCALAPPDATA: stateDirectory, ELECTRON_RUN_AS_NODE: "1" };
+}
+
+export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> = buildSafeChildEnv(),
+  stateDirectory: string = winPath.join(mxcStagingParent("win32"), "supervisor-state")): Record<string, string> {
+  const env = composeMxcSupervisorEnvironment(base, stateDirectory);
+  mkdirSync(stateDirectory, { recursive: true });
+  return env;
+}
+
+function resolveMxcExtensionSupervisor() {
+  if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
+  const { isPackaged, resourcePath } = getHostResources();
+  if (!isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
+  const nodeModules = join(resourcePath, "app.asar.unpacked", "node_modules");
+  const entry = join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  return { resourcePath, nodeModules, entry };
+}
+
+export function assertMxcExtensionSupervisorArtifacts(): void {
+  const { entry, nodeModules } = resolveMxcExtensionSupervisor();
+  if (!statSync(entry, { throwIfNoEntry: false })?.isFile() || !statSync(nodeModules, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
+  }
+}
+
+interface StaticPayloadVerifiers {
+  verifyMxcSdk: typeof verifyMxcSdk;
+  verifyMxcSupervisorRuntime: typeof verifyMxcSupervisorRuntime;
+}
+
+const STATIC_PAYLOAD_VERIFIERS: StaticPayloadVerifiers = { verifyMxcSdk, verifyMxcSupervisorRuntime };
+
+function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
+  const env = composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
+  assertMxcSupervisorRuntimeSupported();
+  const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();
+  const arch = process.arch as keyof typeof PINS.sdk.architectures;
+  deps.verifyMxcSdk(nodeModules, arch, PINS, env, true);
+  deps.verifyMxcSupervisorRuntime(process.execPath, resourcePath, arch);
+}
+
+/** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */
+export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest, root: string, holderPaths: readonly string[],
+  deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
+  assertMxcExtensionSupervisorArtifacts();
+  assertMxcStartFrameEncodable(request);
+  assertMxcSupervisorPayloadStatic(deps);
+  const stateDirectory = winPath.join(mxcStagingParent("win32"), "supervisor-state");
+  const state = statSync(stateDirectory, { throwIfNoEntry: false }) ?? lstatSync(stateDirectory, { throwIfNoEntry: false });
+  if (state !== undefined && !state.isDirectory()) {
+    throw Object.assign(new Error(`EEXIST: file already exists, mkdir '${stateDirectory}'`), { code: "EEXIST" });
+  }
+  assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
+}
+
+function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly string[]): string[] {
+  const paths = [request.workingDirectory, ...(request.filesystem?.readwritePaths ?? []), ...(request.filesystem?.readonlyPaths ?? []),
+    ...(request.filesystem?.deniedPaths ?? []), ...holderPaths];
+  for (const [key, value] of Object.entries(request.environment ?? {})) {
+    if (/^(?:HOME|TEMP|TMP|LOCALAPPDATA|USERPROFILE)$/iu.test(key)) paths.push(value);
+  }
+  return paths.filter((path): path is string => path !== undefined);
 }
 
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
   cwdHold: HeldWindowsDirectory;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 }): Promise<OwnedMxcExtensionProcess> {
-  if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
-  const resources = getHostResources();
-  if (!resources.isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
-  const nodeModules = join(resources.resourcePath, "app.asar.unpacked", "node_modules");
-  const entry = join(resources.resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
   // The supervisor needs only the runtime mode; the admitted container environment
   // is a separate sealed request and never inherits the supervisor's environment.
   assertMxcExtensionRequest(request);
@@ -398,16 +456,12 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     assertDirectoryHold();
     holder?.beforeSupervisor();
   };
-  const paths = [request.workingDirectory, ...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? []),
-    ...(filesystem?.deniedPaths ?? []), ...(holder?.paths ?? [])];
-  for (const [key, value] of Object.entries(request.environment ?? {})) {
-    if (/^(?:HOME|TEMP|TMP|LOCALAPPDATA|USERPROFILE)$/iu.test(key)) paths.push(value);
-  }
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths.filter((path) => path !== undefined), cwdSource));
+  const paths = supervisorReleasePaths(request, holder?.paths ?? []);
+  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
-      env, cwd: resources.resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
+      env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
     }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
     { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease });
   } finally { release.revoke(); }

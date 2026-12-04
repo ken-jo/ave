@@ -7,6 +7,7 @@
 #include <cwctype>
 #include <vector>
 #include <string>
+#include <memory>
 
 [[noreturn]] static void endHeld(const char* record, DWORD code, HANDLE jobToClose = nullptr);
 static const char kLost[] = "AVJ1 lost\n";
@@ -261,6 +262,19 @@ static void measureOtherReaders(const wchar_t* self, STARTUPINFOEXW& startup) {
 }
 #endif
 
+struct ExtensionJobReport {
+  DWORD magic = 0x314A5641;  // AVJ1
+  DWORD kind;
+  DWORD pid;
+  DWORD code;
+};
+
+static bool reportExtensionJob(HANDLE pipe, DWORD kind, DWORD pid, DWORD code) {
+  const ExtensionJobReport report{0x314A5641, kind, pid, code};
+  DWORD written = 0;
+  return WriteFile(pipe, &report, sizeof(report), &written, nullptr) && written == sizeof(report);
+}
+
 int wmain(int argc, wchar_t** argv) {
 #ifdef AVE_TEST_POLICY_READER
   if (argc == 3 && wcscmp(argv[1], L"--test-policy-reader") == 0) ExitProcess(policyBytes(argv[2]));
@@ -268,6 +282,7 @@ int wmain(int argc, wchar_t** argv) {
   // `--receipt <absolute path>` appends "0" to an existing registered receipt only
   // after the closed job is proven empty.
   const bool contained = argc >= 2 && wcscmp(argv[1], L"--receipt") == 0;
+  const bool extensionStdio = argc >= 2 && wcscmp(argv[1], L"--extension-stdio-v2") == 0;
   // `--hold`: the fourth standard handle reaches a working-directory hold helper and the fifth takes
   // the verdict. This launcher joins the helper's kill-on-close job before it starts the command, so
   // the helper's exit stops both. It alone decides the run: `AVJ1 ok <exit code> <stopped>` once its
@@ -275,7 +290,11 @@ int wmain(int argc, wchar_t** argv) {
   // the hold was refused or the directory changed, `AVJ1 unconfirmed` (exit 125) otherwise.
   const bool heldPolicy = argc >= 2 && wcscmp(argv[1], L"--hold-policy-v1") == 0;
   const bool held = heldPolicy || (argc >= 2 && wcscmp(argv[1], L"--hold") == 0);
-  const int first = contained ? 3 : held ? 2 : 1;
+  const int first = contained ? 3 : held || extensionStdio ? 2 : 1;
+  const HANDLE extensionReport = extensionStdio ? inheritedHandle(4) : INVALID_HANDLE_VALUE;
+  if (extensionStdio && (GetFileType(extensionReport) != FILE_TYPE_PIPE ||
+      GetFileType(inheritedHandle(3)) != FILE_TYPE_PIPE ||
+      !isPipeOpenAndEmpty(GetStdHandle(STD_INPUT_HANDLE)))) return fail("extension stdio pipes");
   if (contained && (argc < 3 || !absolutePath(argv[2]))) {
     std::fprintf(stderr, "Windows job launcher requires an absolute receipt path\n");
     return 125;
@@ -331,8 +350,8 @@ int wmain(int argc, wchar_t** argv) {
 
   HANDLE inherited[3]{};
   SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
-  inherited[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            &security, OPEN_EXISTING, 0, nullptr);
+  inherited[0] = extensionStdio ? inheritedHandle(3)
+    : CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, nullptr);
   if (inherited[0] == INVALID_HANDLE_VALUE || !duplicateOutput(STD_OUTPUT_HANDLE, &inherited[1]) ||
       !duplicateOutput(STD_ERROR_HANDLE, &inherited[2])) return fail("stdio handles");
   SIZE_T bytes = 0;
@@ -384,6 +403,16 @@ int wmain(int argc, wchar_t** argv) {
     SetEvent(admission.met);
   }
   PROCESS_INFORMATION child{};
+  if (extensionStdio) {
+    const HANDLE ownerPipe = GetStdHandle(STD_INPUT_HANDLE);
+    char instruction[4];
+    if (!isPipeOpenAndEmpty(ownerPipe) || !reportExtensionJob(extensionReport, 3, 0, 0) ||
+        !holdTransfer(ownerPipe, false, instruction, sizeof(instruction)) ||
+        memcmp(instruction, "AVJC", sizeof(instruction)) != 0 || !isPipeOpenAndEmpty(ownerPipe)) {
+      if (emptyJob(job, false) != JobCleanup::Failed) reportExtensionJob(extensionReport, 2, 0, 125);
+      return 125;
+    }
+  }
   // Assignment is atomic with creation, eliminating even an abandoned suspended
   // process if this launcher is terminated between creation and assignment.
   if (!CreateProcessW(argv[first], commandLine.data(), nullptr, nullptr, TRUE,
@@ -391,6 +420,7 @@ int wmain(int argc, wchar_t** argv) {
                       nullptr, nullptr, &startup.StartupInfo, &child)) {
     fail("CreateProcess in job");
     if (held) endHeld(kUnconfirmed, 125);
+    if (extensionStdio && emptyJob(job, false) != JobCleanup::Failed) reportExtensionJob(extensionReport, 2, 0, 125);
     return 125;
   }
   const auto closeStartup = [&]() {
@@ -414,6 +444,10 @@ int wmain(int argc, wchar_t** argv) {
   if (watched && !owner) {
     fail("owner watcher");
     if (held) endHeld(kUnconfirmed, 125);
+    return 125;
+  }
+  if (extensionStdio && !reportExtensionJob(extensionReport, 1, child.dwProcessId, 0)) {
+    emptyJob(job, false);
     return 125;
   }
   if (heldPolicy) {
@@ -497,6 +531,8 @@ int wmain(int argc, wchar_t** argv) {
     std::snprintf(record, sizeof(record), "AVJ1 ok %lu %d\n", code, stopped ? 1 : 0);
     endHeld(record, code);
   }
+  if (extensionStdio && (result > WAIT_OBJECT_0 + 1 || emptyJob(job, false) == JobCleanup::Failed ||
+      !reportExtensionJob(extensionReport, 2, child.dwProcessId, code))) code = 125;
   // A completed root command must not leave descendants retaining its pipes.
   CloseHandle(job);
   CloseHandle(child.hProcess);

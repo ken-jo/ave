@@ -1,3 +1,4 @@
+import type { ObligationSource } from "./admitted-obligation.js";
 import { t } from "../i18n/index.js";
 import { boundedPathDisplay } from "./bounded-path-display.js";
 
@@ -24,6 +25,29 @@ export class MxcWritableDenyAncestorError extends MxcProcessContractError {
   }
 }
 
+export type ProtectedNameScope = readonly {
+  readonly denied: string;
+  readonly grant: string;
+  readonly kind: "staging" | "required-protected-name";
+  readonly denyRows: readonly Readonly<{ row: string; source: ObligationSource }>[];
+  readonly identities: readonly Readonly<{ path: string; fingerprint: string }>[];
+}[];
+
+/** Issued only by the holder preflight before native admission begins. */
+export class MxcProtectedNameLimitationError extends MxcWritableDenyAncestorError {
+  constructor(conflict: MxcWritableDenyAncestorError, readonly scope: ProtectedNameScope, readonly backendLossEpoch: number) {
+    super(conflict.denied, conflict.grant);
+    this.name = "MxcProtectedNameLimitationError";
+  }
+}
+
+export class WindowsExtensionDefinitionChangedError extends MxcProcessContractError {
+  constructor(options?: ErrorOptions) {
+    super("Windows extension launch definition changed before creation", options);
+    this.name = "WindowsExtensionDefinitionChangedError";
+  }
+}
+
 export class MxcProcessCleanupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -37,6 +61,21 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
     super("Extension image path could not be held for native creation", options);
     this.name = "MxcImagePathUnverifiedError";
   }
+}
+
+export class MxcExternalImageLimitationError extends MxcImagePathUnverifiedError {
+  readonly scope: ProtectedNameScope = [];
+
+  constructor(readonly image: string, readonly backendLossEpoch: number) {
+    super();
+    this.name = "MxcExternalImageLimitationError";
+  }
+}
+
+export type MxcHostLimitation = MxcProtectedNameLimitationError | MxcExternalImageLimitationError;
+
+export function isMxcHostLimitation(error: unknown): error is MxcHostLimitation {
+  return error instanceof MxcProtectedNameLimitationError || error instanceof MxcExternalImageLimitationError;
 }
 
 export class MxcInstallAclWeakError extends MxcProcessContractError {

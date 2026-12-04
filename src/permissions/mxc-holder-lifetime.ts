@@ -4,6 +4,7 @@ import type { MxcConfinedChildSpawn } from "./confined-child.js";
 interface MxcHolderLifetime {
   readonly label: string;
   readonly cleanup: () => Promise<void>;
+  readonly settle: (verified: boolean) => void;
   pending?: Promise<void>;
 }
 
@@ -30,16 +31,26 @@ function releaseHolder(holder: MxcHolderLifetime): Promise<void> {
   if (holder.pending) return holder.pending;
   holder.pending = Promise.resolve().then(holder.cleanup).then(() => {
     holders.delete(holder);
+    holder.settle(true);
+  }, (error: unknown) => {
+    holder.settle(false);
+    throw error;
   }).finally(() => { holder.pending = undefined; });
   return holder.pending;
 }
 
-/** Register before native creation; the closure also owns resources allocated by a failed start. */
-export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>): { release(): Promise<void> } {
+export function assertMxcHolderLifetimeAdmissionOpen(): void {
   if (admissionClosedReason !== undefined) throw new Error(`Container holder admission is closed: ${admissionClosedReason}`);
-  const holder: MxcHolderLifetime = { label, cleanup };
+}
+
+/** Register before native creation; the closure also owns resources allocated by a failed start. */
+export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>): { release(): Promise<void>; readonly termination: Promise<boolean> } {
+  assertMxcHolderLifetimeAdmissionOpen();
+  let settle!: (verified: boolean) => void;
+  const termination = new Promise<boolean>(resolve => { settle = resolve; });
+  const holder: MxcHolderLifetime = { label, cleanup, settle };
   holders.add(holder);
-  return { release: () => releaseHolder(holder) };
+  return { release: () => releaseHolder(holder), termination };
 }
 
 /** Failed releases remain owned and are retried on the next drain. */

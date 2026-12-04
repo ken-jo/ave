@@ -7,6 +7,7 @@ import AdmZip from "adm-zip";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
+import { readdirSync } from "node:fs";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
@@ -319,15 +320,27 @@ class McpInstalledFilesError extends Error {
   }
 }
 
+export interface VerifiedMcpPackage {
+  readonly root: string;
+  readonly digest: string;
+  readonly assertCurrent: () => void;
+}
+
+export async function assertInstalledMcpFilesIntact(
+  home: string, serverId: string, config?: McpServerConfig, configPath = mcpSelectionPath(home), selected?: McpSelection,
+): Promise<string | undefined> {
+  return (await verifyInstalledMcpFiles(home, serverId, config, configPath, selected))?.root;
+}
+
 /**
  * Before an MCP server is launched: when the marketplace installed it with package files under `mcp/<id>/server`, those files
  * must hash to the tree its install record holds (the record is a home content trust input), read without following links.
  * Anything else in `mcp/<id>/` besides `server` and the host's own `sandbox` refuses too, since a launch could load it. A server
  * with no install record, or one installed without files, is vouched for by its configuration alone.
  */
-export async function assertInstalledMcpFilesIntact(
+export async function verifyInstalledMcpFiles(
   home: string, serverId: string, config?: McpServerConfig, configPath = mcpSelectionPath(home), selected?: McpSelection,
-): Promise<string | undefined> {
+): Promise<VerifiedMcpPackage | undefined> {
   const root = join(home, "mcp");
   const selection = usesWindowsMcpSelection(configPath) ? selected ?? await readMcpSelection(configPath, config) : undefined;
   if (selection) {
@@ -339,8 +352,14 @@ export async function assertInstalledMcpFilesIntact(
     await assertManagedLaunchMatches(root, config, payload);
     if (!record?.hasFiles) return;
     const installDir = join(root, payload ?? record.name);
-    await assertSelectedTree(serverId, installDir, record.origin?.filesTree);
-    return installDir;
+    const digest = record.origin?.filesTree;
+    if (typeof digest !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
+    await assertSelectedTree(serverId, installDir, digest);
+    const assertCurrent = () => {
+      assertSelectedTreeDigest(serverId, installDir, digest);
+      assertSelectedTreeEntries(serverId, readdirSync(installDir));
+    };
+    return { root: installDir, digest, assertCurrent };
   }
   let installDir: string;
   try { installDir = join(root, assertSafeArtifactSlug(serverId)); }
@@ -379,12 +398,20 @@ export async function assertInstalledMcpFilesIntact(
 }
 
 async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {
+  assertSelectedTreeDigest(serverId, installDir, expected);
+  assertSelectedTreeEntries(serverId, await readdir(installDir));
+}
+
+function assertSelectedTreeDigest(serverId: string, installDir: string, expected: string | null | undefined): void {
   if (typeof expected !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
   let actual: string;
   try { actual = readAveHomeTreeDigestSync(join(installDir, SERVER_FILES_DIRECTORY)); }
   catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }
   if (actual !== expected) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
-  for (const name of await readdir(installDir)) {
+}
+
+function assertSelectedTreeEntries(serverId: string, entries: readonly string[]): void {
+  for (const name of entries) {
     if (name !== SERVER_FILES_DIRECTORY && name !== "sandbox") throw new McpInstalledFilesError(serverId, "unexpected file in its install folder");
   }
 }

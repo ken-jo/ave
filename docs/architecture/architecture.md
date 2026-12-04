@@ -3375,11 +3375,13 @@ paths. Host Git, project commands, project hooks and stage-folder seeding
 share `isHostWorkspaceConsumable`. An unverifiable location or failed move
 makes the gate refuse the affected operations.
 
-**Trusted Windows host launch** (owner decision 2026-12-03, pending
-implementation). When the verified MXC staging or protected-name limitation
-is the sole blocker for an otherwise admitted independent Windows plugin
-entry child, local stdio MCP server or plugin command hook, the present local
-desktop owner may approve that start or trust the exact launch definition.
+**Trusted Windows host launch** (owner decision 2026-12-03). An otherwise
+admitted independent Windows plugin entry child, local stdio MCP server or
+plugin command hook may ask the present local desktop owner to approve the
+start or trust its exact launch definition. The sole blocker must be the
+verified MXC staging or protected-name limitation, or
+`mxc-base-container-unavailable` proved by a completed probe when isolation
+is optional.
 Every spawn rechecks eligibility, the definition including physical cwd,
 authority, admission and deny rules and consumes a fresh start authorization.
 Revocation or a definition change requires a new decision for an otherwise

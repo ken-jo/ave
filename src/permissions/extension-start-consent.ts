@@ -1,10 +1,14 @@
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
-import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
+import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
 import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
+import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
+import type { TrustedHostCause } from "./windows-extension-launch.js";
 
 const log = createLogger("extension-start-consent");
 
@@ -39,12 +43,15 @@ declare const EXTENSION_START_CONSENT: unique symbol;
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }
 export interface ExtensionStartAuthority extends ExtensionStartIdentity { readonly consent: ExtensionStartConsent }
 
-const liveConsents = new WeakMap<ExtensionStartConsent, ExtensionStartIdentity & { signal?: AbortSignal }>();
+const liveConsents = new WeakMap<ExtensionStartConsent, ExtensionStartIdentity & {
+  readonly expiresAt?: number;
+  readonly signal?: AbortSignal;
+}>();
 
-function mintAuthority(start: ExtensionStartIdentity, signal?: AbortSignal): ExtensionStartAuthority {
+function mintAuthority(start: ExtensionStartIdentity, signal?: AbortSignal, expiresAt?: number): ExtensionStartAuthority {
   const consent = Object.freeze({}) as ExtensionStartConsent;
   const bound = Object.freeze({ key: start.key, identity: start.identity });
-  liveConsents.set(consent, { ...bound, signal });
+  liveConsents.set(consent, { ...bound, signal, expiresAt });
   return Object.freeze({ ...bound, consent });
 }
 
@@ -66,7 +73,8 @@ function isConsentObject(authority: ExtensionStartAuthority | undefined): author
 export function presentExtensionStartConsent(start: ExtensionStartPresentation | undefined): boolean {
   if (start === undefined || !isConsentObject(start.authority)) return false;
   const bound = liveConsents.get(start.authority.consent);
-  const live = typeof start.identity === "string" && start.identity.length > 0 && bound !== undefined && !bound.signal?.aborted
+  const live = typeof start.identity === "string" && start.identity.length > 0 && bound !== undefined
+    && !bound.signal?.aborted && (bound.expiresAt === undefined || Date.now() < bound.expiresAt)
     && bound.key === start.key && bound.identity === start.identity
     && start.authority.key === start.key && start.authority.identity === start.identity;
   if (start.spend === true) liveConsents.delete(start.authority.consent);
@@ -91,6 +99,8 @@ export interface PendingExtensionStart {
   /** Shown on the card and the notice. */
   readonly label: string;
   readonly cause: ExtensionStartUnconfinedCause;
+  readonly trustedWindows?: TrustedWindowsExtensionDisclosure;
+  readonly trustedWindowsTakeover?: TrustedWindowsRetry;
   /** Re-runs the start after a yes; it picks the parked consent up by key. Absent: the owner's next start does. */
   readonly retry?: (signal?: AbortSignal) => Promise<void>;
   /** Asked again before any card: the backend may have become ready since the start was refused. */
@@ -137,7 +147,7 @@ interface ExtensionStartCardSession {
 }
 
 /** The person's answer for each start on one card, by start key. A start with no entry was not answered. */
-type ExtensionStartAnswers = ReadonlyMap<string, "yes" | "no">;
+type ExtensionStartAnswers = ReadonlyMap<string, ExtensionStartChoice>;
 
 export interface ExtensionStartAsker {
   /** One card for every start waiting in one session. */
@@ -152,6 +162,91 @@ type Entry = PendingExtensionStart & { state: "pending" | "asking" | "declined" 
 
 /** How long a consent waits for a start that has no retry of its own. */
 export const EXTENSION_START_GRANT_TTL_MS = 5 * 60_000;
+
+export interface TrustedWindowsStartAuthorization {
+  readonly spend: () => boolean;
+  readonly isCurrent: () => boolean;
+  readonly discard: () => void;
+}
+
+export const trustedWindowsDesktopOwner = new AsyncLocalStorage<{ readonly sessionId: string; readonly signal?: AbortSignal }>();
+
+interface TrustedWindowsRetry {
+  readonly cause: TrustedHostCause;
+  readonly generation: string;
+}
+
+const trustedWindowsRetry = new AsyncLocalStorage<{ readonly key: string; readonly admission: TrustedWindowsRetry }>();
+
+export function getTrustedWindowsRetry(key: string | undefined): TrustedWindowsRetry | undefined {
+  const retry = trustedWindowsRetry.getStore();
+  return retry?.key === key ? retry?.admission : undefined;
+}
+
+export class TrustedWindowsDesktopRequiredError extends ExtensionStartConsentRequiredError {
+  constructor(start: ExtensionStartIdentity, readonly admission: TrustedWindowsRetry, readonly recheck: () => ExtensionStartRecheck) {
+    super("no-backend", start);
+  }
+}
+
+const trustedWindowsAttempts = new Map<string, { readonly deadline: number }>();
+
+/** The WTRUST → WASK → WLIVE decision in docs/architecture/permission-decision-tree.md. */
+export async function authorizeTrustedWindowsStart(input: {
+  readonly start: PendingExtensionStart & { readonly trustedWindows: TrustedWindowsExtensionDisclosure };
+  readonly session: ExtensionStartSession;
+  readonly trust: WindowsExtensionTrust;
+}): Promise<TrustedWindowsStartAuthorization | undefined> {
+  const { start, session, trust } = input;
+  const runOnce = start.trustedWindows.reason === "image-path-unverified";
+  const currentRevision = () => runOnce ? undefined : trust.revision(start.identity);
+  const trustEpoch = trust.epoch;
+  const current = () => trust.epoch === trustEpoch && session.abortSignal?.aborted !== true;
+  if (!session.attended || !current()) return undefined;
+  const now = Date.now();
+  if ((trustedWindowsAttempts.get(start.key)?.deadline ?? 0) > now) return undefined;
+  const deadline = now + EXTENSION_START_GRANT_TTL_MS;
+  const pending = { deadline };
+  trustedWindowsAttempts.set(start.key, pending);
+  const attempt = { ...start, key: `${start.key}:${randomUUID()}` };
+  const active = () => trustedWindowsAttempts.get(start.key) === pending && Date.now() < deadline && current();
+  const release = () => {
+    if (trustedWindowsAttempts.get(start.key) === pending) trustedWindowsAttempts.delete(start.key);
+  };
+  let authority: ExtensionStartAuthority | undefined;
+  try {
+    let revision = currentRevision();
+    if (revision === undefined) {
+      const answers = await asker?.ask([attempt], session);
+      if (answers === undefined || typeof answers === "string" || !active()) return undefined;
+      const answer = answers.get(attempt.key);
+      if (answer !== "yes" && (runOnce || answer !== "trust-definition")) return undefined;
+      if (answer === "trust-definition") {
+        revision = trust.remember(start.identity, active);
+      }
+    }
+    const permit = mintAuthority(attempt, session.abortSignal, deadline);
+    authority = permit;
+    const discard = () => {
+      release();
+      burnExtensionStartConsent(permit);
+    };
+    return {
+      isCurrent: () => Date.now() < deadline && current() && currentRevision() === revision,
+      spend: () => {
+        try {
+          if (!active() || currentRevision() !== revision) return false;
+          return presentExtensionStartConsent({ ...attempt, authority: permit, spend: true });
+        } finally {
+          discard();
+        }
+      },
+      discard,
+    };
+  } finally {
+    if (authority === undefined) release();
+  }
+}
 
 const entries = new Map<string, Entry>();
 const parked = new Map<string, { authority: ExtensionStartAuthority; expiresAt: number }>();
@@ -343,7 +438,7 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
       for (const asked of batch) {
         const answer = typeof answers === "string" ? answers
           : asked.session.abortSignal?.aborted ? "cancelled" : answers.get(asked.entry.key) ?? "rejected";
-        settleAsked(asked, answer);
+        settleAsked(asked, answer === "trust-definition" ? "rejected" : answer);
       }
     }
   } finally {
@@ -396,6 +491,20 @@ async function runConfined(entry: Entry, signal?: AbortSignal): Promise<void> {
   await retryStart(entry, signal);
 }
 
+async function retryTrustedWindowsStarts(entriesToRetry: readonly Entry[], session?: ExtensionStartSession): Promise<void> {
+  const desktopOwner = session?.attended === true && trustedWindowsDesktopOwner.getStore()?.sessionId === session.sessionId;
+  const signal = session?.abortSignal;
+  for (const entry of entriesToRetry) {
+    if (signal?.aborted) return;
+    const admission = entry.trustedWindowsTakeover;
+    if (!admission || entries.get(entry.key) !== entry || asking.has(entry.key)) continue;
+    const now = entry.recheck?.();
+    if (now === undefined || now === "refused" || (now !== "confined" && !desktopOwner)) continue;
+    forget(entry.key);
+    await trustedWindowsRetry.run({ key: entry.key, admission }, () => retryStart(entry, signal));
+  }
+}
+
 /**
  * A turn began in this session. A waiting start a backend now confines runs with no card. The others share one card, on which each
  * gets its own yes or no, and the approved ones run, each with its own consent. Unattended: none of those starts.
@@ -406,9 +515,14 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
   if (signal?.aborted) return;
   const asked: { entry: Entry; answered: Promise<AskOutcome> }[] = [];
   const confined: Entry[] = [];
-  // Every waiting start is sorted before anything is awaited, so the ones that need a person all reach the same card.
+  const takeovers: Entry[] = [];
+  // Sort every ordinary start before awaiting any retry or card.
   for (const waiting of [...entries.values()]) {
     if (asking.has(waiting.key)) continue;
+    if (waiting.trustedWindowsTakeover !== undefined) {
+      takeovers.push(waiting);
+      continue;
+    }
     let entry = waiting;
     const now = entry.recheck?.();
     if (now === "confined") {
@@ -426,6 +540,10 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
     // An earlier start's run may have removed or replaced this one.
     if (entries.get(entry.key) === entry) await runConfined(entry, signal);
   }
+  await Promise.all([retryAnsweredStarts(asked, signal), retryTrustedWindowsStarts(takeovers, session)]);
+}
+
+async function retryAnsweredStarts(asked: readonly { entry: Entry; answered: Promise<AskOutcome> }[], signal?: AbortSignal): Promise<void> {
   for (const { entry, answered } of asked) {
     const outcome = await answered;
     if (outcome === "confined") {
