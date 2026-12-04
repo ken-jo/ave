@@ -94,6 +94,7 @@ vi.mock("../../tools/shell-tools.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../tools/shell-tools.js")>(),
   backgroundShellManager: {
     stopAllHeldShells: (signal: AbortSignal) => stopAllHeldShells(signal),
+    stopAllContainedBackground: async () => {},
     disposeAllBrokerShells: (signal?: AbortSignal) => disposeAllBrokerShells(signal),
     waitForAllBrokerCleanup: () => waitForAllBrokerCleanup(),
   },

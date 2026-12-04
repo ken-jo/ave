@@ -182,7 +182,10 @@ export async function runIncompleteBootShutdown(host: BootHost | undefined = shu
   sealMxcHolderLifetimeAdmission(reason);
   sealManagedChildProcessAdmission(reason);
   const heldStop = new AbortController();
-  const heldCleanup = backgroundShellManager.stopAllHeldShells(heldStop.signal);
+  const heldCleanup = Promise.all([
+    backgroundShellManager.stopAllHeldShells(heldStop.signal),
+    backgroundShellManager.stopAllContainedBackground(heldStop.signal),
+  ]).then(() => {});
   runShutdownHooks();
   const result = await runCleanupWithHardTimeout((signal) => cleanupIncompleteBoot(host, signal, heldCleanup), resolveShutdownCleanupTimeoutMs(undefined));
   if (result.status !== "completed") heldStop.abort();
@@ -250,7 +253,10 @@ export async function runAppShutdownCleanup(options: {
     svc?.settingsService.get("system")?.shutdownCleanupTimeoutMs,
   );
   const heldStop = new AbortController();
-  const heldCleanup = backgroundShellManager.stopAllHeldShells(heldStop.signal);
+  const heldCleanup = Promise.all([
+    backgroundShellManager.stopAllHeldShells(heldStop.signal),
+    backgroundShellManager.stopAllContainedBackground(heldStop.signal),
+  ]).then(() => {});
   appShutdownCleanupPromise = (async () => {
     const result = await runCleanupWithHardTimeout(async (signal) => {
       if (options.resourceStartup) {

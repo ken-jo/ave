@@ -607,6 +607,11 @@ const shellTimeoutSchema = z.number().int().min(1)
  * incremental reads stay correct.
  */
 export const MAX_OUTPUT_CHARS = 200_000;
+
+function tailStart(output: string): number {
+  const start = Math.max(0, output.length - MAX_OUTPUT_CHARS);
+  return start > 0 && /[\uDC00-\uDFFF]/u.test(output[start] ?? "") ? start + 1 : start;
+}
 const BROKER_BACKGROUND_KILL_TIMEOUT_MS =
   TOOL_TIMEOUT_POLICY.workloadBrokerBackgroundCleanupEffectMs;
 /**
@@ -627,11 +632,13 @@ interface BackgroundShellEntry {
   shellId: string;
   sessionId: string;
   command: string;
-  child: ChildProcess;
+  contained?: ContainedBackgroundShell;
+  terminal?: ContainedBackgroundExit;
   status: BackgroundShellStatus;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   output: string;
+  outputStart: number;
   outputTruncated: boolean;
   readCursor: number;
   startedAt: string;
@@ -649,6 +656,25 @@ interface BackgroundShellEntry {
   delivered: boolean;
 }
 
+interface ContainedBackgroundExit {
+  status: Exclude<BackgroundShellStatus, "running">;
+  exitCode: number | null;
+  cleanupUnverified: boolean;
+  completion?: string;
+  metadata?: Record<string, unknown>;
+}
+
+interface ContainedBackgroundShell {
+  sessionId: string;
+  command: string;
+  cwd: string;
+  startedAt: string;
+  completion: Promise<ContainedBackgroundExit>;
+  stop: () => void;
+  initialOutput: string;
+  outputStart: number;
+}
+
 interface BackgroundShellReadResult {
   shellId: string;
   status: BackgroundShellStatus;
@@ -656,7 +682,8 @@ interface BackgroundShellReadResult {
   signal?: string | null;
   /** New output since the previous read (advances the cursor). */
   output: string;
-  /** True once total output hit the cap and later bytes were dropped. */
+  skipped?: number;
+  /** True when output fell outside the retained tail. */
   truncated: boolean;
   command: string;
   workloadStatus?: WorkloadBrokerSuccessResults["shell.kill"]["status"] | "running";
@@ -734,6 +761,10 @@ export interface BackgroundShellManager {
     /** The working-directory hold's report, read once the child closes. */
     held?: HeldWindowsRun;
   }): string;
+  registerContained(input: ContainedBackgroundShell): string;
+  containedCapacityRefusal(sessionId: string): string | undefined;
+  stopSessionContainedShells(sessionId: string): Promise<boolean>;
+  stopAllContainedBackground(signal: AbortSignal): Promise<void>;
   registerBroker(input: {
     sessionId: string;
     command: string;
@@ -1162,24 +1193,18 @@ function createManager(): BackgroundShellManager {
 
   const append = (entry: BackgroundShellEntry, chunk: string): void => {
     entry.observation?.write(chunk);
-    if (entry.outputTruncated) return;
-    const remaining = MAX_OUTPUT_CHARS - entry.output.length;
-    if (remaining <= 0) {
-      entry.outputTruncated = true;
-      return;
-    }
-    if (chunk.length <= remaining) {
-      entry.output += chunk;
-    } else {
-      entry.output += chunk.slice(0, remaining);
-      entry.outputTruncated = true;
-    }
-    if (entry.output.length > entry.readCursor) notify(entry);
+    const joined = entry.output + chunk;
+    const overflow = tailStart(joined);
+    entry.output = joined.slice(overflow);
+    entry.outputStart += overflow;
+    entry.outputTruncated ||= overflow > 0;
+    if (entry.outputStart + entry.output.length > entry.readCursor) notify(entry);
   };
 
   const snapshot = (entry: BackgroundShellEntry): BackgroundShellReadResult => {
-    const output = entry.output.slice(entry.readCursor);
-    entry.readCursor = entry.output.length;
+    const skipped = Math.max(0, entry.outputStart - entry.readCursor);
+    const output = entry.output.slice(Math.max(0, entry.readCursor - entry.outputStart));
+    entry.readCursor = entry.outputStart + entry.output.length;
     const pin = entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested);
     entry.delivered ||= entry.status !== "running";
     return {
@@ -1187,8 +1212,12 @@ function createManager(): BackgroundShellManager {
       status: entry.status,
       ...(failedPin(entry.pin) ? {} : { exitCode: entry.exitCode, signal: entry.signal }),
       output,
+      ...(skipped > 0 ? { skipped } : {}),
       truncated: entry.outputTruncated,
       command: entry.command,
+      ...(entry.terminal?.completion === undefined ? {} : { completion: entry.terminal.completion }),
+      ...(entry.terminal?.metadata === undefined ? {} : { metadata: entry.terminal.metadata }),
+      ...(entry.terminal?.status === "failed" || entry.terminal?.cleanupUnverified ? { isError: true } : {}),
       ...(pin === undefined ? {} : { completion: pin.text }),
       ...(pin?.metadata === undefined ? {} : { isError: true, metadata: pin.metadata }),
     };
@@ -1211,7 +1240,7 @@ function createManager(): BackgroundShellManager {
   const stopOwned = (sessionId: string, shellId: string): BackgroundShellEntry | undefined => {
     const entry = owned(sessionId, shellId);
     if (!entry) return undefined;
-    if (entry.held === undefined && entry.status === "running") entry.status = "killed";
+    if (entry.held === undefined && entry.contained === undefined && entry.status === "running") entry.status = "killed";
     entry.terminate();
     notify(entry);
     return entry;
@@ -1247,11 +1276,12 @@ function createManager(): BackgroundShellManager {
       for (const e of [...shells.values()]) {
         if (
           e.sessionId === sessionId &&
+          e.contained === undefined &&
           e.status !== "running" &&
-          e.readCursor > 0 &&
-          e.readCursor >= e.output.length &&
+          e.delivered &&
+          e.readCursor === e.outputStart + e.output.length &&
           // Output read while a held run was still running does not carry its verdict.
-          (e.held === undefined || e.delivered)
+          e.terminal?.cleanupUnverified !== true
         ) {
           e.terminate();
           shells.delete(e.shellId);
@@ -1286,11 +1316,11 @@ function createManager(): BackgroundShellManager {
         shellId,
         sessionId,
         command,
-        child,
         status: "running",
         exitCode: null,
         signal: null,
-        output: initialOutput.slice(0, MAX_OUTPUT_CHARS),
+        output: initialOutput.slice(tailStart(initialOutput)),
+        outputStart: tailStart(initialOutput),
         outputTruncated: initialOutputTruncated,
         readCursor: 0,
         startedAt,
@@ -1352,6 +1382,88 @@ function createManager(): BackgroundShellManager {
         notify(entry);
       });
       return shellId;
+    },
+
+    registerContained(input) {
+      for (const entry of shells.values()) {
+        if (entry.sessionId === input.sessionId && entry.contained && entry.delivered
+          && entry.readCursor === entry.outputStart + entry.output.length && entry.terminal?.cleanupUnverified === false) {
+          shells.delete(entry.shellId);
+        }
+      }
+      const shellId = randomUUID();
+      let settle!: () => void;
+      const entry: BackgroundShellEntry = {
+        shellId,
+        sessionId: input.sessionId,
+        command: input.command,
+        startedAt: input.startedAt,
+        contained: input,
+        status: "running",
+        exitCode: null,
+        signal: null,
+        output: input.initialOutput,
+        outputStart: input.outputStart,
+        outputTruncated: input.outputStart > 0,
+        readCursor: 0,
+        stopTracking: undefined,
+        stopRequested: false,
+        terminate: () => {
+          if (entry.stopRequested || entry.status !== "running") return;
+          entry.stopRequested = true;
+          input.stop();
+        },
+        waiters: new Set(),
+        settled: new Promise((resolve) => { settle = resolve; }),
+        delivered: false,
+      };
+      shells.set(shellId, entry);
+      void input.completion.catch((err: unknown): ContainedBackgroundExit => {
+        shellTaskLog.warn({ err }, "contained shell completion failed");
+        return { status: "failed", exitCode: null, cleanupUnverified: true,
+          completion: t("sandboxPolicy.containerShellCleanupUnverified") };
+      }).then((exit) => {
+        entry.terminal = exit;
+        entry.exitCode = exit.exitCode;
+        entry.status = exit.cleanupUnverified ? "failed" : exit.status;
+        settle();
+        notify(entry);
+      });
+      return shellId;
+    },
+
+    containedCapacityRefusal(sessionId) {
+      const running = [...shells.values()].filter((entry) => entry.status === "running");
+      const brokers = [...brokerShells.values()].filter((entry) => entry.status === "running");
+      const local = [...running, ...brokers].filter((entry) => entry.sessionId === sessionId);
+      const contained = running.filter((entry) => entry.contained !== undefined);
+      const blocked = local.length >= 4 ? local : contained.length >= 12 ? contained : undefined;
+      if (blocked) return "Background command limit reached. Stop a running command first: " +
+        blocked.map((entry) => entry.shellId).join(", ") + ".";
+    },
+
+    async stopSessionContainedShells(sessionId) {
+      const entries = [...shells.values()].filter((entry) => entry.contained !== undefined && entry.sessionId === sessionId);
+      for (const entry of entries) entry.terminate();
+      await Promise.all(entries.map((entry) => entry.settled));
+      for (const entry of entries) {
+        if (entry.terminal?.cleanupUnverified === false) shells.delete(entry.shellId);
+      }
+      return entries.every((entry) => entry.terminal?.cleanupUnverified === false);
+    },
+
+    async stopAllContainedBackground(signal) {
+      const entries = [...shells.values()].filter((entry) => entry.contained !== undefined);
+      for (const entry of entries) entry.terminate();
+      try {
+        await raceWithAbort(Promise.all(entries.map((entry) => entry.settled)), signal);
+      } finally {
+        for (const entry of entries) {
+          if (entry.terminal?.cleanupUnverified !== false) {
+            shellTaskLog.warn({ shellId: entry.shellId }, "contained shell exit was not confirmed");
+          }
+        }
+      }
     },
 
     registerBroker({ sessionId, command, executionId, capability, parent, offset, observation }): string {
@@ -1473,11 +1585,11 @@ function createManager(): BackgroundShellManager {
 
     list(sessionId): ShellTask[] {
       const local = [...shells.values()].filter((entry) => entry.sessionId === sessionId).map((entry): ShellTask => {
-        const pin = entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested);
+        const completion = entry.terminal?.completion ?? (entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested)?.text);
         return {
           shellId: entry.shellId, command: entry.command, startedAt: entry.startedAt,
           status: entry.status, backgrounded: true, canBackground: false, canStop: entry.status === "running",
-          ...shellTaskOutputPreview(pin === undefined ? entry.output : `${entry.output}\n${pin.text}`, entry.outputTruncated),
+          ...shellTaskOutputPreview(completion === undefined ? entry.output : `${entry.output}\n${completion}`, entry.outputTruncated),
         };
       });
       // Broker lifecycle actions require a fresh tool authority; the UI does not mint one.
@@ -1498,7 +1610,7 @@ function createManager(): BackgroundShellManager {
       signal?.throwIfAborted();
       const entry = owned(sessionId, shellId);
       if (!entry || delay === 0 || entry.status !== "running"
-        || (condition === "output" && entry.output.length > entry.readCursor)) return;
+        || (condition === "output" && entry.outputStart + entry.output.length > entry.readCursor)) return;
       await new Promise<void>((resolve, reject) => {
         const cleanup = (): void => {
           clearTimeout(timer);
@@ -1555,6 +1667,7 @@ function createManager(): BackgroundShellManager {
       for (const entry of [...shells.values()]) {
         if (entry.sessionId !== sessionId) continue;
         entry.terminate();
+        if (entry.contained !== undefined) continue;
         entry.observation?.revoke();
         shells.delete(entry.shellId);
         notify(entry);
@@ -1712,12 +1825,13 @@ export async function endShellSession(sessionId: string, options?: { forDeletion
     : terminalCleanup;
   const shellCleanup = Promise.all([
     backgroundShellManager.stopSessionHeldShells(sessionId), backgroundShellManager.waitForLocalCleanup(sessionId),
+    backgroundShellManager.stopSessionContainedShells(sessionId),
   ]);
   const shellsStopped = options?.forDeletion === true
     ? raceWithTimeout(shellCleanup, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, () => new ShellSessionCleanupError("shell-cleanup-unproven"))
     : shellCleanup;
-  await Promise.all([terminalStopped, shellsStopped]);
-  if (options?.forDeletion === true && backgroundShellManager.hasPendingHeldShells(sessionId)) {
+  const [, [, , containedStopped]] = await Promise.all([terminalStopped, shellsStopped]);
+  if (options?.forDeletion === true && (!containedStopped || backgroundShellManager.hasPendingHeldShells(sessionId))) {
     throw new ShellSessionCleanupError("shell-cleanup-unproven");
   }
   clearShellSessionCwd(sessionId);
@@ -1726,7 +1840,7 @@ export async function endShellSession(sessionId: string, options?: { forDeletion
 
 export class ShellSessionCleanupError extends Error {
   constructor(readonly code: "terminal-cleanup-unproven" | "shell-cleanup-unproven") {
-    super(code === "terminal-cleanup-unproven" ? "Conversation terminal exit was not observed" : "Held shell launcher exit was not observed");
+    super(code === "terminal-cleanup-unproven" ? "Conversation terminal exit was not observed" : "Background shell exit was not observed");
   }
 }
 
@@ -3510,6 +3624,7 @@ function present(result: BackgroundShellReadResult): ToolExecutionResult {
       exitCode: result.exitCode,
       signal: result.signal,
       output: result.output,
+      ...(result.skipped === undefined ? {} : { skipped: result.skipped }),
       truncated: result.truncated,
       ...(result.workloadStatus === undefined
         ? {}
