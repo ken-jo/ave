@@ -2109,7 +2109,8 @@ export class PermissionManager {
     if (deny || shellDeny?.pattern !== undefined || scopedRules?.decision === "deny" || networkRule?.decision === "deny") rules.deny = deny?.pattern ?? shellDeny?.pattern ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Deny rule matched";
     if (rules.deny === undefined && shellDeny?.analysisRefused) {
       admissionDenial ??= { code: "shell-analysis-limit", reason: "Shell analysis could not check saved deny rules for this command." };
-    } else {
+    }
+    if (admissionDenial === undefined && rules.deny === undefined) {
       const shellRuleScopes = ruleScopes.map(scope => scope.filter(rule => rule.action !== "deny"));
       const evaluateCommandRules = (scopes: ReadonlyArray<readonly PermissionRule[]>) => !shellAnalysisLimited && parsed
         ? evaluateShellSubject({ command: parsed, cwd: ruleSubject?.cwd, exactAllowOnly: shellSignals?.exactLiteralEvaluation === true,
@@ -2142,11 +2143,11 @@ export class PermissionManager {
         }
       }
       const ask = matchingRule("ask");
-      if (ask || shellRules?.decision === "ask" && shellRules.pattern !== null || scopedRules?.decision === "ask" || networkRule?.decision === "ask") {
-        rules.ask = ask?.pattern ?? (shellRules?.decision === "ask" ? shellRules.pattern : undefined) ??
+      if (ask || shellRules?.askMatch !== undefined || scopedRules?.decision === "ask" || networkRule?.decision === "ask") {
+        rules.ask = ask?.pattern ?? shellRules?.askMatch ??
           (scopedRules?.decision === "ask" ? scopedRules.pattern : undefined) ?? networkRule?.pattern ?? "Ask rule matched";
       }
-      if (shellRules?.decision === "ask" && shellRules.pattern === null) ruleAnalysisAsk = shellRules.reason;
+      if (shellRules?.analysisComplete === false && shellRules.askMatch === undefined) ruleAnalysisAsk = shellRules.reason;
       if (!shellAnalysisLimited && shellDeny?.unreadable) ruleAnalysisAsk ??= "Shell analysis could not inspect every command for restrictions.";
       if (headless && ordinaryHost && hostPlan && !unattended && !floor && !exfiltration && !secretRead &&
           !admissionDenial && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
@@ -2185,7 +2186,7 @@ export class PermissionManager {
       : category;
     const mediatedConnection = unattended !== undefined && context.unattendedNetwork?.connection === true;
     let askRuleSubject: string | undefined;
-    if (rules.ask !== undefined && !ruleAnalysisAsk && !exfiltration && !floor && !unattended &&
+    if (rules.ask !== undefined && !exfiltration && !floor && !unattended &&
         context.sessionId && context.invocationSubject !== undefined &&
         !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId))) {
       askRuleSubject = sha256Hex(exactCanonicalStringify({

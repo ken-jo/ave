@@ -17,6 +17,7 @@ import {
   IPC_APPROVAL_REQUEST,
   type ApprovalRequest,
 } from "../../permissions/approval-gate.js";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { PermissionManager, type PermissionRule } from "../../permissions/permission-manager.js";
 import {
   __resetActiveSandboxCapabilityForTest,
@@ -123,11 +124,12 @@ async function run(input: {
       : {}),
     ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
   };
+  const onToolEnd = vi.fn();
   const [result] = await runWithToolExecutionCwd(dir, () => executor.executeAll(
     [{ id: `unsandboxed-${input.substrate}-${input.executionMode}`, name: "bash", input: toolInput }],
-    { sessionId: "unsandboxed-rules", permissionContext: userPermissionContext(input.headless ? { headless: true } : {}) },
+    { sessionId: "unsandboxed-rules", permissionContext: userPermissionContext(input.headless ? { headless: true } : {}), callbacks: { onToolEnd } },
   ));
-  return { result: result!, cards, execute, decision: check.mock.results[0]?.value, pm, review };
+  return { result: result!, cards, execute, decision: check.mock.results[0]?.value, pm, review, onToolEnd };
 }
 
 const PRINTF_DENY: PermissionRule[] = [{ pattern: "Bash(printf *)", action: "deny" }];
@@ -408,6 +410,24 @@ describe("floor and deny rules on every uncontained route", () => {
 });
 
 describe("headless saved shell rules", () => {
+  it("emits the saved-rule notice for a host command with incomplete restriction analysis", async () => {
+    const outcome = await run({
+      substrate: "sandbox-off", executionMode: "default", answer: "deny-once", mode: "allow", headless: true,
+      command: '"$COMMAND"', rules: [{ pattern: "Bash(printf *)", action: "ask" }],
+    });
+    expect(outcome.decision.pipelineRequest?.ruleAnalysisAsk).toBeDefined();
+    expect(outcome.decision.pipelineRequest?.rules?.ask).toBeUndefined();
+    expect(outcome.decision).toMatchObject({ decision: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE });
+    expect(outcome.result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+    expect(outcome.onToolEnd).toHaveBeenCalledExactlyOnceWith(
+      "bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true,
+      expect.objectContaining({ hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE }), undefined, expect.any(Number),
+    );
+    expect(outcome.cards).toHaveLength(0);
+    expect(outcome.review).not.toHaveBeenCalled();
+    expect(outcome.execute).not.toHaveBeenCalled();
+  });
+
   it("refuses a headless project rule revoked between decision and spawn", async () => {
     mkdirSync(join(dir, ".git"));
     const marker = join(dir, "marker");

@@ -281,7 +281,7 @@ Modes are behaviour, not labels. Each column matches the reference hosts' equiva
 | secret-file read | ask | ask | reviewer | allow | OpenCode *.env ask; owner comment |
 | in-project write/edit/delete (checkpoint available) | ask | allow | allow | allow | Codex workspace-write, Claude acceptEdits, OpenCode build |
 | outside-project write | ask (one card with folder grant) | ask (one card) | reviewer | allow | Claude add-dir card, OpenCode external_directory; owner "질문 1회" |
-| known-safe confined read-only shell (as the existing literal-proof/read-only classifier defines it) | allow | allow | allow | allow | Read-only evidence on the confined route. |
+| known-safe read-only shell (ls, cat, git status/diff/log, rg…, as the existing literal-proof/read-only classifier defines it) | allow | allow | allow | allow | Claude default read-only bash, Codex untrusted safe commands |
 | other sandboxed shell, incl. file-changing commands inside the project (mkdir/mv/cp/rm/build/test) | ask | contained | contained | contained | Proven containment covers file, network and process effects. |
 | sandboxed shell with an unproven/destructive signal (incl. a command that exceeds the 16-fork cd budget for directory changes: an ask, never a deny; owner decision 2026-11-25) | ask | ask | reviewer | allow (unless 질문†) | Unproven or destructive effects follow the mode unless a human-only floor applies. |
 | PowerShell analysis cannot check a saved PowerShell deny rule | deny | same | same | same | An earlier admission result or conclusive deny takes precedence. Otherwise admission refuses with `shell-analysis-limit` before collecting ask, allow or remembered-rule evidence. |

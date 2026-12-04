@@ -7,6 +7,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
+import { evaluatePowerShellSubject } from "../rules/rule-scopes.js";
 import { PermissionManager, type PermissionRule } from "../permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
 import { __resetSessionStoreForTest } from "../user-approval-store.js";
@@ -301,7 +302,7 @@ describe("PowerShell encoded code and literal rule proof", () => {
         headless: true,
         ruleSubject: { kind: "shell", dialect, command, cwd: dir },
         shellExecution: { runsSandboxed: false },
-      })).toMatchObject({ decision: "deny", reasonCode: dialect === "powershell" ? "rule-ask-no-approver" : "no-approver" });
+      })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
     }
   });
 
@@ -315,6 +316,38 @@ describe("PowerShell encoded code and literal rule proof", () => {
     expect(result.pipelineRequest?.ruleAnalysisAsk).toBeDefined();
     expect(result.pipelineRequest?.rules?.ask).toBeUndefined();
     expect(result).toMatchObject({ decision, reasonCode });
+  });
+
+  it.each(["allow", "auto"] as const)("uses the contained headless %s mode for an uninspected restriction", (mode) => {
+    manager.setMode(mode);
+    manager.setRules([withCurrentShellRuleVersion({ pattern: "PowerShell(Remove-Item *)", action: "ask" })]);
+    const result = powershell("python3 -I -S main.py", true, { headless: true });
+    expect(result.pipelineRequest?.shell?.sandboxed).toBe(true);
+    expect(result.pipelineRequest?.floor).toBeUndefined();
+    expect(result.pipelineRequest?.ruleAnalysisAsk).toBeDefined();
+    if (mode === "allow") {
+      expect(result).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+    } else {
+      expect(result).toMatchObject({ decision: "ask", reasonCode: "review-required", reviewer: { route: "headless" } });
+      const reviewed = manager.resolveReviewedPermission(result, {
+        verdict: { level: "low", reason: "Read-only fixture" },
+        outcome: "fresh", cacheReason: "miss-not-found", judge: { judged: false, skip: "judge-off" },
+      });
+      expect(reviewed).toMatchObject({ decision: "allow", reasonCode: "reviewer-allow" });
+    }
+  });
+
+  it.each(["allow", "auto"] as const)("asks directly in %s when a visible stage matches beside an opaque stage", (mode) => {
+    manager.setMode(mode);
+    const pattern = "PowerShell(Get-Date)";
+    const rule = withCurrentShellRuleVersion({ pattern, action: "ask" as const });
+    const command = "Get-Date; $x = Get-Date";
+    expect(evaluatePowerShellSubject({ command, cwd: dir, exactAllowOnly: false }, [rule]))
+      .toMatchObject({ decision: "ask", askMatch: pattern, analysisComplete: false });
+    manager.setRules([rule]);
+    const result = powershell(command, false);
+    expect(result).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
+    expect(result.reviewer).toBeUndefined();
   });
 
   it.each([

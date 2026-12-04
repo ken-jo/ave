@@ -4,6 +4,9 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
+import type { ToolCallMeta } from "../../tools/executor-contract.js";
 import { RoutineEngine } from "../routine-engine.js";
 import { planWorkspaceRootRevocation } from "../../engine/turn/session.js";
 import { bindRemoteControllerToSession, isRemoteControllerAuthorityCurrent } from "../../shared/chat-origin.js";
@@ -90,6 +93,23 @@ describe("RoutineEngine.runRoutine", () => {
       undefined,
       { inputOrigin: "plugin-emitted" },
     );
+  });
+
+  it("includes one saved-rule notice per denied host call in the summary", async () => {
+    const loop = {
+      ...makeLoop(),
+      runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+        const meta: ToolCallMeta = { groupId: "routine-turn", toolUseId: "host-call", displayOrder: 0, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE };
+        callbacks.onToolEnd?.("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true, meta, undefined, 0);
+        callbacks.onToolEnd?.("bash", HEADLESS_HOST_RULE_REQUIRED_MESSAGE, true, meta, undefined, 0);
+        return { text: "<summary>Finished</summary>", toolCalls: [], route: "llm" };
+      }),
+    };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+
+    const result = await engine.runRoutine({ id: "scheduled-notice", trigger: "schedule", prePrompt: "Run" });
+
+    expect(result.summary).toBe(`Finished\n${HEADLESS_HOST_RULE_REQUIRED_MESSAGE}`);
   });
 
   it("uses <summary> tag content as summary", async () => {

@@ -1,3 +1,4 @@
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -202,6 +203,21 @@ describe("PlatformBridgeDeliveryAdapter", () => {
       { kind: "status", cursor: 3, status: "tool-running" },
     ]);
     expect(JSON.stringify(sent)).not.toContain("private");
+  });
+
+  it("sends one saved-rule notice to the paired recipient", async () => {
+    const { sent, adapter } = recordingAdapter();
+    const channel = adapter.openChannel("paired-notice", CONVERSATION_ID);
+    const denial = event(1, { kind: "tool.state", state: "failed", hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE });
+    channel.enqueueSnapshot(snapshot());
+    channel.enqueueEvent(denial);
+    channel.enqueueEvent(denial);
+    await channel.waitForIdle();
+
+    expect(sent).toEqual([
+      { kind: "snapshot", cursor: 0, status: "idle", text: "" },
+      { kind: "text", cursor: 1, text: HEADLESS_HOST_RULE_REQUIRED_MESSAGE },
+    ]);
   });
 
   it("lets a provider compact only queued safe messages and retain split current-cursor chunks", async () => {

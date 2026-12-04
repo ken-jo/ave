@@ -145,8 +145,12 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     }
     return { outcome: "ask", reasonCode: "rule-ask", reason: request.rules.ask };
   }
+  if (request.headless && request.shell?.ordinaryHost && !request.userOwnedSurface && !request.agentBrowser) {
+    return request.ruleAnalysisAsk !== undefined || request.rules?.savedHostAllow === undefined
+      ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
+      : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
+  }
   if (request.ruleAnalysisAsk !== undefined) {
-    if (request.headless) return { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE };
     return request.userOwnedSurface || request.agentBrowser
       ? askHuman(request, "rule-analysis-ask", request.ruleAnalysisAsk)
       : applyMode(request, "rule-analysis-ask", request.ruleAnalysisAsk);
@@ -167,11 +171,6 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
     return { outcome: "allow", reasonCode: "agent-browser-tool", reason: "Browser tool use is allowed; site loads require separate consent." };
-  }
-  if (request.headless && request.shell?.ordinaryHost) {
-    return request.rules?.savedHostAllow === undefined
-      ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
-      : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
   }
   if (request.rules?.allow !== undefined) {
     return { outcome: "allow", reasonCode: "rule-allow", reason: request.rules.allow };
