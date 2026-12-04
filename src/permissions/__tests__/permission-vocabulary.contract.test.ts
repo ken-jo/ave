@@ -28,7 +28,7 @@ import {
 import { assertLocalEmbeddingRuntime, refreshLocalInferenceAdmission } from "../../main/memory-map/local-runtime-win32.js";
 import type { MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import { classifyMxcExtensionReadiness, classifyMxcReleaseGate, planWindowsExtensionHolder, type MxcExtensionReleaseGateEvidence } from "../mxc-extension-readiness.js";
-import { synthesizeMxcAncestorQueries } from "../mxc-filesystem-policy.js";
+import { assertMxcFilesystemPolicy } from "../mxc-filesystem-policy.js";
 import { inspectShellPermissionPaths } from "../rules/literal-shell-inspection.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
@@ -397,18 +397,20 @@ const ROWS: readonly Row[] = [
     observe: () => {
       const grants = (readwrite: string[], denied: string[] = []) => ({ readwrite, readonly: [], denied });
       const reasons = [
-        refusal(() => synthesizeMxcAncestorQueries(grants(["C:\\"]))),
-        refusal(() => synthesizeMxcAncestorQueries(grants(["C:\\work\\a"]), ["C:\\work\\b"])),
-        refusal(() => synthesizeMxcAncestorQueries(grants(["C:\\home\\staging"], ["C:\\home"]))),
+        refusal(() => assertMxcFilesystemPolicy(grants(["C:\\"]))),
+        refusal(() => assertMxcFilesystemPolicy(grants(["C:\\work\\a"]), ["C:\\work\\b"])),
+        refusal(() => assertMxcFilesystemPolicy(grants(["C:\\home\\staging"], ["C:\\home"]))),
       ];
       expect(new Set(reasons).size).toBe(1);
-      expect(refusal(() => synthesizeMxcAncestorQueries(grants(["C:\\work\\a"])))).toBe("none");
+      expect(refusal(() => assertMxcFilesystemPolicy(grants(["C:\\work\\a"])))).toBe("none");
       return { outcome: "deny", reason: [...new Set(reasons)].join("+") };
     } },
   { id: "L17", point: "readiness classification", tree: "no row", unknown: "-",
     today: { outcome: "state", reason: "unavailable:readiness-deadline" },
     observe: () => {
       expect(classifyMxcExtensionReadiness(READY)).toEqual({ state: "available" });
+      expect(planWindowsExtensionHolder({ requested: true, mxc: classifyMxcExtensionReadiness(READY) }))
+        .toMatchObject({ ancestorAccess: "none", ancestorNameExposure: false });
       expect(classifyMxcExtensionReadiness({ ...READY, ancestorQueriesSupported: false })).toEqual({ state: "unavailable", reason: "ancestor-policy-unsupported" });
       expect(classifyMxcReleaseGate(RELEASE_GATE)).toEqual({ state: "available" });
       expect(classifyMxcReleaseGate({ ...RELEASE_GATE, otherListenerRefused: false })).toEqual({ state: "unavailable", reason: "endpoint-isolation-unverified" });

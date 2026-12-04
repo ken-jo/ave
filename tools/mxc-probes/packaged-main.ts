@@ -137,7 +137,7 @@ async function run(): Promise<void> {
     // Plugin rows quote exactly as the production planner must, so the adapter's intent check runs natively.
     const request: ContainerRequest = {
       command: mode.startsWith("plugin") ? windowsCommandLine(process.execPath, args) : [process.execPath, ...args].map(windowsQuote).join(" "),
-      containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: policy.enumeratePaths } } },
+      containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
       workingDirectory: runDirectory, environment: safeEnvironment(runDirectory), inheritDefaultEnvironment: false,
       filesystem: policy.filesystem,
       network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: `http://127.0.0.1:${address.port}` } },

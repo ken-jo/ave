@@ -395,9 +395,9 @@ export interface SandboxWindowsExtensionPlan {
   readonly hostLoopback: "bidirectional";
   readonly inboundProtection: "host-firewall";
   readonly egressProtocolCoverage: EgressProtocolCoverage;
-  readonly ancestorAccess: "query-enumerate-only";
-  /** Enumeration may reveal profile sibling names; descendant reach needs native measurement. */
-  readonly ancestorNameExposure: true;
+  readonly ancestorAccess: "none";
+  /** Whether Ave grants enumeration of ancestor names. */
+  readonly ancestorNameExposure: false;
 }
 
 const WINDOWS_EXTENSION_REASONS = {
@@ -420,7 +420,7 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
       || !Object.hasOwn(WINDOWS_EXTENSION_REASONS, plan.reason)
       || plan.uiPolicy !== "ui-enabled" || plan.proxyOwnerVerified !== false || plan.hostLoopback !== "bidirectional"
       || plan.inboundProtection !== "host-firewall"
-      || plan.ancestorAccess !== "query-enumerate-only" || plan.ancestorNameExposure !== true) fail();
+      || plan.ancestorAccess !== "none" || plan.ancestorNameExposure !== false) fail();
   if (plan.readiness === "off") {
     if (plan.requestedBackend !== "none" || plan.selectedBackend !== "none" || plan.reason !== "not-requested") fail();
   } else {

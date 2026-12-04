@@ -3,7 +3,7 @@
 // adapter's output fails here.
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "../../i18n/index.js";
-import { synthesizeMxcAncestorQueries } from "../mxc-filesystem-policy.js";
+import { assertMxcFilesystemPolicy } from "../mxc-filesystem-policy.js";
 import { rankMxcRowsBySpelling, type MxcFilesystemGrants } from "../mxc-windows.js";
 import {
   buildPolicyModel, policyFloorRow, policyGrantRow,
@@ -195,7 +195,7 @@ describe("policy model adapters", () => {
   it("leaves the volume-root refusal to the container request builder", () => {
     const grants = TABLE.filter((row) => row.name === "volume-root").map((row) => row.mxc);
     expect(grants).toHaveLength(1);
-    for (const ranked of grants) expect(() => synthesizeMxcAncestorQueries(ranked)).toThrow(/refuses volume-root content grants/);
+    for (const ranked of grants) expect(() => assertMxcFilesystemPolicy(ranked)).toThrow(/refuses volume-root content grants/);
   });
 
   it("keeps the order rows were stated in, inside each input and across inputs", () => {

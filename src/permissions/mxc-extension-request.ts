@@ -21,10 +21,10 @@ export function assertMxcExtensionRequest(value: unknown): asserts value is Vali
   const config = request.containment?.type === "processcontainer" ? request.containment.config : undefined;
   if (!config || Object.keys(config).some((key) => key !== "filesystem")
     || !config.filesystem || Object.keys(config.filesystem).some((key) => key !== "enumeratePaths")
-    || !Array.isArray(config.filesystem.enumeratePaths)) fail();
+    || !Array.isArray(config.filesystem.enumeratePaths) || config.filesystem.enumeratePaths.length !== 0) fail();
   const filesystem = request.filesystem!;
   if (Object.keys(filesystem).some((key) => !["readwritePaths", "readonlyPaths", "deniedPaths", "clearPolicyOnExit"].includes(key))) fail();
-  for (const paths of [filesystem.readwritePaths, filesystem.readonlyPaths, filesystem.deniedPaths, config!.filesystem!.enumeratePaths]) {
+  for (const paths of [filesystem.readwritePaths, filesystem.readonlyPaths, filesystem.deniedPaths]) {
     if (!Array.isArray(paths) || paths.some((entry) => typeof entry !== "string" || !/^[a-z]:\\/i.test(entry) || entry.includes("\0"))) fail();
   }
   const roots = [...filesystem.readwritePaths!, ...filesystem.readonlyPaths!];

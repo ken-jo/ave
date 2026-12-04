@@ -1305,7 +1305,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       requestedBackend: "mxc", selectedBackend: "none", uiPolicy: "ui-enabled", egressIdentity: "shared",
       proxyOwnerVerified: false, hostLoopback: "bidirectional", inboundProtection: "host-firewall",
       egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" },
-      ancestorAccess: "query-enumerate-only", ancestorNameExposure: true, readiness: "unavailable", reason: "native-validation-required",
+      ancestorAccess: "none", ancestorNameExposure: false, readiness: "unavailable", reason: "native-validation-required",
     };
     assertSandboxWindowsExtensionPlan(extensionPlan);
     const { ave } = installApiWithWindows();
@@ -1510,7 +1510,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
   describe("extension backend plan (row 6 disclosure)", () => {
     const POSTURE = {
       uiPolicy: "ui-enabled", proxyOwnerVerified: false, hostLoopback: "bidirectional", inboundProtection: "host-firewall",
-      ancestorAccess: "query-enumerate-only", ancestorNameExposure: true,
+      ancestorAccess: "none", ancestorNameExposure: false,
     } as const;
     function plan(readiness: SandboxWindowsExtensionPlan["readiness"], reason: SandboxWindowsExtensionReason): SandboxWindowsExtensionPlan {
       const selectedBackend = readiness === "ready" ? "mxc" : "none";
@@ -1565,7 +1565,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       expect(disclosure).toHaveAttribute("data-egress-identity", "kernel-channel");
       expect(disclosure).toHaveAttribute("data-proxy-owner-verified", "false");
       expect(disclosure).toHaveAttribute("data-host-loopback", "bidirectional");
-      expect(disclosure).toHaveAttribute("data-ancestor-access", "query-enumerate-only");
+      expect(disclosure).toHaveAttribute("data-ancestor-access", "none");
       expect(screen.getByTestId("os-sandbox-windows-extension-disclosure-network").textContent).toBe([
         "각 익스텐션 컨테이너 안의 프로세스는 전용 프록시 엔드포인트를 공유합니다. 엔드포인트의 소유자는 확인되지 않았습니다. 컨테이너는 양방향 루프백을 요청합니다. 인바운드 격리는 확인되지 않았습니다.", "DNS 조회로 호스트 리졸버를 거쳐 데이터가 외부로 나갈 수 있습니다.",
         "직접 UDP 53번 포트 통신과 ICMP의 차단 여부는 확인되지 않았습니다.",

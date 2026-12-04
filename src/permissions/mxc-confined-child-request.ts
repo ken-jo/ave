@@ -3,7 +3,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { FORWARD_ENV_KEYS, isSandboxWrapperEnvKey } from "../tools/safe-env.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLine } from "../shared/windows-command-line.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
-import { synthesizeMxcAncestorQueries } from "./mxc-filesystem-policy.js";
+import { assertMxcFilesystemPolicy } from "./mxc-filesystem-policy.js";
 import { isWindowsPathAtOrUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 
 /** These roots have already passed shared admission. Environment paths never add grants. */
@@ -66,11 +66,10 @@ export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput
     HOMEDRIVE: winPath.parse(input.home).root.slice(0, 2), HOMEPATH: input.home.slice(2),
     TEMP: input.temp, TMP: input.temp, TMPDIR: input.temp, PWD: input.cwd,
   });
+  assertMxcFilesystemPolicy(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory);
   const request: ContainerRequest = {
     command,
-    containment: { type: "processcontainer", config: { filesystem: {
-      enumeratePaths: [...synthesizeMxcAncestorQueries(input.grants, [input.cwd, winPath.dirname(input.command)], input.dataOnlyDirectory)],
-    } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
     workingDirectory: input.cwd,
     environment,
     inheritDefaultEnvironment: false,

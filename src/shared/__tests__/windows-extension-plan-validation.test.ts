@@ -51,7 +51,7 @@ describe("serialized extension backend plan", () => {
     ["reason", "checking"], ["fallbackVersion", "0.0.80"], ["fallbackVersion", "0.0.81"],
     ["uiPolicy", "ui-disabled"], ["egressIdentity", "shared"], ["proxyOwnerVerified", true],
     ["hostLoopback", "closed"], ["inboundProtection", "container"],
-    ["ancestorAccess", "file-read"], ["ancestorNameExposure", false],
+    ["ancestorAccess", "query-enumerate-only"], ["ancestorAccess", "file-read"], ["ancestorNameExposure", true],
   ])("rejects an impossible %s=%s claim", (key, value) => {
     expect(() => assertSandboxWindowsExtensionPlan({ ...ready(), [key]: value })).toThrow(/Invalid Windows/);
   });

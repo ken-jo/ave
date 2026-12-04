@@ -95,7 +95,10 @@ async function main(result) {
       const directory = exactOwnedPath(root, path.join(root, name)); await mkdir(directory);
       await fixtureFiles(directory);
       if (prepare) await prepare(directory);
-      if (mode.startsWith("plugin")) await copyFile(new URL("./plugin-stream-fixture.mjs", import.meta.url), path.join(directory, "plugin.mjs"));
+      if (mode.startsWith("plugin")) {
+        await copyFile(new URL("./plugin-stream-fixture.mjs", import.meta.url), path.join(directory, "plugin.mjs"));
+        await copyFile(new URL("./plugin-stream-payload.mjs", import.meta.url), path.join(directory, "plugin-stream-payload.mjs"));
+      }
       const launchedAfter = native.now();
       const entry = path.join(path.dirname(executable), "resources/app.asar/dist/src/main/mxc-packaged-probe.js");
       const run = jsonChild(result, executable, entry, directory, mode, randomBytes(16).toString("hex"), budgets, original);

@@ -27,6 +27,14 @@ describe("sealed extension request boundary", () => {
     expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);
   });
 
+  it.each(["C:\\", "C:\\profile\\mcp-data", "C:\\profile\\mcp-data\\own"])("rejects enumeration of %s", (path) => {
+    const request = createMxcExtensionRequest();
+    request.filesystem!.readonlyPaths!.push("C:\\profile\\mcp-data\\own");
+    if (request.containment?.type !== "processcontainer") throw new Error("Expected a process container fixture");
+    request.containment.config!.filesystem!.enumeratePaths = [path];
+    expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);
+  });
+
   it.each(["MXC_BIN_DIR", "mxc_bin_dir"])("rejects a native binary-directory override named %s", (name) => {
     const request = createMxcExtensionRequest();
     request.environment![name] = "C:\\override";

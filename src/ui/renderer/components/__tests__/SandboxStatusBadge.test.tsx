@@ -182,7 +182,7 @@ describe("SandboxStatusBadge — extension backend", () => {
       egressIdentity: selectedBackend === "mxc" ? "kernel-channel" : "shared", proxyOwnerVerified: false,
       hostLoopback: "bidirectional", inboundProtection: "host-firewall",
       egressProtocolCoverage: { dns: selectedBackend === "mxc" ? "host-resolver" : "unknown", rawIp: "unknown" },
-      ancestorAccess: "query-enumerate-only", ancestorNameExposure: true,
+      ancestorAccess: "none", ancestorNameExposure: false,
     };
     // The shell route is contained while the extension plan varies.
     return {

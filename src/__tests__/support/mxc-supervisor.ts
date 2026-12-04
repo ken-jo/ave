@@ -46,7 +46,7 @@ export const MXC_FIXTURE_IMAGE_CHAIN = [
 export function createMxcExtensionRequest(): ContainerRequest {
   return {
     command: '"C:\\Ave\\runtime.exe" "C:\\Ave\\staging\\entry.js"',
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: ["C:\\"] } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
     workingDirectory: "C:\\Ave\\staging",
     environment: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\Ave\\staging", HOME: "C:\\Ave\\staging", TEMP: "C:\\Ave\\staging", TMP: "C:\\Ave\\staging", ELECTRON_RUN_AS_NODE: "1" },
     inheritDefaultEnvironment: false,

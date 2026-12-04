@@ -54,11 +54,9 @@ them; an MXC parent keeps admitting children after the shell probe settles.
 | `egressIdentity` | `kernel-channel` for the selected MXC endpoint-scoped route; `shared` otherwise. |
 | `proxyOwnerVerified` | False: endpoint scoping does not authenticate the proxy process owner. |
 | `hostLoopback` / `inboundProtection` / `dnsProtection` | Bidirectional loopback request, host firewall for inbound, host resolver for DNS. |
-| `ancestorAccess` / `ancestorNameExposure` | Query/enumerate-only; ancestor names and metadata may be exposed, including profile siblings. Enumeration also cascades by name into nested directories under an ungranted sibling: the Windows x64 peer measured `descendantEnumeration: "visible"` at `356920e11` (backend-policy handoff, "Native evidence"), with TEMP redirected to a D: staging tree; a real-profile run belongs to the native release gate. |
+| `ancestorAccess` / `ancestorNameExposure` | `"none"` / `false`. Ave requests zero ancestor enumeration grants. Windows can still expose filesystem metadata. |
 
-The UI, loopback and ancestor fields describe the requested MXC policy. They apply to a selected MXC request. The owner accepts their residual exposures in design decisions D2/D3;
-missing endpoint isolation or unsupported query policy remains a readiness
-failure, not an accepted exposure.
+The UI, loopback and ancestor fields describe the requested MXC policy for a selected MXC request. The owner accepts the UI and loopback exposures in design decisions D2/D3. Missing endpoint isolation or enumeration capability remains a readiness failure.
 
 `planWindowsExtensionHolder()` selects for the exact runtime/request. A caller
 must not use another holder's start evidence or widen the request to make a
@@ -79,7 +77,7 @@ Readiness evidence has thirteen fields, in three groups with different owners
 
 | Fields | Evidence | Gathered | Judged by |
 | --- | --- | --- | --- |
-| 1 verified installed payload, 2 BaseContainer support, 3 exact-request acceptance, 4 UI-enabled runtime startup, 5 query ancestors | Per-start admission | By the holder's own start, on every start, and reported on its ready frame | `admitMxcExtensionStart()` through `classifyMxcExtensionReadiness()` |
+| 1 verified installed payload, 2 BaseContainer support, 3 exact-request acceptance, 4 UI-enabled runtime startup, 5 enumeration capability | Per-start admission | By the holder's own start, on every start, and reported on its ready frame | `admitMxcExtensionStart()` through `classifyMxcExtensionReadiness()` |
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
 | 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
@@ -98,9 +96,9 @@ the ready frame; an expiry here is a refusal of this start and is never written
 into the boot plan.
 
 What the start reports today, per field. Field 5 is the SDK probe's enumeration
-support; the supervisor refuses before native creation when the probe lacks it,
-whether or not the request names ancestor queries, so a ready frame always
-reports it true. Field 2 is the SDK probe's tier; the supervisor refuses a non-BaseContainer tier
+capability. The extension request requires an explicit empty `enumeratePaths` list.
+The supervisor still requires the capability before native creation, so a ready
+frame always reports it true. Field 2 is the SDK probe's tier; the supervisor refuses a non-BaseContainer tier
 before native creation, so a ready frame always reports it true. Fields 1 and 3 are implied by the frame existing:
 the supervisor verified the installed payload before loading it, and the SDK
 created a process for the digested request. Field 4 is the request's UI policy
@@ -521,17 +519,13 @@ Filesystem ownership is an independent host-captured
 storage roots. Every requested write grant and every final ranked readwrite grant
 must lie inside a captured write root, inside or outside plugin namespaces, and
 the holder's HOME and temp must lie inside them too. HOME and temp must not lie
-below the shared private HOME, temp or handoff roots: an ancestor enumerate
-grant there would list every other holder's leaf. Holder adapters (rows 3 and 5)
-place them in a dedicated staging tree, `<staging parent>\<opaque-id>`, so the
-staging root's enumerate grant reveals only opaque IDs. The staging parent is
-the platform's ([Runtime root](#runtime-root)); on Windows it is
-`<runtime root>\staging` under the account's local application data. That
-tree lives under the user profile, so its ancestor queries expose the names
-beside it in the profile, in `AppData` and in `AppData\Local`; the plugins root
-also gets enumerate access above a plugin's own data and generation roots,
-revealing other plugin IDs. Both are disclosed residuals
-(`ancestorNameExposure`), not privacy guarantees. Requested grants cannot declare their own ownership. Admission
+below the shared private HOME, temp or handoff roots. Holder adapters (rows 3 and 5)
+place them in the dedicated staging tree, `<staging parent>\<opaque-id>`. On
+Windows the parent is `<runtime root>\staging` under the account's local
+application data (see [Runtime root](#runtime-root)). Each holder gets an exact
+grant for its own staging tree. Requests carry zero ancestor enumeration grants,
+including for the staging parent and the ancestors of plugin data and payload
+roots. Requested grants cannot declare their own ownership. Admission
 rejects grants at or above plugin, cache and private HOME/temp namespace roots,
 another holder's roots,
 write access to a read-only generation, and read or write grants intersecting

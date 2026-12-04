@@ -30,8 +30,8 @@ export function planWindowsExtensionHolder(input: WindowsExtensionHolderInputs):
     hostLoopback: "bidirectional" as const,
     inboundProtection: "host-firewall" as const,
     egressProtocolCoverage: egressProtocolCoverageFor("none"),
-    ancestorAccess: "query-enumerate-only" as const,
-    ancestorNameExposure: true as const,
+    ancestorAccess: "none" as const,
+    ancestorNameExposure: false as const,
   };
   if (!input.requested) return { ...base, readiness: "off", reason: "not-requested" };
   if (input.mxc.state === "checking") return { ...base, readiness: "checking", reason: "checking" };

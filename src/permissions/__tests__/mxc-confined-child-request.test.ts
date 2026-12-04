@@ -13,14 +13,18 @@ function input(): MxcConfinedChildRequestInput {
 
 describe("per-holder native request", () => {
 
-  it("keeps data-only reads out of the query paths of the sealed request", () => {
+  it("keeps cross-volume content grants without granting enumeration", () => {
     const spec = input();
     const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
     const request = buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory,
       grants: { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] } });
-    expect(request.filesystem?.readonlyPaths).toEqual([...spec.grants.readonly, dataOnlyDirectory]);
-    expect(request.filesystem?.readwritePaths).toEqual(spec.grants.readwrite);
-    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: ["D:\\", "C:\\"] } } });
+    expect(request.filesystem).toEqual({
+      readonlyPaths: [...spec.grants.readonly, dataOnlyDirectory],
+      readwritePaths: spec.grants.readwrite,
+      deniedPaths: spec.grants.denied,
+      clearPolicyOnExit: true,
+    });
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
   });
 
   it.each([
@@ -36,12 +40,12 @@ describe("per-holder native request", () => {
     expect(() => buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory, grants: overlapping })).toThrow(/marketplace data isolation/);
   });
 
-  it("keeps UI enabled and endpoint scoping with query-only volume ancestors", () => {
+  it("keeps UI enabled and endpoint scoping with an empty enumeration policy", () => {
     const request = buildMxcConfinedChildRequest(input());
     expect(request.ui).toEqual({ disable: false, clipboard: "none", allowInputInjection: false });
     expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" },
       runtimeConfig: { networkProxy: input().proxyUrl } });
-    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: ["D:\\", "C:\\"] } } });
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
     expect(request.filesystem?.readonlyPaths).toEqual(input().grants.readonly);
     expect(request.filesystem?.clearPolicyOnExit).toBe(true);
     expect(request.command).toBe('C:\\runtime\\runtime.exe D:\\staging\\entry.js "" "a b" "a\\"b" tail\\');

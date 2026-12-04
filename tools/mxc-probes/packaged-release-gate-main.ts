@@ -113,7 +113,7 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
   shape(policy);
   return {
     command: [executable, ...args].map(windowsQuote).join(" "),
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: policy.enumeratePaths } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
     workingDirectory, environment: safeEnvironment(environmentRoot), inheritDefaultEnvironment: false,
     filesystem: policy.filesystem,
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: proxyUrl } },

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
@@ -81,14 +81,12 @@ const MCP_DATA_SERVER = [
   '    initialized = true;',
   '    result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "data-fixture", version: "1" } };',
   '  } else if (notified && method === "tools/list") {',
-  '    result = { tools: [{ name: "probe", description: "Read fixture data", inputSchema: { type: "object" } }] };',
+  '    result = { tools: [{ name: "probe", description: "Read fixture data", inputSchema: { type: "object", properties: { volumeRoots: { type: "array", items: { type: "string" } } }, required: ["volumeRoots"] } }] };',
   '  } else if (notified && method === "tools/call" && params?.name === "probe") {',
   '    const data = { own: fs.readFileSync(p.join(own, "known.txt"), "utf8") };',
-  '    try {',
-  '      data.list = "listed:" + JSON.stringify(fs.readdirSync(p.dirname(own)).sort());',
-  '    } catch (error) {',
-  '      data.list = ["EPERM", "EACCES"].includes(error.code) ? "denied" : "error:" + (error.code ?? error.name);',
-  '    }',
+  '    data.parentListDenied = denied(() => fs.readdirSync(p.dirname(own)));',
+  '    data.siblingListDenied = denied(() => fs.readdirSync(sibling));',
+  '    data.volumeListDenied = params.arguments.volumeRoots.map((root) => denied(() => fs.readdirSync(root)));',
   '    data.sibling = denied(() => fs.readFileSync(p.join(sibling, "known.txt")));',
   '    data.create = denied(() => fs.writeFileSync(p.join(own, "new.txt"), "x"));',
   '    data.modify = denied(() => fs.writeFileSync(p.join(own, "known.txt"), "x"));',
@@ -174,6 +172,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         baseEnv: { SystemRoot: systemRoot, PATH: join(systemRoot, "System32") },
         proxyUrl: "http://127.0.0.1:9",
       });
+      expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
       const base = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
       const environment = mxcSupervisorEnvironment(base, state);
       const snapshot = (): string => [root, granted, protectedDirectory, outside, denied, staging]
@@ -212,14 +211,22 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
       const entry = join(cwd, "entry.cjs");
       writeFileSync(entry, `
-const { mkdirSync, renameSync, rmdirSync, writeFileSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { mkdirSync, readdirSync, renameSync, rmdirSync, writeFileSync } = require("node:fs");
+const { dirname, isAbsolute, join, relative, sep } = require("node:path");
 const root = dirname(process.env.HOME);
 writeFileSync(join(root, "ordinary.txt"), "keep");
+writeFileSync(join(process.env.HOME, "home.txt"), "keep");
+const temp = require("node:os").tmpdir();
+const tempRelative = relative(root, temp);
+if (!tempRelative || isAbsolute(tempRelative) || tempRelative.split(sep)[0] === "..") {
+  throw new Error("Temporary directory is outside holder staging");
+}
+writeFileSync(join(temp, "temp.txt"), "keep");
 // A vacant denied name refuses a rename into it, and the root cannot be renamed beside its ungranted parent.
 process.chdir(__dirname);
 mkdirSync(join(root, "renamed-in"));
 const refusals = {};
+try { readdirSync(dirname(root)); } catch (error) { refusals.stagingParentListDenied = ["EPERM", "EACCES"].includes(error.code); }
 try { renameSync(join(root, "renamed-in"), join(root, ".agents")); throw new Error("Renamed a directory into a protected name"); }
 catch (error) { if (!error.code) throw error; refusals.renameIn = error.code; }
 rmdirSync(join(root, "renamed-in"));
@@ -237,12 +244,15 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
       const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       let release: (() => Promise<void>) | undefined;
+      let observedStaging: string | undefined;
       const start = vi.mocked(spawnMxcExtensionProcess);
       start.mockImplementationOnce(async (request, options) => {
         options.beforeSpawn();
         const home = request.environment?.HOME;
         if (home === undefined) throw new Error("The admitted holder request has no HOME");
         const staging = dirname(home);
+        observedStaging = staging;
+        expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
         // No .ave carrier on Windows: its absent name is denied, so every emitted deny is a vacant name directly under the root.
         const carrier = join(staging, ".ave");
         const protectedPaths = [join(staging, ".vscode"), join(staging, ".git"), join(staging, ".agents"), carrier];
@@ -250,12 +260,17 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         expect(request.filesystem?.deniedPaths).toEqual(expect.arrayContaining(protectedPaths));
         expect((request.filesystem?.deniedPaths ?? []).every((path) => dirname(path) === staging)).toBe(true);
         expect(readdirSync(staging).sort()).toEqual(["home", "temp"]);
+        expect(readdirSync(dirname(staging))).toContain(winPath.basename(staging));
         const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
         expect(result).toMatchObject({ exitCode: 0 });
         expect(readFileSync(join(staging, "ordinary.txt"), "utf8").trim()).toBe("keep");
+        expect(readFileSync(join(home, "home.txt"), "utf8")).toBe("keep");
         // The plugin child, whose cwd is outside staging, measures EPERM for the root. A holder whose cwd is its staging HOME
         // can see EBUSY first, from a handle open beneath the root.
-        const refusals = JSON.parse(readFileSync(join(staging, "refusals.json"), "utf8")) as { renameIn: string; rootRename: string };
+        const refusals = JSON.parse(readFileSync(join(staging, "refusals.json"), "utf8")) as {
+          renameIn: string; rootRename: string; stagingParentListDenied?: boolean;
+        };
+        expect(refusals.stagingParentListDenied).toBe(true);
         expect(refusals.renameIn).toBe("EPERM");
         expect(role === "plugin-child" ? ["EPERM"] : ["EPERM", "EBUSY"]).toContain(refusals.rootRename);
         expect(protectedPaths.some(existsSync)).toBe(false);
@@ -295,6 +310,8 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         unregister();
         rmSync(root, { recursive: true, force: true });
       }
+      expect(observedStaging).toBeDefined();
+      expect(existsSync(observedStaging!)).toBe(false);
     },
   );
 
@@ -355,9 +372,15 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(owned.startEvidence?.requestDigest).toBe(mxcRequestDigest(request));
       expect(request.filesystem?.readonlyPaths).toContain(own);
       expect(request.filesystem?.readonlyPaths).not.toContain(sibling);
-      expect(request.containment).toMatchObject({ config: { filesystem: {
-        enumeratePaths: expect.not.arrayContaining([parent]),
-      } } });
+      expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
+      const volumeRoots = [...new Set([
+        parent, sibling, command,
+        ...(request.filesystem?.readonlyPaths ?? []),
+        ...(request.filesystem?.readwritePaths ?? []),
+      ].map((path) => winPath.parse(path).root.toUpperCase()))];
+      for (const volumeRoot of volumeRoots) expect(Array.isArray(readdirSync(volumeRoot))).toBe(true);
+      expect(readdirSync(parent).sort()).toEqual([id, "sibling"]);
+      expect(readdirSync(sibling)).toEqual(["known.txt"]);
 
       // Drop the host copy. The supervisor's adopted handle still prevents a rename until the holder exits.
       expect(dataHold?.isHeld()).toBe(true);
@@ -365,11 +388,11 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       expect(dataHold?.isHeld()).toBe(false);
       const moved = join(parent, "moved");
       expect(() => renameSync(own, moved)).toThrow();
-      const output = await client.callTool("probe", {});
+      const output = await client.callTool("probe", { volumeRoots });
       expect(JSON.parse(output.text)).toEqual({
-        own: "own data", list: "denied", sibling: true, create: true, modify: true,
+        own: "own data", parentListDenied: true, siblingListDenied: true,
+        volumeListDenied: volumeRoots.map(() => true), sibling: true, create: true, modify: true,
       });
-      expect(readdirSync(parent).sort()).toEqual([id, "sibling"]);
       expect(readFileSync(join(sibling, "known.txt"), "utf8")).toBe("sibling data");
       expect(readFileSync(join(own, "known.txt"), "utf8")).toBe("own data");
       expect(existsSync(join(own, "new.txt"))).toBe(false);
