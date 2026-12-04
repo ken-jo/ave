@@ -2920,7 +2920,7 @@ export const en = {
   "gitMarketplace.mcpDiagnostic.excluded-link": "MCP configuration link was excluded",
   "gitMarketplace.mcpDiagnostic.excluded-special": "MCP configuration could not be captured",
   "gitMarketplace.mcpDiagnostic.invalid-document": "Invalid MCP configuration document",
-  "gitMarketplace.mcpDiagnostic.version-mismatch": "MCP schema version differs from the plugin manifest",
+  "gitMarketplace.mcpDiagnostic.version-mismatch": "MCP schema version differs from the extension manifest",
   "gitMarketplace.mcpDiagnostic.unsupported-version": "Unsupported MCP schema version",
   "gitMarketplace.mcpDiagnostic.server-limit": "MCP server count exceeds the package limit",
   "gitMarketplace.mcpDiagnostic.invalid-server": "Invalid MCP server declaration",
