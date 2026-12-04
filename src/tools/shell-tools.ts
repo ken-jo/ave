@@ -2931,7 +2931,16 @@ async function runPosixContainerShell(input: {
     if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);
     else assertHostShellSpawnDirectory(input.spawnAuthorization);
     assertIssuedConversationShellRoute(input.plan);
-    const { child, completion } = launch.start(label, hostShellGrantAuthorizer(input.spawnAuthorization));
+    const authorize = hostShellGrantAuthorizer(input.spawnAuthorization, input.plan);
+    let routeChange: ConversationShellRouteChangedError | undefined;
+    const { child, completion } = launch.start(label, async grant => {
+      try { return await authorize(grant); }
+      catch (error) {
+        if (!(error instanceof ConversationShellRouteChangedError)) throw error;
+        routeChange = error;
+        return false;
+      }
+    });
     started = child.pid !== undefined;
     // Own the spawned supervisor even when output setup throws.
     void completion.catch(() => {});
@@ -2941,6 +2950,10 @@ async function runPosixContainerShell(input: {
     child.stdout.on("data", collector.collect);
     child.stderr.on("data", collector.collectStderr);
     const exit = await completion;
+    if (routeChange !== undefined && "grantSent" in exit && !exit.grantSent) {
+      observedOutcome = { kind: "not-run", reason: "denied" };
+      throw routeChange;
+    }
     const failure = "failure" in exit ? exit.failure : undefined;
     const runFailed = "runFailed" in exit && exit.runFailed;
     const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
@@ -3292,7 +3305,7 @@ async function spawnWithTimeout(
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "bash", process.platform);
   const { argv, probe } = preparedShellCwdProbe(prepared, prelude);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<SpawnResult> => new Promise((resolve) => {
+  const launch = (): Promise<SpawnResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:bash");
@@ -3316,7 +3329,7 @@ async function spawnWithTimeout(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, undefined, plan);
     const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
     // Detached from the result, so a failure is logged.
     const releaseAfterClose = async (): Promise<void> => {
@@ -3395,6 +3408,10 @@ async function spawnWithTimeout(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(outcome);
+      if (control?.routeChange !== undefined) {
+        reject(control.routeChange);
+        return;
+      }
       const formatted = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));
@@ -5201,7 +5218,7 @@ async function spawnPowerShell(
   const executable = resolvePowerShellExecutable();
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "powershell", process.platform);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
-  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve) => {
+  const launch = (): Promise<ToolExecutionResult> => new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     assertShellRemoteAuthority();
     assertManagedChildProcessAdmissionOpen("tool:powershell");
@@ -5224,7 +5241,7 @@ async function spawnPowerShell(
     catch (error) { observation?.finish({ kind: "not-run", reason: "denied" }); throw error; }
     const held = bindForegroundShellHold(launchHold, child, sessionId);
     const closed = checkedShellClose(child, waitForClose, held);
-    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization);
+    const control = prelude === undefined || spawnAuthorization === undefined ? undefined : attachHostShellControlChannel(child, spawnAuthorization, undefined, plan);
     if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:powershell" });
 
     const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, progress, observation });
@@ -5245,6 +5262,10 @@ async function spawnPowerShell(
       control?.dispose();
       const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
       outputCollector.finishObservation(hostProcessOutcome(child, control, observedShellExit(code, signal, lifetime, failedPin(pin))));
+      if (control?.routeChange !== undefined) {
+        reject(control.routeChange);
+        return;
+      }
       const output = lifetime.output(outputCollector.format(
         lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
       ));

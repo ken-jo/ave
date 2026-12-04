@@ -1,5 +1,7 @@
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
+import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
+import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import type { ChildProcess } from "node:child_process";
 import type { Duplex } from "node:stream";
 import { withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from "../permissions/host-shell-execution-permit.js";
@@ -9,7 +11,10 @@ import { withHostShellExecutionHandoff, type HostShellSpawnAuthorization } from 
  * authority now. With a permit it is the permit's execution handoff; `grant` is called synchronously inside it, with
  * nothing awaited after the last check, and reports whether the grant went out.
  */
-export function hostShellGrantAuthorizer(authorization: HostShellSpawnAuthorization | undefined): (grant: () => boolean) => Promise<boolean> {
+export function hostShellGrantAuthorizer(
+  authorization: HostShellSpawnAuthorization | undefined,
+  plan?: HostShellExecutionPlan,
+): (grant: () => boolean) => Promise<boolean> {
   const gate = currentEffectGateContext();
   const authority = gate?.permissionContext?.remoteControllerAuthority;
   const sessionId = gate?.sessionId;
@@ -17,11 +22,17 @@ export function hostShellGrantAuthorizer(authorization: HostShellSpawnAuthorizat
     const refresh = async (): Promise<void> => {
       if (!await refreshRemoteControllerBoundToSession(authority, sessionId)) throw new Error("remote-controller-revoked");
     };
+    const grantCurrent = (): boolean => {
+      assertIssuedConversationShellRoute(plan);
+      return isRemoteControllerBoundToSession(authority, sessionId) && grant();
+    };
     if (authorization === undefined) {
       await refresh();
-      return isRemoteControllerBoundToSession(authority, sessionId) && grant();
+      return grantCurrent();
     }
-    return await withHostShellExecutionHandoff(authorization, () => isRemoteControllerBoundToSession(authority, sessionId) && grant(), refresh) === true;
+    const granted = await withHostShellExecutionHandoff(authorization, grantCurrent, refresh);
+    if (granted !== true) assertIssuedConversationShellRoute(plan);
+    return granted === true;
   };
 }
 
@@ -30,8 +41,10 @@ export function attachHostShellControlChannel(
   child: ChildProcess,
   authorization: HostShellSpawnAuthorization,
   signal?: AbortSignal,
-): { readonly rejected: boolean; readonly ready: Promise<boolean>; dispose(): void } {
-  const authorize = hostShellGrantAuthorizer(authorization);
+  plan?: HostShellExecutionPlan,
+): { readonly rejected: boolean; readonly routeChange?: ConversationShellRouteChangedError; readonly ready: Promise<boolean>; dispose(): void } {
+  const authorize = hostShellGrantAuthorizer(authorization, plan);
+  let routeChange: ConversationShellRouteChangedError | undefined;
   const channel = child.stdio[3] as Duplex | null | undefined;
   let state: "waiting" | "validating" | "granted" | "rejected" = "waiting";
   let finish!: (granted: boolean) => void;
@@ -61,7 +74,10 @@ export function attachHostShellControlChannel(
         signal?.removeEventListener("abort", reject);
         finish(true);
         return true;
-      }).then((granted) => { if (!granted) reject(); }, reject);
+      }).then((granted) => { if (!granted) reject(); }, (error: unknown) => {
+        if (error instanceof ConversationShellRouteChangedError) routeChange = error;
+        reject();
+      });
     });
     channel.on("end", reject);
     channel.on("error", reject);
@@ -69,6 +85,7 @@ export function attachHostShellControlChannel(
   }
   return {
     get rejected() { return state !== "granted"; },
+    get routeChange() { return routeChange; },
     ready,
     dispose() {
       reject();

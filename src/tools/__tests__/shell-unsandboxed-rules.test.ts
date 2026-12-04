@@ -1,6 +1,7 @@
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,6 +91,7 @@ async function run(input: {
   pm?: PermissionManager;
   beforeExecute?: (pm: PermissionManager) => void | Promise<void>;
   mockOutput?: string;
+  mockContainedOutput?: string;
   headless?: boolean;
 }) {
   arrangeSubstrate(input.substrate);
@@ -105,10 +107,13 @@ async function run(input: {
   const executeTool = tool.execute.bind(tool);
   const execute = vi.spyOn(tool, "execute");
   if (input.mockOutput !== undefined) execute.mockResolvedValue({ output: input.mockOutput, isError: false });
-  if (input.beforeExecute) {
-    execute.mockImplementation(async (...args) => {
-      await input.beforeExecute!(pm);
-      return executeTool(...args);
+  if (input.beforeExecute || input.mockContainedOutput !== undefined) {
+    execute.mockImplementation(async (args, context) => {
+      await input.beforeExecute?.(pm);
+      if (input.mockContainedOutput !== undefined && context.hostShellExecutionPlan?.sandboxed) {
+        return { output: input.mockContainedOutput, isError: false };
+      }
+      return executeTool(args, context);
     });
   }
   const registry = new ToolRegistry();
@@ -149,7 +154,7 @@ async function run(input: {
       ...(input.remoteControllerAuthority ? { trustOrigin: "tailnet-surface", remoteControllerAuthority: input.remoteControllerAuthority } : {}),
     }) },
   ));
-  return { result: result!, cards, settled, execute, decision: check.mock.results[0]?.value, pm, review };
+  return { result: requiredFixture(result), cards, settled, execute, decision: check.mock.results[0]?.value, pm, review };
 }
 
 const PRINTF_DENY: PermissionRule[] = [{ pattern: "Bash(printf *)", action: "deny" }];
@@ -556,7 +561,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     });
     const pm = new PermissionManager(join(dir, "permissions.json"));
     pm.setMode(mode);
-    const pending = run({ ...common, pm, command: "touch flip-marker", mockOutput: "contained fixture", answer: "allow-once", rules: [] });
+    const pending = run({ ...common, pm, command: "touch flip-marker", mockContainedOutput: "contained fixture", answer: "allow-once", rules: [] });
     try {
       await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before preparation"); })]);
       expect(spy.mock.calls[0]?.[1]?.fallbackReason).toBe("disabled-for-conversation");
@@ -571,6 +576,31 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
       resume.resolve();
       await pending;
       spy.mockRestore();
+    }
+  });
+
+  it("rechecks the selection before spawning even after entering the native handler", async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    pm.setMode("allow");
+    const beforeExecute = vi.fn().mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+    });
+    const pending = run({ ...common, pm, beforeExecute, command: "touch start-marker", mockContainedOutput: "contained fixture", rules: [] });
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before the handler"); })]);
+      pm.setConversationShellRoute("unsandboxed-rules", "contained");
+      resume.resolve();
+      const { result, execute, cards } = await pending;
+      expect(result.is_error, result.content).toBeUndefined();
+      expect(execute.mock.calls.map(([, ctx]) => ctx.hostShellExecutionPlan?.sandboxed)).toEqual([false, true]);
+      expect(cards).toHaveLength(0);
+      expect(existsSync(join(dir, "start-marker"))).toBe(false);
+    } finally {
+      resume.resolve();
+      await pending;
     }
   });
 
@@ -640,7 +670,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
       await vi.waitFor(() => expect(afterFlip()).toHaveLength(1));
       const [retainedBlock] = afterFlip();
       expect(retainedBlock).toMatchObject({ id: originalBlock?.id, status: "running", route: hostRoute });
-      expect(commandRouteLabel(retainedBlock!.route!, t)).toBe(commandRouteLabel(hostRoute, t));
+      expect(commandRouteLabel(requiredFixture(retainedBlock?.route), t)).toBe(commandRouteLabel(hostRoute, t));
 
       await endShellSession(sessionId);
       expect(listShellTasks(sessionId)).toEqual([]);
