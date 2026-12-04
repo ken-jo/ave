@@ -8,6 +8,7 @@ import {
   getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/asrt-sandbox.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
+import { recordMxcBackgroundShell } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
@@ -32,6 +33,7 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
   readonly floorPierces: readonly string[];
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
+  readonly backgroundable?: boolean;
 }
 
 export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
@@ -104,7 +106,15 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     }) }
     : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url }), environment: undefined };
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
-  lifecycle.defer(() => rm(staging, { recursive: true }));
+  let marked = false;
+  let verifiedExit = false;
+  lifecycle.defer(() => {
+    if (!marked || verifiedExit) return rm(staging, { recursive: true });
+  });
+  const recordOwner = (pid: number, executable: string): void => {
+    recordMxcBackgroundShell(staging, pid, executable);
+    marked = true;
+  };
   // macOS stages the cwd identity its supervisor and workload compare again; Linux stages the request alone, as before.
   const shellStart = cwdIdentity === undefined ? undefined : await stageMxcShellRequest(join(staging, "request.json"), request, cwdIdentity);
   const staged = shellStart ?? await writeMxcShellRequest(join(staging, "request.json"), request);
@@ -124,6 +134,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
     proxyPort: listener.port,
     narrowedWriteRoots: mandatory.narrowedWriteRoots,
+    holdsHostGit: cleanupGit !== undefined && writeRoots.length > 0,
+    checkBackend() {
+      assertAdmission();
+      programs?.validate();
+    },
     /** macOS spends a host permit at the workload's grant (`authorize`); Linux has no grant, so its caller spends it before start. */
     spendsPermitAtGrant: !linux,
     /** `authorize` is the caller's final check before user code runs; this route's own admission is checked inside it. */
@@ -143,6 +158,13 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           throw error;
         }
         const pid = launch.child.pid;
+        let backgroundMarkerError: unknown;
+        if (input.backgroundable && pid !== undefined) {
+          try { recordOwner(pid, programs.launcher); } catch (error) {
+            backgroundMarkerError = error;
+            revoke();
+          }
+        }
         const marked = pid === undefined ? Promise.resolve() : held.recordLauncher(pid).catch((error: unknown) => {
           revoke();
           return error;
@@ -164,21 +186,32 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           const recovered = takeMxcLinuxPlaceholderRecoveryNotice();
           if (recovered !== undefined || violation !== undefined) cleanupNotice = [violation, recovered, cleanupNotice].filter(Boolean).join("\n");
           if ("error" in outcome) throw outcome.error;
+          verifiedExit = !outcome.exit.cleanupUnverified;
           if (markerError !== undefined) throw markerError;
+          if (backgroundMarkerError !== undefined) throw backgroundMarkerError;
           return { ...outcome.exit, ...(cleanupNotice === undefined ? {} : { cleanupNotice }) };
         });
         lifecycle.jobStarted(completion);
-        return { child: launch.child, completion };
+        return { child: launch.child, completion, readiness: launch.readiness };
       }
       if (shellStart === undefined) throw new Error("macOS container shell request has no staged cwd identity");
       // A failed admission throws out of the final check, which withholds the grant.
       const launch = startMxcShellSupervisor(shellStart, input.timeoutMs, lifecycle.signal, revoke, label, undefined,
         (grant) => authorize(() => {
           assertAdmission();
+          if (input.backgroundable) {
+            const pid = launch.child.pid;
+            if (pid === undefined) return false;
+            recordOwner(pid, process.execPath);
+          }
           return grant();
         }));
-      lifecycle.jobStarted(launch.completion);
-      return launch;
+      const completion = launch.completion.then((exit) => {
+        verifiedExit = !exit.cleanupUnverified;
+        return exit;
+      });
+      lifecycle.jobStarted(completion);
+      return { ...launch, completion };
     },
   };
 }

@@ -258,6 +258,8 @@ export function startMxcShellSupervisor(
   const supervisor = takeShellSupervisor(location, label);
   const { child, owner, control, channel, exited } = supervisor;
   let ready = false;
+  let reportReady!: (ready: boolean) => void;
+  const readiness = new Promise<boolean>((resolve) => { reportReady = resolve; });
   let verified = false;
   let grantWithheld = false;
   // Once the grant is on its way the workload may run user code: no later failure can report the run as not started.
@@ -265,6 +267,7 @@ export function startMxcShellSupervisor(
   let receipt: ShellReceipt | undefined;
   let stopping: Promise<void> | undefined;
   let stopDeadline: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   let quitting = false;
   let settled = false;
   let settleLost!: () => void;
@@ -314,7 +317,11 @@ export function startMxcShellSupervisor(
       if (frame.type === "shell-cwd-verified" && !verified && !ready) {
         verified = true;
         grantRun();
-      } else if (frame.type === "shell-ready" && verified && !ready) ready = true;
+      } else if (frame.type === "shell-ready" && verified && !ready) {
+        ready = true;
+        reportReady(true);
+        if (timeoutMs === 0) clearTimeout(watchdog);
+      }
       else if (frame.type === "exit" || frame.type === "stopped" || frame.type === "error") receipt = frame;
       else throw new MxcProcessContractError("Unexpected shell supervisor frame");
     }
@@ -322,13 +329,14 @@ export function startMxcShellSupervisor(
   })().catch(() => { receipt = undefined; handleFailure(); });
 
   signal?.addEventListener("abort", handleAbort, { once: true });
-  const watchdog = setTimeout(handleFailure, timeoutMs + STOP_MS);
+  watchdog = setTimeout(handleFailure, (timeoutMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + STOP_MS);
   const completion = (async (): Promise<ShellOutcome & { readonly grantSent: boolean }> => {
     const result = await Promise.race([
       Promise.all([exited, readReceipts]).then(() => receipt === undefined ? lostOutcome(ready) : shellOutcome(receipt, ready)),
       lost.then(() => lostOutcome(ready)),
     ]).then((outcome) => withheldOutcome(outcome, grantWithheld && !grantSent && !ready));
     settled = true;
+    reportReady(false);
     clearTimeout(watchdog);
     clearTimeout(stopDeadline);
     signal?.removeEventListener("abort", handleAbort);
@@ -350,5 +358,5 @@ export function startMxcShellSupervisor(
   })();
   if (supervisor.failed) handleFailure();
   void channel.send(request).catch(handleFailure);
-  return { child, completion };
+  return { child, completion, readiness };
 }

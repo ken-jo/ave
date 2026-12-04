@@ -56,7 +56,8 @@ afterEach(async () => {
 
 function execute(command: string, background = false, signal?: AbortSignal, timeoutSeconds = 5) {
   return new BashTool().execute({ command, timeoutSeconds, run_in_background: background }, {
-    cwd: directory, extraAllowedDirectories: [], metadata: { ...identity }, ...(signal ? { abortSignal: signal } : {}),
+    cwd: directory, extraAllowedDirectories: [], metadata: { ...identity }, hostShellExecutionPlan: getHostShellExecutionPlan(),
+    ...(signal ? { abortSignal: signal } : {}),
   });
 }
 function agent<T>(run: () => Promise<T>) {

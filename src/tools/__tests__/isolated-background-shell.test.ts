@@ -1,0 +1,150 @@
+import { ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
+import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
+import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
+import { EgressGrantStore } from "../../permissions/egress-grants.js";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
+import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
+import { preparedShellCommand } from "../prepared-shell-invocation.js";
+import { backgroundShellManager, controlShellTask, endShellSession, listShellTasks, spawnWithSandbox } from "../shell-tools.js";
+import { prepareSandboxFixture } from "./support/prepared-shell.js";
+
+vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
+withSourceHostResources();
+
+const owner = { sessionId: "background-owner", turnId: "background-turn", toolUseId: "background-invocation" };
+const route = { kind: "contained", backend: "seatbelt" } as const;
+
+afterEach(() => {
+  setAgentTerminalObservationSink(undefined);
+  backgroundShellManager._resetForTest();
+  vi.clearAllMocks();
+});
+
+function fixture() {
+  const plan = buildHostShellExecutionPlan({ platform: "darwin", requestedSandbox: true, shellSubstrate: "mxc",
+    activeCapability: { kind: "asrt", platform: "darwin", confidence: "verified", reason: "test container",
+      confines: { filesystem: true, process: true, network: true } } });
+  const cwd = process.cwd();
+  const command = "printf ready";
+  const prepared = prepareSandboxFixture(command, cwd);
+  const home = preparedShellCommand(prepared).homePath!;
+  const ready = deferred<boolean>();
+  const completion = deferred<{ code: number; cancelled: boolean; timedOut: boolean; cleanupUnverified: boolean; rejected: boolean }>();
+  const out = new PassThrough();
+  const child = Object.assign(new ChildProcess(), { pid: 1234, stdout: out, stderr: new PassThrough() });
+  const started = deferred<void>();
+  const stop = vi.fn();
+  const finish = vi.fn();
+  const markBackground = vi.fn();
+  const output = vi.fn();
+  setAgentTerminalObservationSink({
+    start: () => ({
+      signal: new AbortController().signal, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn(),
+      write: output, finish, markBackground,
+    }),
+    egress: vi.fn(), releaseSessions: vi.fn(),
+  });
+  vi.mocked(prepareMxcPosixShellLaunch).mockImplementation(async (_input, lifecycle) => {
+    lifecycle.onRevoke(stop);
+    return {
+      proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
+      spendsPermitAtGrant: false, checkBackend: () => {},
+      start: () => {
+        lifecycle.jobStarted(completion.promise);
+        started.resolve();
+        return {
+          child: child as ReturnType<Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>["start"]>["child"],
+          readiness: ready.promise,
+          completion: completion.promise.then((exit) => ({ ...exit, runFailed: false, environmentFailed: false })),
+        };
+      },
+    };
+  });
+  const controller = new AbortController();
+  const start = (startInBackground: boolean, headless = false, seconds = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000) =>
+    runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
+      runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
+        spawnWithSandbox(command, cwd, [cwd], seconds, prepared, controller.signal, undefined,
+          undefined, false, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
+  return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, start };
+}
+
+describe.skipIf(process.platform === "win32")("isolated background Bash", () => {
+  it("B3 BG1 BG6 keeps the issued block, owned HOME and invocation when the turn ends", async () => {
+    const run = fixture();
+    const start = run.start(true);
+    await run.started.promise;
+    expect(run.finish).not.toHaveBeenCalled();
+    run.ready.resolve(true);
+    const result = await start;
+    const shellId = JSON.parse(result.output).shellId as string;
+    const setup = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0]![0];
+    expect(setup.timeoutMs).toBe(0);
+    expect(run.markBackground).toHaveBeenCalledExactlyOnceWith(shellId, false);
+    expect(listShellTasks(owner.sessionId)[0]).toMatchObject({ route, backgrounded: true, status: "running" });
+    run.controller.abort();
+    expect(run.stop).not.toHaveBeenCalled();
+    expect(egressInvocationAbortSignal(setup.egressToken)?.aborted).toBe(false);
+    expect(egressInvocationOwner(setup.egressToken)).toMatchObject({ kind: "shell", context: { sessionId: owner.sessionId } });
+    const ask = vi.fn(async () => ({ allow: false as const, reason: "denied by owner" }));
+    const decide = createEgressAskCallback({
+      identityStrength: () => "kernel-channel", ownerOf: egressInvocationOwner, abortSignalOf: egressInvocationAbortSignal,
+      grants: new EgressGrantStore(join(tmpdir(), "isolated-background-egress.json")), workerAllowedDomains: () => [],
+      networkRule: async () => undefined, shellAskEnabled: () => true, requester: () => ask, audit: vi.fn(),
+    });
+    await expect(decide({ host: "fixture.example", port: 443 }, {
+      attributionKey: setup.egressToken, identity: "listener", phase: "name",
+    })).resolves.toEqual({ allow: false, reason: "denied by owner" });
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ sessionId: owner.sessionId }));
+    expect(existsSync(run.home)).toBe(true);
+    run.out.write("after turn");
+    expect(backgroundShellManager.read(owner.sessionId, shellId)?.output).toBe("after turn");
+    const stopped = endShellSession(owner.sessionId, { forDeletion: true });
+    run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false });
+    await stopped;
+    expect(run.finish).toHaveBeenCalledTimes(1);
+    expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
+  });
+
+  it.each([[false, 600, 600_000], [true, 120, 1_800_000], [true, 9000, 7_200_000]])(
+    "keeps the foreground or headless deadline without re-launching",
+    async (headless, seconds, deadline) => {
+      const run = fixture();
+      const start = run.start(headless, headless, seconds);
+      await run.started.promise;
+      run.ready.resolve(true);
+      await run.ready.promise;
+      if (!headless) expect(controlShellTask(owner.sessionId, "background")).toMatchObject({ ok: true });
+      const result = await start;
+      expect(result.metadata.backgrounded).toBe(true);
+      expect(prepareMxcPosixShellLaunch).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0]![0].timeoutMs).toBe(deadline);
+      run.controller.abort();
+      expect(run.stop).not.toHaveBeenCalled();
+      run.completion.resolve({ code: 0, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: false });
+      await endShellSession(owner.sessionId);
+    },
+  );
+
+  it("BG4 keeps the start failure on the selected route and issues no background handle", async () => {
+    const run = fixture();
+    const start = run.start(true);
+    await run.started.promise;
+    run.ready.resolve(false);
+    run.completion.resolve({ code: -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: true });
+    expect(await start).toMatchObject({ isError: true, metadata: { sandboxAttempted: true } });
+    expect(run.markBackground).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+  });
+});

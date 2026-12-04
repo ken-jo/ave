@@ -96,6 +96,9 @@ export interface TerminalObservedCommand {
   timedOut?: true;
   signal?: NodeJS.Signals;
   nextCwd?: string;
+  backgroundShellId?: string;
+  holdsHostGit?: true;
+  cleanupUnverified?: true;
   canPrefill?: true;
   outputTail: string;
   outputTruncated: boolean;

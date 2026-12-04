@@ -168,12 +168,13 @@ describe("background output bounded waiting", () => {
     expect(manager.read("owner", f.shellId)?.output).toBe("private");
     expect(vi.getTimerCount()).toBe(0);
   });
-  it("retains the output cap and waits for completion when further bytes are dropped", async () => {
+  it("BG12 reports skipped output and keeps returning new output after the tail fills", async () => {
     const f = register(); f.stdout.emit("data", Buffer.from("x".repeat(MAX_OUTPUT_CHARS + 1)));
-    expect(manager.read("owner", f.shellId)?.output.length).toBe(MAX_OUTPUT_CHARS);
-    const pending = read(f.shellId, 1000); f.stdout.emit("data", Buffer.from("dropped"));
-    expect(vi.getTimerCount()).toBe(1); f.child.emit("close", 0);
-    expect(JSON.parse((await pending).output)).toMatchObject({ output: "", truncated: true, status: "exited" });
+    const initial = manager.read("owner", f.shellId);
+    expect(initial?.output.length).toBe(MAX_OUTPUT_CHARS);
+    expect(initial?.skipped).toBe(1);
+    const pending = read(f.shellId, 1000); f.stdout.emit("data", Buffer.from("new output"));
+    expect(JSON.parse((await pending).output)).toMatchObject({ output: "new output", truncated: true, status: "running" });
     expect(vi.getTimerCount()).toBe(0);
   });
   it.each([-1, 0.5, 30001, Infinity, NaN, "100", null])("rejects invalid wait %s during execution", async (waitMs) => {
@@ -242,12 +243,12 @@ describe("background completion waiting", () => {
     const f = register();
     const pending = read(f.shellId, 1000, undefined, "owner", "completion");
     f.stdout.emit("data", Buffer.from("x".repeat(MAX_OUTPUT_CHARS + 1)));
-    f.stderr.emit("data", Buffer.from("dropped"));
+    f.stderr.emit("data", Buffer.from("retained"));
     await vi.advanceTimersByTimeAsync(999);
     expect(vi.getTimerCount()).toBe(1);
     f.child.emit("close", 0);
     expect(JSON.parse((await pending).output)).toMatchObject({
-      status: "exited", output: "x".repeat(MAX_OUTPUT_CHARS), truncated: true,
+      status: "exited", output: "x".repeat(MAX_OUTPUT_CHARS - 8) + "retained", truncated: true, skipped: 9,
     });
     expect(manager.read("owner", f.shellId)?.output).toBe("");
     expect(vi.getTimerCount()).toBe(0);
@@ -404,5 +405,74 @@ describe("background cwd pin outcome", () => {
     expect((await settled(f.shellId)).body).toMatchObject({ status: "failed", output: "", completion: t("shellExecution.cwdPinLost") });
     other();
     expect(manager.read("owner", f.shellId)).toBeUndefined();
+  });
+});
+
+describe("contained background shell ownership", () => {
+  function contained(sessionId: string, checkBackend?: () => void) {
+    let complete!: (exit: { status: "killed" | "failed" | "exited"; exitCode: number | null; cleanupUnverified: boolean }) => void;
+    const completion = new Promise<Parameters<typeof complete>[0]>((resolve) => { complete = resolve; });
+    const stop = vi.fn();
+    const shellId = manager.registerContained({
+      sessionId, command: "work", cwd: process.cwd(), startedAt: new Date().toISOString(),
+      completion, stop, initialOutput: "", outputStart: 0, checkBackend,
+    });
+    return { shellId, stop, complete };
+  }
+
+  it("BG1 BG2 BG3 uses the existing handle and trusts only the contained exit verdict", async () => {
+    const run = contained("owner");
+    const other = contained("other");
+    expect(manager.kill("other", run.shellId)).toBeUndefined();
+    expect(listShellTasks("owner").map((task) => task.shellId)).toEqual([run.shellId]);
+    expect(manager.stop("owner", run.shellId)).toBe(true);
+    const pending = manager.kill("owner", run.shellId)!;
+    expect(pending.status).toBe("running");
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(other.stop).not.toHaveBeenCalled();
+    run.complete({ status: "killed", exitCode: null, cleanupUnverified: true });
+    await expect(pending.final).resolves.toMatchObject({ status: "failed", isError: true });
+    await expect(endShellSession("owner", { forDeletion: true })).rejects.toMatchObject({ code: "shell-cleanup-unproven" });
+    other.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
+  });
+
+  it("BG5 reads an owned handle and appends output without changing process ownership", async () => {
+    const run = contained("owner");
+    manager.appendOutput("other", run.shellId, "foreign");
+    const pending = read(run.shellId, 1000);
+    manager.appendOutput("owner", run.shellId, "owned");
+    expect(JSON.parse((await pending).output)).toMatchObject({ status: "running", output: "owned" });
+    expect(run.stop).not.toHaveBeenCalled();
+    run.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
+  });
+
+  it("BG4 reports owned ids at four tasks per conversation and twelve contained tasks globally", async () => {
+    const active = Array.from({ length: 12 }, (_, index) => contained("owner-" + Math.floor(index / 4)));
+    expect(manager.capacityRefusal("owner-0", true)).toContain(active[0]!.shellId);
+    expect(manager.capacityRefusal("owner-3", true)).toContain(active[11]!.shellId);
+    expect(manager.capacityRefusal("owner-3", false)).toBeUndefined();
+    for (const run of active) run.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.capacityRefusal("owner-0", true)).toBeUndefined();
+  });
+
+  it("BG6 BG7 BG10 keeps admitted tasks through reconciliation and awaits backend loss and quit", async () => {
+    const checkBackend = vi.fn();
+    const lost = contained("owner", checkBackend);
+    const healthy = contained("other");
+    manager.reconcileContainedShells();
+    expect(lost.stop).not.toHaveBeenCalled();
+    checkBackend.mockImplementation(() => { throw new Error("Backend lost"); });
+    manager.reconcileContainedShells();
+    expect(lost.stop).toHaveBeenCalledOnce();
+    expect(healthy.stop).not.toHaveBeenCalled();
+    lost.complete({ status: "killed", exitCode: null, cleanupUnverified: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listShellTasks("owner")[0]).toMatchObject({ status: "killed", endedBy: "backend-lost" });
+    const quit = manager.stopAllContainedBackground(new AbortController().signal);
+    expect(healthy.stop).toHaveBeenCalledOnce();
+    healthy.complete({ status: "killed", exitCode: null, cleanupUnverified: false });
+    await quit;
+    expect(listShellTasks("other")[0]).toMatchObject({ status: "killed", endedBy: "app-quit" });
   });
 });

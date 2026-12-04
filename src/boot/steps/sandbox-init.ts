@@ -101,6 +101,20 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     logPermissionEvent("ave_home_privacy_refused", { sessionId: permissionLogId("extensions") }, "warn");
   });
 
+  if (process.platform === "darwin" || process.platform === "linux") {
+    const { sweepMxcBackgroundShells } = await import("../../permissions/mxc-background-shell-marker.js");
+    try {
+      await sweepMxcBackgroundShells();
+    } catch (error) {
+      log.warn({ err: error }, "boot: background shell recovery could not be completed");
+    }
+    const monitor = ctx.host.desktop?.powerMonitor;
+    if (monitor) {
+      const { backgroundShellManager } = await import("../../tools/shell-tools.js");
+      monitor.on("resume", backgroundShellManager.reconcileContainedShells);
+    }
+  }
+
   // On macOS/Linux, failed explicit activation aborts; failed settings activation warns and continues without isolation.
   // Windows failures always warn and continue; its runtime provides filesystem and network confinement without process isolation.
   {

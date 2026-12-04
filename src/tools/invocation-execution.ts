@@ -722,13 +722,22 @@ export async function executeAuthorizedToolInvocation(
     ? () => {
         const capture = toolOutputCaptureFactory(toolUse.id);
         ownedOutputCapture = capture;
+        let shellTaskOwnsCapture = false;
         return {
           captureId: capture.captureId,
+          abandon: capture.abandon,
+          read: capture.read,
+          retainForShellTask: () => {
+            capture.retainForShellTask?.();
+            shellTaskOwnsCapture = true;
+            if (ownedOutputCapture === capture) ownedOutputCapture = undefined;
+          },
           append: (chunk: Uint8Array) => capture.append(chunk),
           waitForDrain: () => capture.waitForDrain(),
           finish: async (interrupted?: boolean) => {
-            outputArtifact = await capture.finish(interrupted);
-            return outputArtifact;
+            const info = await capture.finish(interrupted);
+            if (!shellTaskOwnsCapture) outputArtifact = info;
+            return info;
           },
         };
       }

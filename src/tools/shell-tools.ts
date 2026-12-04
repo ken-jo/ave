@@ -1,4 +1,5 @@
-import type { CommandNotRunReason } from "../shared/agent-observation.js";
+import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
+import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
@@ -7,7 +8,9 @@ import type {
   ToolOutputArtifactInfo,
   ToolOutputCapture,
 } from "../shared/tool-output-artifact.js";
-import type { ShellTask, ShellTaskAction, ShellTaskActionResult } from "../shared/shell-tasks.js";
+import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
+import { isUnicodeBoundary, readBoundedTextWindow } from "../shared/bounded-tool-output.js";
+import type { ConversationShellTask, ShellTask, ShellTaskAction, ShellTaskActionResult, ShellTaskEndReason } from "../shared/shell-tasks.js";
 import { SHELL_TASK_OUTPUT_PREVIEW_CHARS } from "../shared/shell-tasks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger, logger } from "../lib/logger.js";
@@ -368,7 +371,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   let paused = false;
   let backgroundOutput: ((chunk: string) => void) | undefined;
   let handoffOutput = "";
-  let handoffTruncated = false;
+  let handoffStart = 0;
   const handoffStdoutDecoder = new StringDecoder("utf8");
   const handoffStderrDecoder = new StringDecoder("utf8");
   const observationDecoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
@@ -380,11 +383,10 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   };
   const retainHandoffOutput = (decoded: string): void => {
     if (!options.retainForHandoff) return;
-    const remaining = MAX_OUTPUT_CHARS - handoffOutput.length;
-    let retained = decoded.slice(0, remaining);
-    if (retained.length > 0 && /[\uD800-\uDBFF]$/.test(retained)) retained = retained.slice(0, -1);
-    handoffOutput += retained;
-    handoffTruncated ||= retained.length < decoded.length;
+    const combined = handoffOutput + decoded;
+    const start = tailStart(combined);
+    handoffOutput = combined.slice(start);
+    handoffStart += start;
   };
   // The probe reports on stderr; its bytes never reach the display buffer,
   // the output artifact, or live progress.
@@ -409,6 +411,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     // accumulated before reservation is replayed once, in observed order.
     if (!capture && factory && size + chunk.length > OUTPUT_CAP) {
       capture = factory();
+      if (backgroundOutput) capture.retainForShellTask?.();
       if (size > 0) append(buffer.subarray(0, size));
     }
     append(chunk);
@@ -425,7 +428,11 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
   return {
     collect(chunk: Buffer): void {
       observe("stdout", chunk);
-      if (backgroundOutput) { backgroundOutput(handoffStdoutDecoder.write(chunk)); return; }
+      if (backgroundOutput) {
+        backgroundOutput(handoffStdoutDecoder.write(chunk));
+        collect(chunk);
+        return;
+      }
       if (finalized) return;
       retainHandoffOutput(handoffStdoutDecoder.write(chunk));
       collect(chunk);
@@ -436,6 +443,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
         const filtered = probeFilter === undefined ? chunk : probeFilter.push(chunk);
         observe("stderr", filtered);
         backgroundOutput(handoffStderrDecoder.write(filtered));
+        collect(filtered);
         return;
       }
       if (finalized) return;
@@ -451,6 +459,7 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
     },
     handOffOutput(sink: (chunk: string) => void): void {
       backgroundOutput = sink;
+      live?.close();
       // Finalizing a foreground artifact must not leave the continuing pipes paused.
       child.stdout.resume();
       child.stderr.resume();
@@ -461,12 +470,15 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
           const rest = probeFilter.flush();
           observe("stderr", rest);
           backgroundOutput(handoffStderrDecoder.write(rest));
+          collect(rest);
         }
         backgroundOutput(handoffStdoutDecoder.end());
         backgroundOutput(handoffStderrDecoder.end());
       }
       backgroundOutput = undefined;
     },
+    retainCaptureForShellTask(): void { capture?.retainForShellTask?.(); },
+    outputCapture(): ToolOutputCapture | undefined { return capture; },
     finishObservation(outcome: ObservedCommandOutcome): void {
       if (observationFinished) return;
       observationFinished = true;
@@ -476,8 +488,8 @@ function createOutputCollector(child: Pick<PipedChild, "stdout" | "stderr">, opt
       options.observation.finish(outcome);
     },
     abandonCapture(): void { capture?.abandon?.(); },
-    handoffSnapshot(): { output: string; truncated: boolean } {
-      return { output: handoffOutput, truncated: handoffTruncated };
+    handoffSnapshot(): { output: string; outputStart: number; truncated: boolean } {
+      return { output: handoffOutput, outputStart: handoffStart, truncated: handoffStart > 0 };
     },
     /** The shell's final directory as it reported it, when the probe completed. */
     reportedCwd(): string | undefined {
@@ -601,8 +613,7 @@ const shellTimeoutSchema = z.number().int().min(1)
  * depth on top of an already-unforgeable handle.
  *
  * Output model: stdout and stderr are appended to a single combined buffer in
- * arrival order (a terminal-like transcript), capped at
- * {@link MAX_OUTPUT_CHARS}. Once the cap is reached the buffer stops growing and
+ * arrival order, retaining the newest {@link MAX_OUTPUT_CHARS} characters in memory.
  * `truncated` latches true — so the read cursor is never invalidated and
  * incremental reads stay correct.
  */
@@ -634,11 +645,15 @@ interface BackgroundShellEntry {
   command: string;
   contained?: ContainedBackgroundShell;
   terminal?: ContainedBackgroundExit;
+  endedBy?: ShellTaskEndReason;
   status: BackgroundShellStatus;
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   output: string;
   outputStart: number;
+  spill?: { capture: ToolOutputCapture; artifact: ToolOutputArtifactInfo };
+  abandonSpill?: () => void;
+  writeSpill?: (text: string) => void;
   outputTruncated: boolean;
   readCursor: number;
   startedAt: string;
@@ -660,6 +675,7 @@ interface ContainedBackgroundExit {
   status: Exclude<BackgroundShellStatus, "running">;
   exitCode: number | null;
   cleanupUnverified: boolean;
+  endedBy?: ShellTaskEndReason;
   completion?: string;
   metadata?: Record<string, unknown>;
 }
@@ -668,9 +684,12 @@ interface ContainedBackgroundShell {
   sessionId: string;
   command: string;
   cwd: string;
+  route?: CommandRoute;
   startedAt: string;
   completion: Promise<ContainedBackgroundExit>;
   stop: () => void;
+  checkBackend?: () => void;
+  outputCapture?: () => ToolOutputCapture | undefined;
   initialOutput: string;
   outputStart: number;
 }
@@ -683,6 +702,7 @@ interface BackgroundShellReadResult {
   /** New output since the previous read (advances the cursor). */
   output: string;
   skipped?: number;
+  spillAvailable?: true;
   /** True when output fell outside the retained tail. */
   truncated: boolean;
   command: string;
@@ -755,16 +775,19 @@ export interface BackgroundShellManager {
     /** An adopted foreground pipe keeps its existing filter and forwards output. */
     captureOutput?: boolean;
     initialOutput?: string;
+    initialOutputStart?: number;
     initialOutputTruncated?: boolean;
+    outputCaptureFactory?: BoundOutputCaptureFactory;
     observation?: AgentTerminalObservationLease;
     control?: HostShellControl;
     /** The working-directory hold's report, read once the child closes. */
     held?: HeldWindowsRun;
   }): string;
   registerContained(input: ContainedBackgroundShell): string;
-  containedCapacityRefusal(sessionId: string): string | undefined;
+  capacityRefusal(sessionId: string, contained: boolean): string | undefined;
   stopSessionContainedShells(sessionId: string): Promise<boolean>;
   stopAllContainedBackground(signal: AbortSignal): Promise<void>;
+  reconcileContainedShells(): void;
   registerBroker(input: {
     sessionId: string;
     command: string;
@@ -775,6 +798,7 @@ export interface BackgroundShellManager {
     observation?: AgentTerminalObservationLease;
   }): string;
   isBrokerShell(sessionId: string, shellId: string): boolean;
+  isContainedShell(shellId: string): boolean;
   readBroker(
     sessionId: string,
     shellId: string,
@@ -790,7 +814,8 @@ export interface BackgroundShellManager {
     signal?: AbortSignal,
   ): Promise<BackgroundShellReadResult | ToolExecutionResult | undefined>;
   read(sessionId: string, shellId: string): BackgroundShellReadResult | undefined;
-  list(sessionId: string): ShellTask[];
+  readSpill(sessionId: string, shellId: string, offset: number): ToolExecutionResult;
+  list(sessionId?: string): ConversationShellTask[];
   appendOutput(sessionId: string, shellId: string, chunk: string): void;
   waitForOutput(sessionId: string, shellId: string, waitMs: number, signal?: AbortSignal, waitFor?: BackgroundShellWaitFor): Promise<void>;
   kill(sessionId: string, shellId: string): BackgroundShellReadResult | undefined;
@@ -1195,6 +1220,7 @@ function createManager(): BackgroundShellManager {
     entry.observation?.write(chunk);
     const joined = entry.output + chunk;
     const overflow = tailStart(joined);
+    entry.writeSpill?.(chunk);
     entry.output = joined.slice(overflow);
     entry.outputStart += overflow;
     entry.outputTruncated ||= overflow > 0;
@@ -1213,6 +1239,7 @@ function createManager(): BackgroundShellManager {
       ...(failedPin(entry.pin) ? {} : { exitCode: entry.exitCode, signal: entry.signal }),
       output,
       ...(skipped > 0 ? { skipped } : {}),
+      ...(entry.spill?.capture.read && entry.spill.artifact.status !== "unavailable" ? { spillAvailable: true as const } : {}),
       truncated: entry.outputTruncated,
       command: entry.command,
       ...(entry.terminal?.completion === undefined ? {} : { completion: entry.terminal.completion }),
@@ -1237,9 +1264,10 @@ function createManager(): BackgroundShellManager {
     return entry?.sessionId === sessionId ? entry : undefined;
   };
 
-  const stopOwned = (sessionId: string, shellId: string): BackgroundShellEntry | undefined => {
+  const stopOwned = (sessionId: string, shellId: string, reason: ShellTaskEndReason): BackgroundShellEntry | undefined => {
     const entry = owned(sessionId, shellId);
     if (!entry) return undefined;
+    if (entry.contained && entry.status === "running" && !entry.stopRequested) entry.endedBy = reason;
     if (entry.held === undefined && entry.contained === undefined && entry.status === "running") entry.status = "killed";
     entry.terminate();
     notify(entry);
@@ -1266,7 +1294,7 @@ function createManager(): BackgroundShellManager {
   };
 
   return {
-    register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputTruncated = false, observation, control, held }): string {
+    register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, observation, control, held }): string {
       // Keep the registry lean within a long-lived session: drop this session's
       // already-finished shells whose output has been fully read before adding a
       // new one. Never-read terminal shells are preserved (the model may still
@@ -1279,6 +1307,7 @@ function createManager(): BackgroundShellManager {
           e.contained === undefined &&
           e.status !== "running" &&
           e.delivered &&
+          e.spill === undefined &&
           e.readCursor === e.outputStart + e.output.length &&
           // Output read while a held run was still running does not carry its verdict.
           e.terminal?.cleanupUnverified !== true
@@ -1320,7 +1349,7 @@ function createManager(): BackgroundShellManager {
         exitCode: null,
         signal: null,
         output: initialOutput.slice(tailStart(initialOutput)),
-        outputStart: tailStart(initialOutput),
+        outputStart: initialOutputStart + tailStart(initialOutput),
         outputTruncated: initialOutputTruncated,
         readCursor: 0,
         startedAt,
@@ -1336,6 +1365,34 @@ function createManager(): BackgroundShellManager {
       shells.set(shellId, entry);
 
       const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+      let capture: ToolOutputCapture | undefined;
+      let pipesPaused = false;
+      if (outputCaptureFactory) {
+        entry.abandonSpill = () => capture?.abandon?.();
+        entry.writeSpill = (chunk) => {
+          try {
+            if (!capture && entry.output.length + chunk.length > MAX_OUTPUT_CHARS) {
+              capture = outputCaptureFactory();
+              capture.retainForShellTask?.();
+              capture.append(Buffer.from(entry.output));
+            }
+            if (!capture || capture.append(Buffer.from(chunk)) || pipesPaused) return;
+            pipesPaused = true;
+            child.stdout?.pause();
+            child.stderr?.pause();
+            const resume = () => {
+              pipesPaused = false;
+              child.stdout?.resume();
+              child.stderr?.resume();
+            };
+            void capture.waitForDrain().then(resume, resume);
+          } catch (err) {
+            shellTaskLog.warn({ err }, "background shell output spill could not be captured");
+            entry.abandonSpill?.();
+            entry.writeSpill = undefined;
+          }
+        };
+      }
       const onStdout = (c: Buffer): void => append(entry, decoders.stdout.write(c));
       const onStderr = (c: Buffer): void => append(entry, decoders.stderr.write(c));
       if (captureOutput) {
@@ -1359,8 +1416,18 @@ function createManager(): BackgroundShellManager {
         observation?.finish(hostProcessOutcome(child, control, { exitCode: code,
           status: entry.status === "killed" ? "cancelled" : entry.status === "failed" || code !== 0 ? "failed" : "completed",
         }));
-        settled();
-        notify(entry);
+        const finish = () => { settled(); notify(entry); };
+        if (capture === undefined) finish();
+        else {
+          const spill = capture;
+          entry.writeSpill = undefined;
+          void spill.finish().then((artifact) => {
+            if (artifact.status !== "unavailable") entry.spill = { capture: spill, artifact };
+          }).catch((err: unknown) => {
+            shellTaskLog.warn({ err }, "background shell output spill could not be published");
+            spill.abandon?.();
+          }).finally(finish);
+        }
       };
       // A held run has one end, its verdict: close, a started child's error and a stop all wait for it.
       if (held !== undefined) {
@@ -1387,7 +1454,7 @@ function createManager(): BackgroundShellManager {
     registerContained(input) {
       for (const entry of shells.values()) {
         if (entry.sessionId === input.sessionId && entry.contained && entry.delivered
-          && entry.readCursor === entry.outputStart + entry.output.length && entry.terminal?.cleanupUnverified === false) {
+          && entry.spill === undefined && entry.readCursor === entry.outputStart + entry.output.length && entry.terminal?.cleanupUnverified === false) {
           shells.delete(entry.shellId);
         }
       }
@@ -1414,6 +1481,7 @@ function createManager(): BackgroundShellManager {
           input.stop();
         },
         waiters: new Set(),
+        abandonSpill: () => input.outputCapture?.()?.abandon?.(),
         settled: new Promise((resolve) => { settle = resolve; }),
         delivered: false,
       };
@@ -1424,29 +1492,34 @@ function createManager(): BackgroundShellManager {
           completion: t("sandboxPolicy.containerShellCleanupUnverified") };
       }).then((exit) => {
         entry.terminal = exit;
+        const capture = input.outputCapture?.();
+        const artifact = normalizeToolOutputArtifactInfo(exit.metadata?.outputArtifact);
+        if (capture && artifact && artifact.status !== "unavailable") entry.spill = { capture, artifact };
         entry.exitCode = exit.exitCode;
         entry.status = exit.cleanupUnverified ? "failed" : exit.status;
+        entry.endedBy = exit.cleanupUnverified ? "cleanup-unverified" : entry.endedBy ?? exit.endedBy;
         settle();
         notify(entry);
       });
       return shellId;
     },
 
-    containedCapacityRefusal(sessionId) {
+    capacityRefusal(sessionId, isContained) {
       const running = [...shells.values()].filter((entry) => entry.status === "running");
       const brokers = [...brokerShells.values()].filter((entry) => entry.status === "running");
       const local = [...running, ...brokers].filter((entry) => entry.sessionId === sessionId);
       const contained = running.filter((entry) => entry.contained !== undefined);
-      const blocked = local.length >= 4 ? local : contained.length >= 12 ? contained : undefined;
+      const blocked = local.length >= 4 ? local : isContained && contained.length >= 12 ? contained : undefined;
       if (blocked) return "Background command limit reached. Stop a running command first: " +
         blocked.map((entry) => entry.shellId).join(", ") + ".";
     },
 
     async stopSessionContainedShells(sessionId) {
       const entries = [...shells.values()].filter((entry) => entry.contained !== undefined && entry.sessionId === sessionId);
-      for (const entry of entries) entry.terminate();
+      for (const entry of entries) stopOwned(sessionId, entry.shellId, "conversation-closed");
       await Promise.all(entries.map((entry) => entry.settled));
       for (const entry of entries) {
+        entry.abandonSpill?.();
         if (entry.terminal?.cleanupUnverified === false) shells.delete(entry.shellId);
       }
       return entries.every((entry) => entry.terminal?.cleanupUnverified === false);
@@ -1454,7 +1527,7 @@ function createManager(): BackgroundShellManager {
 
     async stopAllContainedBackground(signal) {
       const entries = [...shells.values()].filter((entry) => entry.contained !== undefined);
-      for (const entry of entries) entry.terminate();
+      for (const entry of entries) stopOwned(entry.sessionId, entry.shellId, "app-quit");
       try {
         await raceWithAbort(Promise.all(entries.map((entry) => entry.settled)), signal);
       } finally {
@@ -1462,6 +1535,15 @@ function createManager(): BackgroundShellManager {
           if (entry.terminal?.cleanupUnverified !== false) {
             shellTaskLog.warn({ shellId: entry.shellId }, "contained shell exit was not confirmed");
           }
+        }
+      }
+    },
+
+    reconcileContainedShells() {
+      for (const entry of shells.values()) {
+        if (entry.status !== "running" || entry.stopRequested || entry.contained === undefined) continue;
+        try { entry.contained.checkBackend?.(); } catch {
+          stopOwned(entry.sessionId, entry.shellId, "backend-lost");
         }
       }
     },
@@ -1498,6 +1580,7 @@ function createManager(): BackgroundShellManager {
     isBrokerShell(sessionId, shellId): boolean {
       return ownedBroker(sessionId, shellId) !== undefined;
     },
+    isContainedShell(shellId) { return shells.get(shellId)?.contained !== undefined; },
 
     async readBroker(sessionId, shellId, waitMs, actor, signal, waitFor) {
       const entry = ownedBroker(sessionId, shellId);
@@ -1583,18 +1666,30 @@ function createManager(): BackgroundShellManager {
       return entry ? snapshot(entry) : undefined;
     },
 
-    list(sessionId): ShellTask[] {
-      const local = [...shells.values()].filter((entry) => entry.sessionId === sessionId).map((entry): ShellTask => {
+    readSpill(sessionId, shellId, offset) {
+      const spill = owned(sessionId, shellId)?.spill;
+      const text = spill?.capture.read?.(spill.artifact);
+      if (text == null) return { output: "Background shell output spill is unavailable.", isError: true };
+      if (offset > text.length || !isUnicodeBoundary(text, offset)) return { output: "Invalid background shell spill offset.", isError: true };
+      const window = readBoundedTextWindow(text, offset, OUTPUT_CAP);
+      return { output: JSON.stringify({ shellId, ...window, partial: spill?.artifact.status === "partial" }), isError: false };
+    },
+
+    list(sessionId): ConversationShellTask[] {
+      const accepts = (entry: { sessionId: string }) => sessionId === undefined || entry.sessionId === sessionId;
+      const local = [...shells.values()].filter(accepts).map((entry): ConversationShellTask => {
         const completion = entry.terminal?.completion ?? (entry.status === "running" ? undefined : cwdPinCompletion(entry.pin, entry.stopRequested)?.text);
         return {
-          shellId: entry.shellId, command: entry.command, startedAt: entry.startedAt,
+          shellId: entry.shellId, command: entry.command, startedAt: entry.startedAt, sessionId: entry.sessionId,
+          cwd: entry.contained?.cwd, route: entry.contained?.route,
+          endedBy: entry.status === "running" ? undefined : entry.endedBy,
           status: entry.status, backgrounded: true, canBackground: false, canStop: entry.status === "running",
           ...shellTaskOutputPreview(completion === undefined ? entry.output : `${entry.output}\n${completion}`, entry.outputTruncated),
         };
       });
       // Broker lifecycle actions require a fresh tool authority; the UI does not mint one.
-      return [...local, ...[...brokerShells.values()].filter((entry) => entry.sessionId === sessionId).map((entry): ShellTask => ({
-        shellId: entry.shellId, command: entry.command, startedAt: "", status: entry.status,
+      return [...local, ...[...brokerShells.values()].filter(accepts).map((entry): ConversationShellTask => ({
+        shellId: entry.shellId, command: entry.command, startedAt: "", status: entry.status, sessionId: entry.sessionId,
         backgrounded: true, canBackground: false, canStop: false, output: "", outputTruncated: false,
       }))];
     },
@@ -1637,14 +1732,14 @@ function createManager(): BackgroundShellManager {
     },
 
     kill(sessionId, shellId): BackgroundShellReadResult | undefined {
-      const entry = stopOwned(sessionId, shellId);
+      const entry = stopOwned(sessionId, shellId, "stopped-by-agent");
       if (!entry) return undefined;
       const result = snapshot(entry);
       // The stopped entry itself answers, so the verdict reaches this caller whatever happens to the registry meanwhile.
       return result.status === "running" ? { ...result, final: entry.settled.then(() => snapshot(entry)) } : result;
     },
 
-    stop(sessionId, shellId): boolean { return stopOwned(sessionId, shellId) !== undefined; },
+    stop(sessionId, shellId): boolean { return stopOwned(sessionId, shellId, "stopped-by-user") !== undefined; },
 
     async waitForLocalCleanup(sessionId): Promise<void> {
       while (localCleanup.has(sessionId)) await Promise.all([...localCleanup.get(sessionId)!]);
@@ -1666,8 +1761,9 @@ function createManager(): BackgroundShellManager {
       let disposed = 0;
       for (const entry of [...shells.values()]) {
         if (entry.sessionId !== sessionId) continue;
-        entry.terminate();
         if (entry.contained !== undefined) continue;
+        entry.terminate();
+        entry.abandonSpill?.();
         entry.observation?.revoke();
         shells.delete(entry.shellId);
         notify(entry);
@@ -1795,6 +1891,16 @@ export function listShellTasks(sessionId: string): ShellTask[] {
   ];
 }
 
+export function listAllShellTasks(): ConversationShellTask[] {
+  return backgroundShellManager.list();
+}
+
+export function stopAllShellTasks(sessionId?: string): void {
+  for (const task of backgroundShellManager.list(sessionId)) {
+    if (task.canStop) backgroundShellManager.stop(task.sessionId, task.shellId);
+  }
+}
+
 export function controlShellTask(sessionId: string, action: ShellTaskAction, shellId?: string): ShellTaskActionResult {
   if (action === "background") {
     const task = shellId === undefined
@@ -1825,12 +1931,20 @@ export async function endShellSession(sessionId: string, options?: { forDeletion
     : terminalCleanup;
   const shellCleanup = Promise.all([
     backgroundShellManager.stopSessionHeldShells(sessionId), backgroundShellManager.waitForLocalCleanup(sessionId),
-    backgroundShellManager.stopSessionContainedShells(sessionId),
   ]);
+  const containedCleanup = raceWithTimeout(
+    backgroundShellManager.stopSessionContainedShells(sessionId),
+    TOOL_TIMEOUT_POLICY.containedBackgroundStopWaitMs,
+    () => new ShellSessionCleanupError("shell-cleanup-unproven"),
+  ).catch((error: unknown) => {
+    if (options?.forDeletion) throw error;
+    shellTaskLog.warn({ err: error }, "contained background shell stop is awaiting confirmation");
+    return false;
+  });
   const shellsStopped = options?.forDeletion === true
     ? raceWithTimeout(shellCleanup, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, () => new ShellSessionCleanupError("shell-cleanup-unproven"))
     : shellCleanup;
-  const [, [, , containedStopped]] = await Promise.all([terminalStopped, shellsStopped]);
+  const [, , containedStopped] = await Promise.all([terminalStopped, shellsStopped, containedCleanup]);
   if (options?.forDeletion === true && (!containedStopped || backgroundShellManager.hasPendingHeldShells(sessionId))) {
     throw new ShellSessionCleanupError("shell-cleanup-unproven");
   }
@@ -2194,6 +2308,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (hostShellPlan.mode === "asrt") {
       const spawnCwd = hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd;
       const sessionId = boundarySessionOf(ctx);
+      const contained = hostShellPlan.substrate === "mxc" &&
+        (hostShellPlan.platform === "darwin" || hostShellPlan.platform === "linux");
+      const backgroundable = contained && sessionId !== undefined && !holdsOutput &&
+        hostSpawnAuthorization === undefined && !hostShellPlan.requiresExplicitUserApproval;
+      const startInBackground = backgroundable && input.run_in_background === true;
       // The executor binds before approval. Direct tool callers bind after the
       // same path check; an existing binding never consults ambient state again.
       bindPreparedShellExecutableReadPaths(prepared);
@@ -2213,39 +2332,35 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         writePaths,
         input.timeoutSeconds, prepared, ctx.abortSignal, outputCapture,
         outputProgress, holdsOutput, sessionId, hostSpawnAuthorization, hostShellPlan,
+        backgroundable ? { start: startInBackground,
+          headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
       return withBackgroundUnavailable(
         trackSessionCwd(checked.result, resolvedCwd, ctx, checked.observation),
-        input.run_in_background === true,
+        input.run_in_background === true && !startInBackground,
       );
     }
 
-    // Clean plain host-shell path — the ONLY path that may background. The ASRT
-    // sandbox is a process-global singleton (cleanupAfterCommand), so a
-    // backgrounded ASRT command running concurrently with the next tool would
-    // corrupt the shared sandbox state; background execution is therefore
-    // confined to the unsandboxed plain path, and the one-shot-permit routes
-    // (explicit host, Windows Plan B, requested-but-unavailable sandbox:
-    // requiresExplicitUserApproval) are excluded so a command cannot outlive
-    // its single-use authorization.
+    // The plain host route can detach only when no one-shot approval is spent.
     if (
       input.run_in_background === true &&
       !holdsOutput &&
-      (!hostShellPlan.requiresExplicitUserApproval || disposableExecution)
+      ((!hostShellPlan.requiresExplicitUserApproval && hostSpawnAuthorization === undefined) || disposableExecution)
     ) {
       await refreshShellRemoteAuthority();
       assertShellRemoteAuthority();
       const result = await spawnBackground(input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd,
-        sessionIdFromContext(ctx), prepared, hostSpawnAuthorization, ctx.abortSignal);
+        sessionIdFromContext(ctx), prepared, hostSpawnAuthorization, ctx.abortSignal, outputCapture);
       return disposableExecution ? withDisposableExecutionMetadata(result) : withUnsandboxedExecutionPlan(result, hostShellPlan);
     }
 
     const checked = await checkedShellResult(() => spawnWithTimeout(
       input.command, hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd, input.timeoutSeconds, prepared, ctx.abortSignal,
       outputCapture, outputProgress, hostSpawnAuthorization,
-      sessionIdFromContext(ctx), !holdsOutput && !hostShellPlan.requiresExplicitUserApproval && !disposableExecution && process.platform !== "win32",
+      sessionIdFromContext(ctx), !holdsOutput && !hostShellPlan.requiresExplicitUserApproval && hostSpawnAuthorization === undefined &&
+        !disposableExecution && process.platform !== "win32",
       holdsOutput,
     ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
       { command: input.command, cwd: resolvedCwd, plan: hostShellPlan, disposable: disposableExecution });
@@ -2566,7 +2681,7 @@ async function startBrokeredBash(
  * background shell runs until it exits, bash_kill, session end, or app quit.
  */
 async function spawnBackground(command: string, cwd: string, sessionId: string, prepared: PreparedShellInvocation,
-  authorization?: HostShellSpawnAuthorization, signal?: AbortSignal): Promise<SpawnResult> {
+  authorization?: HostShellSpawnAuthorization, signal?: AbortSignal, outputCaptureFactory?: BoundOutputCaptureFactory): Promise<SpawnResult> {
   const releaseClaim = claimPreparedShellInvocation(prepared);
   try {
    const prelude = authorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(authorization.cwdIdentity, "bash", process.platform);
@@ -2577,6 +2692,13 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
       isError: true,
       metadata: { backgroundUnavailable: true },
     };
+  }
+  if (process.platform !== "win32") {
+    const refusal = backgroundShellManager.capacityRefusal(sessionId, false);
+    if (refusal !== undefined) {
+      startShellObservation(command, cwd)?.finish({ kind: "not-run", reason: "denied" });
+      return { output: refusal, isError: true, metadata: {} };
+    }
   }
   const observation = startShellObservation(command, cwd);
   let shellId: string | undefined;
@@ -2612,6 +2734,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
         killProcessGroup: process.platform !== "win32",
         observation,
         control,
+        outputCaptureFactory,
       });
     };
     signal?.throwIfAborted();
@@ -2631,6 +2754,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
     observation?.finish({ kind: "not-run", reason: "denied" });
     throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
   }
+  observation?.markBackground?.(shellId);
   return {
     output: JSON.stringify({
       backgrounded: true,
@@ -2985,6 +3109,11 @@ function powerShellParserEnding(aborted: boolean, timedOut: boolean, timeoutSeco
   return code === null ? "PowerShell parser ended without an exit code." : `PowerShell parser exited with code ${code}.`;
 }
 
+interface PosixBackgroundOptions {
+  start: boolean;
+  headless: boolean;
+}
+
 async function runPosixContainerShell(input: {
   readonly command: string;
   readonly commandLine: string;
@@ -3003,138 +3132,247 @@ async function runPosixContainerShell(input: {
   readonly progress: ToolOutputProgressSink | undefined;
   readonly cwdProbe?: ShellCwdProbe;
   readonly spawnAuthorization: HostShellSpawnAuthorization | undefined;
+  readonly background?: PosixBackgroundOptions;
+  readonly transferPreparation?: () => () => void;
 }): Promise<SpawnResult> {
   const lifecycle = createContainedShellLifecycle();
   const label = `tool:${input.toolName}:mxc-posix`;
-  let result: SpawnResult;
-  let observation: AgentTerminalObservationLease | undefined;
-  let collector: ReturnType<typeof createOutputCollector> | undefined;
-  let started = false;
-  let observedOutcome: ObservedCommandOutcome | undefined;
-  try {
-    input.signal?.throwIfAborted();
-    const writePaths = [...input.writePaths, input.homePath];
-    const boundary = createAveHomeBoundarySnapshot(input.sessionId);
-    const read = getBuiltinShellReadPolicy(
-      [input.cwd, ...writePaths, ...input.readPaths], getPolicyHome(), input.homePath, boundary, "mxc",
-    );
-    const egress = openEgressInvocation({
-      kind: "shell", toolName: input.toolName, toolUseId: input.toolUseId,
-      requiresListener: true, context: ambientShellEgressContext(),
-    }, input.signal ? { abortSignal: input.signal } : {});
-    lifecycle.onRevoke(() => egress.release());
-    const timeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
-    const launch = await boundary.run(() => prepareMxcPosixShellLaunch({
-      egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
-      allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
-      env: input.env, timeoutMs,
-      ...(input.spawnAuthorization === undefined ? {} : { cwdIdentity: input.spawnAuthorization.cwdIdentity }),
-    }, lifecycle));
-    await refreshShellRemoteAuthority();
-    input.signal?.throwIfAborted();
-    observation = startShellObservation(input.command, input.cwd, egress.token);
-    assertShellRemoteAuthority();
-    assertManagedChildProcessAdmissionOpen(label);
-    // macOS spends the permit's execution handoff at the grant, after the workload has checked the cwd it inherited;
-    // Linux spends it here, before the start.
-    if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);
-    else assertHostShellSpawnDirectory(input.spawnAuthorization);
-    const { child, completion } = launch.start(label, hostShellGrantAuthorizer(input.spawnAuthorization));
-    started = child.pid !== undefined;
-    // Own the spawned supervisor even when output setup throws.
-    void completion.catch(() => {});
-    collector = createOutputCollector(child, {
-      captureFactory: input.outputCaptureFactory, progress: input.progress, observation, cwdProbe: input.cwdProbe,
-    });
-    child.stdout.on("data", collector.collect);
-    child.stderr.on("data", collector.collectStderr);
-    const exit = await completion;
-    const failure = "failure" in exit ? exit.failure : undefined;
-    const runFailed = "runFailed" in exit && exit.runFailed;
-    const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
-    const startFailed = "startFailed" in exit && exit.startFailed;
-    const refused = "grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected;
-    observedOutcome = refused
-      ? { kind: "not-run", reason: exit.cancelled ? "cancelled-before-start" : "container-refused" }
-      : { kind: "ran", exitCode: exit.code === -1 ? null : exit.code,
-        status: exit.cancelled ? "cancelled" : interrupted ? "failed" : undefined, timedOut: exit.timedOut ? true : undefined };
-    const artifact = await collector.finish(interrupted);
-    collector.finishObservation(observedOutcome);
-    if (("cwdChanged" in exit && exit.cwdChanged) || ("grantWithheld" in exit && exit.grantWithheld)) {
-      // Nothing ran. A permit's refusal reads as the host route's revoked approval.
-      result = input.spawnAuthorization === undefined
-        ? { output: t("sandboxPolicy.containerShellNotStarted"), isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
-        : { output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true } };
-    } else if (exit.rejected) {
-      result = {
-        output: ["environmentFailed" in exit && exit.environmentFailed ? t("sandboxPolicy.linuxContainerEnvironmentFailed")
-          : process.platform === "linux" ? t("sandboxPolicy.linuxContainerStartRefused") : t("sandboxPolicy.containerStartRefused"),
-          // A launcher that failed after the command began still had its writes quarantined; say so.
-          ...("cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? [exit.cleanupNotice] : [])].join("\n"), isError: true,
-        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-      };
-    } else {
-      const policyNotices = [...read.policyNotices,
-        ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
-        ...launch.narrowedWriteRoots.map(({ root, link }) => link === undefined
-          ? t("sandboxPolicy.containerWriteWithheld", { root }) : t("sandboxPolicy.containerWriteWithheldLink", { root, link })),
-        ...("cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? [exit.cleanupNotice] : []),
-      ];
-      // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
-      const noExitCode = exit.code === -1;
-      const format = interrupted || noExitCode
-        ? collector.format() : collector.format({ code: exit.code, signal: null });
-      const ending = exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
-        : exit.timedOut ? `${t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })} ${TERMINAL_TAB_HINT}`
-          : startFailed ? t("sandboxPolicy.containerShellStartFailed")
-            : runFailed ? t("sandboxPolicy.linuxContainerRunFailed")
-            : exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
-              : "transportFailed" in exit && exit.transportFailed ? t("sandboxPolicy.containerShellTransportFailed")
-                : failure ? t("sandboxPolicy.containerShellRefused", { reason: failure.code })
-                  : noExitCode ? t("sandboxPolicy.containerShellNoExitCode") : "";
-      const output = await annotateWithSandboxViolations(egress.token, [format, ending].filter(Boolean).join("\n"), undefined, policyNotices);
-      result = {
-        output, isError: interrupted || exit.code !== 0,
-        reportedCwd: collector.reportedCwd(),
-        metadata: { ...artifact, returncode: exit.code, timedOut: exit.timedOut, sandboxed: true,
-          ...(exit.cancelled ? { aborted: true } : {}) },
-      };
-      if (!interrupted && exit.code !== null && exit.code !== 0) {
-        result = await attachFilesystemBlock(result, egress.token, input.command, input.cwd);
+  const { sessionId, signal } = input;
+  let publishHandoff!: (result: SpawnResult) => void;
+  const handoff = new Promise<SpawnResult>((resolve) => { publishHandoff = resolve; });
+  const callLifetime = new AbortController();
+  const cancelCall = (): void => callLifetime.abort(signal?.reason);
+  signal?.addEventListener("abort", cancelCall, { once: true });
+  lifecycle.defer(() => signal?.removeEventListener("abort", cancelCall));
+  const taskId = randomUUID();
+  const startedAt = new Date().toISOString();
+  let shellId: string | undefined;
+  let detached = false;
+  let ready = false;
+  let nativeExit: ContainedBackgroundExit | undefined;
+  let nativeSettled = false;
+  const execute = async (): Promise<SpawnResult> => {
+    let result: SpawnResult;
+    let observation: AgentTerminalObservationLease | undefined;
+    let collector: ReturnType<typeof createOutputCollector> | undefined;
+    let started = false;
+    let observedOutcome: ObservedCommandOutcome | undefined;
+    try {
+      input.signal?.throwIfAborted();
+      const writePaths = [...input.writePaths, input.homePath];
+      const boundary = createAveHomeBoundarySnapshot(input.sessionId);
+      const read = getBuiltinShellReadPolicy(
+        [input.cwd, ...writePaths, ...input.readPaths], getPolicyHome(), input.homePath, boundary, "mxc",
+      );
+      const context = ambientShellEgressContext();
+      const egress = openEgressInvocation({
+        kind: "shell", toolName: input.toolName, toolUseId: input.toolUseId,
+        requiresListener: true, context: {
+          ...context,
+          get toolApprovalWait() { return detached ? undefined : context.toolApprovalWait; },
+          get onNoApprover() { return detached ? undefined : context.onNoApprover; },
+        },
+      }, { abortSignal: callLifetime.signal });
+      lifecycle.onRevoke(() => egress.release());
+      const requestedTimeoutMs = resolveShellTimeoutMs(input.timeoutSeconds);
+      const timeoutMs = input.background?.start !== true ? requestedTimeoutMs : input.background.headless
+        ? Math.min(requestedTimeoutMs === TOOL_TIMEOUT_POLICY.shellDefaultMs
+          ? TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs : requestedTimeoutMs,
+          TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs)
+        : 0;
+      const launch = await boundary.run(() => prepareMxcPosixShellLaunch({
+        egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
+        allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
+        env: input.env, timeoutMs,
+        backgroundable: input.background !== undefined,
+        ...(input.spawnAuthorization === undefined ? {} : { cwdIdentity: input.spawnAuthorization.cwdIdentity }),
+      }, lifecycle));
+      await refreshShellRemoteAuthority();
+      input.signal?.throwIfAborted();
+      if (input.background?.start && sessionId !== undefined) {
+        const refusal = backgroundShellManager.capacityRefusal(sessionId, true);
+        if (refusal !== undefined) {
+          return withReleaseFailures({ output: refusal, isError: true, metadata: {} }, await lifecycle.dispose(), "code");
+        }
       }
+      observation = startShellObservation(input.command, input.cwd, egress.token);
+      const route = currentAgentObservationIdentity() === undefined ? undefined : requireObservedCommandRoute();
+      assertShellRemoteAuthority();
+      assertManagedChildProcessAdmissionOpen(label);
+      // macOS spends the permit's execution handoff at the grant, after the workload has checked the cwd it inherited;
+      // Linux spends it here, before the start.
+      if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);
+      else assertHostShellSpawnDirectory(input.spawnAuthorization);
+      const { child, completion, readiness } = launch.start(label, hostShellGrantAuthorizer(input.spawnAuthorization));
+      if (input.transferPreparation) lifecycle.defer(input.transferPreparation());
+      started = child.pid !== undefined;
+      // Own the spawned supervisor even when output setup throws.
+      void completion.catch(() => {});
+      const outputCollector = createOutputCollector(child, {
+        captureFactory: input.outputCaptureFactory, progress: input.background?.start ? undefined : input.progress,
+        observation, cwdProbe: input.cwdProbe, retainForHandoff: input.background !== undefined,
+      });
+      collector = outputCollector;
+      child.stdout.on("data", collector.collect);
+      child.stderr.on("data", collector.collectStderr);
+      if (input.background !== undefined && sessionId !== undefined) {
+        const publish = (id: string): void => {
+          detached = true;
+          signal?.removeEventListener("abort", cancelCall);
+          observation?.markBackground?.(id, launch.holdsHostGit);
+          publishHandoff({
+            output: JSON.stringify({ backgrounded: true, shellId: id, status: "running",
+              hint: "Read output with bash_output and stop with bash_kill. Closing this conversation stops the command." }),
+            isError: false,
+            metadata: { backgrounded: true, shellId: id, sandboxed: true },
+          });
+        };
+        const moveToBackground = (atLaunch: boolean): ShellTaskActionResult => {
+          if (!started || nativeSettled || lifecycle.signal.aborted || shellId !== undefined ||
+            (!atLaunch && !ready) ||
+            backgroundShellManager.capacityRefusal(sessionId, true) !== undefined) {
+            return { ok: false, error: "background-unavailable" };
+          }
+          const initial = outputCollector.handoffSnapshot();
+          shellId = backgroundShellManager.registerContained({
+            sessionId, command: input.command, cwd: input.cwd, startedAt, route,
+            stop: () => lifecycle.revoke(),
+            checkBackend: launch.checkBackend,
+            outputCapture: outputCollector.outputCapture,
+            initialOutput: initial.output, outputStart: initial.outputStart,
+            completion: settled.then((final) => {
+              if (nativeExit === undefined) throw new Error("Contained shell completed without an exit verdict");
+              return { ...nativeExit, metadata: final.metadata };
+            }),
+          });
+          const id = shellId;
+          foregroundShellTasks.delete(taskId);
+          outputCollector.retainCaptureForShellTask();
+          outputCollector.handOffOutput((chunk) => backgroundShellManager.appendOutput(sessionId, id, chunk));
+          if (!atLaunch) publish(id);
+          return { ok: true, shellId: id };
+        };
+        void readiness.then((confirmed) => {
+          ready = confirmed;
+          if (input.background?.start && ready && shellId !== undefined && !lifecycle.signal.aborted) publish(shellId);
+        });
+        if (input.background.start) {
+          const move = moveToBackground(true);
+          if (!move.ok) lifecycle.revoke();
+        }
+        else foregroundShellTasks.set(taskId, {
+          sessionId,
+          snapshot: () => ({
+            shellId: taskId, command: input.command, startedAt, status: "running", backgrounded: false, cwd: input.cwd, route,
+            canBackground: ready && !nativeSettled && !lifecycle.signal.aborted, canStop: false,
+            ...shellTaskOutputPreview(outputCollector.handoffSnapshot().output, outputCollector.handoffSnapshot().truncated),
+          }),
+          background: () => moveToBackground(false),
+        });
+      }
+      const exit = await completion;
+      nativeSettled = true;
+      collector.finishBackground();
+      const failure = "failure" in exit ? exit.failure : undefined;
+      const runFailed = "runFailed" in exit && exit.runFailed;
+      const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;
+      const startFailed = "startFailed" in exit && exit.startFailed;
+      const refused = "grantSent" in exit ? !exit.grantSent && (exit.rejected || startFailed || exit.cancelled) : exit.rejected;
+      nativeExit = {
+        status: interrupted || refused ? exit.cancelled && !exit.cleanupUnverified && !refused ? "killed" : "failed"
+          : exit.code === -1 ? "failed" : "exited",
+        exitCode: exit.code === -1 ? null : exit.code,
+        cleanupUnverified: exit.cleanupUnverified,
+        endedBy: exit.timedOut ? "timed-out" : exit.cancelled && detached ? "backend-lost" : undefined,
+        completion: exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
+          : exit.timedOut ? t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })
+            : refused ? t("sandboxPolicy.containerShellNotStarted") : undefined,
+      };
+      observedOutcome = refused
+        ? { kind: "not-run", reason: exit.cancelled ? "cancelled-before-start" : "container-refused" }
+        : { kind: "ran", exitCode: exit.code === -1 ? null : exit.code,
+          status: exit.cleanupUnverified ? "failed" : exit.cancelled ? "cancelled" : interrupted ? "failed" : undefined,
+          timedOut: exit.timedOut ? true : undefined, cleanupUnverified: exit.cleanupUnverified ? true : undefined };
+      const artifact = await collector.finish(interrupted);
+      collector.finishObservation(observedOutcome);
+      if (("cwdChanged" in exit && exit.cwdChanged) || ("grantWithheld" in exit && exit.grantWithheld)) {
+        // Nothing ran. A permit's refusal reads as the host route's revoked approval.
+        result = input.spawnAuthorization === undefined
+          ? { output: t("sandboxPolicy.containerShellNotStarted"), isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
+          : { output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true } };
+      } else if (exit.rejected) {
+        result = {
+          output: ["environmentFailed" in exit && exit.environmentFailed ? t("sandboxPolicy.linuxContainerEnvironmentFailed")
+            : process.platform === "linux" ? t("sandboxPolicy.linuxContainerStartRefused") : t("sandboxPolicy.containerStartRefused"),
+            // A launcher that failed after the command began still had its writes quarantined; say so.
+            ...("cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? [exit.cleanupNotice] : [])].join("\n"), isError: true,
+          metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
+        };
+      } else {
+        const policyNotices = [...read.policyNotices,
+          ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
+          ...launch.narrowedWriteRoots.map(({ root, link }) => link === undefined
+            ? t("sandboxPolicy.containerWriteWithheld", { root }) : t("sandboxPolicy.containerWriteWithheldLink", { root, link })),
+          ...("cleanupNotice" in exit && typeof exit.cleanupNotice === "string" ? [exit.cleanupNotice] : []),
+        ];
+        // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
+        const noExitCode = exit.code === -1;
+        const format = interrupted || noExitCode
+          ? collector.format() : collector.format({ code: exit.code, signal: null });
+        const ending = exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
+          : exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
+          : exit.timedOut ? `${t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })} ${TERMINAL_TAB_HINT}`
+            : startFailed ? t("sandboxPolicy.containerShellStartFailed")
+              : runFailed ? t("sandboxPolicy.linuxContainerRunFailed")
+              : "transportFailed" in exit && exit.transportFailed ? t("sandboxPolicy.containerShellTransportFailed")
+                  : failure ? t("sandboxPolicy.containerShellRefused", { reason: failure.code })
+                    : noExitCode ? t("sandboxPolicy.containerShellNoExitCode") : "";
+        const output = await annotateWithSandboxViolations(egress.token, [format, ending].filter(Boolean).join("\n"), undefined, policyNotices);
+        result = {
+          output, isError: interrupted || exit.code !== 0,
+          reportedCwd: collector.reportedCwd(),
+          metadata: { ...artifact, returncode: exit.code, timedOut: exit.timedOut, sandboxed: true,
+            ...(exit.cancelled ? { aborted: true } : {}) },
+        };
+        if (!interrupted && exit.code !== null && exit.code !== 0) {
+          result = await attachFilesystemBlock(result, egress.token, input.command, input.cwd);
+        }
+      }
+    } catch (error) {
+      lifecycle.revoke();
+      const failures = await runReleaseSteps([
+        async () => { await collector?.finish(true); },
+        () => {
+          const outcome: ObservedCommandOutcome = observedOutcome ?? (started
+            ? { kind: "ran", exitCode: null, status: "failed" }
+            : { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start" : "container-refused" });
+          if (collector) collector.finishObservation(outcome);
+          else observation?.finish(outcome);
+        },
+      ]);
+      logReleaseFailures(label, failures);
+      if (error instanceof Error && error.message === "remote-controller-revoked") {
+        logReleaseFailures(label, await lifecycle.dispose());
+        throw error;
+      }
+      // A revoked approval is a refused spawn, worded as the wrap route words it. The container was not what failed,
+      // and nothing ran, so the result claims no isolation either way.
+      const cwdChanged = error instanceof MxcCwdChangedError;
+      const revoked = (error instanceof Error && error.message === HOST_SHELL_AUTHORIZATION_REVOKED_ERROR) || (cwdChanged && input.spawnAuthorization !== undefined);
+      result = input.signal?.aborted
+        ? { output: t("sandboxPolicy.containerShellCancelled"), isError: true, metadata: { aborted: true, sandboxed: false } }
+        : revoked ? { output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
+          : cwdChanged ? { output: t("sandboxPolicy.containerShellNotStarted"), isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
+          : isSeatbeltProfileTooLarge(error) ? { output: t("sandboxPolicy.containerShellProfileTooLarge"), isError: true,
+            metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }
+          : { output: t(process.platform === "linux" ? "sandboxPolicy.linuxContainerShellRefused" : "sandboxPolicy.containerShellRefused",
+            { reason: shellFailureText([error], "code") }), isError: true,
+            metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
     }
-  } catch (error) {
-    lifecycle.revoke();
-    const failures = await runReleaseSteps([
-      async () => { await collector?.finish(true); },
-      () => {
-        const outcome: ObservedCommandOutcome = observedOutcome ?? (started
-          ? { kind: "ran", exitCode: null, status: "failed" }
-          : { kind: "not-run", reason: input.signal?.aborted ? "cancelled-before-start" : "container-refused" });
-        if (collector) collector.finishObservation(outcome);
-        else observation?.finish(outcome);
-      },
-    ]);
-    logReleaseFailures(label, failures);
-    if (error instanceof Error && error.message === "remote-controller-revoked") {
-      logReleaseFailures(label, await lifecycle.dispose());
-      throw error;
-    }
-    // A revoked approval is a refused spawn, worded as the wrap route words it. The container was not what failed,
-    // and nothing ran, so the result claims no isolation either way.
-    const cwdChanged = error instanceof MxcCwdChangedError;
-    const revoked = (error instanceof Error && error.message === HOST_SHELL_AUTHORIZATION_REVOKED_ERROR) || (cwdChanged && input.spawnAuthorization !== undefined);
-    result = input.signal?.aborted
-      ? { output: t("sandboxPolicy.containerShellCancelled"), isError: true, metadata: { aborted: true, sandboxed: false } }
-      : revoked ? { output: `spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}`, isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
-        : cwdChanged ? { output: t("sandboxPolicy.containerShellNotStarted"), isError: true, metadata: { sandboxed: false, sandboxAttempted: true } }
-        : isSeatbeltProfileTooLarge(error) ? { output: t("sandboxPolicy.containerShellProfileTooLarge"), isError: true,
-          metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }
-        : { output: t(process.platform === "linux" ? "sandboxPolicy.linuxContainerShellRefused" : "sandboxPolicy.containerShellRefused",
-          { reason: shellFailureText([error], "code") }), isError: true,
-          metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
-  }
-  return withReleaseFailures(result, await lifecycle.dispose(), "code");
+    return withReleaseFailures(result, await lifecycle.dispose(), "code");
+  };
+  const settled = execute().finally(() => foregroundShellTasks.delete(taskId));
+  return Promise.race([settled, handoff]);
 }
 
 export async function spawnWithSandbox(
@@ -3150,6 +3388,7 @@ export async function spawnWithSandbox(
   sessionId?: string,
   spawnAuthorization?: HostShellSpawnAuthorization,
   plan?: HostShellExecutionPlan,
+  background?: PosixBackgroundOptions,
 ): Promise<SpawnResult> {
   const releaseClaim = claimPreparedShellInvocation(prepared);
   let cwdHold: HostShellSpawnDirectoryHold | undefined;
@@ -3167,6 +3406,7 @@ export async function spawnWithSandbox(
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
+      ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
     });
   }
   // Compose broad reads while retaining protected paths and private sessions.
@@ -3443,7 +3683,8 @@ async function spawnWithTimeout(
         canBackground: backgroundable, canStop: false, ...shellTaskOutputPreview(backgroundable ? outputCollector.handoffSnapshot().output : outputCollector.format(), outputCollector.handoffSnapshot().truncated),
       }),
       background: () => {
-        if (!backgroundable || settled || lifetime.aborted || lifetime.timedOut || child.exitCode !== null || child.signalCode !== null) {
+        if (!backgroundable || settled || lifetime.aborted || lifetime.timedOut || child.exitCode !== null || child.signalCode !== null ||
+          backgroundShellManager.capacityRefusal(sessionId, false) !== undefined) {
           return { ok: false, error: "background-unavailable" };
         }
         const initialOutput = outputCollector.handoffSnapshot();
@@ -3453,6 +3694,7 @@ async function spawnWithTimeout(
           shellId = backgroundShellManager.register({
             sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
             initialOutput: initialOutput.output, initialOutputTruncated: initialOutput.truncated,
+            initialOutputStart: initialOutput.outputStart,
           });
         } catch (err) {
           shellTaskLog.warn({ err }, "shell handoff refused by lifecycle admission");
@@ -3463,6 +3705,7 @@ async function spawnWithTimeout(
         backgrounded = true;
         foregroundShellTasks.delete(taskId);
         lifetime.releaseSignal();
+        observation?.markBackground?.(shellId);
         stopTracking?.();
         outputCollector.handOffOutput((chunk) => backgroundShellManager.appendOutput(sessionId, shellId, chunk));
         void outputCollector.finish(true).catch(() => {
@@ -3625,6 +3868,7 @@ function present(result: BackgroundShellReadResult): ToolExecutionResult {
       signal: result.signal,
       output: result.output,
       ...(result.skipped === undefined ? {} : { skipped: result.skipped }),
+      ...(result.spillAvailable ? { spillAvailable: true } : {}),
       truncated: result.truncated,
       ...(result.workloadStatus === undefined
         ? {}
@@ -3678,6 +3922,9 @@ const backgroundOutputWaitForSchema = z.enum(["output", "completion"])
   .default("output")
   .describe("output returns on unread/new output or completion. completion keeps waiting through progress output until the shell ends or waitMs expires, then returns accumulated output and current status.");
 
+const backgroundSpillOffsetSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+  .describe("Read a page from a completed shell's output spill at this character offset. Start at 0 and use nextOffset for later pages.");
+
 /**
  * `bash_output` — read newly-accumulated output (and current status/exit code)
  * from a background shell started by `bash` with `run_in_background: true`.
@@ -3693,7 +3940,7 @@ export function createBashOutputTool(
       "with run_in_background: true. Returns the new output plus the shell's status " +
       "(running | exited | killed | failed), exit code and observed termination signal. " +
       "Set waitMs to wait for new output or completion. Set waitFor: 'completion' to keep waiting " +
-      "through progress output within that same waitMs limit.",
+      "through progress output within that same waitMs limit. If spillAvailable is true, use spillOffset to read the retained full-output artifact.",
     source: "builtin",
     category: "read",
     isReadOnly: () => true,
@@ -3704,6 +3951,7 @@ export function createBashOutputTool(
         shellId: { type: "string", description: "The shell id returned by the background bash call." },
         waitMs: z.toJSONSchema(backgroundOutputWaitSchema),
         waitFor: z.toJSONSchema(backgroundOutputWaitForSchema),
+        spillOffset: z.toJSONSchema(backgroundSpillOffsetSchema),
       },
     },
     execute: async (rawInput, ctx) => {
@@ -3719,9 +3967,12 @@ export function createBashOutputTool(
       if (!waitFor.success) {
         return { output: `bash_output: invalid waitFor: ${waitFor.error.message}`, isError: true };
       }
+      const spillOffset = backgroundSpillOffsetSchema.safeParse((rawInput as Record<string, unknown>)?.spillOffset);
+      if (!spillOffset.success) return { output: "bash_output: invalid spillOffset.", isError: true };
       const brokerGrantPresented = ctx.executionRouteGrant?.disposableAuthority === "workload-broker";
       const actor = consumeBrokerLifecycleActor("bash_output", rawInput, ctx);
       if (brokerGrantPresented || isWorkloadBrokerActive()) {
+        if (spillOffset.data !== undefined) return { output: "bash_output: spill is unavailable for this shell route.", isError: true };
         try {
           if (actor === null) {
             return brokerFailureResult(new Error("workload-broker:disposable-grant-required"));
@@ -3746,6 +3997,7 @@ export function createBashOutputTool(
           return brokerFailureResult(error);
         }
       }
+      if (spillOffset.data !== undefined) return manager.readSpill(sessionIdOf(ctx), shellId, spillOffset.data);
       try {
         await manager.waitForOutput(sessionIdOf(ctx), shellId, wait.data, ctx?.abortSignal, waitFor.data);
         ctx?.abortSignal?.throwIfAborted();
@@ -3779,7 +4031,7 @@ export function createBashKillTool(
       "Returns the shell's final status and any remaining unread output.",
     source: "builtin",
     category: "shell",
-    isReadOnly: () => false,
+    isReadOnly: (input) => manager.isContainedShell(shellIdOf(input)),
     jsonSchema: {
       type: "object",
       required: ["shellId"],
@@ -3821,8 +4073,14 @@ export function createBashKillTool(
       await manager.waitForLocalCleanup(sessionIdOf(ctx));
       // A held run reports stopped only with its launcher's verdict, which the stop deadline bounds.
       if (result.final === undefined) return present(result);
-      const final = await result.final;
-      return present({ ...final, output: result.output + final.output });
+      const final = await raceWithTimeout(result.final, TOOL_TIMEOUT_POLICY.containedBackgroundStopWaitMs,
+        () => new ShellSessionCleanupError("shell-cleanup-unproven")).catch((error: unknown) => {
+          if (!(error instanceof ShellSessionCleanupError)) throw error;
+          return undefined;
+        });
+      if (final === undefined) return present({ ...result, completion: t("sandboxPolicy.containerShellCleanupUnverified"), isError: true });
+      const skipped = (result.skipped ?? 0) + (final.skipped ?? 0);
+      return present({ ...final, output: result.output + final.output, ...(skipped > 0 ? { skipped } : {}) });
     },
   });
   canonicalBrokerLifecycleTools.add(tool);

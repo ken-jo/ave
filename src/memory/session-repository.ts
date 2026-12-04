@@ -1294,6 +1294,7 @@ export class SessionRepository {
     return {
       captureId: capture.captureId,
       abandon: () => { pending.delete(capture.captureId); },
+      read: (info) => info.captureId === capture.captureId ? this.toolOutputArtifacts.read(sessionId, toolUseId, info) : null,
       append: (chunk) => capture.append(chunk),
       waitForDrain: () => capture.waitForDrain(),
       finish: async (interrupted) => {

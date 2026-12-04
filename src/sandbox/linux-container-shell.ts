@@ -101,17 +101,24 @@ export function startMxcLinuxShell(
   let watchdog = setTimeout(() => {
     timeout = true;
     revoke();
-  }, timeoutMs + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
+  }, (timeoutMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
   watchdog.unref();
   signal.addEventListener("abort", stop, { once: true });
   let launchError = false;
   // Only the shell's bootstrap writes here, under the filter, once the environment loaded, just before the command.
   let started = false;
+  let reportReady!: (ready: boolean) => void;
+  const readiness = new Promise<boolean>((resolve) => { reportReady = resolve; });
   const ready = child.stdio[LINUX_SHELL_READY_FD] as Readable | null;
-  ready?.on("data", () => { started = true; });
+  ready?.on("data", () => {
+    started = true;
+    reportReady(true);
+    if (timeoutMs === 0) clearTimeout(watchdog);
+  });
   child.on("error", () => { launchError = true; });
   const closed = new Promise<number | null>(resolve => { child.once("close", resolve); });
   const completion = closed.then(async (code): Promise<LinuxContainerShellExit> => {
+    reportReady(false);
     clearTimeout(watchdog);
     clearTimeout(escalator);
     signal.removeEventListener("abort", stop);
@@ -159,5 +166,5 @@ export function startMxcLinuxShell(
       rejected: (refused && !started) || neverRan, runFailed: refused && started, environmentFailed };
   });
   trackManagedChildProcess(child, { label, killProcessGroup: true, cooperativeStop: stop });
-  return { child, completion };
+  return { child, completion, readiness };
 }

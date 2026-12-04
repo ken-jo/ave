@@ -177,6 +177,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
         command.status = "not-run";
       } else {
         if (outcome.timedOut === true) command.timedOut = true;
+        if (outcome.cleanupUnverified === true) command.cleanupUnverified = true;
         if (outcome.signal !== undefined) command.signal = outcome.signal;
         command.status = outcome.status ?? (exitCode === 0 ? "completed" : "failed");
       }
@@ -200,6 +201,12 @@ export class TerminalObservationAdapter implements ObservationAdapter {
         framer.write(text);
       },
       finish,
+      markBackground: (shellId, holdsHostGit) => {
+        if (!active() || held || command.kind !== "shell" || command.backgroundShellId !== undefined) return;
+        command.backgroundShellId = shellId;
+        if (holdsHostGit) command.holdsHostGit = true;
+        this.changed(identity.sessionId);
+      },
       setNextCwd: (cwd) => {
         if (this.disposed || this.sessions.get(identity.sessionId) !== session || session.commands.get(command.id) !== owner
           || command.status !== "completed" || command.exitCode !== 0) return;
