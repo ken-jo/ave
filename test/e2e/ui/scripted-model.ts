@@ -1,8 +1,11 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-/** One model turn: call a tool with these arguments, or answer with text and end the turn. */
-export type ScriptedStep = { tool: string; args: Record<string, unknown> } | { text: string };
+/** One model turn: call a tool, answer with text, or reject the request. */
+export type ScriptedStep =
+  | { tool: string; args: Record<string, unknown> }
+  | { text: string }
+  | { error: { status: number; code: string; message: string } };
 
 export interface ScriptedModel {
   model: string;
@@ -38,9 +41,15 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     };
     const results = (body.messages ?? []).filter((message) => message.role === "tool")
       .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
-    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     if (body.tools?.length && results.length > toolResults.length) toolResults.splice(0, toolResults.length, ...results);
     const step: ScriptedStep = !body.tools?.length ? { text: "ok" } : await (steps[results.length] ?? { text: "Done." });
+    if ("error" in step) {
+      const { status, code, message } = step.error;
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { code, message } }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     if ("tool" in step) {
       send(response, { role: "assistant", tool_calls: [{ index: 0, id: `scripted-call-${results.length}`, type: "function",
         function: { name: step.tool, arguments: JSON.stringify(step.args) } }] }, null);
