@@ -406,3 +406,34 @@ describe("verified ordinary host reads", () => {
     expect(decidePermission({ ...host, rules: { ask: "Ask." } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
   });
 });
+
+describe("ordinary host permission matrix", () => {
+  const ordinaryHost = { sandboxed: false, readOnlyProven: false, unproven: true, destructive: false, ordinaryHost: true } as const;
+  const cases = [
+    { name: "unverified", evidence: {}, cells: ["ask/shell-approval", "ask/shell-approval", "ask/review-required/review", "allow/allow-mode"] },
+    { name: "verified", evidence: { shell: { ...ordinaryHost, verifiedHostRead: true } },
+      cells: ["allow/verified-host-read", "allow/verified-host-read", "allow/verified-host-read", "allow/allow-mode"] },
+    { name: "matching ask", evidence: { rules: { ask: "Saved ask", allow: "Saved allow", remembered: "Prior approval" } },
+      cells: ["ask/rule-ask", "ask/rule-ask", "ask/rule-ask", "ask/rule-ask"] },
+    { name: "unreadable restriction", evidence: { ruleAnalysisAsk: "Uninspected restriction" },
+      cells: ["ask/rule-analysis-ask", "ask/rule-analysis-ask", "ask/review-required/review", "allow/allow-mode"] },
+    { name: "headless saved", evidence: { headless: true, rules: { allow: "Saved allow", savedHostAllow: "Saved allow" } },
+      cells: MODES.map(() => "allow/headless-host-saved-rule") },
+    { name: "headless unsaved", evidence: { headless: true, rules: { allow: "Memory allow" } },
+      cells: MODES.map(() => "deny/headless-host-rule-required") },
+  ] satisfies readonly { name: string; evidence: Partial<PermissionDecisionRequest>; cells: readonly string[] }[];
+
+  it.each(cases)("$name follows the four mode cells", ({ evidence, cells }) => {
+    expect(MODES.map(mode => {
+      const decision = decidePermission(request({ tool: SHELL, shell: ordinaryHost, mode, ...evidence }));
+      return [decision.outcome, decision.reasonCode, ...(decision.reviewRequired ? ["review"] : [])].join("/");
+    })).toEqual(cells);
+  });
+
+  it("keeps admission, floors and matching asks above the analysis-only mode decision", () => {
+    const analysis = request({ tool: SHELL, shell: ordinaryHost, mode: "allow", ruleAnalysisAsk: "Uninspected restriction" });
+    expect(decidePermission({ ...analysis, admissionDenial: { code: "shell-analysis-limit", reason: "Cannot check deny rules." } }).outcome).toBe("deny");
+    expect(decidePermission({ ...analysis, floor: { code: "protected-path", reason: "Protected path." } }).outcome).toBe("ask-forced");
+    expect(decidePermission({ ...analysis, rules: { ask: "Saved ask" } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
+  });
+});

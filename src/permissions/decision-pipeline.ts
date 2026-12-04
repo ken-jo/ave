@@ -72,7 +72,7 @@ export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no app
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
 export function isDirectRuleAsk(reasonCode: string | undefined): boolean {
-  return reasonCode === "rule-ask" || reasonCode === "rule-analysis-ask";
+  return reasonCode === "rule-ask";
 }
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
@@ -138,16 +138,18 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     return { outcome: "ask-forced", reasonCode: request.floor.code, reason: request.floor.reason };
   }
   if (request.manualRerun) return askHuman(request, "manual-rerun", "The rerun requires fresh human approval.");
-  if (request.ruleAnalysisAsk !== undefined) {
-    return request.headless ? { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE }
-      : { outcome: "ask", reasonCode: "rule-analysis-ask", reason: request.ruleAnalysisAsk };
-  }
   if (request.rules?.ask !== undefined) {
     if (request.headless) return { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE };
     if (request.askRuleGranted && !request.exfiltration) {
       return { outcome: "allow", reasonCode: "ask-rule-conversation-allow", reason: "The user approved this invocation for the conversation." };
     }
     return { outcome: "ask", reasonCode: "rule-ask", reason: request.rules.ask };
+  }
+  if (request.ruleAnalysisAsk !== undefined) {
+    if (request.headless) return { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE };
+    return request.userOwnedSurface || request.agentBrowser
+      ? askHuman(request, "rule-analysis-ask", request.ruleAnalysisAsk)
+      : applyMode(request, "rule-analysis-ask", request.ruleAnalysisAsk);
   }
   if (request.userOwnedSurface && request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.userOwnedSurface) {

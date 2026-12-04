@@ -306,6 +306,18 @@ describe("PowerShell encoded code and literal rule proof", () => {
   });
 
   it.each([
+    { mode: "auto", decision: "ask", reasonCode: "review-required" },
+    { mode: "allow", decision: "allow", reasonCode: "allow-mode" },
+  ] as const)("uses $mode for an uninspected restriction with no matching ask", ({ mode, decision, reasonCode }) => {
+    manager.setMode(mode);
+    manager.setRules([withCurrentShellRuleVersion({ pattern: "PowerShell(Remove-Item *)", action: "ask" })]);
+    const result = check("python3 -I -S main.py", "powershell", false);
+    expect(result.pipelineRequest?.ruleAnalysisAsk).toBeDefined();
+    expect(result.pipelineRequest?.rules?.ask).toBeUndefined();
+    expect(result).toMatchObject({ decision, reasonCode });
+  });
+
+  it.each([
     "pwsh -enc AAAA", 'pwsh -enc "!!!!"', "pwsh –e ????",
     "pwsh -enc ('L' + 'R')", "$env:X='P'; pwsh -enc $env:X", "pwsh -enc $(Get-Content p.txt)",
     "pwsh -enc @a", "& $p -enc !!!", "wsl pwsh -enc $X", "env pwsh -enc $X", "pwsh-preview -enc $X",
