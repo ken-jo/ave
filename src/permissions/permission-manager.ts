@@ -1930,7 +1930,7 @@ export class PermissionManager {
       context.disposableSubstrate === undefined && !context.disposableShellRoute &&
       !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
     const headless = context.headless === true || context.approvalSurface === "unavailable" ||
-      category === "shell" && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+      ordinaryHost && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
     const hostCwd = hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {

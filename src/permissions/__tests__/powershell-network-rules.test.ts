@@ -1,5 +1,6 @@
 import "../../__tests__/support/trusted-powershell.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 // Unsandboxed shell rules compare complete raw literal words; network card saves remain destination host rules.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -51,6 +52,21 @@ function powershell(command: string, runsSandboxed: boolean, extra: { headless?:
     ...extra,
   });
 }
+
+it.each(["strict", "default", "auto", "allow"] as const)(
+  "preserves live contained attendance during an automated continuation in %s mode", (mode) => {
+    manager.setRules([]);
+    manager.setMode(mode);
+    const check = () => powershell("python3 -I -S main.py", true, { headless: false });
+    const live = check();
+    const continuation = turnExtensionPolicyContext.run(Object.freeze({
+      allowExternalHooks: true, autonomousHostCommands: true, headless: false,
+    }), check);
+    expect(live.pipelineRequest?.shell?.sandboxed).toBe(true);
+    expect(live.pipelineRequest?.floor).toBeUndefined();
+    expect(continuation).toMatchObject({ decision: live.decision, reasonCode: live.reasonCode });
+  },
+);
 
 describe("PowerShell(...) rule grammar", () => {
   it.each([
