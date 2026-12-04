@@ -1,4 +1,4 @@
-import { basename, dirname, isAbsolute, relative } from "node:path";
+import { basename, dirname, isAbsolute, posix, relative } from "node:path";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { parsePortableSkill, selectAgentPluginSkillResources } from "../../main/skill-store.js";
@@ -14,6 +14,7 @@ import { treeDigest } from "../resolve/tree-digest.js";
 import { validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
 import { flattenAgentPluginsManifest } from "../../plugins/public-contract.js";
 import { materializeCapturedPluginText } from "../../plugins/plugin-contributions.js";
+import { canonicalZipEntryPathIdentity } from "../../plugins/zip-entry-path.js";
 
 const CAPTURE_LIMITS = { maxFiles: 257, maxBytes: 8 * 1024 * 1024 + 256 * 1024 };
 
@@ -120,7 +121,19 @@ export async function captureLocalExtensionBuild(folder: FolderTree) {
   const manifest = flattenAgentPluginsManifest(projected);
   const contributions = await materializeCapturedPluginText(manifest, files);
   if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
-  return { kind: "extension" as const, name: projected.name, version: projected.version, manifest, files, contributions, digest: treeDigest(files) };
+  // The host publishes declared text from captured bytes. Keep skill resources and
+  // any text also named by the launch definition in the sealed worker payload.
+  const hostText = new Set(contributions.map(({ kind, path }) => kind === "skill" ? `${path}/SKILL.md` : path));
+  const launchInputs = manifest.process
+    ? [manifest.process.command, ...(manifest.process.args ?? []), ...Object.values(manifest.process.env ?? {})]
+    : [manifest.entry];
+  if (manifest.python?.requirementsLock) launchInputs.push(manifest.python.requirementsLock);
+  const launchPaths = new Set(launchInputs.map((input) => canonicalZipEntryPathIdentity(
+    posix.normalize(input.replaceAll("\\", "/").replace(/^\$\{PLUGIN_ROOT\}\//u, "")),
+  )));
+  const runtimeFiles = files.filter(({ path }) => !hostText.has(path) || launchPaths.has(canonicalZipEntryPathIdentity(path)));
+  return { kind: "extension" as const, name: projected.name, version: projected.version,
+    manifest, files, runtimeFiles, contributions, digest: treeDigest(runtimeFiles) };
 }
 
 export type LocalExtensionBuild = NonNullable<Awaited<ReturnType<typeof captureLocalExtensionBuild>>>;

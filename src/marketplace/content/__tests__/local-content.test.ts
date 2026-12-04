@@ -176,6 +176,52 @@ describe("local content publication", () => {
     return { content, extensions, activateLocalArtifact, retireLocalArtifact, current: () => admitted };
   }
 
+  it("keeps a linked worker generation across skill and prompt edits", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await mkdir(join(root, "review"), { recursive: true });
+    await writeFile(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "local-build", description: "Local build", version: "1.0.0",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: {
+        displayName: "Local Build", entry: "entry.mjs", tools: [],
+        skills: [{ id: "review", path: "review" }], prompts: [{ id: "check", path: "check.md" }],
+      } },
+    }));
+    await writeFile(join(root, "entry.mjs"), 'import "./review/support.mjs";');
+    await writeFile(join(root, "review", "support.mjs"), "export const mode = 1;");
+    const writeText = (body: string) => Promise.all([
+      writeFile(join(root, "review", "SKILL.md"), `---\nname: review\ndescription: Review builds\n---\n${body}`),
+      writeFile(join(root, "check.md"), `---\nname: check\nkind: template\ndescription: Check the build\n---\n${body}`),
+    ]);
+    await writeText("First");
+    const { content, extensions, retireLocalArtifact, current } = linkedExtensions(home);
+    try {
+      await content.add(root, "plugins");
+      const first = (await content.reload())[0]?.extensionBuilds?.[0];
+      if (!first) throw new Error("Local extension review is missing");
+      await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, async () => true);
+      const admitted = current();
+      if (!admitted) throw new Error("Local extension was not admitted");
+
+      await writeText("Second");
+      expect((await content.reload())[0]?.extensionBuilds).toEqual([{ ...first, active: true }]);
+      expect(current()).toBe(admitted);
+      expect(retireLocalArtifact).not.toHaveBeenCalled();
+      await admitted.capture.verify();
+
+      await writeFile(join(root, "review", "support.mjs"), "export const mode = 2;");
+      const changed = (await content.reload())[0]?.extensionBuilds?.[0];
+      expect(changed?.active).toBe(false);
+      expect(changed?.digest).not.toBe(first.digest);
+      expect(retireLocalArtifact).toHaveBeenCalledOnce();
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("drains an edited extension before restaging and aborts it on detach", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
