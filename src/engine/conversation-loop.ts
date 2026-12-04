@@ -466,10 +466,9 @@ export class ConversationLoop {
   }
 
   buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
-    const records = this.deps.disableSessionPersistence || sessionId !== this.sessionId
-      ? []
-      : this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
-    return projectScheduleRunHistory(history, records);
+    if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return history;
+    const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
+    return records.length === 0 ? history : projectScheduleRunHistory(history, records);
   }
 
   estimateCurrentRequestProjection(params: {

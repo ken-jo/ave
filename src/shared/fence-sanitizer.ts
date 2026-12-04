@@ -16,7 +16,6 @@ export type FenceTag =
   | "ave-long-term-memory-overview"
   | "ave-parent-directive"
   | "ave-stage-input"
-  | "ave-schedule-result"
   | "prior-context-summary"
   | "compact-focus"
   | "mcp-resource"

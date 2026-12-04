@@ -278,8 +278,8 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
     const result = await loop.runTurn("Summarize the meeting", undefined, undefined, { ...userKeyboardTurn(), maxRounds: 1 });
     expect(result).toMatchObject({ text: "Final summary", stopReason: "round-cap" });
     expect(requests).toHaveLength(2);
-    expect(JSON.stringify(requests[0]?.messages)).not.toContain("ave-schedule-result");
-    expect(JSON.stringify(requests[1]?.messages).match(/<ave-schedule-result/g)).toHaveLength(1);
+    expect(requests.map(({ messages }) => messages.flatMap(({ meta }) =>
+      meta?.scheduleRunId === undefined ? [] : [meta.scheduleRunId]))).toEqual([[], ["busy-result"]]);
     expect(JSON.stringify(requests[1]?.messages)).toContain("chat-busy");
     expect(requests[1]?.tools).toBeUndefined();
   });

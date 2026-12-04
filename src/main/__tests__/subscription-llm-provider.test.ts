@@ -419,6 +419,7 @@ describe("SubscriptionLlmProvider", () => {
     expect(text).not.toMatch(/<\/?ave-schedule-result/);
     const payload = text.match(/<ave-request-json>\s*([\s\S]*?)\s*<\/ave-request-json>/)?.[1];
     if (!payload) throw new Error("subscription JSON envelope missing");
+    expect(payload).not.toMatch(/[<>]/);
     const envelope = JSON.parse(payload);
     expect(envelope.messages[0].content).toContainEqual({ type: "image", mimeType: "image/png", attachmentIndex: 0 });
     expect(JSON.parse(envelope.messages[1].content.split("\n")[2]).reason).toBe(reason);

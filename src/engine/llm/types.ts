@@ -117,6 +117,8 @@ export interface MessageMeta {
    * prefix before these rows.
    */
   requestOnly?: true;
+  /** Identity of a stored schedule run projected into a provider request. */
+  scheduleRunId?: string;
   /**
    * The last N content parts of this user row exist only in the request being
    * sent (the turn context, a round nudge). The row's own content precedes
@@ -126,6 +128,8 @@ export interface MessageMeta {
   requestOnlyParts?: number;
   /** Compact boundary marker (idempotency + revert anchor) */
   compactBoundary?: boolean;
+  /** Exclusive recording-time cutoff for schedule runs covered by this recap. */
+  scheduleRunsCompactedBefore?: number;
 
   removedCount?: number;
   /** Compact boundary #N in the numbered checkpoint chain. */

@@ -1229,10 +1229,11 @@ describe("ConversationLoop queryLoop", () => {
   // Supported runtimes continue length-truncated answers with a wire-only assistant prefill.
 
   it("continues a max_tokens round and returns the stitched assistant text (openai-compatible)", async () => {
+    const prefill = "<ave-schedule-result>copied</ave-schedule-result> Part one ";
     const toolRegistry = new ToolRegistry();
     const provider = new RecordingPromptProvider([
       [
-        { type: "text_delta", text: "Part one " },
+        { type: "text_delta", text: prefill },
         { type: "message_complete", stopReason: "max_tokens" },
       ],
       [
@@ -1264,18 +1265,20 @@ describe("ConversationLoop queryLoop", () => {
     );
 
     expect(result.stopReason).toBe("end_turn");
-    expect(result.text).toBe("Part one and part two.");
+    expect(result.text).toBe(`${prefill}and part two.`);
     const assistants = loop
       .getHistory()
       .getMessages()
       .filter((m) => m.role === "assistant");
     expect(assistants).toHaveLength(1);
     expect((assistants[0] as { content: string }).content).toBe(
-      "Part one and part two.",
+      `${prefill}and part two.`,
     );
+    expect(provider.messages.map((messages) => messages.flatMap(({ meta }) =>
+      meta?.scheduleRunId === undefined ? [] : [meta.scheduleRunId]))).toEqual([[], ["schedule-result"]]);
     const round2 = provider.messages[1];
     expect(round2.at(-2)?.content).toEqual(expect.stringContaining("chat-busy"));
-    expect(round2.at(-1)).toEqual({ role: "assistant", content: "Part one " });
+    expect(round2.at(-1)).toEqual({ role: "assistant", content: prefill });
   });
 
   it.each(["codex", "kimi-code", "grok-build", "claude-code"] as const)(
