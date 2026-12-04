@@ -131,6 +131,9 @@ jobs:
             os: windows-2025
             target: win
     runs-on: ${{ matrix.os }}
+    outputs:
+      windows_run_id: ${{ steps.accepted-windows.outputs.run_id }}
+      windows_artifact_id: ${{ steps.accepted-windows.outputs.artifact_id }}
     # One shell on every OS. On Windows `bash` is the image's Git for Windows
     # shell; an unset shell there would depend on which PowerShell is installed.
     defaults:
@@ -506,28 +509,12 @@ jobs:
           tag_object="$(node -p 'const r = require(process.argv[1]); r.object.type === "tag" ? r.object.sha : ""' "$RUNNER_TEMP/mxc-tag-ref.json")"
           [[ "$tag_object" =~ ^[a-f0-9]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" > "$RUNNER_TEMP/mxc-tag.json"
-          candidate_run="$(node scripts/check-mxc-windows-promotion.mjs select "$RUNNER_TEMP/mxc-tag.json")"
+          selection="$(node scripts/check-mxc-windows-promotion.mjs select "$RUNNER_TEMP/mxc-tag.json")"
+          read -r candidate_run candidate_artifact <<< "$selection"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate_run" > "$RUNNER_TEMP/mxc-candidate-run.json"
           node scripts/check-mxc-windows-promotion.mjs check-run "$RUNNER_TEMP/mxc-tag.json" "$RUNNER_TEMP/mxc-candidate-run.json"
           echo "run_id=$candidate_run" >> "$GITHUB_OUTPUT"
-      - name: Download the exact accepted Windows candidate
-        if: steps.accepted-windows.outputs.run_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mxc-windows-candidate-x64
-          run-id: ${{ steps.accepted-windows.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: accepted-windows
-      - name: Verify hashes of the accepted Windows assets
-        if: steps.accepted-windows.outputs.run_id != ''
-        run: node scripts/check-mxc-windows-promotion.mjs check-assets "$RUNNER_TEMP/mxc-tag.json" accepted-windows
-      - name: Promote the accepted Windows assets
-        if: steps.accepted-windows.outputs.run_id != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ave-win-installers
-          path: accepted-windows/assets/*
-          if-no-files-found: error
+          echo "artifact_id=$candidate_artifact" >> "$GITHUB_OUTPUT"
 
   # ─────────────────────────────────────────────────────────────────────
   # publish-release — atomic single-job publisher.
@@ -550,6 +537,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -603,18 +591,47 @@ jobs:
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "Accept: application/vnd.github+json" \
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}")"
+          printf '%s\n' "$tag_object" > "$RUNNER_TEMP/mxc-tag.json"
           target_type="$(jq --raw-output '.object.type // empty' <<<"$tag_object")"
           target_sha="$(jq --raw-output '.object.sha // empty' <<<"$tag_object")"
           if [ "$target_type" != "commit" ] || [ "$target_sha" != "$EXPECTED_SOURCE_SHA" ]; then
             echo "Annotated tag does not resolve to the immutable event source SHA" >&2
             exit 1
           fi
-      - name: Download all platform installers
+      - name: Download macOS installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: ave-mac-installers
           path: release-staging
-          pattern: ave-*-installers
-          merge-multiple: true
+      - name: Download Linux installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-linux-installers
+          path: release-staging
+      - name: Download the exact accepted Windows candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installers.outputs.windows_artifact_id }}
+          run-id: ${{ needs.installers.outputs.windows_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: accepted-windows
+      - name: Verify and stage the exact accepted Windows assets
+        shell: bash
+        env:
+          CANDIDATE_ARTIFACT: ${{ needs.installers.outputs.windows_artifact_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT" > "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-artifact "$RUNNER_TEMP/mxc-tag.json" "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-assets "$RUNNER_TEMP/mxc-tag.json" accepted-windows
+          for asset in accepted-windows/assets/*; do
+            destination="release-staging/${asset##*/}"
+            test ! -e "$destination"
+            mv -- "$asset" "$destination"
+          done
       - name: List downloaded assets
         run: ls -la release-staging/
       - name: Attach assets to GitHub Release
@@ -657,6 +674,7 @@ jobs:
     environment: release
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -707,18 +725,47 @@ jobs:
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "Accept: application/vnd.github+json" \
             "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/tags/${tag_object_sha}")"
+          printf '%s\n' "$tag_object" > "$RUNNER_TEMP/mxc-tag.json"
           target_type="$(jq --raw-output '.object.type // empty' <<<"$tag_object")"
           target_sha="$(jq --raw-output '.object.sha // empty' <<<"$tag_object")"
           if [ "$target_type" != "commit" ] || [ "$target_sha" != "$EXPECTED_SOURCE_SHA" ]; then
             echo "Annotated tag does not resolve to the immutable event source SHA" >&2
             exit 1
           fi
-      - name: Download all platform installers
+      - name: Download macOS installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: ave-mac-installers
           path: release-staging
-          pattern: ave-*-installers
-          merge-multiple: true
+      - name: Download Linux installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ave-linux-installers
+          path: release-staging
+      - name: Download the exact accepted Windows candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installers.outputs.windows_artifact_id }}
+          run-id: ${{ needs.installers.outputs.windows_run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: accepted-windows
+      - name: Verify and stage the exact accepted Windows assets
+        shell: bash
+        env:
+          CANDIDATE_ARTIFACT: ${{ needs.installers.outputs.windows_artifact_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$CANDIDATE_ARTIFACT" > "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-artifact "$RUNNER_TEMP/mxc-tag.json" "$RUNNER_TEMP/mxc-candidate-artifact.json"
+          node scripts/check-mxc-windows-promotion.mjs check-assets "$RUNNER_TEMP/mxc-tag.json" accepted-windows
+          for asset in accepted-windows/assets/*; do
+            destination="release-staging/${asset##*/}"
+            test ! -e "$destination"
+            mv -- "$asset" "$destination"
+          done
       - name: Plan the R2 upload
         shell: bash
         env:

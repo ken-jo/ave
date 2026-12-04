@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkAcceptedWindowsAssets, checkWindowsCandidateRun, hashReleaseFile, readWindowsTagAcceptance } from "../../scripts/check-mxc-windows-promotion.mjs";
+import { checkAcceptedWindowsAssets, checkWindowsCandidateArtifact, checkWindowsCandidateRun, hashReleaseFile, readWindowsTagAcceptance } from "../../scripts/check-mxc-windows-promotion.mjs";
 
 const SHA = "a".repeat(40);
 const REPOSITORY = "example/project";
@@ -10,6 +10,8 @@ const expected = { name: "v1.2.3", sourceSha: SHA };
 const witness = {
   schema: 1, arch: "x64", sourceSha: SHA, runId: "42", payloadSha256: "b".repeat(64),
   installerSha256: "c".repeat(64), installedExeSha256: "d".repeat(64),
+  artifactId: "81", artifactDigest: "sha256:" + "e".repeat(64),
+  assets: { "Ave-windows-x64-setup.exe": "c".repeat(64), "Ave.zip": "b".repeat(64), "latest.yml": "a".repeat(64) },
   install: { protectedInstall: true, normalBoot: true, registeredRecord: true, missingRecordRefused: true, invalidRecordRefused: true },
   holders: { pluginEntry: true, worker: true, stdioMcp: true, userHook: true, pluginHook: true, offlineInference: true },
   n1: { pluginHandshake: true, mcpInitializeCallStop: true, trustedHookEvent: true, physicalCwd: true, effectiveToken: true, treeTeardown: true },
@@ -47,6 +49,15 @@ describe("public Windows promotion", () => {
     expect(() => checkWindowsCandidateRun({ ...run, head_sha: "e".repeat(40) }, acceptance, REPOSITORY)).toThrow("another commit");
   });
 
+  it("rejects substituted, expired, and differently digested candidate artifacts", () => {
+    const acceptance = readWindowsTagAcceptance(tag(witness), expected);
+    const artifact = { id: 81, digest: witness.artifactDigest, name: "mxc-windows-candidate-x64", expired: false, workflow_run: { id: 42 } };
+    expect(() => checkWindowsCandidateArtifact(artifact, acceptance)).not.toThrow();
+    for (const change of [{ id: 82 }, { expired: true }, { digest: "sha256:" + "f".repeat(64) }, { workflow_run: { id: 43 } }]) {
+      expect(() => checkWindowsCandidateArtifact({ ...artifact, ...change }, acceptance)).toThrow("artifact identity");
+    }
+  });
+
   it("binds exact promoted assets and the installed executable to the acceptance", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "ave-windows-candidate-"));
     const assetsDir = path.join(directory, "assets");
@@ -55,21 +66,32 @@ describe("public Windows promotion", () => {
     const assets: Record<string, string> = {};
     try {
       await mkdir(assetsDir);
-      for (const name of [setup, zip, "latest.yml"]) {
+      for (const name of [setup, zip, "latest.yml", setup + ".blockmap", "extra.exe"]) {
         const file = path.join(assetsDir, name);
         await writeFile(file, name);
         assets[name] = await hashReleaseFile(file);
       }
-      await writeFile(path.join(directory, "candidate.json"), JSON.stringify({
+      const manifest = {
         schema: 1, arch: "x64", runId: "42", sourceSha: SHA, payloadSha256: witness.payloadSha256,
         executableSha256: witness.installedExeSha256, assets,
-      }));
-      const acceptance = readWindowsTagAcceptance(tag({ ...witness, installerSha256: assets[setup] }), expected);
+      };
+      const manifestPath = path.join(directory, "candidate.json");
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const acceptance = readWindowsTagAcceptance(tag({ ...witness, assets, installerSha256: assets[setup] }), expected);
       await expect(checkAcceptedWindowsAssets(directory, acceptance)).resolves.toBeUndefined();
       await expect(checkAcceptedWindowsAssets(directory, { ...acceptance, installedExeSha256: "f".repeat(64) })).rejects.toThrow("identity");
       await expect(checkAcceptedWindowsAssets(directory, { ...acceptance, installerSha256: "f".repeat(64) })).rejects.toThrow("installer differs");
+      const extra = path.join(assetsDir, "unlisted.exe");
+      await writeFile(extra, "unlisted");
+      await expect(checkAcceptedWindowsAssets(directory, acceptance)).rejects.toThrow("asset set");
+      await rm(extra);
+      await rm(path.join(assetsDir, zip));
+      await expect(checkAcceptedWindowsAssets(directory, acceptance)).rejects.toThrow("asset set");
       await writeFile(path.join(assetsDir, zip), "changed payload");
       await expect(checkAcceptedWindowsAssets(directory, acceptance)).rejects.toThrow("candidate asset changed");
+      assets[zip] = await hashReleaseFile(path.join(assetsDir, zip));
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      await expect(checkAcceptedWindowsAssets(directory, acceptance)).rejects.toThrow("manifest differs from installed acceptance");
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 });

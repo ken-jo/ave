@@ -118,8 +118,12 @@ adding secrets to this unsigned workflow.
    message as one line beginning with `MXC-Windows-Acceptance: ` followed by
    the JSON receipt. The receipt contains `schema` (1), `arch` (`x64`),
    `sourceSha`, `runId` (the installer dispatch ID as a string),
-   `payloadSha256`, `installerSha256` and `installedExeSha256`. Include
-   the four observation groups below. Set an item to true only for an
+   `payloadSha256`, `installerSha256`, `installedExeSha256`, `artifactId` (a
+   string), `artifactDigest` (the artifact service's `sha256:<hex>` digest),
+   and `assets` (a map from every filename in the downloaded `assets/`
+   directory to its independently computed SHA-256 hex digest). Include the
+   setup, zip, update feed, every blockmap and any other executables in that
+   directory. Include the four observation groups below. Set an item to true only for an
    observed pass. Both public publishers wait for validation of the
    accepted candidate and promote its exact Windows assets.
 

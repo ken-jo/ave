@@ -39,10 +39,21 @@ describe("Windows release evidence workflows", () => {
     const selection = step("Require a same-SHA accepted Windows candidate for the public tag");
     expect(selection.if).toBe("matrix.target == 'win' && github.event_name == 'push'");
     expect(selection.run).toContain("check-mxc-windows-promotion.mjs check-run");
-    expect(step("Download the exact accepted Windows candidate").with["run-id"]).toBe(expression("steps.accepted-windows.outputs.run_id"));
-    expect(step("Verify hashes of the accepted Windows assets").run).toContain("check-mxc-windows-promotion.mjs check-assets");
-    expect(step("Promote the accepted Windows assets").with).toMatchObject({ name: "ave-win-installers", path: "accepted-windows/assets/*" });
-    expect(jobs["publish-release"].needs).toContain("installers");
-    expect(jobs["publish-r2"].needs).toContain("installers");
+    for (const publisher of ["publish-release", "publish-r2"]) {
+      const job = jobs[publisher];
+      expect(job.needs).toContain("installers");
+      const download = job.steps.find((entry: { name?: string }) => entry.name === "Download the exact accepted Windows candidate");
+      expect(download.with).toMatchObject({
+        "artifact-ids": expression("needs.installers.outputs.windows_artifact_id"),
+        "run-id": expression("needs.installers.outputs.windows_run_id"),
+        path: "accepted-windows",
+      });
+      const verification = job.steps.find((entry: { name?: string }) => entry.name === "Verify and stage the exact accepted Windows assets");
+      expect(verification.run).toContain("check-mxc-windows-promotion.mjs check-artifact");
+      expect(verification.run).toContain("check-mxc-windows-promotion.mjs check-assets");
+      expect(job.steps.indexOf(verification)).toBeGreaterThan(job.steps.indexOf(download));
+      const publication = job.steps.find((entry: { name?: string }) => ["Attach assets to GitHub Release", "Upload to R2"].includes(entry.name ?? ""));
+      expect(job.steps.indexOf(publication)).toBeGreaterThan(job.steps.indexOf(verification));
+    }
   });
 });
