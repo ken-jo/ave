@@ -152,7 +152,8 @@ describe.runIf(NATIVE)("native macOS shell boundary", () => {
       model, cwd, commandLine, timeoutMs, lookups: posixPolicyLookups(root, true),
       env: { HOME: root, PATH: "/usr/bin:/bin" }, proxyUrl: "http://127.0.0.1:1",
     });
-    const staged = await stageMxcShellRequest(join(root, "request.json"), request);
+    const requestDirectory = mkdtempSync(join(root, "request-"));
+    const staged = await stageMxcShellRequest(join(requestDirectory, "request.json"), request);
     return collectShell(startMxcShellSupervisor(staged, timeoutMs, undefined, () => {},
       "test:boundary-shell", location, authorize));
   }
@@ -260,6 +261,9 @@ describe.runIf(NATIVE)("native macOS shell boundary", () => {
     expect(result).toMatchObject({ code: 197, rejected: false, cleanupUnverified: false });
     expect(result).not.toHaveProperty("failure");
     expect(readFileSync(join(work, "marker"), "utf8")).toBe("ran\n");
+    const next = await launch("exit 197", 20_000, cwdSwapModel());
+    expect(next).toMatchObject({ code: 197, rejected: false, cleanupUnverified: false });
+    expect(next).not.toHaveProperty("failure");
     if (POWERSHELL !== undefined) {
       const pwsh = await launch(`exec ${quote(POWERSHELL)} -NoProfile -NonInteractive -Command 'exit 197'`, 20_000, cwdSwapModel());
       expect(pwsh).toMatchObject({ code: 197, rejected: false, cleanupUnverified: false });
