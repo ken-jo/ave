@@ -392,7 +392,7 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
       if (!launch || result?.type !== "return") throw new Error("Native supervisor launch was not observed");
       const [request, { dataHold }] = launch;
       const owned = await result.value;
-      expect(owned.startEvidence.requestDigest).toBe(mxcRequestDigest(request));
+      expect(owned.startEvidence?.requestDigest).toBe(mxcRequestDigest(request));
       expect(request.filesystem?.readonlyPaths).toContain(own);
       expect(request.filesystem?.readonlyPaths).not.toContain(sibling);
       expect(request.containment).toMatchObject({ config: { filesystem: {
