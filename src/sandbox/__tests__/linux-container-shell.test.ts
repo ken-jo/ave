@@ -239,9 +239,10 @@ wait "$supervisor"
       .toThrow(expect.objectContaining({ code: "EEXIST" }));
   });
 
-  it("hands the launcher the staged environment on its descriptor, from the start, never as arguments", async () => {
+  it("sends the release frame on the launcher's environment descriptor", async () => {
     await run(EXITED_255, "", 255);
-    expect(readFileSync(join(lastStaging, "received-environment"), "utf8")).toBe(ENVIRONMENT);
+    expect(readFileSync(join(lastStaging, "received-environment"), "utf8"))
+      .toBe(`grant ${Buffer.byteLength(ENVIRONMENT)}\n${ENVIRONMENT}.`);
   });
 
   it("refuses an environment that changed after it was staged", () => {

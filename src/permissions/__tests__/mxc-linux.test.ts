@@ -1,9 +1,14 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Readable, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { _detectMxcLinuxShellSupportForTest as detect, _trustedLinuxPathForTest, buildBubblewrapShellRequest, linuxHolderBwrap } from "../mxc-linux.js";
+import {
+  _detectMxcLinuxShellSupportForTest as detect, _trustedLinuxPathForTest, buildBubblewrapShellRequest,
+  LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxHolderBwrap, linuxShellExtraDescriptors, writeLinuxShellEnvironment,
+} from "../mxc-linux.js";
 import seccompPins from "../mxc-linux-seccomp-pins.json" with { type: "json" };
 import { posixPolicyLookups } from "../mxc-posix.js";
 
@@ -86,6 +91,41 @@ it("keeps the Linux request bytes stable and requires the nearest cwd row to all
     expect(() => buildBubblewrapShellRequest({ ...input, env: { [name]: "x" } }), name).toThrow(JSON.stringify(name));
   }
   expect(() => buildBubblewrapShellRequest({ ...input, cwd: "/work/.ave/hooks" })).toThrow("outside its filesystem grants");
+});
+
+describe.runIf(process.platform !== "win32")("Linux shell release channel", () => {
+  it.each(["owner-closed", "empty", "missing-terminator", "short-body", "empty-body", "complete"])(
+    "runs the staged bootstrap only after a complete grant (%s)", async (kind) => {
+      const { process: { commandLine } } = JSON.parse(readFileSync(
+        new URL("./fixtures/bubblewrap-shell-request.json", import.meta.url), "utf8",
+      )) as { process: { commandLine: string } };
+      // Run the exact staged shell script with real sockets. The filter has its own native suite.
+      const separator = " -- /bin/sh -c ";
+      const shellStart = commandLine.indexOf(separator);
+      expect(shellStart).toBeGreaterThan(0);
+      const child = spawn("/bin/sh", ["-c", commandLine.slice(shellStart + 4)], {
+        stdio: ["ignore", "pipe", "pipe", ...linuxShellExtraDescriptors(), "pipe"],
+      });
+      const closed = new Promise(resolve => child.once("close", resolve));
+      const ready = child.stdio[LINUX_SHELL_READY_FD] as Readable;
+      const socket = child.stdio.at(-1);
+      if (!(socket instanceof Writable) || child.stdout === null) throw new Error("Missing bootstrap streams");
+      let stdout = "";
+      let readyBytes = "";
+      child.stdout.on("data", chunk => { stdout += chunk; });
+      ready.on("data", chunk => { readyBytes += chunk; });
+      const environment = Buffer.from("export LABEL='한글\n'\n");
+      if (kind === "complete") writeLinuxShellEnvironment(child, environment);
+      else if (kind === "owner-closed") socket.destroy();
+      else if (kind === "missing-terminator") socket.end(`grant ${environment.length}\n${environment.toString()}`);
+      else if (kind === "short-body") socket.end(`grant ${environment.length}\nexport LABEL=ok.`);
+      else if (kind === "empty-body") socket.end("grant 0\n.");
+      else socket.end();
+      expect(await closed).toBe(kind === "complete" ? 0 : LINUX_SHELL_ENVIRONMENT_FAILED_CODE);
+      expect(stdout).toBe(kind === "complete" ? "control" : "");
+      expect(readyBytes).toBe(kind === "complete" ? "\n" : "");
+    },
+  );
 });
 
 describe("checked-in Linux shell filters", () => {
