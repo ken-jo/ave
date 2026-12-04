@@ -237,7 +237,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       send: vi.fn((channel: string, request: ApprovalRequest) => {
         if (channel !== "ave:approval:request") return;
         void (async () => {
-          const snapshot = defined(gate.getRequestSnapshot(request.id), "approval snapshot");
+          const snapshot = gate.getRequestSnapshot(request.id);
+          if (snapshot === null) throw new Error("Approval request snapshot is missing");
           const token = gate.beginApprovalRuleSave(request.id, manager.getPolicyEpoch());
           const saved = await saveApprovalCardRule(snapshot,
             { action: "allow", scope: "project", pattern: "GitBashPrefix(sort -r)" },

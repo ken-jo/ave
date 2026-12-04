@@ -30,7 +30,6 @@ function request(host: boolean): ApprovalRequest {
 
 describe("explicit host execution approval", () => {
   it("shows both the explicit request and the shell routing reason on the card and command block", () => {
-    const approval = request(true);
     const plan = buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
       activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
@@ -38,11 +37,10 @@ describe("explicit host execution approval", () => {
       bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", windowsFlavor: "msys", shellArgs: (script) => ["-c", script] },
     });
     const projection = getHostShellExecutionPlanAuditProjection(plan);
-    approval.executionPlan = projection;
-    approval.commandRoute = projection.route;
+    const approval = { ...request(true), executionPlan: projection, commandRoute: projection.route };
     const card = renderApproval(approval, () => undefined);
     const block = render(<TerminalObservationCommands observation={{
-      sessionId: "session", turnId: "turn", error: undefined, commands: [{
+      sessionId: "session", error: undefined, commands: [{
         id: "command", toolUseId: "command", turnId: "turn", kind: "shell", command: "printf ready",
         cwd: "C:/project", startedAt: 1, finishedAt: 2, durationMs: 1, status: "completed", exitCode: 0,
         route: projection.route, outputTail: "", outputTruncated: false, outputAvailability: "on-completion",

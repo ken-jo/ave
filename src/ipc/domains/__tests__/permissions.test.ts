@@ -138,7 +138,7 @@ function makeDeps(options: {
     setModePersist: vi.fn(async () => undefined),
     listPersistedRules: vi.fn(async () => []),
     listScopedRules: vi.fn(async (): Promise<{ rules: ScopedPermissionRule[]; errors: ScopedPermissionRuleError[] }> => ({ rules: [], errors: [] })),
-    addRulePersist: vi.fn(async () => undefined),
+    addRulePersist: vi.fn<import("../../../permissions/permission-manager.js").PermissionManager["addRulePersist"]>(async () => undefined),
     addSessionRule: vi.fn(() => undefined),
     removeRulePersist: vi.fn(async () => undefined),
     addAlwaysAskedPersist: vi.fn(async () => undefined),
