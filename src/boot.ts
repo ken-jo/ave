@@ -555,8 +555,9 @@ export async function bootstrap(
     isolatedConversationMemoryManagers.sideChatMemoryManager,
     isolatedConversationMemoryManagers.subAgentMemoryManager,
   ];
+  const workspaceSessions = workspaceSessionStores.map((manager) => manager.sessions);
   if (process.platform === "darwin" || process.platform === "linux") {
-    await recoverBackgroundShellTranscripts(workspaceSessionStores.map((manager) => manager.sessions));
+    await recoverBackgroundShellTranscripts(workspaceSessions);
   }
   // Project roots are persisted permissions, so reconcile them before any
   // plugin receives a HostApi. Confirmed missing/non-directory roots are
@@ -928,5 +929,5 @@ export async function bootstrap(
 
   assertBootContextReady(ctx);
   startupSignal?.throwIfAborted();
-  return assembleAppServices(ctx);
+  return assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));
 }

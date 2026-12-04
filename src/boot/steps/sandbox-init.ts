@@ -70,14 +70,16 @@ export function __resetBootMxcReleaseGateForTest(): void {
   unregisterBootReleaseGate = undefined;
 }
 
-export async function recoverBackgroundShellTranscripts(sessions: readonly SessionRepository[], host?: MxcRuntimeHost): Promise<void> {
+export async function recoverBackgroundShellTranscripts(
+  sessions: readonly SessionRepository[], host?: MxcRuntimeHost, options?: { onlyVerifiedExits?: boolean },
+): Promise<void> {
   const { sweepMxcBackgroundShells } = await import("../../permissions/mxc-background-shell-marker.js");
   try {
     await sweepMxcBackgroundShells(host, async (handle, recovery) => {
       for (const repository of sessions) await repository.recoverBackgroundShell(handle, recovery);
-    });
+    }, options);
   } catch (error) {
-    log.warn({ err: error }, "boot: background shell recovery could not be completed");
+    log.warn({ err: error }, "Background shell recovery could not be completed");
   }
 }
 

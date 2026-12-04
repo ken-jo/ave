@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect, createServer, type Server } from "node:net";
@@ -9,6 +9,9 @@ import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease, buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
+import { recoverBackgroundShellTranscripts } from "../../boot/steps/sandbox-init.js";
+import { setAppShutdownStarted } from "../../main/app-state.js";
+import { SessionRepository } from "../../memory/session-repository.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses,
   trackManagedChildProcess } from "../../main/managed-child-processes.js";
@@ -1077,6 +1080,55 @@ req.end();
       await endShellSession(sessionId);
     }
   }, 60_000);
+
+  it("persists the native background Bash disposition before removing its quit marker", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const sessionId = randomUUID();
+    const toolUseId = "background-quit";
+    const repository = new SessionRepository({ aveDir: join(home, ".ave") });
+    const context = { cwd: project, extraAllowedDirectories: [], metadata: { sessionId, toolUseId } };
+    try {
+      const result = await new BashTool().execute(
+        { command: "touch ready-to-quit; sleep 30", run_in_background: true },
+        { ...context, hostShellExecutionPlan: getHostShellExecutionPlan() },
+      );
+      const shellId = result.metadata?.shellId;
+      if (typeof shellId !== "string") throw new Error(result.output);
+      await vi.waitFor(() => expect(existsSync(join(project, "ready-to-quit"))).toBe(true), { timeout: 10_000 });
+      const staging = readdirSync(runtime).find(name => name.startsWith("shell-"));
+      if (staging === undefined) throw new Error("Missing shell staging directory");
+      const marker = join(runtime, staging, "background-owner.json");
+      const running = { role: "tool_result", toolName: "bash", toolUseId, content: result.output };
+      await repository.saveSession(sessionId, [running]);
+      await repository.saveCheckpointSnapshot(sessionId, 1, [running]);
+
+      setAppShutdownStarted(true);
+      await backgroundShellManager.stopAllContainedBackground(new AbortController().signal);
+      expect(backgroundShellManager.read(sessionId, shellId)?.status).toBe("killed");
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ handle: { sessionId, shellId }, exitVerified: true });
+
+      const recover = repository.recoverBackgroundShell.bind(repository);
+      const write = vi.spyOn(repository, "recoverBackgroundShell").mockImplementation(async (...args) => {
+        expect(existsSync(marker)).toBe(true);
+        await recover(...args);
+      });
+      await recoverBackgroundShellTranscripts([repository], undefined, { onlyVerifiedExits: true });
+      expect(write).toHaveBeenCalledWith({ sessionId, shellId }, "exit-confirmed");
+      expect(existsSync(marker)).toBe(false);
+      const reopened = new SessionRepository({ aveDir: join(home, ".ave") });
+      for (const rows of [reopened.loadSession(sessionId), reopened.loadCheckpointSnapshot(sessionId, 1)]) {
+        expect(rows).toMatchObject([{
+          ...running, content: JSON.stringify({
+            backgrounded: true, shellId, status: "interrupted", reason: "host-exit",
+            recovery: "exit-confirmed", disposition: "interrupted (app exited)",
+          }),
+        }]);
+      }
+    } finally {
+      setAppShutdownStarted(false);
+      await endShellSession(sessionId);
+    }
+  }, LAUNCHER_START_TIMEOUT_MS);
 
   /** A staged request outside the product launch, for supervisor-level cases; the profile admits `project` only. */
   async function stageDirect(

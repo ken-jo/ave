@@ -72,6 +72,8 @@ export interface AppServices {
   settingsService: SettingsService;
   /** Export completed spans while keeping the host available to its caller. */
   flushTracing(): Promise<void>;
+  /** Reconcile saved Bash results after native stop and transcript writers have settled at quit. */
+  finalizeBackgroundShellsForExit?: () => Promise<void>;
   /** Optional host-owned P4-5 runtime. Absent means both immutable boot gates were OFF. */
   a2aRemoteRuntime?: A2ARemoteRuntime;
   /** Main-owned renderer action boundary; renderer supplies only target id and user intent. */

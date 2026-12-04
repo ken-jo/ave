@@ -27,6 +27,7 @@ const Marker = z.object({
   owner: ProcessIdentity, runner: ProcessIdentity, executable: z.string().startsWith("/"),
   handle: BackgroundHandle.optional(),
   localPorts: LocalPorts.optional(),
+  exitVerified: z.literal(true).optional(),
 });
 
 export function recordMxcBackgroundShell(
@@ -63,9 +64,9 @@ export async function restoreMxcBackgroundShellPortPolicies(host = currentMxcRun
     if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) {
       throw new Error("Container background owner marker is not private");
     }
-    const { localPorts } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+    const { localPorts, exitVerified } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
     // A missing owner or supervisor cannot establish native workload exit.
-    if (localPorts !== undefined) retainSeatbeltLocalPortPolicy(localPorts);
+    if (localPorts !== undefined && !exitVerified) retainSeatbeltLocalPortPolicy(localPorts);
   }
 }
 
@@ -109,8 +110,25 @@ async function verifyLinuxShellExit(
   for (const child of names) await removeLinuxLauncherStateDir(join(temporary, child), temporary);
 }
 
+/** Quit keeps the marker until the saved tool result and checkpoints have been settled. */
+export async function finishMxcBackgroundShell(staging: string, retainForRecovery: boolean): Promise<void> {
+  if (retainForRecovery) {
+    const path = join(staging, MARKER_NAME);
+    const host = currentMxcRuntimeHost();
+    if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) {
+      throw new Error("Container background owner marker is not private");
+    }
+    const marker = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (marker.handle !== undefined) {
+      writeUtf8FileAtomicSync(path, JSON.stringify({ ...marker, exitVerified: true }), 0o600);
+      return;
+    }
+  }
+  await rm(staging, { recursive: true });
+}
+
 /** Retry only this host's recorded launch. A missing supervisor gives no proof of macOS workload exit. */
-export async function retryMxcBackgroundShellStop(staging: string): Promise<boolean> {
+export async function retryMxcBackgroundShellStop(staging: string, retainForRecovery: boolean): Promise<boolean> {
   const host = currentMxcRuntimeHost();
   if (host.platform !== "linux") return false;
   const path = join(staging, MARKER_NAME);
@@ -120,7 +138,7 @@ export async function retryMxcBackgroundShellStop(staging: string): Promise<bool
     const { owner, runner, executable } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
     if (owner.pid !== host.pid || owner.start !== host.processStart(host.pid)) return false;
     await verifyLinuxShellExit(staging, runner, executable, host);
-    await rm(staging, { recursive: true });
+    await finishMxcBackgroundShell(staging, retainForRecovery);
     return true;
   } catch (error) {
     log.warn({ err: error }, "Background shell stop could not be confirmed");
@@ -132,6 +150,7 @@ export async function retryMxcBackgroundShellStop(staging: string): Promise<bool
 export async function sweepMxcBackgroundShells(
   host = currentMxcRuntimeHost(),
   publishRecovery?: (handle: BackgroundShellHandle, recovery: BackgroundShellRecovery) => Promise<void>,
+  { onlyVerifiedExits = false }: { onlyVerifiedExits?: boolean } = {},
 ): Promise<void> {
   if (host.platform !== "darwin" && host.platform !== "linux") return;
   const existing = mxcRuntimeRootFloorPath(host.cacheHome, host.platform);
@@ -144,11 +163,11 @@ export async function sweepMxcBackgroundShells(
     const path = join(staging, MARKER_NAME);
     try {
       if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) continue;
-      const { owner, runner, executable, handle } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
-      if (mayStillBeLive(owner, host)) continue;
-      let recovery: BackgroundShellRecovery = "exit-unverified";
+      const { owner, runner, executable, handle, exitVerified } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+      if (!exitVerified && (onlyVerifiedExits || mayStillBeLive(owner, host))) continue;
+      let recovery: BackgroundShellRecovery = exitVerified ? "exit-confirmed" : "exit-unverified";
       // An absent macOS supervisor cannot prove that its native workload is gone.
-      if (host.platform === "linux") {
+      if (!exitVerified && host.platform === "linux") {
         try {
           await verifyLinuxShellExit(staging, runner, executable, host);
           recovery = "exit-confirmed";
@@ -156,7 +175,10 @@ export async function sweepMxcBackgroundShells(
           log.warn({ staging: name, err }, "Linux background shell recovery could not be confirmed");
         }
       }
-      if (handle) await publishRecovery?.(handle, recovery);
+      if (handle) {
+        if (publishRecovery === undefined) continue;
+        await publishRecovery(handle, recovery);
+      }
       if (recovery === "exit-confirmed") await rm(staging, { recursive: true });
       else log.warn({ staging: name }, "Background shell recovery evidence retained");
     } catch (error) {

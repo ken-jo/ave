@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "../i18n/index.js";
+import { isAppShutdownStarted } from "../main/app-state.js";
 import { getHostResources } from "../main/host-resources.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
@@ -9,7 +10,7 @@ import {
 } from "../permissions/asrt-sandbox.js";
 import { holdSeatbeltLocalPortPolicy, seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
-import { recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
+import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
@@ -119,7 +120,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
   let marked = false;
   lifecycle.defer(() => {
-    if (!marked || verifiedExit) return rm(staging, { recursive: true });
+    if (!marked) return rm(staging, { recursive: true });
+    if (verifiedExit) return finishMxcBackgroundShell(staging, isAppShutdownStarted());
   });
   const recordOwner = (pid: number, executable: string): void => {
     recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle, localPorts);
@@ -145,7 +147,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     proxyPort: listener.port,
     narrowedWriteRoots: mandatory.narrowedWriteRoots,
     holdsHostGit: cleanupGit !== undefined && writeRoots.length > 0,
-    retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging) : Promise.resolve(verifiedExit),
+    retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
     checkBackend() {
       assertAdmission();
       programs?.validate();

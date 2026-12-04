@@ -926,7 +926,7 @@ export class SessionRepository {
     this.indexSessionForSearch(sessionId, messages);
   }
 
-  /** Boot reconciles only saved result rows. No command output is recovered from the launcher. */
+  /** Reconcile only saved result rows. No command output is recovered from the launcher. */
   async recoverBackgroundShell({ sessionId, shellId }: BackgroundShellHandle, recovery: BackgroundShellRecovery): Promise<void> {
     if (!isValidSessionId(sessionId)) throw new TypeError("Invalid background shell session");
     const checkpoints = join(this.checkpointsDir, sessionId);
