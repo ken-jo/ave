@@ -2,10 +2,13 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PluginMcpTrustStore } from "../../../mcp/plugin-mcp-projection.js";
+import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../../mcp/plugin-mcp-projection.js";
+import { governanceWithPolicy, buildPolicy } from "../../../mcp/__tests__/test-helpers.js";
+import { approvalDigest } from "../../../plugins/contribution-approval-digest.js";
 import { boundBundledCredential, bundledCredentialDeclaration, readBoundBundledCredential } from "../../../mcp/bundled-credential.js";
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
+import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -257,6 +260,76 @@ describe("installed agent plugin MCP publication", () => {
     await runtime.activate({ ...item, version: "1.2.0", generationId: "d".repeat(64),
       content: { ...item.content, files: [{ path: "server/run", data: Buffer.from("changed server payload") }] } } as InstalledAgentPluginRuntime);
     expect(prepared[2]!.admitted).toEqual([false]);
+  });
+
+  it("requires current launch evidence for an existing HTTP component and carries current consent", async () => {
+    const { item, dataDir } = packageFixture();
+    const config = { transport: "http", url: "https://mcp.example.test/rpc", headers: { "X-Client": "sample" } } as const;
+    const digest = "b".repeat(64);
+    const withHttp = { ...item, content: { ...item.content, components: {
+      ...item.content.components, mcpServers: { notes: { ...config, digest } },
+    } } };
+    const trust = new PluginMcpTrustStore(join(dataDir, "approvals.json"));
+    const legacy = prepareBundledMcpProjection({
+      pluginId: "agent-plugin/meeting-kit", pluginVersion: item.version, generationId: item.generationId,
+      activationId: "previous", localId: "notes", fingerprint: digest,
+    }, config, approvalDigest({ declaration: digest, baseDir: "", transport: "http", argvs: [] }, item.content.files));
+    trust.approve(legacy);
+    const { runtime, prepared } = leased({ dataDir, trust });
+
+    await runtime.activate(withHttp);
+    const current = prepared[0]?.projections[0];
+    if (!current || !legacy.approval.bundled) throw new Error("Missing HTTP approval fixture");
+    expect(current.config).toMatchObject(config);
+    expect(current.approvalDigest).not.toBe(legacy.approvalDigest);
+    expect(current.serverId).not.toBe(legacy.serverId);
+    expect(prepared[0]?.admitted).toEqual([false]);
+    const policy = buildPolicy([]);
+    const governance = governanceWithPolicy({ ...policy, bundledServers: [legacy.approval.bundled] });
+    expect(governance.policyFingerprintApproval(legacy.approval)).not.toBeNull();
+    expect(governance.policyFingerprintApproval(current.approval)).toBeNull();
+
+    await runtime.activate(withHttp, [{ name: "notes", digest }]);
+    await runtime.activate({ ...withHttp, version: "1.1.0", generationId: "c".repeat(64) });
+    expect(prepared.slice(1).map(({ admitted }) => admitted)).toEqual([[true], [true]]);
+    const carried = prepared[2]?.projections[0];
+    if (!carried) throw new Error("Missing carried HTTP projection");
+    expect(trust.record(carried)).toMatchObject({
+      approvalDigest: current.approvalDigest, carriedFrom: item.generationId,
+    });
+  });
+
+  it("requires fresh HTTP consent when the endpoint changes", async () => {
+    const { item, dataDir } = packageFixture();
+    const { runtime, prepared } = leased({ dataDir });
+    const withEndpoint = (url: string, generationId: string): InstalledAgentPluginRuntime => {
+      const files = [
+        { path: "plugin.json", data: Buffer.from(JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: item.name, version: item.version,
+        })) },
+        { path: "mcp.json", data: Buffer.from(JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+          mcpServers: { notes: { type: "streamable-http", url, headers: { "X-Client": "sample" } } },
+        })) },
+      ];
+      return { ...item, generationId, content: { ...item.content, files, components: deriveAgentPluginComponents(files) } };
+    };
+    const before = withEndpoint("https://mcp.example.test/first", item.generationId);
+    const after = withEndpoint("https://mcp.example.test/second", "c".repeat(64));
+    const consentFor = (plugin: InstalledAgentPluginRuntime) => {
+      const server = plugin.content.components.mcpServers.notes;
+      if (!server) throw new Error("Missing HTTP declaration");
+      return [{ name: "notes", digest: server.digest }];
+    };
+
+    await runtime.activate(before, consentFor(before));
+    expect(prepared[0]?.admitted).toEqual([true]);
+    await expect(runtime.activate(after, consentFor(before))).rejects.toThrow(/does not match/u);
+    expect(prepared).toHaveLength(1);
+    await runtime.activate(after);
+    expect(prepared[1]?.admitted).toEqual([false]);
+    await runtime.activate(after, consentFor(after));
+    expect(prepared[2]?.admitted).toEqual([true]);
   });
 
   it("does not undo a revocation made while an update is prepared", async () => {

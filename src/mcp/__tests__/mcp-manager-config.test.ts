@@ -393,6 +393,7 @@ describe("McpManager — getConfigs()", () => {
     for (const value of [`%ff${encodedEnv}`, `${encodedEnv}%ff`, `%zz${encodedEnv}`, `${encodedEnv}%zz`, twice, thrice, mixed]) {
       cases.push({ key, location: "env", url: "", env: { VALUE: value }, args: [], refuse: true });
       cases.push({ key, location: "args", url: "", env: {}, args: [`--token=${value}`], refuse: true });
+      cases.push({ key, location: "url", url: `https://example.invalid/mcp?token=${value}`, env: {}, args: [], refuse: true });
       cases.push({ key, location: "url", url: `https://example.invalid/mcp#token=${value}`, env: {}, args: [], refuse: true });
     }
     for (const owner of ["user", "package"] as const) for (const item of cases) {
@@ -426,7 +427,8 @@ describe("McpManager — getConfigs()", () => {
       if (refuse) {
         await expect(previewStudioConnector(mgr, id)).rejects.toThrow("stored credential");
         await expect(mgr.assertStudioConnectorWriteSafe(id, copy)).rejects.toThrow("stored credential");
-        expect(() => studioExportFiles(files, false, [item.key])).toThrow("stored credential");
+        const exportError = url.includes("#") ? "Invalid MCP server declaration" : "stored credential";
+        expect(() => studioExportFiles(files, false, [item.key])).toThrow(exportError);
       } else {
         await expect(previewStudioConnector(mgr, id)).resolves.toBeDefined();
         await expect(mgr.assertStudioConnectorWriteSafe(id, copy)).resolves.toBeUndefined();

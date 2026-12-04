@@ -34,6 +34,8 @@ import type { ContentProjectionCommit, PreparedContentProjection } from "./proje
 import { ContentLedger, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
+import { readPortableMcpSubjects, retainedPortableHttpFailure } from "../../mcp/portable-mcp.js";
+import { requireMcpSubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
 
 const log = createMarketplaceLogger("marketplace-content-store");
@@ -70,6 +72,39 @@ function projectedContent(projection: InstalledAgentPluginProjection, files: rea
   verifyAgentPluginProjectionFiles(projection, files);
   return { kind: "agent-plugin", components: projection.components, mcpSubjects: projection.mcpSubjects, references: projection.references, files,
     ...(projection.mcpDiagnostics ? { mcpDiagnostics: projection.mcpDiagnostics } : {}) };
+}
+
+function revalidateFolderHttp(
+  content: StagedAgentPlugin["content"],
+  packageName: string,
+): StagedAgentPlugin["content"] {
+  const servers = Object.entries(content.components.mcpServers);
+  const refused = new Map<string, "invalid-server" | "invalid-auth">();
+  for (const [name, server] of servers) {
+    if (server.transport !== "http") continue;
+    const reason = retainedPortableHttpFailure(name, server);
+    if (reason) refused.set(name, reason);
+  }
+  if (refused.size === 0) return content;
+
+  const subjects = content.mcpSubjects === undefined
+    ? readPortableMcpSubjects(content.files.find(({ path }) => path === "mcp.json")?.data)
+    : new Map(Object.entries(content.mcpSubjects));
+  const mcpDiagnostics: AgentPluginMcpDiagnostic[] = [...(content.mcpDiagnostics ?? [])];
+  for (const [name, reason] of refused) {
+    mcpDiagnostics.push({ packageName, subject: requireMcpSubject(subjects, name),
+      stage: "discovery", reason, severity: "warning" });
+  }
+  const retained = servers.filter(([name]) => !refused.has(name));
+  const { mcpAuth, ...components } = content.components;
+  const retainedAuth = Object.entries(mcpAuth ?? {}).filter(([name]) => !refused.has(name));
+  return {
+    ...content,
+    components: { ...components, mcpServers: Object.fromEntries(retained),
+      ...(retainedAuth.length ? { mcpAuth: Object.fromEntries(retainedAuth) } : {}) },
+    mcpSubjects: Object.fromEntries(retained.map(([name]) => [name, requireMcpSubject(subjects, name)])),
+    mcpDiagnostics,
+  };
 }
 
 /** Stage only the reviewed regular-file projection of a folder capture. */
@@ -673,8 +708,9 @@ export class ContentStore {
       const dir = this.packageDir(entry);
       if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
         const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir);
-        for (const diagnostic of projection.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
-        return { entry, content: projectedContent(projection, files), dir };
+        const content = revalidateFolderHttp(projectedContent(projection, files), entry.name);
+        for (const diagnostic of content.mcpDiagnostics ?? []) log.warn(diagnostic, "Agent plugin MCP discovery refused");
+        return { entry, content, dir };
       }
       if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
       const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256);

@@ -101,6 +101,54 @@ describe("portable MCP configuration", () => {
   it("refuses control characters in HTTP header values", () => {
     expect(() => parsePortableMcp(document({ remote: { type: "streamable-http", url: "https://example.test/mcp", headers: { "X-Client": "line\r\nbreak" } } }))).toThrow(/headers/u);
   });
+
+  it.each([
+    `https://example.test/mcp?q=%23&root=\${PLUGIN_ROOT}`,
+    "http://localhost:4040/mcp",
+    "http://127.0.0.1/mcp",
+    "http://127.12.0.1/mcp",
+    "http://[::1]/mcp",
+  ])("projects a valid HTTP endpoint verbatim (%s)", (url) => {
+    const headers = { "X-Client": `\${PLUGIN_ROOT} \${PLUGIN_DATA} \${OTHER}` };
+    const parsed = parsePortableMcp(document({ remote: { type: "streamable-http", url, headers } }));
+    expect(projectPortableMcp(parsed).remote).toEqual({ transport: "http", url, headers });
+  });
+
+  it.each([
+    "http://example.test/mcp",
+    "http://sub.localhost/mcp",
+    "http://localhost./mcp",
+    "http://127.1/mcp",
+    "https:example.test/mcp",
+    "https:///example.test/mcp",
+    "https://example.test/mcp#",
+    "https://example.test/mcp#fragment",
+    "https://user:password@example.test/mcp",
+    "https://@example.test/mcp",
+    "https://:@example.test/mcp",
+  ])("refuses an invalid portable HTTP endpoint (%s)", (url) => {
+    const bytes = document({ remote: { type: "streamable-http", url } });
+    expect(() => parsePortableMcp(bytes)).toThrow(/\.url/u);
+    expect(discoverPortableMcp(bytes, {})).toMatchObject({
+      ok: true, projected: {}, failures: [{ subject: "mcp.json#remote", reason: "invalid-server" }],
+    });
+  });
+
+  it.each([
+    { "Bad Name": "value" },
+    { "X-Client": "bad\u007fvalue" },
+    { "X-Client": "bad\u0100value" },
+    { "X-Client": "one", "x-client": "two" },
+    { Cookie: "value" },
+  ])("refuses invalid or protected portable headers (%j)", (headers) => {
+    const bytes = document({ remote: { type: "streamable-http", url: "https://example.test/mcp", headers } });
+    expect(() => parsePortableMcp(bytes)).toThrow();
+  });
+
+  it.each(["Accept", "Content-Type", "Mcp-Session-Id", "Mcp-Param-Tenant"])("reserves %s for the HTTP transport instead of a credential binding", (apiKeyHeader) => {
+    const parsed = parsePortableMcp(document({ remote: { type: "streamable-http", url: "https://example.test/mcp" } }));
+    expect(() => projectPortableMcp(parsed, { remote: { auth: "api-key", apiKeyHeader } })).toThrow(/apiKeyHeader/u);
+  });
 });
 
 describe("portable MCP consumer discovery", () => {

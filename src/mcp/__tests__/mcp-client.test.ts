@@ -48,6 +48,7 @@ vi.mock("../../main/uv-runtime.js", () => ({
 
 // Import after mocks so transport bindings use the test doubles.
 import { McpClient } from "../mcp-client.js";
+import { fetchPublicHttpResponse } from "../../core/network-guard.js";
 import { installProgramsOnPath, withPlantedProgram, type ProgramsOnPath } from "../../__tests__/support/planted-program.js";
 
 // Configured bare names resolve on PATH before the (faked) spawn.
@@ -490,6 +491,96 @@ describe("HttpTransport — happy path", () => {
 });
 
 describe("HttpTransport — NetworkGuard", () => {
+  describe("portable Streamable HTTP", () => {
+    const id = "portable";
+    const endpoint = "https://mcp.example.test/rpc";
+    const authorHeader = `\${PLUGIN_ROOT}:\${PLUGIN_DATA}`;
+
+    function portableClient(url: string, request: typeof fetch, packageId = "agent-plugin/kit") {
+      const config: McpHttpServerConfig = {
+        id, transport: "http", url, auth: "api-key", apiKey: "test-credential",
+        apiKeyHeader: "X-Endpoint-Key",
+        headers: {
+          "X-Client": authorHeader,
+          "x-endpoint-key": "authored-value",
+          Accept: "text/plain",
+          "Content-Type": "text/plain",
+          "Mcp-Method": "authored-method",
+          "Mcp-Session-Id": "authored-session",
+        },
+      };
+      const approval = httpApproval(id, url, {
+        requiredAuth: "api-key", apiKeyHeader: config.apiKeyHeader,
+        bundled: { package: packageId, server: "remote", fingerprint: "a".repeat(64) },
+      });
+      return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), request);
+    }
+
+    it("completes the handshake on the declared origin using host protocol and credential headers", async () => {
+      lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+      const request = vi.fn<typeof fetch>(async (_input, init) => {
+        const requestId = readRpcId(init) ?? 0;
+        return jsonRpcResponse(requestId, readRpcMethod(init) === "server/discover" ? RC_DISCOVER_RESULT : { tools: [] });
+      });
+      const client = portableClient(endpoint, request);
+      await client.connect();
+      expect(client.getState().status).toBe("connected");
+      await client.disconnect();
+
+      expect(request.mock.calls.map(([, init]) => readRpcMethod(init))).toEqual(["server/discover", "tools/list"]);
+      for (const [url, init] of request.mock.calls) {
+        expect(url).toBe(endpoint);
+        expect(init?.method).toBe("POST");
+        const headers = new Headers(init?.headers);
+        expect(headers.get("x-client")).toBe(authorHeader);
+        expect(headers.get("x-endpoint-key")).toBe("test-credential");
+        expect(headers.get("accept")).toBe("application/json, text/event-stream");
+        expect(headers.get("content-type")).toBe("application/json");
+        expect(headers.get("mcp-method")).toBe(readRpcMethod(init));
+        expect(headers.get("mcp-protocol-version")).toBe(RC_DISCOVER_RESULT.supportedVersions[0]);
+        expect(headers.has("mcp-session-id")).toBe(false);
+      }
+    });
+
+    it.each(["agent-plugin/kit", "local-agent-plugin/kit"])("ends a redirected connection after the first dispatch (%s)", async (packageId) => {
+      lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+      const request = vi.fn<typeof fetch>(async () =>
+        new Response(null, { status: 307, headers: { Location: "https://other.example.test/rpc" } }));
+      const client = portableClient(endpoint, request, packageId);
+      await expect(client.connect()).rejects.toThrow(/too many redirects/u);
+      await client.disconnect();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toBe(endpoint);
+      const headers = new Headers(request.mock.calls[0]?.[1]?.headers);
+      expect(headers.get("x-client")).toBe(authorHeader);
+      expect(headers.get("x-endpoint-key")).toBe("test-credential");
+    });
+
+    it("keeps the shared guard's ordinary redirect handling available to other callers", async () => {
+      lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+      const request = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 307, headers: { Location: "/final" } }))
+        .mockResolvedValueOnce(new Response("ok"));
+      const response = await fetchPublicHttpResponse(endpoint, { headers: { "X-Client": authorHeader }, fetchImpl: request });
+      expect(await response.text()).toBe("ok");
+      expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, "https://mcp.example.test/final"]);
+      expect(new Headers(request.mock.calls[1]?.[1]?.headers).get("x-client")).toBe(authorHeader);
+    });
+
+    it.each([
+      ["http://localhost/rpc", "127.0.0.1", 4],
+      ["http://127.0.0.1/rpc", "127.0.0.1", 4],
+      ["http://[::1]/rpc", "::1", 6],
+      ["https://private.example.test/rpc", "10.0.0.5", 4],
+    ] as const)("retains network admission for %s", async (url, address, family) => {
+      lookupMock.mockResolvedValue([{ address, family }]);
+      const request = vi.fn<typeof fetch>();
+      const client = portableClient(url, request);
+      await expect(client.connect()).rejects.toThrow(/network guard:/u);
+      expect(request).not.toHaveBeenCalled();
+    });
+  });
+
   it("rejects a URL whose host resolves to a private IP when allowPrivateNetworks is not set", async () => {
     // DNS refusal must precede fetch even when lexical governance accepts the URL.
     lookupMock.mockResolvedValueOnce([{ address: "10.0.0.5", family: 4 }]);
