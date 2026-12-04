@@ -54,7 +54,8 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
   const home = preparedShellCommand(prepared).homePath;
   if (!home) throw new Error("Sandbox fixture has no owned HOME");
   const ready = deferred<boolean>();
-  const completion = deferred<{ code: number; cancelled: boolean; timedOut: boolean; cleanupUnverified: boolean; rejected: boolean }>();
+  const completion = deferred<{ code: number; cancelled: boolean; timedOut: boolean; cleanupUnverified: boolean; rejected: boolean;
+    environmentReleaseFailure?: { error: unknown } }>();
   const out = new PassThrough();
   const child = Object.assign(new ChildProcess(), { pid: 1234, stdout: out, stderr: new PassThrough() });
   const started = deferred<void>();
@@ -211,5 +212,25 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     expect(await start).toMatchObject({ isError: true, metadata: { sandboxAttempted: true } });
     expect(run.markBackground).not.toHaveBeenCalled();
     expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+  });
+
+  it("releases a confirmed background launch refusal and its egress before returning", async () => {
+    const dispose = vi.fn();
+    const run = fixture(dispose);
+    const start = run.start(true);
+    await run.started.promise;
+    const [setup] = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0] ?? [];
+    if (!setup) throw new Error("Expected a prepared container launch");
+    const releaseError = new Error("Owner marker write failed");
+    run.ready.resolve(false);
+    run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false,
+      environmentReleaseFailure: { error: releaseError } });
+    expect(await start).toMatchObject({ isError: true, metadata: { sandboxAttempted: true } });
+    await vi.waitFor(() => expect(listShellTasks(owner.sessionId)).toEqual([]));
+    expect(run.markBackground).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+    expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(existsSync(run.home)).toBe(false);
   });
 });

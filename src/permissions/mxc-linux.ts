@@ -79,6 +79,11 @@ export function writeLinuxShellEnvironment(child: ChildProcess, bytes: Buffer): 
   pipe.end(Buffer.concat([Buffer.from(`grant ${bytes.length}\n`), bytes, Buffer.from(".")]));
 }
 
+/** Refuses the environment grant by closing its socket without sending a frame. */
+export function closeLinuxShellEnvironment(child: ChildProcess): void {
+  child.stdio.at(LINUX_SHELL_ENVIRONMENT_FD)?.destroy();
+}
+
 /** Descriptors 3 to 8 of a launcher spawn: the ready pipe at {@link LINUX_SHELL_READY_FD}, nothing else. */
 export function linuxShellExtraDescriptors(): ("pipe" | "ignore")[] {
   return Array.from({ length: LINUX_SHELL_ENVIRONMENT_FD - 3 }, (_, index) => index + 3 === LINUX_SHELL_READY_FD ? "pipe" : "ignore");

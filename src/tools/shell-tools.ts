@@ -706,6 +706,7 @@ interface ContainedBackgroundExit {
   exitCode: number | null;
   cleanupUnverified: boolean;
   nativeExitVerified?: boolean;
+  startRefused?: boolean;
   routeChanged?: boolean;
   endedBy?: ShellTaskEndReason;
   completion?: string;
@@ -1531,7 +1532,7 @@ function createManager(): BackgroundShellManager {
         return { status: "failed", exitCode: null, cleanupUnverified: true,
           completion: t("sandboxPolicy.containerShellCleanupUnverified") };
       }).then((exit) => {
-        if (exit.routeChanged && !exit.cleanupUnverified) {
+        if ((exit.routeChanged || exit.startRefused) && !exit.cleanupUnverified) {
           shells.delete(shellId);
           settle();
           notify(entry);
@@ -3395,6 +3396,11 @@ async function runPosixContainerShell(input: {
       const exit = await completion;
       nativeSettled = true;
       collector.finishBackground();
+      if ("environmentReleaseFailure" in exit && exit.environmentReleaseFailure !== undefined) {
+        nativeExit = { status: "failed", exitCode: null, cleanupUnverified: exit.cleanupUnverified, startRefused: true };
+        observedOutcome = { kind: "not-run", reason: "container-refused" };
+        throw exit.environmentReleaseFailure.error;
+      }
       const failure = "failure" in exit ? exit.failure : undefined;
       const runFailed = "runFailed" in exit && exit.runFailed;
       const interrupted = exit.cancelled || exit.timedOut || exit.cleanupUnverified || runFailed || failure !== undefined;

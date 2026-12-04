@@ -164,13 +164,13 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         programs.validate();
         held.validate();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);
-        let environmentReleaseError: unknown;
+        let environmentReleaseFailure: { error: unknown } | undefined;
         const authorizeEnvironment = (pid: number): boolean => {
           try {
             if (input.backgroundable) recordOwner(pid, programs.launcher);
             return authorizeEnvironmentRelease();
           } catch (error) {
-            environmentReleaseError = error;
+            environmentReleaseFailure = { error };
             return false;
           }
         };
@@ -205,9 +205,12 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           if (recovered !== undefined || violation !== undefined) cleanupNotice = [violation, recovered, cleanupNotice].filter(Boolean).join("\n");
           if ("error" in outcome) throw outcome.error;
           verifiedExit = !outcome.exit.cleanupUnverified;
-          if (markerError !== undefined) throw markerError;
-          if (environmentReleaseError !== undefined) throw environmentReleaseError;
-          return { ...outcome.exit, ...(cleanupNotice === undefined ? {} : { cleanupNotice }) };
+          if (environmentReleaseFailure === undefined && markerError !== undefined) throw markerError;
+          // Keep the native exit receipt when the owner check refused the environment after spawn.
+          const failure = environmentReleaseFailure === undefined || markerError === undefined ? environmentReleaseFailure
+            : { error: new AggregateError([environmentReleaseFailure.error, markerError], "Linux shell launch failed") };
+          return { ...outcome.exit, ...(cleanupNotice === undefined ? {} : { cleanupNotice }),
+            ...(failure === undefined ? {} : { environmentReleaseFailure: failure }) };
         });
         lifecycle.jobStarted(completion);
         return { child: launch.child, completion, readiness: launch.readiness };

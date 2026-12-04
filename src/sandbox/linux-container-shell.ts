@@ -6,7 +6,8 @@ import type { Readable } from "node:stream";
 import { createLogger } from "../lib/logger.js";
 import { trackManagedChildProcess } from "../main/managed-child-processes.js";
 import {
-  LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxShellExtraDescriptors, type MxcLinuxShellPrograms, writeLinuxShellEnvironment,
+  closeLinuxShellEnvironment, LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxShellExtraDescriptors,
+  type MxcLinuxShellPrograms, writeLinuxShellEnvironment,
 } from "../permissions/mxc-linux.js";
 import { removeLinuxLauncherStateDir } from "../permissions/mxc-linux-raw-ip.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -171,6 +172,8 @@ export function startMxcLinuxShell(
     writeLinuxShellEnvironment(child, bytes);
   } else if (child.pid !== undefined) {
     stop();
+    // A bootstrap that inherited the socket can outlive the launcher. EOF releases its read without granting execution.
+    closeLinuxShellEnvironment(child);
   }
   return { child, completion, readiness };
 }
