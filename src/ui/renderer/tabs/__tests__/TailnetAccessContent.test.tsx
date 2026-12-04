@@ -425,6 +425,22 @@ describe("TailnetAccessContent", () => {
     expect(await invitation.findByTestId("tailnet-access-invitation-code")).toBeVisible();
   });
 
+  it("keeps Refresh enabled while retrying an unavailable sharing snapshot", async () => {
+    const { api } = makeApi();
+    const snapshot = vi.mocked(api.tailnetSharing.snapshot);
+    const retry = deferred<Awaited<ReturnType<typeof snapshot>>>();
+    snapshot.mockResolvedValueOnce({ ok: false, error: "tailnet-sharing-unavailable" });
+    snapshot.mockReturnValueOnce(retry.promise);
+
+    await act(async () => { render(<TailnetAccessContent api={api} />); });
+    const refresh = { name: t("tailnetAccessTab.refresh"), exact: true };
+    expect(screen.getByRole("button", refresh)).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", refresh));
+
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", refresh)).toBeEnabled();
+  });
+
   it.each([
     ["tailnet-owner-identity-unavailable", "tailnetAccessTab.errorOwnerIdentityUnavailable"],
     ["tailnet-owner-identity-mismatch", "tailnetAccessTab.errorOwnerIdentityMismatch"],
@@ -493,18 +509,18 @@ describe("Tailnet pairing step projection", () => {
   });
 
   const parityCases = [
-    ...cases.map(([name, observer, sharing, loading]) => ({ name, observer, sharing, loading })),
-    { name: "observer checking with sharing ready", observer: undefined, sharing: shared, loading: false },
-    { name: "sharing checking with observer ready", observer: setup, sharing: null, loading: true },
+    ...cases.map(([name, observer, sharing, loading]) => ({ name, observer, sharing: loading ? undefined : sharing })),
+    { name: "observer checking with sharing ready", observer: undefined, sharing: shared },
+    { name: "sharing checking with observer ready", observer: setup, sharing: undefined },
     {
-      name: "identity warning alongside existing pairing and share actions", observer: setup, loading: false,
+      name: "identity warning alongside existing pairing and share actions", observer: setup,
       sharing: {
         ...shared, ownerIdentityError: "tailnet-owner-identity-mismatch" as const,
         pairings: [pairing, ...pending.pairings.map(entry => ({ ...entry, id: INVITATION_ID }))],
       },
     },
     {
-      name: "expired pairings and share still in the snapshot", observer: setup, loading: false,
+      name: "expired pairings and share still in the snapshot", observer: setup,
       sharing: {
         ...shared,
         pairings: [{ ...pairing, expiresAt: 2000 }, ...pending.pairings.map(entry => ({ ...entry, id: INVITATION_ID, expiresAt: 2000 }))],
@@ -512,12 +528,12 @@ describe("Tailnet pairing step projection", () => {
       },
     },
     {
-      name: "share still in the snapshot without an active pairing", observer: setup, loading: false,
+      name: "share still in the snapshot without an active pairing", observer: setup,
       sharing: { ...shared, pairings: [] },
     },
   ];
 
-  it.each(parityCases)("keeps every action main enables for $name", async ({ name, observer, sharing, loading }) => {
+  it.each(parityCases)("keeps every action main enables for $name", async ({ name, observer, sharing }) => {
     const { api } = makeApi();
     const observerReply = vi.mocked(api.tailnetObserver.snapshot);
     if (observer === undefined) observerReply.mockReturnValue(deferred<Awaited<ReturnType<typeof observerReply>>>().promise);
@@ -526,7 +542,7 @@ describe("Tailnet pairing step projection", () => {
       : { ok: true, snapshot: observer });
 
     const sharingReply = vi.mocked(api.tailnetSharing.snapshot);
-    if (loading) sharingReply.mockReturnValue(deferred<Awaited<ReturnType<typeof sharingReply>>>().promise);
+    if (sharing === undefined) sharingReply.mockReturnValue(deferred<Awaited<ReturnType<typeof sharingReply>>>().promise);
     else sharingReply.mockResolvedValue(sharing === null
       ? { ok: false, error: name === "sharing disabled" ? "tailnet-sharing-disabled" : "tailnet-sharing-unavailable" }
       : { ok: true, snapshot: sharing });
@@ -545,16 +561,14 @@ describe("Tailnet pairing step projection", () => {
       expected.push(t("tailnetSetup.connect"));
       if (observer?.environment.state === "ready") expected.push(t("tailnetSetup.manualShow"));
     }
-    if (!loading) {
-      expected.push(t("tailnetAccessTab.refresh"));
-      if (sharing) {
-        expected.push(t("tailnetAccessTab.createInvitation"));
-        for (const entry of sharing.pairings) {
-          if (entry.state === "pending") expected.push(t("tailnetAccessTab.activate"));
-          else expected.push(t("tailnetAccessTab.createShare"), t("tailnetAccessTab.revokePairing"));
-        }
-        expected.push(...sharing.shares.map(() => t("tailnetAccessTab.revokeShare")));
+    if (sharing !== undefined) expected.push(t("tailnetAccessTab.refresh"));
+    if (sharing) {
+      expected.push(t("tailnetAccessTab.createInvitation"));
+      for (const entry of sharing.pairings) {
+        if (entry.state === "pending") expected.push(t("tailnetAccessTab.activate"));
+        else expected.push(t("tailnetAccessTab.createShare"), t("tailnetAccessTab.revokePairing"));
       }
+      expected.push(...sharing.shares.map(() => t("tailnetAccessTab.revokeShare")));
     }
 
     const enabled = screen.queryAllByRole("button")

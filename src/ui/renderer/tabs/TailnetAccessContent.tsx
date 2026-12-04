@@ -356,7 +356,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           <p>{t("tailnetAccessTab.pageDescription")}</p>
           <p>{t("tailnetAccessTab.pairingIsNotAccess")}</p>
         </div>
-        <Button size="sm" variant="outline" disabled={busy !== null || loading} onClick={() => {
+        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => {
           setFeedback(null);
           setRefreshVersion(version => version + 1);
           void refresh();
