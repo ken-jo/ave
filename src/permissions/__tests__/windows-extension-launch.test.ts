@@ -59,6 +59,7 @@ const runtime = vi.hoisted(() => {
   const probeContainer = vi.fn();
   return {
     account, container, probeContainer, probeAccount: vi.fn(), realEvidence: false, realDacls: false, helperIdentity: "fixture helper",
+    hookLaunchAccount: undefined as { cwd: string; elevated: boolean } | undefined,
     unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
     offPlan: { selectedBackend: "none", readiness: "off" },
     checkingPlan: { selectedBackend: "none", readiness: "checking" },
@@ -119,8 +120,18 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
   const actual = await original<typeof import("../../shared/windows-path-facts.js")>();
   return {
     ...actual,
-    readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => runtime.realDacls
-      ? actual.readWindowsDacls(...args) : [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }],
+    readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => {
+      if (!runtime.realDacls) return [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }];
+      const rows = actual.readWindowsDacls(...args);
+      const [paths, options] = args;
+      const [path] = paths;
+      const account = runtime.hookLaunchAccount;
+      if (account && options === undefined && paths.length === 1 && path !== undefined
+        && actual.windowsPathKey(path) === actual.windowsPathKey(account.cwd)) {
+        return rows.map((row) => ({ ...row, elevated: account.elevated }));
+      }
+      return rows;
+    },
   };
 });
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
@@ -841,9 +852,19 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       if (!review) throw new Error("Local hook review is missing");
       await local.approve(review.previewId, [{ kind: "hook", index: 0, digest: hookDigest }], undefined, signal.signal);
     };
-    const runHook = () => runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
-      hooks.runPreToolUse({ toolName: "fs_write", source: "builtin", category: "write", input: {},
-        sessionId: "local", trustOrigin: "user-keyboard" }, { cwd }));
+    const runHook = async (elevated = false) => {
+      const configDir = hooks.hooksOfType("pre")[0]?.configDir;
+      if (!configDir) throw new Error("Local hook working directory is missing");
+      // Keep real package DACL checks while representing the desktop owner's token.
+      runtime.hookLaunchAccount = { cwd: configDir, elevated };
+      try {
+        return await runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
+          hooks.runPreToolUse({ toolName: "fs_write", source: "builtin", category: "write", input: {},
+            sessionId: "local", trustOrigin: "user-keyboard" }, { cwd }));
+      } finally {
+        runtime.hookLaunchAccount = undefined;
+      }
+    };
     const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) =>
       new Map([[approvalKey(request), "trust-definition"]]));
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -862,6 +883,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     try {
       await local.replace(candidate(script("first"), "First text"), signal.signal);
       await approveHook();
+      expect((await runHook(true)).results[0]?.reason).toBe("sandbox unavailable: Trusted Windows extension start was refused");
+      expect(ask).not.toHaveBeenCalled();
+      expect(runtime.spawn).not.toHaveBeenCalled();
       expect((await runHook()).results[0]?.reason).toBe("started");
       expect(ask).toHaveBeenCalledOnce();
       expect(runtime.revisions.size).toBe(1);
