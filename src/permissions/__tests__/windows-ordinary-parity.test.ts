@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { pluginChildEntryPath } from "../../__tests__/support/plugin-child-entry.js";
@@ -23,7 +24,7 @@ import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ExtensionStartConsentRequiredError, listPendingExtensionStarts, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
 import {
   __resetActiveSandboxCapabilityForTest,
@@ -301,8 +302,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), registry, unusedNetworkFetch);
     observed.holder = label => {
       observed.events.push(`prepare ${label}`);
-      throw new MxcCapabilityUnavailableError(scenario === "missing supervisor"
-        ? "Native extension supervisor is unavailable" : "Native extension supervisor state path is not a directory");
+      if (scenario === "missing supervisor") throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
+      throw new MxcProcessContractError("Native extension supervisor state path is not a directory");
     };
     let failure: object | undefined;
     try {
@@ -322,9 +323,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     const registry = new ToolRegistry();
     const client = new McpClient({ id, transport: "stdio", command, args: ["parity-mcp"] },
       governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), registry, unusedNetworkFetch);
-    const ready = Promise.withResolvers<void>();
-    const releaseStarted = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const ready = deferred<void>();
+    const releaseStarted = deferred<void>();
+    const release = deferred<void>();
     const controller = new AbortController();
     observed.holder = label => {
       const child = makeFixtureTarget("mxc", label);

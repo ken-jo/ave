@@ -131,7 +131,7 @@ exports[`ordinary Windows trace at b06e62407 > ordinary MCP MXC reports obstruct
   "failure": {
     "code": null,
     "message": "Native extension supervisor state path is not a directory",
-    "name": "MxcCapabilityUnavailableError",
+    "name": "MxcProcessContractError",
   },
   "tools": [],
 }
