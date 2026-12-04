@@ -269,6 +269,29 @@ describe("plugin hook under a selected container backend", () => {
     expect(cancelled.holder.release).toHaveBeenCalled();
   });
 
+  it("waits for holder release when cancellation arrives before hook input", async () => {
+    const fake = fakeHolder({ hang: true });
+    const controller = new AbortController();
+    const terminated = deferred<void>();
+    fake.holder.release.mockReturnValue(terminated.promise);
+    state.holderSpawn.mockImplementationOnce(async () => {
+      controller.abort();
+      return fake.holder;
+    });
+    let settled = false;
+    const pending = runOneHookScript(pluginHook(), PAYLOAD, { abortSignal: controller.signal })
+      .finally(() => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(fake.holder.release).toHaveBeenCalledOnce());
+      expect(settled).toBe(false);
+      expect(fake.input()).toBe("");
+    } finally {
+      terminated.resolve();
+      await pending;
+    }
+    expect(await pending).toMatchObject({ decision: "deny", reason: "Hook execution cancelled" });
+  });
+
   it("denies with the lease held when completion never settles, instead of waiting on it", async () => {
     const stuck = fakeHolder({ hang: true });
     // A disposal that returns without the process ever completing.

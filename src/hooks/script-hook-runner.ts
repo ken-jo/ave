@@ -512,11 +512,9 @@ export async function runOneHookScript(
     }
   }
 
-  // Before the child exists only the owner's never-spawned path releases; the Windows hold waits for its relay.
+  // A prepared holder already owns a process. The remaining managed resources have no child yet.
   const settlePreparedResources = (): void => {
-    if (contained) {
-      stopPreparedHolder(contained, runnable.id);
-    } else if (hookResources) {
+    if (hookResources) {
       void abandonManagedLaunch(hookResources).catch((error: unknown) => log.warn("hook sandbox release failed: %s (%s)", runnable.id, (error as Error).message));
     }
   };
@@ -529,10 +527,12 @@ export async function runOneHookScript(
     refreshError = error;
   }
   if (abortSignal?.aborted) {
+    if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
     return deny("Hook execution cancelled");
   }
   if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
+    if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
     return deny("hook shell execution policy changed before spawn");
   }
@@ -540,6 +540,7 @@ export async function runOneHookScript(
     if (refreshError !== undefined) throw refreshError;
     assertHookStillAdmitted();
   } catch (error) {
+    if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
     return deny(`hook command denied before spawn: ${(error as Error).message}`);
   }
@@ -703,8 +704,8 @@ export async function runOneHookScript(
   }
 }
 
-function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string): void {
-  void holder.release().catch((error: unknown) => {
+function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string): Promise<void> {
+  return holder.release().catch((error: unknown) => {
     log.warn("hook holder termination unverified: %s (%s)", hookId, (error as Error).message);
   });
 }
