@@ -17,6 +17,7 @@ import { SlashPicker } from "./SlashPicker.js";
 import { ReasoningLevelControl, useReasoningLevel } from "./ReasoningSlider.js";
 import type { ReasoningLevel } from "./ReasoningSlider.js";
 import { getApi } from "../api-client.js";
+import { formatIpcError } from "../format-ipc-error.js";
 import { isIpcErrorResult } from "../types.js";
 import { modelCardChoices, type ModelCardChoice } from "../hooks/use-settings.js";
 import type { AppSettings } from "../types.js";
@@ -37,6 +38,7 @@ import { PlanUsageComposerControls } from "./PlanUsageComposerControls.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
+import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, useShellTasks } from "./ShellTasksPanel.js";
 
 export interface InputActionBarProps {
@@ -281,6 +283,7 @@ export function AttachButton({
 
 /** Session controls in the main composer's action row. */
 export interface ComposerStatusRowProps {
+  sessionId?: string;
   /** Resolved model / permission / active fields (from useInputStatusRow). */
   statusRow: InputStatusRow;
   /** Token progress ring, composed by the caller (ring + cost detail). Leftmost. */
@@ -303,6 +306,7 @@ export interface ComposerStatusRowProps {
 }
 
 export function ComposerStatusRow({
+  sessionId,
   statusRow,
   ringSlot,
   tasksSlot,
@@ -316,6 +320,8 @@ export function ComposerStatusRow({
 }: ComposerStatusRowProps) {
   const { t } = useTranslation();
   const { vendorModel, activeChatModel, permissionMode, pendingApprovals } = statusRow;
+  const shellRoute = useConversationShellRoute(sessionId);
+  const isHostRoute = shellRoute.current?.route === "host";
   // No connected provider means no model: the row offers setup in the model's place instead of naming the vendor default
   // nobody chose. A retired provider keeps its picker; choosing a model there is how the retirement notice is resolved.
   const noActiveModel = activeChatModel?.kind === "none" && activeChatModel.reason === "no-connected-provider";
@@ -360,7 +366,24 @@ export function ComposerStatusRow({
         </span>
       ))}
 
-      <PermissionQuickPicker permissionMode={permissionMode} onOpenPermissions={onOpenPermissions} />
+      {isHostRoute ? (
+        <button
+          type="button"
+          className="shrink-0 rounded-full border border-warning px-1.5 text-caption text-warning focus-visible:ring-1"
+          data-testid="composer-host-commands"
+          title={t("inputActionBar.conversationIsolationRestore")}
+          aria-label={t("inputActionBar.conversationIsolationRestore")}
+          disabled={shellRoute.busy || shellRoute.current?.availability !== "available"}
+          onClick={() => void shellRoute.change("contained")}
+        >
+          {t("inputActionBar.conversationHostCommands")}
+        </button>
+      ) : null}
+      <PermissionQuickPicker
+        permissionMode={permissionMode}
+        onOpenPermissions={onOpenPermissions}
+        conversationRouteSlot={<ConversationShellRouteRow shellRoute={shellRoute} />}
+      />
       {noActiveModel ? (
         <button
           type="button"
@@ -410,9 +433,11 @@ export function ComposerSandboxRow({ statusRow }: Pick<ComposerStatusRowProps, "
 function PermissionQuickPicker({
   permissionMode,
   onOpenPermissions,
+  conversationRouteSlot,
 }: {
   permissionMode: ExecutionModeDisplay;
   onOpenPermissions?: () => void;
+  conversationRouteSlot: ReactNode;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -499,9 +524,48 @@ function PermissionQuickPicker({
           onRestartRequired={() => setSandboxRestartOpen(true)}
           onOpenPermissions={onOpenPermissions ? () => { setOpen(false); onOpenPermissions(); } : undefined}
         />
+        {conversationRouteSlot}
       </PopoverContent>
     </Popover>
     </>
+  );
+}
+
+const CONVERSATION_ROUTE_BLOCKER_TEXT = {
+  "environment-forced": "inputActionBar.conversationIsolationEnvironmentForced",
+  "home-trust-pending": "inputActionBar.conversationIsolationHomeTrustPending",
+  "session-authority-withheld": "inputActionBar.conversationIsolationWithheld",
+} as const;
+
+function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<typeof useConversationShellRoute> }) {
+  const { t } = useTranslation();
+  const checkboxId = useId();
+  const detailId = useId();
+  const { current, busy, error, change } = shellRoute;
+  if (!current || current.availability === "hidden") return null;
+  const checked = current.route === "host";
+  const detail = current.availability === "available"
+    ? checked ? t("inputActionBar.conversationIsolationEffect") : undefined
+    : t(CONVERSATION_ROUTE_BLOCKER_TEXT[current.availability]);
+  return (
+    <div className="border-t border-border/(--opacity-medium) px-3 py-2" data-testid="conversation-shell-route-row">
+      <div className="flex items-center gap-2">
+        <Checkbox
+          id={checkboxId}
+          checked={checked}
+          disabled={busy || current.availability !== "available"}
+          aria-describedby={detail === undefined ? undefined : detailId}
+          onCheckedChange={(next) => void change(next === true ? "host" : "contained")}
+        />
+        <label htmlFor={checkboxId} className="text-sm">{t("inputActionBar.conversationIsolationLabel")}</label>
+      </div>
+      {detail === undefined ? null : <p id={detailId} className="mt-1 pl-6 text-caption text-muted-foreground">{detail}</p>}
+      {error === undefined ? null : (
+        <p role="alert" className="mt-1 pl-6 text-caption text-destructive">
+          {formatIpcError(error, undefined)}
+        </p>
+      )}
+    </div>
   );
 }
 

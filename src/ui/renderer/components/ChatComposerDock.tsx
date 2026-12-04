@@ -480,6 +480,8 @@ export function ChatComposerDock({
         <InputActionBar
           statusSlot={
             <ComposerStatusRow
+              key={currentSessionId}
+              sessionId={currentSessionId}
               statusRow={inputStatusRow}
               ringSlot={ringSlot}
               tasksSlot={<SessionTasksPanel api={workflowApi} sessionId={currentSessionId} />}
