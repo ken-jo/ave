@@ -42,12 +42,11 @@ is `unsigned`.
 
 - Tag builds verify the exact `github.sha` and use the unsigned profile.
   Windows promotes an already accepted unsigned candidate at that SHA.
-- Before a public tag is pushed, an active `v*` tag ruleset must prohibit
-  creation, updates, and deletions, and permit bypass only for designated
-  release operators. The workflow fails closed unless
-  `github.ref_protected` is true, and the publisher re-reads the annotated
-  tag's peeled commit through the GitHub API immediately before attaching the
-  draft Release assets. It must still equal `github.sha`.
+- Before a public tag is pushed, an active `v*` tag ruleset must restrict tag
+  creation, updates, and deletions to designated release operators. The workflow
+  requires `github.ref_protected` to be true. Both publishers verify that the ref
+  still names the exact annotated tag object that accepted the Windows
+  candidate and that the object still targets `github.sha`.
 - `workflow_dispatch` remains an unsigned candidate and never creates a
   GitHub Release.
 - The draft uses the tracked unsigned disclosure template. Publishing stays a
@@ -56,9 +55,9 @@ is `unsigned`.
 
 ### Release asset set
 
-The `publish-release` job attaches exactly the files the `installers` matrix
-uploads (`.github/workflows/build-installers.yml`, `Upload installers`), named by
-the `artifactName` patterns in `package.json#build`. A complete draft has 13
+The `publish-release` job attaches the macOS and Linux files from the
+`installers` matrix and the Windows files from the accepted candidate
+artifact, named by the `artifactName` patterns in `package.json#build`. A complete draft has 13
 assets: ten versioned installers and blockmaps, plus the three
 electron-updater metadata files:
 

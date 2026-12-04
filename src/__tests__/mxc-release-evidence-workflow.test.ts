@@ -39,6 +39,8 @@ describe("Windows release evidence workflows", () => {
     const selection = step("Require a same-SHA accepted Windows candidate for the public tag");
     expect(selection.if).toBe("matrix.target == 'win' && github.event_name == 'push'");
     expect(selection.run).toContain("check-mxc-windows-promotion.mjs check-run");
+    expect(selection.run).toContain('echo "tag_object_id=$tag_object"');
+    expect(jobs.installers.outputs.windows_tag_object_id).toBe(expression("steps.accepted-windows.outputs.tag_object_id"));
     for (const publisher of ["publish-release", "publish-r2"]) {
       const job = jobs[publisher];
       expect(job.needs).toContain("installers");
@@ -48,6 +50,10 @@ describe("Windows release evidence workflows", () => {
         "run-id": expression("needs.installers.outputs.windows_run_id"),
         path: "accepted-windows",
       });
+      const tagCheck = job.steps.find((entry: { name?: string }) => entry.name === "Verify the accepted annotated tag object");
+      expect(tagCheck.env.EXPECTED_TAG_OBJECT).toBe(expression("needs.installers.outputs.windows_tag_object_id"));
+      expect(tagCheck.run).toContain('"$tag_object_sha" != "$EXPECTED_TAG_OBJECT"');
+      expect(job.steps.indexOf(tagCheck)).toBeGreaterThan(job.steps.indexOf(download));
       const verification = job.steps.find((entry: { name?: string }) => entry.name === "Verify and stage the exact accepted Windows assets");
       expect(verification.run).toContain("check-mxc-windows-promotion.mjs check-artifact");
       expect(verification.run).toContain("check-mxc-windows-promotion.mjs check-assets");
