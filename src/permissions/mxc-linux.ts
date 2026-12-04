@@ -904,19 +904,26 @@ async function runLinuxHolderCanary(
       };
       const holder = await launch(["/bin/sh", "-c", script], proxy.socketPath, "online");
       const stdout: Buffer[] = [];
-      let kept = 0;
-      holder.process.stdout.on("data", (chunk: Buffer) => {
-        kept += chunk.length;
-        if (kept <= LINUX_CANARY_STDOUT_LIMIT) stdout.push(chunk);
-      });
-      holder.process.stderr.resume();
-      holder.process.stdin.end();
-      const watch = overrides.whileRunning?.(holder.process.pid);
-      const deadline = sleep(TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs + TOOL_TIMEOUT_POLICY.mxcLinuxRawIpProbeMs, undefined, { ref: false })
-        .then(() => ({ code: null, signal: "SIGKILL" as const }));
-      const exit = await Promise.race([holder.process.completion, deadline]);
-      await watch;
-      await holder.dispose("holder canary ended");
+      const exit = await (async () => {
+        try {
+          let kept = 0;
+          holder.process.stdout.on("data", (chunk: Buffer) => {
+            kept += chunk.length;
+            if (kept <= LINUX_CANARY_STDOUT_LIMIT) stdout.push(chunk);
+          });
+          holder.process.stderr.resume();
+          holder.process.stdin.end();
+          const deadline = sleep(TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs + TOOL_TIMEOUT_POLICY.mxcLinuxRawIpProbeMs, undefined, { ref: false })
+            .then(() => ({ code: null, signal: "SIGKILL" as const }));
+          const [exit] = await Promise.all([
+            Promise.race([holder.process.completion, deadline]),
+            overrides.whileRunning?.(holder.process.pid),
+          ]);
+          return exit;
+        } finally {
+          await holder.dispose("holder canary ended");
+        }
+      })();
       const control = await readFile(posix.join(working, "control"), "utf8").catch(() => "");
       const printed = Buffer.concat(stdout).toString("utf8");
       if (exit.code !== 0 || hostConnected || !bridgeRecorded || printed !== "boundary-control\n" || control !== printed) {
@@ -981,10 +988,7 @@ async function runLinuxHolderCanary(
         }
         return { rawIpProbe, offlineProven: true };
       } catch (error) {
-        if (error instanceof MxcProcessCleanupError) {
-          cleanupUnverified = true;
-          throw error;
-        }
+        if (error instanceof MxcProcessCleanupError) throw error;
         signal?.throwIfAborted();
         log.warn("Linux offline holder canary failed: %s", errorMessage(error));
         return { rawIpProbe, offlineProven: false };
@@ -992,6 +996,9 @@ async function runLinuxHolderCanary(
         ipv4.close();
         ipv6.close();
       }
+    } catch (error) {
+      cleanupUnverified = error instanceof MxcProcessCleanupError;
+      throw error;
     } finally {
       if (!cleanupUnverified) await held.release();
     }

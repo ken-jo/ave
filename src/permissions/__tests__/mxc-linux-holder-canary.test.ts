@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { type ListenOptions, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,10 +8,11 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PosixFilesystemGrants, PosixPolicyLookups } from "../mxc-posix.js";
 import type { ProvenLinuxHolderRoute } from "../linux-holder-route.js";
+import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _runLinuxHolderCanaryForTest } from "../mxc-linux.js";
 
 const hooks = vi.hoisted(() => ({
-  start: vi.fn(), validate: vi.fn(), release: vi.fn(), warn: vi.fn(),
+  start: vi.fn(), validate: vi.fn(), recordHolder: vi.fn(), release: vi.fn(), warn: vi.fn(),
   ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
 }));
 vi.mock("node:net", async importOriginal => {
@@ -61,7 +63,7 @@ vi.mock("../mxc-linux-raw-ip.js", async importOriginal => ({
 vi.mock("../mxc-linux-placeholders.js", async importOriginal => ({
   ...await importOriginal<typeof import("../mxc-linux-placeholders.js")>(),
   holdMxcLinuxPlaceholders: async (lookups: PosixPolicyLookups, rank: (lookups: PosixPolicyLookups) => PosixFilesystemGrants) => ({
-    grants: rank(lookups), validate() {}, release: hooks.release,
+    grants: rank(lookups), validate() {}, recordHolder: hooks.recordHolder, release: hooks.release,
   }),
 }));
 vi.mock("../mxc-linux-holder-launch.js", async importOriginal => ({
@@ -96,6 +98,8 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "ave-holder-canary-"));
     hooks.start.mockImplementation(stubCanaryHolder);
+    hooks.recordHolder.mockImplementation(() => writeFileSync(join(root, "holder-marker"), "owned"));
+    hooks.release.mockImplementation(() => rmSync(join(root, "holder-marker"), { force: true }));
     hooks.ipv6Unavailable = false;
     hooks.ipv6 = undefined;
     hooks.ipv6Connections = 0;
@@ -129,5 +133,42 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     await expect(_runLinuxHolderCanaryForTest(root, route)).resolves.toMatchObject({ offlineProven: false });
     expect(hooks.start).toHaveBeenCalledOnce();
     expect(hooks.warn).toHaveBeenCalledWith("Linux offline holder canary failed: %s", expect.stringContaining("ipv6-loopback-control-unavailable"));
+  });
+
+  it.each([
+    { leg: "online", phase: "start" },
+    { leg: "online", phase: "stop" },
+    { leg: "offline", phase: "start" },
+    { leg: "offline", phase: "stop" },
+  ])("retains the hold, marker and scratch after an unverified $leg $phase", async ({ leg, phase }) => {
+    const cleanupError = new MxcProcessCleanupError("canary termination unverified");
+    hooks.start.mockImplementation(async (path, options) => {
+      options.recordHolder(process.pid);
+      const holder = await stubCanaryHolder(path, options);
+      if (options.online === (leg === "online")) {
+        if (phase === "start") throw cleanupError;
+        holder.dispose.mockRejectedValue(cleanupError);
+      }
+      return holder;
+    });
+    await expect(_runLinuxHolderCanaryForTest(root, route)).rejects.toBe(cleanupError);
+    expect(hooks.release).not.toHaveBeenCalled();
+    expect(existsSync(join(root, "holder-marker"))).toBe(true);
+    expect(await readdir(root)).toContainEqual(expect.stringMatching(/^holder-canary-/u));
+  });
+
+  it("disposes a started online holder before releasing the hold when observation fails", async () => {
+    const holderDisposed = vi.fn();
+    hooks.start.mockImplementation(async (path, options) => {
+      const holder = await stubCanaryHolder(path, options);
+      holder.dispose.mockImplementation(holderDisposed);
+      return holder;
+    });
+    hooks.release.mockImplementation(() => expect(holderDisposed).toHaveBeenCalledOnce());
+    const error = new Error("canary observer failed");
+    await expect(_runLinuxHolderCanaryForTest(root, route, undefined, {
+      whileRunning: async () => { throw error; },
+    })).rejects.toBe(error);
+    expect(hooks.release).toHaveBeenCalledOnce();
   });
 });
