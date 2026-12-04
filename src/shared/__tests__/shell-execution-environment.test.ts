@@ -42,20 +42,20 @@ describe("shell execution environment", () => {
         confines: { filesystem: true, process: true, network: true },
       },
     }));
-    const blockRoute = preStartCommandRouteOf(cardPlan, reason);
+    const blockRoute = preStartCommandRouteOf(cardPlan.route, reason);
 
     expect(cardPlan.route).toEqual({ kind: "contained", backend: "process-container" });
     expect(blockRoute).toEqual({ kind: "not-run", reason, selectedRoute: cardPlan.route });
     expect(commandRouteLabel(cardPlan.route, t)).toBe(t("terminalObservation.isolatedLabel"));
     expect(commandRouteBackendDetail(blockRoute, t)).toBe(t("commandRoute.backend", { backend: "process-container" }));
     expect(commandRouteLabel(blockRoute, t)).toBe(
-      `${shellExecutionEnvironmentLines(cardPlan)[0]} / ${t("commandRoute.not-run")} · ${t(`commandRoute.reason.${reason}`)}`,
+      `${commandRouteLabel(cardPlan.route, t)} / ${t("commandRoute.not-run")} · ${t(`commandRoute.reason.${reason}`)}`,
     );
   });
 
   it("reports a blocked plan without inventing a selected execution route", () => {
     const blockedPlan = getHostShellExecutionPlanAuditProjection(helperUnavailablePlan());
-    expect(preStartCommandRouteOf(blockedPlan, "denied")).toEqual({ kind: "not-run", reason: "denied" });
+    expect(preStartCommandRouteOf(blockedPlan.route, "denied")).toEqual({ kind: "not-run", reason: "denied" });
   });
 
   it("tells the model that a helper-unavailable boot denies shells until a restart", () => {

@@ -150,7 +150,7 @@ it.runIf(HOST_PLATFORM === "linux" || HOST_PLATFORM === "darwin").each([
     });
     return child;
   });
-  const result = await runAdmittedAgentWork(identity, () => new Tool().execute(input, {
+  const result = await runAdmittedAgentWork({ ...identity, commandRoute: selectedRoute }, () => new Tool().execute(input, {
     cwd, extraAllowedDirectories: [], metadata: { ...identity }, hostShellExecutionPlan: plan, hostShellExecutionPermit: permit,
   }));
   expect(denyGrant).toHaveBeenCalledWith("D");

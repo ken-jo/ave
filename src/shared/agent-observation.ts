@@ -69,6 +69,7 @@ export interface TerminalObservationDecision {
 export type TerminalOutputAvailability = "streaming" | "on-completion" | "withheld-user-input";
 
 type SelectedCommandRoute =
+  | { readonly kind: "disposable"; readonly authority: "workload-broker" | "operator-container" }
   | { readonly kind: "contained"; readonly backend: ContainerBackend }
   | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "no-confinement" | "platform-unsupported" };
 

@@ -1307,7 +1307,7 @@ export const en = {
 
   // be_sandboxCapability
   "be_sandboxCapability.partialLabel": "partial [⚠ OS isolation partial]",
-  "be_sandboxCapability.fsOnlyLabel": "fs-only [ℹ filesystem-only isolation (landlock)]",
+  "be_sandboxCapability.fsOnlyLabel": "fs-only [ℹ filesystem-only isolation]",
 
   // be_scriptHookRunner
   "be_scriptHookRunner.containedSettleDeadline": "The hook's contained process did not settle within {ms} ms; it keeps its sandbox resources while its termination is unconfirmed ({code})",
@@ -6313,6 +6313,8 @@ export const en = {
   "terminalObservation.scope.always": "always",
   "terminalObservation.scope.none": "no permission grant",
   "commandRoute.backend": "Isolation backend: {backend}",
+  "commandRoute.disposableGuest": "Disposable guest",
+  "commandRoute.disposableContainer": "Disposable container",
   "commandRoute.host": "Host",
   "commandRoute.not-run": "Not run",
   "commandRoute.reason.conversation-off": "Isolation disabled for this conversation",
@@ -6565,15 +6567,10 @@ export const en = {
   "toolApprovalDialog.typedInputOutsideApproval": "Approval cards never collect typed input. Provide any optional text in the originating request and retry.",
   "toolApprovalDialog.rowSource": "Source",
   "toolApprovalDialog.sandboxPartial": "⚠ OS isolation partial — only some restrictions apply",
-  "toolApprovalDialog.sandboxFsOnly": "ℹ Filesystem-only isolation (landlock) — network access is not restricted",
+  "toolApprovalDialog.sandboxFsOnly": "ℹ Filesystem-only isolation — network access is not restricted",
   "toolApprovalDialog.sandboxNone": "⚠ No OS isolation — tool runs without additional restrictions",
-  "toolApprovalDialog.sandboxActive": "OS isolation active ({kind})",
-  "toolApprovalDialog.sandboxBackendBubblewrap": "bubblewrap (bwrap)",
-  "toolApprovalDialog.sandboxBackendMxc": "MXC",
-  "toolApprovalDialog.sandboxBackendSeatbelt": "Seatbelt",
-  "toolApprovalDialog.sandboxBackendSrt": "srt",
+  "toolApprovalDialog.sandboxActive": "OS isolation active",
   "toolApprovalDialog.sandboxNetworkOnly": "⚠ Partial OS isolation — confined dimensions: [net:{net} fs:{fs} proc:{proc}]",
-  "toolApprovalDialog.sandboxDisposableGuest": "Disposable guest — runs in a broker-issued container whose files and processes are discarded with it; network is the guest's own",
   "toolApprovalDialog.rowSandbox": "Security isolation",
   "toolApprovalDialog.hiddenCharactersWarning": "This path contains hidden or reordering characters. They are shown as ⟨U+…⟩ codes so the name you read is the name that is used.",
   "toolApprovalDialog.changeShowAll": "Show all {count} lines",

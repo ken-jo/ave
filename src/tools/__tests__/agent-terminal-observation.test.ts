@@ -4,24 +4,21 @@ import { ObservationDaemon } from "../../observation/daemon.js";
 import { TerminalObservationAdapter } from "../../observation/terminal-adapter.js";
 import type { TerminalObservationEvent } from "../../shared/agent-observation.js";
 import {
-  beginAgentTerminalObservation,
+  beginShellCommandObservation,
   observeAgentTerminalEgressDecision,
   releaseAgentTerminalObservationSessions,
   setAgentTerminalObservationSink,
-  type AgentTerminalObservationInput,
   type AgentTerminalObservationLease,
   type AgentTerminalObservationSink,
 } from "../agent-terminal-observation.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
-import { agentObservationFixture } from "../../__tests__/support/agent-observation.js";
+import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 
 const TURN = { sessionId: "terminal-session", turnId: "terminal-turn" };
 const INVOCATION = { sessionId: TURN.sessionId, toolUseId: "terminal-tool" };
-const admitted = agentObservationFixture({ ...TURN, ...INVOCATION });
-const COMMAND: AgentTerminalObservationInput = {
-  kind: "shell", command: "printf progress", cwd: "/workspace/project", route: undefined,
-  sandbox: { mode: "isolated", detail: "filesystem and process confinement" },
-};
+const commandRoute = { kind: "contained", backend: "seatbelt" } as const;
+const admitted = <T>(run: () => Promise<T>) => runAdmittedAgentWork({ ...TURN, ...INVOCATION, commandRoute }, run);
+const COMMAND = { command: "printf progress", cwd: "/workspace/project" };
 let daemon: ObservationDaemon;
 let adapter: TerminalObservationAdapter;
 let sink: AgentTerminalObservationSink;
@@ -61,19 +58,19 @@ async function commands() {
 describe("agent terminal observation authority", () => {
   it("does not record ordinary user commands even when input carries agent-looking metadata", async () => {
     const untrusted = { ...COMMAND, ...TURN, ...INVOCATION, actor: "agent", lane: "agent" };
-    expect(beginAgentTerminalObservation(untrusted)).toBeUndefined();
+    expect(beginShellCommandObservation(untrusted)).toBeUndefined();
     expect(sink.start).not.toHaveBeenCalled();
     expect(await commands()).toEqual([]);
   });
 
   it("requires both a host model turn and a matching admitted invocation", async () => {
-    await runWithAgentObservationInvocation(INVOCATION, async () => {
-      expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+    await runWithAgentObservationInvocation({ ...INVOCATION, commandRoute }, async () => {
+      expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
     });
     await runWithAgentObservationTurn(TURN, async () => {
-      expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+      expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
       await runWithAgentObservationInvocation({ ...INVOCATION, sessionId: "another-session" }, async () => {
-        expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+        expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
       });
     });
     expect(sink.start).not.toHaveBeenCalled();
@@ -82,8 +79,8 @@ describe("agent terminal observation authority", () => {
 
   it.each(["ui", "mcp-app"] as const)("never promotes a %s-origin invocation to agent observation", async (origin) => {
     await runWithAgentObservationTurn(TURN, () => runWithInvocationOrigin(origin, undefined, () =>
-      runWithAgentObservationInvocation(INVOCATION, async () => {
-        expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+      runWithAgentObservationInvocation({ ...INVOCATION, commandRoute }, async () => {
+        expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
       })));
     expect(sink.start).not.toHaveBeenCalled();
     expect(await commands()).toEqual([]);
@@ -91,7 +88,7 @@ describe("agent terminal observation authority", () => {
 
   it("does not observe independent plugin calls without a host model invocation", async () => {
     await runWithInvocationOrigin("plugin", undefined, async () => {
-      expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+      expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
     });
     expect(sink.start).not.toHaveBeenCalled();
     expect(await commands()).toEqual([]);
@@ -99,20 +96,26 @@ describe("agent terminal observation authority", () => {
 
   it("does not inherit outer agent authority through nested user and plugin calls", async () => {
     await admitted(() => runWithInvocationOrigin("ui", undefined, () => runWithInvocationOrigin("plugin", undefined, async () => {
-      expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+      expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
     })));
     expect(sink.start).not.toHaveBeenCalled();
     expect(await commands()).toEqual([]);
   });
 
+  it("refuses to open an admitted shell block with no issued route", async () => {
+    await expect(runAdmittedAgentWork({ ...TURN, ...INVOCATION }, async () => beginShellCommandObservation(COMMAND)))
+      .rejects.toThrow("Observed shell invocation has no issued route.");
+    expect(sink.start).not.toHaveBeenCalled();
+  });
+
   it("derives the recorded identity from the admitted host context", async () => {
     await admitted(async () => {
-      const lease = beginAgentTerminalObservation(COMMAND);
+      const lease = beginShellCommandObservation(COMMAND);
       expect(lease).toBeDefined();
       lease!.write("agent result\n");
       lease!.finish({ kind: "ran", exitCode: 0 });
     });
-    expect(sink.start).toHaveBeenCalledExactlyOnceWith({ ...TURN, toolUseId: INVOCATION.toolUseId }, COMMAND);
+    expect(sink.start).toHaveBeenCalledExactlyOnceWith({ ...TURN, toolUseId: INVOCATION.toolUseId }, { ...COMMAND, kind: "shell", route: commandRoute, sandbox: { mode: "isolated", detail: "filesystem/process confinement" } });
     expect(await commands()).toMatchObject([{ status: "completed", command: COMMAND.command,
       toolUseId: INVOCATION.toolUseId, turnId: TURN.turnId, outputTail: "agent result\n" }]);
   });
@@ -122,12 +125,12 @@ describe("agent terminal observation authority", () => {
     let resume!: () => void;
     let later!: Promise<AgentTerminalObservationLease | undefined>;
     await admitted(async () => {
-      lease = beginAgentTerminalObservation(COMMAND);
-      later = new Promise<void>((resolve) => { resume = resolve; }).then(() => beginAgentTerminalObservation({ ...COMMAND, command: "printf forbidden" }));
+      lease = beginShellCommandObservation(COMMAND);
+      later = new Promise<void>((resolve) => { resume = resolve; }).then(() => beginShellCommandObservation({ ...COMMAND, command: "printf forbidden" }));
     });
     resume();
     expect(await later).toBeUndefined();
-    expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
+    expect(beginShellCommandObservation(COMMAND)).toBeUndefined();
     lease!.write("continued child result\n");
     lease!.finish({ kind: "ran", exitCode: 0 });
     expect(sink.start).toHaveBeenCalledTimes(1);
@@ -136,10 +139,10 @@ describe("agent terminal observation authority", () => {
 
   it("denies new command observation immediately when the invocation is cancelled", async () => {
     const controller = new AbortController();
-    await runWithAgentObservationTurn(TURN, () => runWithAgentObservationInvocation(INVOCATION, async () => {
-      const lease = beginAgentTerminalObservation(COMMAND)!;
+    await runWithAgentObservationTurn(TURN, () => runWithAgentObservationInvocation({ ...INVOCATION, commandRoute }, async () => {
+      const lease = beginShellCommandObservation(COMMAND)!;
       controller.abort();
-      expect(beginAgentTerminalObservation({ ...COMMAND, command: "printf late" })).toBeUndefined();
+      expect(beginShellCommandObservation({ ...COMMAND, command: "printf late" })).toBeUndefined();
       lease.finish({ kind: "ran", exitCode: null, status: "cancelled" });
     }, undefined, controller.signal));
     expect(sink.start).toHaveBeenCalledTimes(1);
@@ -148,7 +151,7 @@ describe("agent terminal observation authority", () => {
 
   it("does not install a substitute observer outside the local desktop owner", async () => {
     setAgentTerminalObservationSink(undefined);
-    await admitted(async () => { expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined(); });
+    await admitted(async () => { expect(beginShellCommandObservation(COMMAND)).toBeUndefined(); });
     expect(sink.start).not.toHaveBeenCalled();
     expect(await commands()).toEqual([]);
   });
@@ -156,7 +159,7 @@ describe("agent terminal observation authority", () => {
   it("forwards live-token decisions and session deletion through the installed local owner", async () => {
     const token = "d".repeat(32);
     await admitted(async () => {
-      const lease = beginAgentTerminalObservation(COMMAND)!;
+      const lease = beginShellCommandObservation(COMMAND)!;
       lease.bindEgress(token);
       observeAgentTerminalEgressDecision(undefined, { host: "unattributed.test", port: 443,
         decision: "deny", basis: "sandbox", scope: null, reason: "refused" });
@@ -172,7 +175,7 @@ describe("agent terminal observation authority", () => {
 
   it("propagates local observer contract failures instead of silently recording nothing", async () => {
     sink.start = vi.fn(() => { throw new Error("terminal observation refused"); });
-    await expect(admitted(async () => beginAgentTerminalObservation(COMMAND))).rejects.toThrow("terminal observation refused");
+    await expect(admitted(async () => beginShellCommandObservation(COMMAND))).rejects.toThrow("terminal observation refused");
     expect(sink.start).toHaveBeenCalledTimes(1);
   });
 });

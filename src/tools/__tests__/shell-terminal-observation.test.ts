@@ -60,7 +60,7 @@ function execute(command: string, background = false, signal?: AbortSignal, time
   });
 }
 function agent<T>(run: () => Promise<T>) {
-  return runAdmittedAgentWork(identity, run);
+  return runAdmittedAgentWork({ ...identity, commandRoute: { kind: "host", reason: "sandbox-off" } }, run);
 }
 
 withSourceHostResources();

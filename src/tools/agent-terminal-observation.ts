@@ -1,19 +1,16 @@
-import type { CommandNotRunReason, ObservationIdentity, TerminalObservedCommand, TerminalObservationDecision, TerminalOutputAvailability } from "../shared/agent-observation.js";
-import { currentAgentObservationIdentity, refusedCommandObservationIdentity } from "./agent-observation-context.js";
+import type { CommandNotRunReason, CommandRoute, ObservationIdentity, TerminalObservedCommand, TerminalObservationDecision, TerminalOutputAvailability } from "../shared/agent-observation.js";
+import { currentAgentObservationIdentity, refusedCommandObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 
-export interface AgentTerminalObservationInput {
-  kind: "shell" | "terminal";
+export type AgentTerminalObservationInput = {
   command: string;
   cwd: string;
   sandbox: TerminalObservedCommand["sandbox"];
-  /** The issued route, or undefined for an observation with no shell plan. */
-  readonly route: TerminalObservedCommand["route"];
   tabId?: string;
   terminalSessionId?: string;
   outputAvailability?: TerminalOutputAvailability;
   /** A checked shell result stays private until revalidation: keep its output out of snapshots until {@link AgentTerminalObservationLease.releaseHeldOutput}. Requires `on-completion`. */
   outputHeld?: true;
-}
+} & ({ kind: "shell"; readonly route: CommandRoute } | { kind: "terminal"; readonly route: undefined });
 
 export interface ObservedCommandExit extends Pick<TerminalObservedCommand, "exitCode" | "timedOut" | "signal"> {
   status?: Exclude<TerminalObservedCommand["status"], "running" | "not-run">;
@@ -51,9 +48,24 @@ export function setAgentTerminalObservationSink(value: AgentTerminalObservationS
 }
 
 /** Tool metadata, terminal lanes and output markers cannot create model-turn authority. */
-export function beginAgentTerminalObservation(input: AgentTerminalObservationInput): AgentTerminalObservationLease | undefined {
+export function beginAgentTerminalObservation(input: Extract<AgentTerminalObservationInput, { kind: "terminal" }>): AgentTerminalObservationLease | undefined {
   const identity = currentAgentObservationIdentity();
   return identity ? sink?.start(identity, input) : undefined;
+}
+
+type ShellObservationInput = Pick<AgentTerminalObservationInput, "command" | "cwd" | "outputAvailability" | "outputHeld">;
+
+function openShellObservation(identity: ObservationIdentity, input: ShellObservationInput, route: CommandRoute) {
+  const sandbox: TerminalObservedCommand["sandbox"] = route.kind === "contained"
+    ? { mode: "isolated", detail: "filesystem/process confinement" }
+    : route.kind === "disposable" ? { mode: "disposable", detail: "disposable-container" }
+      : { mode: "unconfined", detail: route.reason };
+  return sink?.start(identity, { kind: "shell", ...input, route, sandbox });
+}
+
+export function beginShellCommandObservation(input: ShellObservationInput): AgentTerminalObservationLease | undefined {
+  const identity = currentAgentObservationIdentity();
+  return identity && sink ? openShellObservation(identity, input, requireObservedCommandRoute()) : undefined;
 }
 
 export function observeAgentTerminalEgressDecision(token: string | undefined, decision: AgentTerminalEgressDecision): void {
@@ -67,11 +79,10 @@ export function releaseAgentTerminalObservationSessions(ended: (sessionId: strin
 /** A policy refusal has a terminal block but never enters the effect observation scope. */
 export function observeRefusedShellCommand(
   sessionId: string | undefined, toolUseId: string,
-  input: Pick<AgentTerminalObservationInput, "command" | "cwd" | "route">,
+  input: Pick<ShellObservationInput, "command" | "cwd">, route: CommandRoute,
   reason: CommandNotRunReason,
 ): void {
   const identity = refusedCommandObservationIdentity(sessionId, toolUseId);
   if (identity === undefined) return;
-  sink?.start(identity, { kind: "shell", ...input, sandbox: { mode: "unconfined", detail: reason } })
-    .finish({ kind: "not-run", reason });
+  openShellObservation(identity, input, route)?.finish({ kind: "not-run", reason });
 }

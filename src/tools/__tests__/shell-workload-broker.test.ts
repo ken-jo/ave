@@ -228,7 +228,7 @@ describe("brokered workload shell execution", () => {
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: SESSION_ID, turnId: "observed-turn", toolUseId: "tool-use-test" };
     broker.execute.mockResolvedValueOnce(successfulRun("observed broker output\n"));
-    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "disposable", authority: "workload-broker" } },
       () => new BashTool().execute({ command, timeoutSeconds: 10 }, context(binding))));
     expect(result.isError).toBe(false);
     expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({
@@ -249,7 +249,7 @@ describe("brokered workload shell execution", () => {
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: SESSION_ID, turnId: "observed-turn", toolUseId: "tool-use-test" };
     broker.execute.mockResolvedValueOnce(runningBrokerShell("exec_observed"));
-    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "disposable", authority: "workload-broker" } },
       () => new BashTool().execute({ command, timeoutSeconds: 10, run_in_background: true }, context(binding))));
     const shellId = result.metadata?.shellId as string;
     expect(result.metadata?.backgrounded).toBe(true);
@@ -274,7 +274,7 @@ describe("brokered workload shell execution", () => {
       bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn() }), egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: SESSION_ID, turnId: "stopped-turn", toolUseId: "tool-use-test" };
     broker.execute.mockResolvedValueOnce(runningBrokerShell("exec_stopped"));
-    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "disposable", authority: "workload-broker" } },
       () => new BashTool().execute({ command, timeoutSeconds: 10, run_in_background: true }, context(binding))));
     broker.execute.mockResolvedValueOnce({ ...successfulRun("tail\n"), executionId: "exec_stopped", nextOffset: 5, truncated: true });
     await backgroundShellManager.killBroker(SESSION_ID, result.metadata?.shellId as string,
@@ -296,7 +296,7 @@ describe("brokered workload shell execution", () => {
     expect(result.isError).toBe(false);
     expect(broker.execute).toHaveBeenCalledWith(
       broker.capability, "shell.run", { command, cwd: expectedCwd, timeoutMs: 10_000 },
-      expect.objectContaining({ operation: "shell.run", toolName: "bash" }), undefined,
+      expect.objectContaining({ operation: "shell.run", toolName: "bash" }), undefined, expect.any(Function),
     );
     expect(spawnSpy).not.toHaveBeenCalled();
   });
@@ -329,6 +329,7 @@ describe("brokered workload shell execution", () => {
       { command, cwd, timeoutMs: 10_000 },
       expect.objectContaining({ operation: "shell.run", toolName: "bash" }),
       controller.signal,
+      expect.any(Function),
     );
     expect(spawnSpy).not.toHaveBeenCalled();
   });
@@ -351,6 +352,7 @@ describe("brokered workload shell execution", () => {
       { command, cwd, timeoutMs: 3_600_000 },
       expect.objectContaining({ operation: "shell.run" }),
       undefined,
+      expect.any(Function),
     );
   });
 

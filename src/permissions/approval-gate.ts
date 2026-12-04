@@ -1,3 +1,4 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { approvalPresentationDenial, presentApproval, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "./approval-presentation.js";
 import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.js";
@@ -262,6 +263,7 @@ export interface ApprovalRequest {
   sandboxCapability?: SandboxCapability;
   // Renderer-safe, allowlist-only execution substrate snapshot for a host shell action. It intentionally contains no command, CWD, directory scope, approval binding, permit, nonce, or HMAC material.
   executionPlan?: HostShellExecutionPlanAuditProjection;
+  readonly commandRoute?: CommandRoute;
   // Actual shell cwd derived from the bound host action; caller values are ignored.
   executionCwd?: string;
   // Sensitive target paths hard-block before the dock and cannot be overridden.

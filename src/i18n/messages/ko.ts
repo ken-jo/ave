@@ -1309,7 +1309,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_sandboxCapability
   "be_sandboxCapability.partialLabel": "partial [⚠ OS 격리 부분적]",
-  "be_sandboxCapability.fsOnlyLabel": "fs-only [ℹ 파일시스템만 격리 (landlock)]",
+  "be_sandboxCapability.fsOnlyLabel": "fs-only [ℹ 파일시스템만 격리]",
 
   // be_scriptHookRunner
   "be_scriptHookRunner.containedSettleDeadline": "훅의 격리 프로세스가 {ms} ms 안에 끝나지 않았습니다. 종료가 확인되지 않는 동안 샌드박스 자원을 유지합니다({code})",
@@ -6315,6 +6315,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "terminalObservation.scope.always": "항상",
   "terminalObservation.scope.none": "허용 없음",
   "commandRoute.backend": "격리 백엔드: {backend}",
+  "commandRoute.disposableGuest": "일회용 게스트",
+  "commandRoute.disposableContainer": "일회용 컨테이너",
   "commandRoute.host": "호스트",
   "commandRoute.not-run": "실행 안 됨",
   "commandRoute.reason.conversation-off": "이 대화에서 격리 꺼짐",
@@ -6567,15 +6569,10 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.typedInputOutsideApproval": "승인 카드에서는 텍스트를 입력받지 않습니다. 선택적으로 제공할 텍스트는 원 요청에 포함한 뒤 다시 시도하세요.",
   "toolApprovalDialog.rowSource": "출처",
   "toolApprovalDialog.sandboxPartial": "⚠ OS 격리 부분적 — 일부 제한만 적용됩니다",
-  "toolApprovalDialog.sandboxFsOnly": "ℹ 파일시스템만 격리 (landlock) — 네트워크 접근은 제한되지 않습니다",
+  "toolApprovalDialog.sandboxFsOnly": "ℹ 파일시스템만 격리 — 네트워크 접근은 제한되지 않습니다",
   "toolApprovalDialog.sandboxNone": "⚠ OS 격리 없음 — 도구가 추가 제한 없이 실행됩니다",
-  "toolApprovalDialog.sandboxActive": "OS 격리 활성 ({kind})",
-  "toolApprovalDialog.sandboxBackendBubblewrap": "bubblewrap (bwrap)",
-  "toolApprovalDialog.sandboxBackendMxc": "MXC",
-  "toolApprovalDialog.sandboxBackendSeatbelt": "Seatbelt",
-  "toolApprovalDialog.sandboxBackendSrt": "srt",
+  "toolApprovalDialog.sandboxActive": "OS 격리 활성",
   "toolApprovalDialog.sandboxNetworkOnly": "⚠ OS 격리 부분적 — 격리 항목: [net:{net} fs:{fs} proc:{proc}]",
-  "toolApprovalDialog.sandboxDisposableGuest": "일회용 게스트 — 브로커가 발급한 컨테이너에서 실행되며 파일과 프로세스는 컨테이너와 함께 폐기됩니다. 네트워크는 게스트 자체 정책입니다",
   "toolApprovalDialog.rowSandbox": "보안 격리",
   "toolApprovalDialog.hiddenCharactersWarning": "이 경로에 보이지 않거나 글자 순서를 바꾸는 문자가 들어 있습니다. 실제로 쓰이는 이름을 그대로 읽을 수 있도록 ⟨U+…⟩ 코드로 표시했습니다.",
   "toolApprovalDialog.changeShowAll": "{count}줄 모두 보기",

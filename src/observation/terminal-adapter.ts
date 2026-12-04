@@ -111,7 +111,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
     if (!identity.turnId || identity.turnId.length > 256 || !identity.toolUseId || identity.toolUseId.length > 256
       || !input.command || !input.cwd || !["isolated", "unconfined", "disposable"].includes(input.sandbox.mode)
       || input.kind !== "shell" && input.kind !== "terminal"
-      || input.kind === "terminal" && (!input.tabId || !input.terminalSessionId)
+      || (input.kind === "shell" ? input.route === undefined : input.route !== undefined || !input.tabId || !input.terminalSessionId)
       || input.outputAvailability !== undefined && !["streaming", "on-completion", "withheld-user-input"].includes(input.outputAvailability)
       || input.outputAvailability === "withheld-user-input" && input.kind !== "terminal"
       || input.outputHeld !== undefined && (input.outputHeld !== true || input.kind !== "shell" || input.outputAvailability !== "on-completion")) {
@@ -136,7 +136,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       sandbox: { mode: input.sandbox.mode, detail: redact(input.sandbox.detail, 256) },
       outputAvailability: input.outputAvailability ?? "streaming", decisions: [],
     };
-    if (command.kind === "shell" && command.route !== undefined && command.command === input.command && command.cwd === input.cwd) {
+    if (route !== undefined && route.kind !== "disposable" && command.command === input.command && command.cwd === input.cwd) {
       command.canPrefill = true;
     }
     let closed = false;
@@ -173,7 +173,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       unbind();
       command.exitCode = exitCode;
       if (outcome.kind === "not-run") {
-        command.route = preStartCommandRouteOf({ route }, outcome.reason);
+        command.route = preStartCommandRouteOf(route, outcome.reason);
         command.status = "not-run";
       } else {
         if (outcome.timedOut === true) command.timedOut = true;

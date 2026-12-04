@@ -541,7 +541,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-observed" };
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-observed-")));
     try {
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(
           { ...context(identity.toolUseId), cwd, metadata: { ...context(identity.toolUseId).metadata, sessionId: identity.sessionId } })));
       expect(result.isError).toBe(refused);
@@ -1007,7 +1007,7 @@ describe("builtin shell — Windows MXC containers", () => {
       reissued = owner.refresh();
       return childWithSpawnError(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
     });
-    expect((await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    expect((await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
       () => executePowerShell(ctx)))).isError).toBe(true);
     await vi.waitFor(() => expect(commands()).toMatchObject([{
       toolUseId: identity.toolUseId, status: "not-run", exitCode: null,
@@ -1069,7 +1069,7 @@ describe("builtin shell — Windows MXC containers", () => {
     childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
       args.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : childWithSpawnError(Object.assign(new Error("spawn failed"), { code: "ENOENT" })));
 
-    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
       () => executePowerShell(ctx)));
     expect(result).toMatchObject({ isError: true, metadata: UNAVAILABLE, notice: expect.stringContaining("cwd-pin-unconfirmed") });
     expect(result.output).toMatch(/^PowerShell spawn failed: container launcher error ENOENT\ncwd-pin-unconfirmed:/u);
@@ -1768,7 +1768,7 @@ describe("builtin shell — Windows MXC containers", () => {
     setAgentTerminalObservationSink({ start: () => { throw setupError; }, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-mxc-observation-start-fails" };
     try {
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(context(identity.toolUseId))));
       expect(sandboxHomeMock.onCleanup).toHaveBeenCalledWith(container.home());
       expect(mxcLaunchMock.release).toHaveBeenCalledTimes(2);
@@ -1826,7 +1826,7 @@ describe("builtin shell — Windows MXC containers", () => {
         });
       }
 
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(context(identity.toolUseId))));
       expect(result.isError).toBe(true);
       expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(500);
@@ -2054,7 +2054,7 @@ describe("builtin shell — Windows MXC containers", () => {
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "bash-mxc" };
     const ctx = { ...context(identity.toolUseId), metadata: { ...identity } };
-    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
       () => new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, ctx)));
     expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({
       command: "echo hi", route: { kind: "contained", backend: "process-container" },

@@ -1,3 +1,13 @@
+import type { TerminalObservationEvent } from "../../shared/agent-observation.js";
+import { ObservationDaemon } from "../../observation/daemon.js";
+import { TerminalObservationAdapter } from "../../observation/terminal-adapter.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
+import { setAgentTerminalObservationSink } from "../../tools/agent-terminal-observation.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { ToolExecutor } from "../../tools/executor.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { BashTool } from "../../tools/shell-tools.js";
 import {
   chmodSync,
   mkdirSync,
@@ -56,7 +66,7 @@ function capability(socketPath: string) {
     token: Buffer.alloc(32, 9).toString("base64url"),
     expiresAt,
     workload: WORKLOAD,
-    allowedOperations: ["handshake", "shell.run", "shell.start", "file.read_binary"],
+    allowedOperations: ["handshake", "shell.run", "shell.start", "shell.read", "shell.kill", "file.read_binary"],
     maxRequestBytes: 65_536,
     maxResponseBytes: 1_048_576,
   } as const;
@@ -66,6 +76,7 @@ async function startBroker(
   socketPath: string,
   invalidBinaryBytes = false,
   responseDelayMs = 0,
+  dropReply?: (operation: string) => boolean,
 ): Promise<void> {
   server = createServer((socket) => {
     const chunks: Buffer[] = [];
@@ -82,6 +93,7 @@ async function startBroker(
         payload: unknown;
         correlation?: unknown;
       };
+      if (dropReply?.(request.operation)) { socket.end(); return; }
       const cap = capability(socketPath);
       const result = request.operation === "handshake"
         ? {
@@ -179,6 +191,8 @@ afterEach(async () => {
 // The broker requires Linux sockets and POSIX ownership/mode/no-follow checks; native Windows must fail closed.
 const itPosixBroker = it.skipIf(process.platform === "win32");
 
+withSourceHostResources();
+
 describe("brokered workload runtime", () => {
   const authority = (operation: "shell.run" | "shell.start" | "file.read_binary", toolName: "bash" | "view_image") =>
     issueWorkloadToolCorrelationAuthority({
@@ -234,6 +248,63 @@ describe("brokered workload runtime", () => {
       ownedResourcesZero: true,
       receiptDigest: HEX,
     });
+  });
+
+  itPosixBroker.each([
+    { background: false, handshakeFails: true },
+    { background: true, handshakeFails: true },
+    { background: false, handshakeFails: false },
+    { background: true, handshakeFails: false },
+  ])("settles Bash by send evidence when background=$background and handshake fails=$handshakeFails", async ({ background, handshakeFails }) => {
+    const operation = background ? "shell.start" : "shell.run";
+    const operations: string[] = [];
+    let commandOpened = false;
+    const socketPath = join(root, "workload.sock");
+    const capabilityPath = join(root, "capability.json");
+    await startBroker(socketPath, false, 0, received => {
+      if (!commandOpened) return false;
+      operations.push(received);
+      return handshakeFails ? received === "handshake" : received === operation;
+    });
+    writeFileSync(capabilityPath, JSON.stringify(capability(socketPath)), { mode: 0o400 });
+    await initializeWorkloadBroker({ socketPath, capabilityPath });
+
+    const daemon = new ObservationDaemon();
+    const adapter = new TerminalObservationAdapter(daemon);
+    setAgentTerminalObservationSink({
+      start: (identity, input) => { commandOpened = true; return adapter.start(identity, input); },
+      egress: vi.fn(),
+      releaseSessions: vi.fn(),
+    });
+    const owner = { sessionId: "shell-send-session", turnId: "shell-send-turn" };
+    const events: TerminalObservationEvent[] = [];
+    adapter.registerView("shell-send-view", owner.sessionId, () => true, batch => {
+      events.push(...batch);
+      adapter.acknowledge("shell-send-view", batch[batch.length - 1].seq);
+    });
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("allow");
+    const executor = new ToolExecutor(registry, undefined, manager);
+    try {
+      const [result] = await runWithAgentObservationTurn(owner, () => executor.executeAll([{
+        id: "shell-send", name: "bash", input: { command: "pwd", timeoutSeconds: 1, run_in_background: background },
+      }], { sessionId: owner.sessionId, executionCwd: root, permissionContext: { trustOrigin: "llm-tool-arg" } }));
+      expect(result).toMatchObject({ is_error: true, content: expect.stringContaining("response-size-invalid") });
+      expect(operations).toEqual(handshakeFails ? ["handshake"] : ["handshake", operation]);
+      const selection = { kind: "disposable", authority: "workload-broker" };
+      // A missing receipt is common to both cases. Only the unsent request can be called not run.
+      await vi.waitFor(() => expect(events.findLast(event => event.kind === "snapshot")?.after.commands).toMatchObject([{
+        status: handshakeFails ? "not-run" : "failed",
+        exitCode: null,
+        route: handshakeFails ? { kind: "not-run", reason: "container-refused", selectedRoute: selection } : selection,
+      }]));
+    } finally {
+      setAgentTerminalObservationSink(undefined);
+      adapter.dispose();
+      daemon.dispose();
+    }
   });
 
   it("rejects a structurally forged capability without contacting a fallback", async () => {

@@ -12,6 +12,7 @@ import {
   __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
   setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { prepareVerifiedShellCommand, verifiedShellExecution, type VerifiedShellCommand } from "../../permissions/verified-shell-command.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
@@ -538,7 +539,8 @@ it.each((["bash", "powershell"] as const).flatMap((dialect) => [false, true].fla
   const owner = { sessionId: "checked-observation", turnId: "checked-turn", toolUseId: "checked-tool" };
   const tool = dialect === "bash" ? new BashTool() : new PowerShellTool();
   try {
-    const result = await runWithAgentObservationTurn(owner, () => runWithAgentObservationInvocation(owner, () => tool.execute({ command, timeoutSeconds: 5 }, {
+    const { route: commandRoute } = getHostShellExecutionPlanAuditProjection(identity.plan);
+    const result = await runWithAgentObservationTurn(owner, () => runWithAgentObservationInvocation({ ...owner, commandRoute }, () => tool.execute({ command, timeoutSeconds: 5 }, {
       cwd, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: identity.plan, verifiedShellCommand,
     })));
     await vi.waitFor(() => {

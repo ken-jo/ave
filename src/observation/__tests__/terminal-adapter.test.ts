@@ -11,7 +11,7 @@ import { TerminalObservationAdapter } from "../terminal-adapter.js";
 
 const IDENTITY: ObservationIdentity = { sessionId: "session-one", turnId: "turn-one", toolUseId: "tool-one" };
 const COMMAND: AgentTerminalObservationInput = {
-  kind: "shell", command: "printf ready", cwd: "/workspace/project", route: undefined,
+  kind: "shell", command: "printf ready", cwd: "/workspace/project", route: { kind: "contained", backend: "seatbelt" },
   sandbox: { mode: "isolated", detail: "filesystem and process confinement" },
 };
 const TOKEN = "a".repeat(32);
@@ -378,7 +378,7 @@ describe("terminal observation adapter", () => {
 
   it("rejects malformed host contracts rather than selecting a fallback", () => {
     const { adapter } = fixture();
-    expect(() => adapter.start(IDENTITY, { ...COMMAND, kind: "terminal" })).toThrow("Invalid terminal observation command.");
+    expect(() => adapter.start(IDENTITY, { ...COMMAND, kind: "terminal", route: undefined })).toThrow("Invalid terminal observation command.");
     const first = adapter.start(IDENTITY, COMMAND);
     const second = adapter.start({ ...IDENTITY, toolUseId: "other-tool" }, COMMAND);
     expect(() => first.bindEgress("not-a-host-token")).toThrow("Invalid terminal observation egress binding.");
@@ -418,7 +418,7 @@ describe("terminal observation adapter", () => {
   it("records a withheld command's metadata and refuses any output or egress for it", async () => {
     const { adapter, addView, commands } = fixture();
     addView();
-    const lease = adapter.start(IDENTITY, { ...COMMAND, kind: "terminal", tabId: "tab", terminalSessionId: "terminal-session",
+    const lease = adapter.start(IDENTITY, { ...COMMAND, kind: "terminal", route: undefined, tabId: "tab", terminalSessionId: "terminal-session",
       outputAvailability: "withheld-user-input" });
     expect(() => lease.write("USER_PRIVATE\n")).toThrow("Terminal observation output is withheld for this command.");
     expect(() => lease.bindEgress(TOKEN, "terminal-session")).toThrow("Terminal observation egress is withheld for this command.");

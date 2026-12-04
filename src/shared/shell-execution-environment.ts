@@ -5,7 +5,7 @@ import { t } from "../i18n/runtime.js";
 import { exactRulePassesUnsandboxedShellAsk, requiresUnsandboxedShellAsk } from "./unsandboxed-shell-ask.js";
 
 type ShellEnvironmentPlan = Pick<HostShellExecutionPlanAuditProjection,
-  "platform" | "mode" | "substrate" | "capability" | "requiresExplicitUserApproval" | "fallbackReason" | "installHints"> & Partial<Pick<HostShellExecutionPlanAuditProjection, "route">>;
+  "platform" | "mode" | "substrate" | "capability" | "requiresExplicitUserApproval" | "fallbackReason" | "installHints">;
 
 type CommandRoutePlan = Pick<HostShellExecutionPlanAuditProjection,
   "platform" | "mode" | "executionRequest" | "fallbackReason">;
@@ -33,16 +33,17 @@ type PreStartCommandRoute = Extract<CommandRoute, { kind: "not-run" }>;
 
 /** Keep the approval card's route when the command ends before launch. */
 export function preStartCommandRouteOf(
-  plan: { readonly route: CommandRoute | undefined },
+  route: CommandRoute | undefined,
   reason: PreStartCommandRoute["reason"],
 ): PreStartCommandRoute {
-  return plan.route === undefined || plan.route.kind === "not-run"
+  return route === undefined || route.kind === "not-run"
     ? { kind: "not-run", reason }
-    : { kind: "not-run", reason, selectedRoute: plan.route };
+    : { kind: "not-run", reason, selectedRoute: route };
 }
 
 export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
   if (route.kind === "contained") return translate("terminalObservation.isolatedLabel");
+  if (route.kind === "disposable") return translate(route.authority === "workload-broker" ? "commandRoute.disposableGuest" : "commandRoute.disposableContainer");
   const label = translate(`commandRoute.${route.kind}`);
   const outcome = `${label} · ${translate(`commandRoute.reason.${route.reason}`)}`;
   return route.kind === "not-run" && route.selectedRoute !== undefined
@@ -59,10 +60,8 @@ const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", r
 
 /** Public descriptions of the selected child, never the host's environment values. */
 export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {
-  const routeLine = plan.route === undefined ? [] : [commandRouteLabel(plan.route, t)];
-  if (plan.mode === "blocked") return [...routeLine, t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
+  if (plan.mode === "blocked") return [t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
   return [
-    ...routeLine,
     // When requested confinement is unavailable, report the unsandboxed route wherever the plan is shown.
     ...(plan.fallbackReason === "requested-sandbox-unavailable"
       ? [t(options?.sessionOffered === false ? "shellExecution.sandboxUnavailableOneTime" : "shellExecution.sandboxUnavailableAsk"),

@@ -414,9 +414,9 @@ running/completed/failed/cancelled/interrupted/not-run state, known exit code or
 bounded output tail and truncation flag, chosen sandbox mode and egress
 decisions. Terminal commands also carry an internal terminal identity and session incarnation;
 for isolated PTYs this identity is not a workspace tab binding.
-One-shot host shell commands carry the route from the host's shell plan
-projection. The same route labels the approval card, the command block and
-the tool row. The observation lease binds that route at creation and requires an
+The invocation issues one shell selection from its admitted native or disposable
+route. The approval card, command block and tool row use the same label for
+that selection. The observation lease binds the selection at creation and requires an
 outcome at settlement. A `not-run` outcome carries a typed refusal or cancellation
 reason alongside the issued selection. A `ran` outcome carries the exit code,
 timeout or known signal. Bash publishes the next working directory after a
@@ -4264,9 +4264,9 @@ also refuse any deny that is not a plugin operation record. The one exception
 has its own writer: the quit's refusal of a permission mode change, which
 belongs to no invocation.
 
-For a native shell, the invocation runner obtains the public execution-plan
-projection before permission routing. The projection records the selected
-command route for approval and audit. The terminal outcome records whether the
+The invocation runner obtains the public native execution-plan projection and
+issues the command's display selection before permission routing. A disposable
+route supplies its own selection. The terminal outcome records whether the
 invocation was refused or cancelled. The runner can publish a command block
 using the active turn's identity. The refusal carries the selected route and
 the pre-start outcome, which the transcript tool card and command block display
