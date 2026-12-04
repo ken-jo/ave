@@ -1009,7 +1009,7 @@ describe("routine run metrics", () => {
     const reloaded = new RoutinesStore(filePath);
     await reloaded.load();
     expect(reloaded.list()[0]!.runs).toEqual([
-      { routineId: item.id, firedAt: first, status: "failed", sessionId: "chat", metrics: { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
+      { routineId: item.id, firedAt: first, status: "failed", reason: "failed after spend", sessionId: "chat", metrics: { startedAt: first, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
       { routineId: item.id, firedAt: second, status: "done", sessionId: "chat", metrics: { startedAt: second, durationMs: 192000, tokens: { input: 4000, output: 100, total: 4100 } } },
     ]);
     expect(reloaded.list()[0]!.lastFailure).toBeUndefined();
@@ -1028,7 +1028,7 @@ describe("routine run metrics", () => {
 
   it("rejects invalid metrics rather than persisting silent defaults", withRoutinesStore(async ({ store }) => {
     const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "n", schedule: { at: futureIso() } });
-    await expect(store.recordRunOutcome(item.id, "2026-11-05T00:00:00.000Z", { ok: true }, { startedAt: "invalid", durationMs: -1 })).rejects.toThrow("Invalid routine run metrics");
+    await expect(store.recordRunOutcome(item.id, "2026-11-05T00:00:00.000Z", { ok: true }, { startedAt: "invalid", durationMs: -1 })).rejects.toThrow("Invalid routine run outcome");
   }));
 });
 
@@ -1084,5 +1084,40 @@ describe("routine metrics retention", () => {
     expect(recorded.lastFailure).toBeUndefined();
     expect(recorded.dismissedAt).toBe(fired!.dismissedAt);
     expect(recorded.runs![0]).toMatchObject({ status: "done", metrics: { durationMs: 12 } });
+  }));
+});
+
+describe("schedule run history", () => {
+  it("reloads legacy outcomes and retains new skip and failure reasons", withRoutinesStore(async ({ store, dir }) => {
+    const routine = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session", prePrompt: "Check status",
+      schedule: { at: futureIso(), repeat: { kind: "daily" } } });
+    const anchor = Date.now() - 3_600_000;
+    const fireAt = (offset: number) => new Date(anchor + offset).toISOString();
+    const [done, failed, skipped, failedWithReason] = [fireAt(0), fireAt(1), fireAt(2), fireAt(3)] as const;
+    const file = join(dir, "routines.json");
+    writeFileSync(file, JSON.stringify({ version: 2, routines: [{ ...routine, lastFiredAt: skipped, runs: [
+      { routineId: routine.id, firedAt: done, status: "done" },
+      { routineId: routine.id, firedAt: failed, status: "failed" },
+    ] }] }));
+    await store.load();
+    await store.markChatBusy(routine.id, skipped);
+    await store.recordRunOutcome(routine.id, failedWithReason, { ok: false, kind: "error", reason: "Service unavailable" });
+    await store.load();
+    expect(store.list()[0]?.runs).toEqual([
+      { routineId: routine.id, firedAt: done, status: "done" },
+      { routineId: routine.id, firedAt: failed, status: "failed" },
+      { routineId: routine.id, firedAt: skipped, status: "skipped", reason: { code: "chat-busy" } },
+      { routineId: routine.id, firedAt: failedWithReason, status: "failed", reason: "Service unavailable" },
+    ]);
+  }));
+
+  it("rejects a stored run with an unknown status", withRoutinesStore(async ({ store, dir }) => {
+    const good = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "notification-only", notificationTitle: "Valid routine", schedule: { at: futureIso() } });
+    const id = "unknown-run-status";
+    writeFileSync(join(dir, "routines.json"), JSON.stringify({ version: 2, routines: [good, {
+      ...good, id, runs: [{ routineId: id, firedAt: new Date().toISOString(), status: "unrecognized" }],
+    }] }));
+    await store.load();
+    expect(store.list().map((routine) => routine.id)).toEqual([good.id]);
   }));
 });

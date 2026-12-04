@@ -24,6 +24,7 @@ function minuteKeyUTC(now: Date): string {
 export class RoutinesScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly llmHandlers = new Set<LlmSessionHandler>();
+  private readonly skippedHandlers = new Set<(event: RoutineFiredEvent & { firedAt: string }) => void>();
   private readonly notificationHandlers = new Set<NotificationHandler>();
   private readonly templateRunHandlers = new Set<(event: TemplateRoutineFire) => void>();
   private inFlight = false;
@@ -68,7 +69,11 @@ export class RoutinesScheduler {
     return () => this.llmHandlers.delete(handler);
   }
 
-  onNotification(handler: NotificationHandler): () => void {
+  onSkipped(handler: (event: RoutineFiredEvent & { firedAt: string }) => void): () => void {
+    this.skippedHandlers.add(handler);
+    return () => this.skippedHandlers.delete(handler);
+  }
+onNotification(handler: NotificationHandler): () => void {
     this.notificationHandlers.add(handler);
     return () => this.notificationHandlers.delete(handler);
   }
@@ -88,8 +93,7 @@ export class RoutinesScheduler {
         if (!due) continue;
         const missingPluginIds = await this.getMissingPluginIds(routine);
         if (this.areAllPluginsMissing(routine, missingPluginIds)) {
-          await this.store.markPluginsMissing(routine.id, missingPluginIds,
-            routine.schedule?.repeat?.kind === "cron" ? minuteKeyUTC(now) : undefined);
+          await this.skipMissingPlugins(routine, missingPluginIds, now, true);
           continue;
         }
         if (routine.schedule?.repeat?.kind === "cron") {
@@ -144,8 +148,7 @@ export class RoutinesScheduler {
 
   // Manual triggers share scheduled execution, persistence, deduplication, and fired-event delivery.
   async dispatchNow(routineId: string): Promise<boolean | "plugins-missing" | "paused" | "orphaned"> {
-    const active = this.store.listActive();
-    const routine = active.find((r) => r.id === routineId);
+    const routine = this.store.list().find((r) => r.id === routineId && (!r.dismissedAt || r.targetSessionId));
     if (!routine) return false;
     // A paused item runs only after the user resumes it.
     if (routine.pausedAt) return "paused";
@@ -153,8 +156,7 @@ export class RoutinesScheduler {
     if (routine.orphanedAt) return "orphaned";
     const missingPluginIds = await this.getMissingPluginIds(routine);
     if (this.areAllPluginsMissing(routine, missingPluginIds)) {
-      await this.store.markPluginsMissing(routine.id, missingPluginIds,
-        routine.schedule?.repeat?.kind === "cron" ? minuteKeyUTC(new Date()) : undefined);
+      await this.skipMissingPlugins(routine, missingPluginIds, new Date());
       return "plugins-missing";
     }
     // Persist minuteKey before manual dispatch so the scheduled tick cannot fire the same minute twice.
@@ -166,7 +168,13 @@ export class RoutinesScheduler {
     return this.registerAndDispatch(routine, missingPluginIds);
   }
 
-  private async getMissingPluginIds(routine: RoutineRecord): Promise<string[]> {
+  private async skipMissingPlugins(routine: RoutineRecord, missingPluginIds: string[], now: Date, scheduled = false): Promise<void> {
+    const firedAt = now.toISOString();
+    const minuteUTC = routine.schedule?.repeat?.kind === "cron" ? minuteKeyUTC(now) : undefined;
+    const updated = await this.store.markPluginsMissing(routine.id, missingPluginIds, firedAt, minuteUTC, scheduled);
+    if (updated) this.dispatch(this.skippedHandlers, updated);
+  }
+private async getMissingPluginIds(routine: RoutineRecord): Promise<string[]> {
     const scope = routine.scope?.pluginIds;
     if (routine.trigger !== "schedule" || routine.execution !== "llm-session" || scope?.mode !== "allow" || scope.ids.length === 0) return [];
     const installed = new Set(await this.getInstalledPluginIds());

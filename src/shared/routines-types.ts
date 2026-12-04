@@ -97,7 +97,7 @@ export interface RoutineRecord {
   scope?: RoutineScope;
   createdAt: string;
   lastFiredAt?: string;
-  /** Completed fires, including connected-chat turns without a dedicated session. Older records have no history. */
+  /** Settled fires, including connected-chat turns without a dedicated session. Older records have no history. */
   runs?: RoutineRun[];
   /** Latest scheduled occurrence skipped: every named plugin was absent, or the connected chat was busy with another turn. */
   lastSkippedReason?: "plugins-missing" | "chat-busy";
@@ -161,15 +161,31 @@ export interface RoutineRunMetrics {
   tokens?: { input: number; output: number; total: number };
 }
 
-export interface RoutineRun {
+type RoutineSkipReason = { code: "chat-busy" | "plugins-missing" } | TemplateRoutineSkip;
+
+export type RoutineRun = {
   routineId: string;
   firedAt: string;
-  status: "done" | "failed";
   metrics?: RoutineRunMetrics;
   sessionId?: string;
 }
+  & ({ status: "done" } | { status: "failed"; reason?: string } | { status: "skipped"; reason: RoutineSkipReason });
 
-export type RoutineOccurrencesResult =
+export function scheduleRunKey(routineId: string, firedAt: string): string {
+  return `schedule-run:${routineId}:${firedAt}`;
+}
+
+export interface ScheduleRunRecord
+ {
+  kind: "schedule-run";
+  id: string;
+  title: string;
+  recordedAt: number;
+  run: RoutineRun;
+}
+
+export type RoutineOccurrencesResult
+ =
   | { ok: true; occurrences: RoutineOccurrence[]; runs: RoutineRun[]; running: Array<{ routineId: string; firedAt: string }> }
   | { ok: false; error: string };
 
@@ -212,6 +228,7 @@ export interface InvalidRoutine {
 }
 
 export interface RoutineListResult {
+  running?: Array<{ routineId: string; firedAt: string }>;
   routines: RoutineRecord[];
   invalid: InvalidRoutine[];
 }

@@ -187,7 +187,12 @@ describe("scheduled routine plugin availability", () => {
     expect(store.list()[0].lastFiredAt).toBeUndefined();
     expect(store.list()[0].lastRoutineSessionId).toBeUndefined();
     expect(fired).not.toHaveBeenCalled();
+    await scheduler.checkAndFire();
+    expect(store.list()[0]?.runs).toEqual([
+      { routineId: routine.id, firedAt: expect.any(String), status: "skipped", reason: { code: "plugins-missing" } },
+    ]);
     expect(await scheduler.dispatchNow(routine.id)).toBe("plugins-missing");
+    expect(store.list()[0]?.runs).toHaveLength(2);
     installed = ["absent-plugin"];
     await scheduler.checkAndFire();
     expect(fired).toHaveBeenCalledTimes(1);
