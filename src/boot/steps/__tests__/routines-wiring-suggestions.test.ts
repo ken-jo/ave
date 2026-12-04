@@ -58,7 +58,6 @@ function wire(
       if (owningChatId && title !== undefined) pending.push({ title, run: { ...run, owningChatId } });
       return {};
     }),
-    handleChatDeleted: vi.fn(async () => 1),
     markChatBusy: vi.fn(async (id: string, firedAt: string, owningChatId: string | null, title?: string) => {
       if (owningChatId && title !== undefined) pending.push({
         title, run: { routineId: id, firedAt, owningChatId, status: "skipped", reason: { code: "chat-busy" } },
@@ -311,7 +310,6 @@ describe("a schedule connected to a chat", () => {
       connected.id, connected.lastFiredAt, { ok: false, kind: "error", reason: "Linked conversation is unavailable" },
       expect.anything(), TARGET, TARGET, connected.title,
     ));
-    expect(routinesStore.handleChatDeleted).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -660,7 +658,7 @@ it.each([false, true])("delivers a deleted in-flight routine once (restart requi
 
 it("gives two fires admitted before the first link one chat and recreates it after a headless delete", withRoutinesStore(async ({ store, dir }) => {
   const memory = new MemoryManager({ aveDir: dir });
-  memory.sessions.setSessionDeletingHandler((id) => store.handleChatDeleted(id));
+  memory.sessions.setSessionDeletingHandler((id, remove) => store.deleteChat(id, remove, () => memory.sessions.hasSessionTranscript(id)));
   const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
     title: "Morning check", prePrompt: "Check the build", schedule: { at: futureIso(), repeat: { kind: "daily" } },
   });
@@ -723,7 +721,7 @@ it("discards a late result after deleting its owner even after the schedule is r
     return { summary: "Done", sessionId: deleted };
   });
   try {
-    memory.sessions.setSessionDeletingHandler((id) => store.handleChatDeleted(id));
+    memory.sessions.setSessionDeletingHandler((id, remove) => store.deleteChat(id, remove, () => memory.sessions.hasSessionTranscript(id)));
     for (const id of [deleted, replacement]) {
       await memory.sessions.saveSession(id, []);
       await memory.sessions.saveSessionMetadata(id, { sessionKind: "main" });
@@ -751,13 +749,14 @@ it("discards a late result after deleting its owner even after the schedule is r
   }
 }));
 
-it("records an interrupted one-shot and adopts its partly written chat after restart", withRoutinesStore(async ({ store, dir }) => {
+it.each([false, true])("recovers an interrupted first fire after restart with partial chat deletion %s", (deletePartial) => withRoutinesStore(async ({ store, dir }) => {
   const memory = new MemoryManager({ aveDir: dir });
   const item = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
     title: "Morning check", prePrompt: "Check the build", schedule: { at: futureIso() },
   });
   const first = requiredFixture(await store.markFired(item.id));
   let reserved: string | undefined;
+  const restarted = new MemoryManager({ aveDir: dir });
   try {
     await expect(store.createScheduleChat(item.id, async (id) => {
       reserved = id;
@@ -765,21 +764,41 @@ it("records an interrupted one-shot and adopts its partly written chat after res
       throw new Error("Interrupted before metadata");
     })).rejects.toThrow("Interrupted before metadata");
     const reopened = new RoutinesStore(join(dir, "routines.json"));
-    const run = vi.fn(async () => ({ summary: "Done", sessionId: reserved }));
-    const live = wire(run, {}, reopened, undefined, memory);
+    const run = vi.fn(async (input: Record<string, unknown>) => ({ summary: "Done", sessionId: String(input.targetSessionId) }));
+    const live = wire(run, {}, reopened, undefined, restarted);
     await live.ready;
     expect(reopened.list()[0]).toMatchObject({ lastFailure: { kind: "error", firedAt: first.lastFiredAt } });
     expect(reopened.list()[0]?.dismissedAt).toBeUndefined();
-    const retry = requiredFixture(await reopened.markFired(item.id));
-    requiredFixture(live.handlers.llm)({ routine: { ...retry } });
-    await vi.waitFor(() => expect(live.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
-    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: reserved }));
-    expect(reopened.list()[0]?.targetSessionId).toBe(reserved);
-    expect(memory.sessions.loadSessionMetadata(requiredFixture(reserved))?.title).toBe("Morning check");
+    const partial = requiredFixture(reserved);
+    const afterDeletion = new RoutinesStore(join(dir, "routines.json"));
+    if (deletePartial) {
+      expect(restarted.sessions.listSessions()).toEqual(expect.arrayContaining([expect.objectContaining({ id: partial })]));
+      restarted.sessions.setSessionDeletingHandler((id, remove) =>
+        reopened.deleteChat(id, remove, () => restarted.sessions.hasSessionTranscript(id)));
+      await restarted.sessions.deleteSession(partial);
+    }
+    const next = wire(run, {}, afterDeletion, undefined, restarted);
+    await next.ready;
+    const retry = requiredFixture(await afterDeletion.markFired(item.id));
+    requiredFixture(next.handlers.llm)({ routine: { ...retry } });
+    await vi.waitFor(() => expect(next.send).toHaveBeenCalledWith(ROUTINES.fired, expect.anything()));
+    const target = requiredFixture(afterDeletion.list()[0]?.targetSessionId);
+    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: target }));
+    expect(restarted.sessions.loadSessionMetadata(target)?.title).toBe("Morning check");
+    if (deletePartial) {
+      expect(target).not.toBe(partial);
+      const fresh = new MemoryManager({ aveDir: dir });
+      expect(fresh.sessions.wasSessionDeleted(partial)).toBe(true);
+      await expect(fresh.sessions.saveSession(partial, [])).rejects.toThrow("Conversation was deleted");
+      expect(fresh.sessions.hasSessionTranscript(partial)).toBe(false);
+    } else {
+      expect(target).toBe(partial);
+    }
   } finally {
+    restarted.sessions.closeSearchIndex();
     memory.sessions.closeSearchIndex();
   }
-}));
+})());
 
 it("keeps a transcript-only chat linked across a temporary miss, fire and store restart", withRoutinesStore(async ({ store, dir }) => {
   const chat = "22222222-2222-4222-8222-222222222222";

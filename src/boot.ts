@@ -531,7 +531,7 @@ export async function bootstrap(
   ctx.permissionManager = permissionManager;
   // Routines SOT must exist before project reconciliation so durable routine
   // scope pruning can succeed before the permission registry is narrowed.
-  const routinesStore = new RoutinesStore();
+  const routinesStore = new RoutinesStore(undefined, (sessionId) => memoryManager.sessions.wasSessionDeleted(sessionId));
   await routinesStore.load().catch((err) => {
     log.warn(
       "boot: routines load failed (non-fatal): %s",
@@ -539,7 +539,9 @@ export async function bootstrap(
     );
   });
   ctx.routinesStore = routinesStore;
-  memoryManager.sessions.setSessionDeletingHandler((sessionId) => routinesStore.handleChatDeleted(sessionId));
+  await routinesStore.recoverChatDeletions((sessionId) => memoryManager.sessions.recoverSessionDeletion(sessionId));
+  memoryManager.sessions.setSessionDeletingHandler((sessionId, removeArtifacts, confirmedScheduleIds) =>
+    routinesStore.deleteChat(sessionId, removeArtifacts, () => memoryManager.sessions.hasSessionTranscript(sessionId), confirmedScheduleIds));
   // Open every durable conversation namespace before reconciliation. The same
   // instances are wired into the live loops below, preserving root tombstones
   // against late writes in this process.

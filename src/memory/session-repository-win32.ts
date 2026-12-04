@@ -3,7 +3,6 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
-import { deleteCodeCheckpoints } from "./code-checkpoints.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
@@ -15,7 +14,7 @@ import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { parseStrictJsonText } from "../shared/strict-json.js";
 import { appendJsonlRecords, removeTurnInflightRecord, rowIdsOf, sessionProgressRows, turnInflightPath, writeTurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
-import { SessionRepository, transcriptWriteStates, liveTurnJournals, statPathIfPresent, asTerminalA2ATaskState, detachProjectBinding, applyDetachedWireTerminalTombstone, MAX_SESSION_TITLE_CHARS, MAX_SUMMARY_PREAMBLE_CHARS, isValidA2AWireHandlerId, isValidA2AWireMetadataId, isCompactBoundaryRecord, normalizeSessionKind, extractSearchableContent, normalizeSessionMetadata, sessionMetadataInProject, unlinkIfPresent, normalizeMetadataString, MAX_PROJECT_ROOT_CHARS, MAX_PROJECT_NAME_CHARS, getFileMtimeMs, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata } from "./session-repository.js";
+import { SessionRepository, transcriptWriteStates, liveTurnJournals, statPathIfPresent, asTerminalA2ATaskState, detachProjectBinding, applyDetachedWireTerminalTombstone, MAX_SESSION_TITLE_CHARS, MAX_SUMMARY_PREAMBLE_CHARS, isValidA2AWireHandlerId, isValidA2AWireMetadataId, isCompactBoundaryRecord, normalizeSessionKind, extractSearchableContent, normalizeSessionMetadata, sessionMetadataInProject, normalizeMetadataString, MAX_PROJECT_ROOT_CHARS, MAX_PROJECT_NAME_CHARS, getFileMtimeMs, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata } from "./session-repository.js";
 
 const log = createLogger("memory");
 
@@ -816,37 +815,7 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  protected override async deleteSessionArtifacts(sessionId: string): Promise<void> {
-    await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
-      this.detachedProjectRootsBySession.delete(sessionId);
-      await deleteCodeCheckpoints(sessionId);
-      this.refuseDeletedSessionWrites(sessionId);
-      this.detachedWireTerminalTombstones.delete(sessionId);
-      this.mutateSessionSearchSource(sessionId, () => {
-        const jsonlPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-        unlinkIfPresent(jsonlPath);
-        transcriptWriteStates.delete(jsonlPath);
-        unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
-        this.notePaneSession(sessionId, null);
-      });
-      const sessionDir = join(this.sessionsDir, sessionId);
-      try {
-        rmSync(sessionDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove session dir ${sessionDir}: ${(err as Error).message}`);
-      }
-      const checkpointSnapshotDir = join(this.checkpointsDir, sessionId);
-      try {
-        rmSync(checkpointSnapshotDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove checkpoint snapshot dir ${checkpointSnapshotDir}: ${(err as Error).message}`);
-      }
-      const diffCacheDir = join(this.aveDir, "diff-cache", sessionId);
-      try {
-        rmSync(diffCacheDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove diff cache dir ${diffCacheDir}: ${(err as Error).message}`);
-      }
-    });
+  protected override deleteSessionSearchSource(sessionId: string, remove: () => void): void {
+    this.mutateSessionSearchSource(sessionId, remove);
   }
 }

@@ -2,7 +2,7 @@ import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
@@ -57,6 +57,7 @@ import {
 } from "./session-turn-journal.js";
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 
 const log = createLogger("memory");
 function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
@@ -68,8 +69,6 @@ export const transcriptWriteStates
  = new Map<string, { ids: string[]; size: number; mtimeMs: number }>();
 // A process-local open journal marks a live turn; never recover its sidecar as an orphan.
 export const liveTurnJournals = new Map<string, number>();
-// Auxiliary managers can share the same host-owned session directory.
-const deletedTranscripts = new Set<string>();
 const unpublishedCapturesByDirectory = new Map<string, Map<string, Set<string>>>();
 
 export interface FileSnapshot {
@@ -793,7 +792,11 @@ export class SessionRepository {
   protected readonly detachedWireTerminalTombstones = new Map<string, DetachedWireTerminalTombstone>();
   private readonly deletingSessions = new Set<string>();
   private readonly sessionDirectoryIdentity: string;
-  private sessionDeleting: ((sessionId: string) => Promise<void>) | undefined;
+  private sessionDeleting: ((
+    sessionId: string,
+    removeArtifacts: () => Promise<void>,
+    confirmedScheduleIds?: ReadonlySet<string>,
+  ) => Promise<void>) | undefined;
   private paneSessions: Map<string, Set<string>> | null = null;
   protected get checkpointsDir(): string {
     return join(this.sessionsDir, ".checkpoints");
@@ -2039,69 +2042,83 @@ export class SessionRepository {
   }
 
   wasSessionDeleted(sessionId: string): boolean {
-    return deletedTranscripts.has(join(this.sessionDirectoryIdentity, sessionId));
+    return isValidSessionId(sessionId) && !isSuggestionsSession(sessionId)
+      && statPathIfPresent(this.deletionMarkerPath(sessionId)) !== null && !this.hasSessionTranscript(sessionId);
   }
 
-  setSessionDeletingHandler(handler: (sessionId: string) => Promise<void>): void {
+  setSessionDeletingHandler(handler: NonNullable<SessionRepository["sessionDeleting"]>): void {
     this.sessionDeleting = handler;
   }
 
-  async deleteSession(sessionId: string, beforeDelete = this.sessionDeleting): Promise<void> {
+  async deleteSession(sessionId: string, confirmedScheduleIds?: ReadonlySet<string>): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       log.warn({ sessionId }, "unsafe caller-provided sessionId rejected in deleteSession");
       return;
     }
-    await beforeDelete?.(sessionId);
-    const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
-    await withFileLock(transcript, async () => {
-      await this.deleteSessionArtifacts(sessionId);
+    const removeArtifacts = () => withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`),
+      () => this.removeMarkedSessionArtifacts(sessionId), { createTarget: false });
+    if (this.sessionDeleting) await this.sessionDeleting(sessionId, removeArtifacts, confirmedScheduleIds);
+    else await removeArtifacts();
+  }
+
+  async recoverSessionDeletion(sessionId: string): Promise<boolean> {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
+    return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
+      if (this.hasSessionTranscript(sessionId)) {
+        if (!isSuggestionsSession(sessionId)) unlinkIfPresent(this.deletionMarkerPath(sessionId));
+        return false;
+      }
+      await this.removeMarkedSessionArtifacts(sessionId);
+      return true;
     }, { createTarget: false });
   }
 
-  protected refuseDeletedSessionWrites(sessionId: string): void {
+  private deletionMarkerPath(sessionId: string): string {
+    return join(this.sessionsDir, `.${sessionId}.deleted`);
+  }
+
+  private async removeMarkedSessionArtifacts(sessionId: string): Promise<void> {
     // The fixed Suggestions conversation is recreated by the host after clearing it.
-    if (!isSuggestionsSession(sessionId)) deletedTranscripts.add(join(this.sessionDirectoryIdentity, sessionId));
+    const markDeleted = !isSuggestionsSession(sessionId);
+    const marker = this.deletionMarkerPath(sessionId);
+    const hadTranscript = this.hasSessionTranscript(sessionId);
+    const alreadyMarked = markDeleted && statPathIfPresent(marker) !== null;
+    if (markDeleted) {
+      // Stage the marker before unlinking. It blocks writes once the transcript is gone.
+      openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" }).writeExistingJsonSync(basename(marker), true);
+    }
+    try {
+      await this.deleteSessionArtifacts(sessionId);
+      if (markDeleted) syncExistingFileSync(marker);
+    } catch (error) {
+      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) unlinkIfPresent(marker);
+      throw error;
+    }
   }
 
   // Retain the stable metadata lock target for waiting operations.
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
-      this.detachedProjectRootsBySession.delete(sessionId);
       await deleteCodeCheckpoints(sessionId);
-      this.refuseDeletedSessionWrites(sessionId);
-      this.detachedWireTerminalTombstones.delete(sessionId);
-      const jsonlPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-      unlinkIfPresent(jsonlPath);
-      transcriptWriteStates.delete(jsonlPath);
-      const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
-      unlinkIfPresent(metaPath);
-      this.notePaneSession(sessionId, null);
-      const sessionDir = join(this.sessionsDir, sessionId);
-      try {
-        rmSync(sessionDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove session dir ${sessionDir}: ${(err as Error).message}`);
-      }
-      const checkpointSnapshotDir = join(this.checkpointsDir, sessionId);
-      try {
-        rmSync(checkpointSnapshotDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove checkpoint snapshot dir ${checkpointSnapshotDir}: ${(err as Error).message}`);
-      }
-      const diffCacheDir = join(this.aveDir, "diff-cache", sessionId);
-      try {
-        rmSync(diffCacheDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove diff cache dir ${diffCacheDir}: ${(err as Error).message}`);
-      }
-      if (this.searchIndex.open()) {
-        try {
-          this.searchIndex.deleteSession(sessionId);
-        } finally {
-          this.searchIndex.close();
-        }
-      }
+      this.deleteSessionSearchSource(sessionId, () => {
+        rmSync(join(this.sessionsDir, sessionId), { recursive: true, force: true });
+        rmSync(join(this.checkpointsDir, sessionId), { recursive: true, force: true });
+        rmSync(join(this.aveDir, "diff-cache", sessionId), { recursive: true, force: true });
+        unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
+        // Recovery uses the transcript as the commit point for artifact removal.
+        const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
+        unlinkIfPresent(transcript);
+        transcriptWriteStates.delete(transcript);
+        this.detachedProjectRootsBySession.delete(sessionId);
+        this.detachedWireTerminalTombstones.delete(sessionId);
+        this.notePaneSession(sessionId, null);
+      });
     });
+  }
+
+  protected deleteSessionSearchSource(sessionId: string, remove: () => void): void {
+    remove();
+    this.deleteSessionFromSearchIndex(sessionId);
   }
 
   private toolResultArtifactsDir(sessionId: string): string {

@@ -1705,28 +1705,27 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const [firstId] = requestedIds;
     if (!isValidSessionId(firstId) || !requestedIds.every(isValidSessionId)) return { ok: false, error: "invalid-session" };
     const sessionIds = new Set(requestedIds);
-    const linked = deps.routinesStore?.list().filter(({ targetSessionId }) =>
-      targetSessionId !== undefined && sessionIds.has(targetSessionId)) ?? [];
+    const linked = new Map([...sessionIds].map((id) => [id, deps.routinesStore?.listChatScheduleIds(id) ?? []]));
+    const linkedCount = new Set([...linked.values()].flat()).size;
     // The choice comes from main's confirmation. Only the schedules covered by that confirmation can be removed.
     const win = mainWindowForContents(e.sender) ?? getMainWindow();
     const confirmOptions = {
       type: "warning" as const,
-      buttons: linked.length > 0
+      buttons: linkedCount > 0
         ? [t("mainDialog.cancelButton"), t("mainDialog.deleteChatKeepSchedules"), t("mainDialog.deleteChatAndSchedules")]
         : [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
       defaultId: 0,
       cancelId: 0,
       message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : t("mainDialog.deleteConversationMessage"),
-      detail: linked.length > 0
-        ? t("mainDialog.deleteChatSchedulesDetail", { count: linked.length })
+      detail: linkedCount > 0
+        ? t("mainDialog.deleteChatSchedulesDetail", { count: linkedCount })
         : t("mainDialog.deleteConversationDetail"),
     };
     const confirmation = win
       ? await showNativeMessage(win, confirmOptions)
       : await showNativeMessage(confirmOptions);
-    const deleteSchedules = linked.length > 0 && confirmation?.response === 2;
+    const deleteSchedules = linkedCount > 0 && confirmation?.response === 2;
     if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
-    const deleteRoutineIds = new Set(deleteSchedules ? linked.map(({ id }) => id) : []);
 
     // Guard each deletion against the loop holding that conversation. Unrelated sessions need no turn lease.
     const deleteConversation = async (sessionId: string, wasLoaded: boolean) => {
@@ -1736,8 +1735,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         if (error instanceof ShellSessionCleanupError) return { ok: false as const, error: error.code };
         throw error;
       }
-      if (deleteSchedules) await deps.routinesStore?.removeChatSchedules(sessionId, deleteRoutineIds);
-      await memoryManager.sessions.deleteSession(sessionId, async () => deps.routinesStore?.handleChatDeleted(sessionId));
+      await memoryManager.sessions.deleteSession(sessionId, deleteSchedules ? new Set(linked.get(sessionId)) : undefined);
       // Its "This session" rules, approvals and network hosts end with it.
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);

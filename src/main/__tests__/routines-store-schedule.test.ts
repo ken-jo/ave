@@ -343,7 +343,7 @@ describe("RoutinesStore — 대화에 연결", () => {
     await store.recordRunOutcome(other.id, firedAt, { ok: true }, undefined, otherChat, otherChat, "Other chat");
     const memory = new MemoryManager({ aveDir: dir });
     try {
-      memory.sessions.setSessionDeletingHandler((id) => store.handleChatDeleted(id));
+      memory.sessions.setSessionDeletingHandler((id, remove) => store.deleteChat(id, remove, () => memory.sessions.hasSessionTranscript(id)));
       await memory.sessions.saveSession(SESSION, []);
       await memory.sessions.deleteSession(SESSION);
       expect(memory.sessions.hasSessionTranscript(SESSION)).toBe(false);
@@ -405,11 +405,18 @@ describe("RoutinesStore — 대화에 연결", () => {
   it("deletes confirmed schedules and durably unlinks items added after confirmation", withRoutinesStore(async ({ store, dir }) => {
     const confirmed = await store.add(connected());
     const addedLater = await store.add(connected());
-    await store.removeChatSchedules(SESSION, new Set([confirmed.id]));
-    await store.handleChatDeleted(SESSION);
-    const reopened = new RoutinesStore(join(dir, "routines.json"));
-    await reopened.load();
-    expect(reopened.list().map(({ id }) => id)).toEqual([addedLater.id]);
-    expect(reopened.list()[0]?.targetSessionId).toBeUndefined();
+    const memory = new MemoryManager({ aveDir: dir });
+    try {
+      await memory.sessions.saveSession(SESSION, []);
+      await store.deleteChat(SESSION, () => memory.sessions.deleteSession(SESSION), () => memory.sessions.hasSessionTranscript(SESSION), new Set([confirmed.id]));
+      const reopened = new RoutinesStore(join(dir, "routines.json"), (id) => memory.sessions.wasSessionDeleted(id));
+      await reopened.load();
+      expect(reopened.list().map(({ id }) => id)).toEqual([addedLater.id]);
+      expect(reopened.list()[0]?.targetSessionId).toBeUndefined();
+      await expect(reopened.add(connected())).rejects.toThrow("chat-not-found");
+      await expect(reopened.edit(addedLater.id, { targetSessionId: SESSION })).rejects.toThrow("chat-not-found");
+    } finally {
+      memory.sessions.closeSearchIndex();
+    }
   }));
 });

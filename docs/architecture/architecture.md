@@ -2594,8 +2594,13 @@ on its first run. Fires admitted during that setup reuse the same chat and
 wait for its initial turn to finish. The chat records each run under its
 fire-time owner. When deleting one or more chats, the user can delete their
 linked schedules or keep them running. Direct deletion keeps schedules.
-Kept schedules lose the link and create a chat on their next run. Pending
-deliveries to a deleted chat are discarded. Notification schedules have no
+The confirmation includes schedules whose first run reserved the chat.
+The store records the choice before removing chat artifacts and changes the
+schedules only after removal. Boot rolls back an interrupted deletion when
+its transcript survives and finishes it when the transcript is gone. A
+durable deletion marker prevents reuse of the deleted chat ID. Kept schedules
+lose their link or reservation and create a chat on their next run. Pending
+deliveries to the deleted chat are discarded. Notification schedules have no
 chat link. The project filter is for display
 only. It is not an authorization boundary, and nothing may rely on it to keep
 one project's items from another. A user edit (`ROUTINES.update`) changes the
