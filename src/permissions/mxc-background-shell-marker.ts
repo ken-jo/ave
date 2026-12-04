@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -9,6 +10,7 @@ import { isValidSessionId } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { isSeatbeltWorkloadAbsent } from "./holder-label-sweep.js";
 import { removeLinuxLauncherStateDir } from "./mxc-linux-raw-ip.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, requireMxcContainerStartRoot, type MxcRuntimeHost } from "./mxc-runtime-root.js";
 
@@ -23,24 +25,37 @@ const BackgroundHandle = z.object({ sessionId: z.custom<string>(isValidSessionId
 const Port = z.number().int().min(1).max(65_535);
 const LocalPorts = z.object({ proxyPort: Port, reservedPorts: z.array(Port) })
   .refine(({ proxyPort, reservedPorts }) => reservedPorts.includes(proxyPort));
+const Workload = ProcessIdentity.extend({ label: z.string().regex(/^dev\.ave\.holder\.shell\.[a-f0-9]{32}$/u) });
 const Marker = z.object({
   owner: ProcessIdentity, runner: ProcessIdentity, executable: z.string().startsWith("/"),
   handle: BackgroundHandle.optional(),
   localPorts: LocalPorts.optional(),
+  bootSession: z.string().regex(UUID_PATTERN).optional(),
+  workload: Workload.optional(),
   exitVerified: z.literal(true).optional(),
 });
 
+export function newMxcShellWorkloadLabel(): string {
+  return `dev.ave.holder.shell.${randomBytes(16).toString("hex")}`;
+}
+
 export function recordMxcBackgroundShell(
   staging: string, pid: number, executable: string, handle?: BackgroundShellHandle, localPorts?: SeatbeltLocalPortPolicy,
-  host = currentMxcRuntimeHost(),
+  workload?: { readonly pid: number; readonly label: string }, host = currentMxcRuntimeHost(),
 ): void {
   const ownerStart = host.processStart(host.pid);
   const runnerStart = host.processStart(pid);
   if (!ownerStart || !runnerStart || !STAGING_NAME.test(basename(staging)) || dirname(staging) !== requireMxcContainerStartRoot(host)) {
     throw new Error("Container background owner could not be proved");
   }
+  const bootSession = host.darwinBootSession?.();
+  const workloadStart = workload === undefined ? undefined : host.processStart(workload.pid);
+  if (localPorts !== undefined && (!bootSession || workload === undefined || !workloadStart)) {
+    throw new Error("Container background workload identity could not be proved");
+  }
   const marker = Marker.parse({ owner: { pid: host.pid, start: ownerStart }, runner: { pid, start: runnerStart },
-    executable: realpathSync.native(executable), handle, localPorts });
+    executable: realpathSync.native(executable), handle, localPorts, bootSession: bootSession ?? undefined,
+    workload: workload !== undefined && workloadStart ? { ...workload, start: workloadStart } : undefined });
   writeUtf8FileAtomicSync(join(staging, MARKER_NAME), JSON.stringify(marker), 0o600);
 }
 
@@ -50,8 +65,55 @@ function privateOwned(path: string, type: "directory" | "file", host: MxcRuntime
     host.uid !== undefined && stats.uid === host.uid && (stats.mode & 0o077) === 0 && realpathSync.native(path) === path;
 }
 
+type ShellMarker = z.infer<typeof Marker>;
+type WorkloadAbsent = (label: string) => Promise<boolean>;
+
+async function isMacShellExitProved(marker: ShellMarker, host: MxcRuntimeHost, isAbsent: WorkloadAbsent): Promise<boolean> {
+  if (marker.exitVerified) return true;
+  const bootSession = host.darwinBootSession?.();
+  if (marker.bootSession !== undefined && bootSession && marker.bootSession !== bootSession) return true;
+  const { workload } = marker;
+  // The leader can exit while a detached descendant still carries the same profile.
+  return workload !== undefined && !mayStillBeLive(workload, host) && await isAbsent(workload.label);
+}
+
+interface RecoveredPolicy {
+  readonly marker: ShellMarker;
+  readonly release: () => void;
+}
+const recoveredPolicies = new Map<string, RecoveredPolicy>();
+let recoveryPoll: ReturnType<typeof setTimeout> | undefined;
+
+function releaseRecoveredPolicy(path: string): void {
+  recoveredPolicies.get(path)?.release();
+  recoveredPolicies.delete(path);
+}
+
+async function retireRecoveredPolicies(host: MxcRuntimeHost, isAbsent: WorkloadAbsent): Promise<void> {
+  for (const [path, policy] of recoveredPolicies) {
+    if (await isMacShellExitProved(policy.marker, host, isAbsent) && recoveredPolicies.get(path) === policy) {
+      releaseRecoveredPolicy(path);
+    }
+  }
+}
+
+function schedulePolicyRecovery(host: MxcRuntimeHost, isAbsent: WorkloadAbsent): void {
+  if (recoveryPoll !== undefined || recoveredPolicies.size === 0) return;
+  recoveryPoll = setTimeout(() => {
+    void retireRecoveredPolicies(host, isAbsent).catch((err: unknown) => {
+      log.warn({ err }, "Recovered background shell exit could not be confirmed");
+    }).finally(() => {
+      recoveryPoll = undefined;
+      schedulePolicyRecovery(host, isAbsent);
+    });
+  }, TOOL_TIMEOUT_POLICY.mxcMacPortPolicyRecoveryPollMs);
+  recoveryPoll.unref();
+}
+
 /** Restore the exact profile before boot can bind a protected listener. */
-export async function restoreMxcBackgroundShellPortPolicies(host = currentMxcRuntimeHost()): Promise<void> {
+export async function restoreMxcBackgroundShellPortPolicies(
+  host = currentMxcRuntimeHost(), isAbsent = isSeatbeltWorkloadAbsent,
+): Promise<void> {
   if (host.platform !== "darwin") return;
   const existing = mxcRuntimeRootFloorPath(host.cacheHome, host.platform);
   if (!lstatSync(existing, { throwIfNoEntry: false })) return;
@@ -64,10 +126,13 @@ export async function restoreMxcBackgroundShellPortPolicies(host = currentMxcRun
     if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) {
       throw new Error("Container background owner marker is not private");
     }
-    const { localPorts, exitVerified } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
-    // A missing owner or supervisor cannot establish native workload exit.
-    if (localPorts !== undefined && !exitVerified) retainSeatbeltLocalPortPolicy(localPorts);
+    const marker = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (marker.localPorts === undefined || recoveredPolicies.has(path)) continue;
+    if (!await isMacShellExitProved(marker, host, isAbsent)) {
+      recoveredPolicies.set(path, { marker, release: retainSeatbeltLocalPortPolicy(marker.localPorts) });
+    }
   }
+  schedulePolicyRecovery(host, isAbsent);
 }
 
 function mayStillBeLive(identity: z.infer<typeof ProcessIdentity>, host: MxcRuntimeHost): boolean {
@@ -163,8 +228,12 @@ export async function sweepMxcBackgroundShells(
     const path = join(staging, MARKER_NAME);
     try {
       if (!privateOwned(staging, "directory", host) || !privateOwned(path, "file", host)) continue;
-      const { owner, runner, executable, handle, exitVerified } = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+      const marker = Marker.parse(JSON.parse(readFileSync(path, "utf8")));
+      const { owner, runner, executable, handle } = marker;
+      const exitVerified = marker.exitVerified || (host.platform === "darwin" &&
+        await isMacShellExitProved(marker, host, isSeatbeltWorkloadAbsent));
       if (!exitVerified && (onlyVerifiedExits || mayStillBeLive(owner, host))) continue;
+      if (exitVerified) releaseRecoveredPolicy(path);
       let recovery: BackgroundShellRecovery = exitVerified ? "exit-confirmed" : "exit-unverified";
       // An absent macOS supervisor cannot prove that its native workload is gone.
       if (!exitVerified && host.platform === "linux") {

@@ -251,7 +251,7 @@ function takeShellSupervisor(location: ShellSupervisorLocation, label: string): 
 
 export function startMxcShellSupervisor(
   request: ShellStart, timeoutMs: number, signal: AbortSignal | undefined, revoke: () => void,
-  label: string, location = mxcShellSupervisorLocation(), authorize: MxcShellRunAuthorizer = AUTHORIZE_CWD_ONLY,
+  label: string, location = mxcShellSupervisorLocation(), authorize: (grant: () => boolean, workloadPid: number) => Promise<boolean> = AUTHORIZE_CWD_ONLY,
 ) {
   const cwdIdentity = stagedCwdIdentity(request);
   signal?.throwIfAborted();
@@ -297,14 +297,14 @@ export function startMxcShellSupervisor(
   };
   // The workload reported its inherited cwd matched. Grant only while that directory is still the staged one and the
   // caller's own final check passes; otherwise stop it before user code runs.
-  const grantRun = (): void => {
+  const grantRun = (workloadPid: number): void => {
     const grant = (): boolean => {
       if (settled || stopping !== undefined || !matchesShellWorkingDirectoryIdentity(cwdIdentity.realpath, cwdIdentity)) return false;
       grantSent = true;
       void channel.send({ type: "spawn-authorized" }).catch(handleFailure);
       return true;
     };
-    void authorize(grant).then((granted) => granted, () => false).then((granted) => {
+    void authorize(grant, workloadPid).then((granted) => granted, () => false).then((granted) => {
       // A run already stopping (cancelled, failed or quit) keeps that ending.
       if (granted || stopping !== undefined || settled) return;
       if (!grantSent) grantWithheld = true;
@@ -316,7 +316,7 @@ export function startMxcShellSupervisor(
       if (receipt !== undefined) throw new MxcProcessContractError("Frame after shell terminal receipt");
       if (frame.type === "shell-cwd-verified" && !verified && !ready) {
         verified = true;
-        grantRun();
+        grantRun(frame.id);
       } else if (frame.type === "shell-ready" && verified && !ready) {
         ready = true;
         reportReady(true);

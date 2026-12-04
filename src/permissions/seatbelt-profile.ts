@@ -288,6 +288,7 @@ interface SeatbeltProfileInput {
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
   readonly proxyPort: number;
   readonly localPortDenies?: readonly number[];
+  readonly workloadLabel?: string;
 }): string {
   let profile = buildSeatbeltProfile(input, input.proxyPort);
   if (input.localPortDenies !== undefined) {
@@ -297,6 +298,9 @@ export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
     }
     profile += '(allow network-bind network-inbound (local ip "*:*"))\n';
     for (const port of ports) profile += `(deny network-bind network-inbound (local ip "*:${port}"))\n`;
+  }
+  if (input.workloadLabel !== undefined) {
+    profile += `(allow mach-lookup (global-name ${JSON.stringify(input.workloadLabel)}))\n`;
   }
   return assertSeatbeltProfileSize(profile, "Container shell");
 }

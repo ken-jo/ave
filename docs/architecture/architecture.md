@@ -3573,6 +3573,14 @@ kill. A stop the backend did not confirm, or a supervisor that exits without
 a terminal receipt, is reported as an error that the command was stopped
 but its processes could not be confirmed gone, never as cancelled.
 
+When a shell can bind local ports, the host writes its exact port policy,
+OS boot session UUID, native PID and start time, and inherited profile label
+before granting user code. Boot restores the policy before host listeners
+can bind. A different OS boot proves exit. During the same OS boot, the
+leader must be gone and the native label check must find no descendants.
+An unreferenced poll retries unresolved policies. A marker without enough
+evidence continues protecting its ports.
+
 ### macOS extension holders
 
 MCP stdio servers, plugin children, workers, hooks and offline host children

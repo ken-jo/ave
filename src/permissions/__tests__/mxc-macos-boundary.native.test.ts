@@ -23,6 +23,7 @@ import { t } from "../../i18n/index.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import { BashTool, backgroundShellManager, createBashKillTool, createBashOutputTool, endShellSession } from "../../tools/shell-tools.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
+import { runHolderSweep, verifyHolderSweepHelper } from "../holder-label-sweep.js";
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
@@ -528,9 +529,16 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       const staging = readdirSync(runtime).filter(name => !before.has(name) && name.startsWith("shell-"));
       expect(staging).toHaveLength(1);
       const marker = join(runtime, staging[0] ?? "", "background-owner.json");
-      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({
+      const recorded = JSON.parse(readFileSync(marker, "utf8"));
+      expect(recorded).toMatchObject({
+        bootSession: currentMxcRuntimeHost().darwinBootSession?.(),
+        workload: { pid: expect.any(Number), start: expect.any(String), label: expect.any(String) },
         localPorts: { proxyPort: launch.proxyPort, reservedPorts: expect.arrayContaining([launch.proxyPort]) },
       });
+      expect(recorded.workload.pid).not.toBe(recorded.runner.pid);
+      const helper = verifyHolderSweepHelper(resolve("resources"));
+      const checkWorkload = () => runHolderSweep(helper, "absent", recorded.workload.label, 2_000);
+      expect(await checkWorkload()).toMatchObject({ verified: false, reason: expect.stringContaining("result present") });
       enabled = false;
       expect(() => reserveTailnetListenerPort(latePort)).toThrow("isolated command block");
       const terminal = openEgressInvocation({
@@ -556,6 +564,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       await leases[0]?.dispose();
       expect(await completion).toMatchObject({ cancelled: true, cleanupUnverified: false });
       expect(existsSync(marker)).toBe(false);
+      await vi.waitFor(async () => expect(await checkWorkload()).toMatchObject({ verified: true }));
       reserveTailnetListenerPort(latePort)();
     } finally {
       configureSeatbeltLocalPorts(() => false);

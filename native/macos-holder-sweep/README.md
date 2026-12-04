@@ -42,3 +42,8 @@ ave-holder-sweep prove <label> <control>   a stale identity of one member must b
   bundle. The digest leaves out only what signing rewrites and the linker's UUID, so the packaged, signed copy keeps
   it; the before-pack, after-pack and after-sign hooks check that, and Ave checks it at boot before running the helper.
 - **Licence.** The Rust standard library is linked statically; its notices ship in `licenses/macos-holder-sweep/`.
+
+For workloads that hold local ports, `absent <label> <control>` checks twice for
+members in the launching account without sending signals. It reports
+`result absent` with exit 0, `result present` with exit 5, or
+`result uncertain` with exit 70 when the list or a live process cannot be read.
