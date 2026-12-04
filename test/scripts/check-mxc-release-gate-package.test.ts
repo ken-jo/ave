@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ROW_13_OBSERVATION } from "../../src/__tests__/support/mxc-release-gate-observation.js";
+import { passingPackagedObservations } from "../../src/__tests__/support/mxc-release-gate-receipts.js";
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
@@ -12,20 +13,12 @@ import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleaseP
 // @ts-expect-error standalone release archive utilities have no declaration output
 import { assertOrdinaryMxcReleaseArchive } from "../../scripts/lib/mxc-release-archive.mjs";
 import { buildMxcReleaseGateRecord } from "../../scripts/write-mxc-release-gate-record.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+import { MXC_RELEASE_GATE_PROBE } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { checkMxcReleaseGatePackage, checkSuppliedMxcReleaseGateRecord, parseArguments } from "../../scripts/check-mxc-release-gate-package.mjs";
 
 // The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
 const VERSION = "1.2.3";
-const RELEASE_ROWS = MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
-  ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}),
-  ...(field === "reparseSubstitutionRefused" ? { observed: { row13: ROW_13_OBSERVATION } } : {}) }));
-const ROWS = [
-  ...RELEASE_ROWS,
-  ...PACKAGED_OBSERVATIONS.filter((name) => !RELEASE_ROWS.some((row) => row.name === name)).map((name) => ({ name, passed: true })),
-];
-
 describe("post-package release-gate check", () => {
   const dirs: string[] = [];
   afterEach(async () => {
@@ -59,7 +52,7 @@ describe("post-package release-gate check", () => {
     const payload = await measureMxcReleasePayload(resources, "x64");
     const identity = await measureMxcReleasePayloadIdentity(resources, "x64");
     const record = buildMxcReleaseGateRecord({ appVersion: VERSION, arch, payload, identity, probeOutput: {
-      probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true, runtime: { arch }, payload, payloadAfter: payload, observations: ROWS,
+      probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true, runtime: { arch }, payload, payloadAfter: payload, observations: passingPackagedObservations(payload),
     } });
     const file = join(resources, "mxc-release-gate", "x64.json");
     mkdirSync(dirname(file), { recursive: true });
@@ -142,6 +135,19 @@ describe("post-package release-gate check", () => {
       return { directory: dirname(file), file, payloadSha256: await digest(resources) };
     }
     const checkSupplied = (directory: string, payloadSha256: string) => checkSuppliedMxcReleaseGateRecord({ directory, arch: "x64", payloadSha256, appVersion: VERSION });
+
+    it("requires the exact retained receipt bytes for candidate staging", async () => {
+      const bytes = Buffer.from('{"observations":[]}\n');
+      const receiptSha256 = createHash("sha256").update(bytes).digest("hex");
+      const { directory, payloadSha256 } = await supplied(record => ({ ...record, receiptSha256 }));
+      const receiptFile = join(directory, "..", "receipt.json");
+      const options = { directory, arch: "x64", payloadSha256, appVersion: VERSION, receiptFile };
+      await expect(checkSuppliedMxcReleaseGateRecord(options)).rejects.toThrow("retained receipt");
+      plainFs.writeFileSync(receiptFile, bytes);
+      await expect(checkSuppliedMxcReleaseGateRecord(options)).resolves.toMatchObject({ status: "supplied" });
+      plainFs.appendFileSync(receiptFile, "\n");
+      await expect(checkSuppliedMxcReleaseGateRecord(options)).rejects.toThrow("retained receipt");
+    });
 
     it("accepts exactly one record for the architecture, keyed to the named payload digest", async () => {
       const { directory, file, payloadSha256 } = await supplied();

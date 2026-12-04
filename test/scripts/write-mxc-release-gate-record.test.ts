@@ -1,10 +1,11 @@
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS, PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 import { afterEach, describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ROW_13_OBSERVATION } from "../../src/__tests__/support/mxc-release-gate-observation.js";
+import { passingPackagedObservations } from "../../src/__tests__/support/mxc-release-gate-receipts.js";
 import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
@@ -26,18 +27,12 @@ const PAYLOAD_A = { "app.asar": "a".repeat(64), "mxc/x64/wxc-exec.exe": "b".repe
 const PAYLOAD_B = { ...PAYLOAD_A, "app.asar": "c".repeat(64) };
 const IDENTITY_A = { asarHeaderSha256: "d".repeat(64), sizes: { "app.asar": 10, "mxc/x64/wxc-exec.exe": 20 } };
 const IDENTITY_B = { ...IDENTITY_A, asarHeaderSha256: "e".repeat(64) };
-const RELEASE_ROWS = [
-  ...MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
-    ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}),
-  ...(field === "reparseSubstitutionRefused" ? { observed: { row13: ROW_13_OBSERVATION } } : {}) })),
-];
-const ROWS = [
-  ...RELEASE_ROWS,
-  ...PACKAGED_OBSERVATIONS.filter((name) => !RELEASE_ROWS.some((row) => row.name === name)).map((name) => ({ name, passed: true })),
-];
+const ROWS = passingPackagedObservations(PAYLOAD_A);
+const RELEASE_ROWS = ROWS.filter(({ receipts }) => receipts !== undefined);
+const ROW_13_OBSERVATION = (RELEASE_ROWS.find(({ name }) => name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused)?.observed as { row13: import("../../scripts/lib/mxc-release-gate-record-format.mjs").MxcReleaseGateObserved["row13"] }).row13;
 const probeOutput = (payload: Record<string, string>, arch = "x64", overrides: Record<string, unknown> = {}) => ({
   probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true,
-  runtime: { arch }, payload, payloadAfter: payload, observations: ROWS, ...overrides,
+  runtime: { arch }, payload, payloadAfter: payload, observations: passingPackagedObservations(payload), ...overrides,
 });
 const build = (arch: "x64" | "arm64", payload: Record<string, string>, appVersion = "1.2.3", payloadIdentity: { asarHeaderSha256: string; sizes: Record<string, number> } = IDENTITY_A) =>
   ({ appVersion, arch, launcherSha256: pinnedLauncherSha256(`win32-${arch}`), payload, payloadIdentity });
@@ -80,6 +75,28 @@ describe("release-gate record producer", () => {
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), { ...build(arch, PAYLOAD_A), payload: undefined })).toEqual({ ok: true, evidence: OBSERVED });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), { ...build(arch, PAYLOAD_A, "1.2.3", IDENTITY_B), payload: undefined }))
       .toEqual({ ok: false, reason: "build-mismatch" });
+  });
+
+  it.each(["mappedImage", "processObservations"])("refuses a passing summary without raw %s evidence", (field) => {
+    const observations = passingPackagedObservations(PAYLOAD_A);
+    const row13 = observations.find((row) => row.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused);
+    const executable = row13?.receipts?.reparse.attempts.executable;
+    expect(executable).toHaveProperty(field);
+    delete executable?.[field];
+    expect(row13?.passed).toBe(true);
+    expect(() => buildMxcReleaseGateRecord({
+      appVersion: "1.2.3", arch: "x64", probeOutput: probeOutput(PAYLOAD_A, "x64", { observations }), payload: PAYLOAD_A, identity: IDENTITY_A,
+    })).toThrow("raw observations");
+  });
+
+  it("refuses a passing proxy summary without the raw connection arrivals", () => {
+    const observations = passingPackagedObservations(PAYLOAD_A);
+    const proxy = observations.find((row) => row.name === MXC_RELEASE_GATE_ROWS.ownProxySucceeded);
+    expect(proxy?.passed).toBe(true);
+    proxy?.receipts?.arrivals.httpA.splice(0);
+    expect(() => buildMxcReleaseGateRecord({
+      appVersion: "1.2.3", arch: "x64", probeOutput: probeOutput(PAYLOAD_A, "x64", { observations }), payload: PAYLOAD_A, identity: IDENTITY_A,
+    })).toThrow("raw observations did not prove ownProxySucceeded");
   });
 
   it.each([
@@ -141,6 +158,9 @@ describe("release-gate record producer", () => {
     const { file, payloadSha256 } = await writeMxcReleaseGateRecord({ root, arch: "x64", probeOutputFile, packageResources: resources });
     expect(payloadSha256).toBe(mxcReleasePayloadSha256(measured));
     expect(file).toBe(mxcReleaseGateRecordFile(root, "x64"));
+    expect(JSON.parse(readFileSync(file, "utf8")).receiptSha256).toBe(
+      createHash("sha256").update(readFileSync(probeOutputFile)).digest("hex"),
+    );
     expect(file).toBe(join(root, "resources", "mxc-release-gate", "x64.json"));
     expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.0", identity))).toEqual({ ok: true, evidence: OBSERVED });
     expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.1", identity))).toEqual({ ok: false, reason: "build-mismatch" });

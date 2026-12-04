@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { checkMxcReleaseGatePackage } from "./check-mxc-release-gate-package.mjs";
+import { checkMxcReleaseGatePackage, checkSuppliedMxcReleaseGateRecord } from "./check-mxc-release-gate-package.mjs";
 import { hashReleaseFile } from "./check-mxc-windows-promotion.mjs";
 import { assertOrdinaryMxcReleaseArchive } from "./lib/mxc-release-archive.mjs";
 import { measureMxcReleasePayload, mxcReleasePayloadSha256 } from "./lib/mxc-release-payload.mjs";
@@ -13,6 +13,11 @@ if (summary?.schema !== 1 || summary.status !== "verified" || summary.arch !== "
   || summary.sourceSha !== GITHUB_SHA || summary.payloadSha256 !== GATE_PAYLOAD || !/^[a-f0-9]{64}$/u.test(summary.executableSha256)) {
   throw new Error("Producer summary does not match the verified x64 release inputs");
 }
+
+await checkSuppliedMxcReleaseGateRecord({
+  directory: path.join("resources", "mxc-release-gate"), arch: "x64", payloadSha256: GATE_PAYLOAD,
+  receiptFile: path.join(evidence, "receipt.json"),
+});
 
 const unpacked = path.join(release, "win-unpacked");
 async function checkPayload(directory, withRecord) {

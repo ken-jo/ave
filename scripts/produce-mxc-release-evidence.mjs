@@ -60,11 +60,12 @@ try {
       throw new Error(receipt.reason ?? "Native probe did not verify the retained payload");
     }
     await writeJson("receipt.json", receipt);
+    const receiptFile = path.join(outputDirectory, "receipt.json");
     const { file, payloadSha256 } = await writeMxcReleaseGateRecord({
-      arch: "x64", probeOutputFile: path.join(outputDirectory, "receipt.json"), packageResources: resources, root,
+      arch: "x64", probeOutputFile: receiptFile, packageResources: resources, root,
     });
     if (payloadSha256 !== summary.payloadSha256) throw new Error("The record measured another payload");
-    await checkSuppliedMxcReleaseGateRecord({ directory: path.dirname(file), arch: "x64", payloadSha256 });
+    await checkSuppliedMxcReleaseGateRecord({ directory: path.dirname(file), arch: "x64", payloadSha256, receiptFile });
     // The supplied record validator reads the record without modifying the retained tree.
     // The installer validates the record and resource bytes together after adding the record.
     summary.status = "verified";

@@ -42,6 +42,7 @@ const RecordSchema = z.strictObject({
     sizes: z.record(z.string().min(1), z.number().int().nonnegative()),
   }),
   observationsSha256: z.string().regex(SHA256),
+  receiptSha256: z.string().regex(SHA256).optional(),
   evidence: z.strictObject({
     ownProxySucceeded: z.boolean(),
     otherListenerRefused: z.boolean(),

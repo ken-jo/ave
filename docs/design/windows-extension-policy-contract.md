@@ -349,12 +349,14 @@ including interpreted scripts.
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 4 with platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
-digest of the probe's observations, fields 8-13, inbound observation and Row 13
-observations). The boot identity is each
+digest of the probe's observations and of the complete native receipt, fields
+8-13, inbound observation and Row 13 observations). The boot identity is each
 payload file's size and the sha256 of the `app.asar` header JSON. The writer requires
 a cleanup-verified native receipt for the same architecture, one pass for every
-required observation, the inbound and Row 13 observations, and matching pre-
-and post-probe payload measurements. The package ships `<resources>/mxc-release-gate/<arch>.json`.
+required observation, and matching pre- and post-probe payload measurements.
+It recomputes the six certified rows and their observations from the raw
+receipt. Candidate staging checks the retained receipt against the record's
+digest. The package ships `<resources>/mxc-release-gate/<arch>.json`.
 `scripts/check-mxc-release-gate-package.mjs` verifies the record with the boot
 loader's own parser and remeasures the package. See the
 [Windows release process](../development/release-process.md#windows-release-gates)

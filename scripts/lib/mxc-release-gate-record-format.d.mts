@@ -29,6 +29,7 @@ export interface MxcReleaseGateRecord {
   readonly payload: MxcReleasePayload;
   readonly payloadIdentity: MxcReleasePayloadIdentity;
   readonly observationsSha256: string;
+  readonly receiptSha256?: string;
   readonly observed: MxcReleaseGateObserved;
   readonly evidence: MxcReleaseGateRecordEvidence;
 }

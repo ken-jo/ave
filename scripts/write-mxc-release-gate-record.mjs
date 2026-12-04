@@ -6,6 +6,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { releaseGateRows } from "../tools/mxc-probes/packaged-release-gate.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
@@ -43,7 +45,29 @@ function assertProbeOutput(probeOutput, arch, payload) {
     || !probeOutput.payloadAfter || !sameMxcReleasePayload(probeOutput.payloadAfter, payload)) {
     throw new Error("Packaged probe measured another payload than this package");
   }
-  return observed;
+  const measured = new Map();
+  for (const field of MXC_RELEASE_GATE_FIELDS) {
+    const name = MXC_RELEASE_GATE_ROWS[field];
+    const { receipts } = observations.find((row) => row.name === name);
+    let measurement;
+    if (receipts?.attestation?.candidate && sameMxcReleasePayload(receipts.attestation.candidate, payload)) {
+      try {
+        measurement = releaseGateRows(receipts).find((row) => row.name === name);
+      } catch {
+        // A malformed raw receipt cannot certify a row.
+      }
+    }
+    if (measurement?.passed !== true) throw new Error(`Release gate raw observations did not prove ${field}`);
+    measured.set(field, measurement.observed);
+  }
+  const recomputed = readMxcReleaseGateObserved({
+    inbound: measured.get("directEgressRefused")?.inbound,
+    row13: measured.get("reparseSubstitutionRefused")?.row13,
+  });
+  if (recomputed === undefined || !isDeepStrictEqual(observed, recomputed)) {
+    throw new Error("Release gate summary differs from the raw observations");
+  }
+  return recomputed;
 }
 
 export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, payload, identity, pins = PINS }) {
@@ -74,13 +98,15 @@ export function mxcReleaseGateRecordFile(root, arch) {
 
 export async function writeMxcReleaseGateRecord({ arch, probeOutputFile, packageResources, root = ROOT, pins = PINS }) {
   const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-  const probeOutput = JSON.parse(readFileSync(probeOutputFile, "utf8"));
+  const receipt = readFileSync(probeOutputFile);
+  const probeOutput = JSON.parse(receipt.toString("utf8"));
   const payload = await measureMxcReleasePayload(packageResources, arch);
   const identity = await measureMxcReleasePayloadIdentity(packageResources, arch);
   const record = buildMxcReleaseGateRecord({ appVersion: version, arch, probeOutput, payload, identity, pins });
+  const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
   const file = mxcReleaseGateRecordFile(root, arch);
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileSync(file, `${JSON.stringify({ ...record, receiptSha256 }, null, 2)}\n`);
   return { file, payloadSha256: mxcReleasePayloadSha256(record.payload) };
 }
 
