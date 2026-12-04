@@ -322,7 +322,7 @@ export class LocalExecution {
         current = agentPluginComponentDigests(content.components, content.files, true);
         digests.set(pluginId, current);
       }
-      return digest === (kind === "hooks" ? current.hooks[Number(localId)] : current.mcpServers[localId]);
+      return (receipt.declarationDigest ?? digest) === (kind === "hooks" ? current.hooks[Number(localId)] : current.mcpServers[localId]);
     };
     await Promise.all([
       this.mcp.reconcileLocalReceipts((receipt) => keep("mcpServers", receipt)),

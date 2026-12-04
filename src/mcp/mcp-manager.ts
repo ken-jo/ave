@@ -1546,7 +1546,8 @@ export class McpManager {
           const stored = await this.bundledSecrets.getSecret(bundledCredentialKey(packageRef, bundled.server));
           const bound = packageRef.kind !== "plugin" ? readBoundBundledCredential(stored) : null;
           credential = packageRef.kind !== "plugin"
-            ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution ? projection.approvalDigest ?? undefined : undefined)
+            ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution
+              ? projection.declarationApprovalDigest ?? projection.approvalDigest ?? undefined : undefined)
               ? bound.secret : null)
             : stored;
           if (!credential) {

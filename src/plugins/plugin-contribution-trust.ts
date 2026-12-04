@@ -17,6 +17,7 @@ export interface LocalContributionReceipt {
   pluginId: string;
   localId: string;
   digest: string | null;
+  declarationDigest?: string;
   scope?: LocalReceiptScope;
 }
 
@@ -70,6 +71,7 @@ function localContributionReceiptIdentity(
 /** Approvals bind exact generation identity and coverage digest. */
 export interface PluginContributionTrustRecord extends PluginContributionTrustIdentity {
   approvalDigest: string | null;
+  declarationDigest?: string;
   carriedFrom?: string;
   localScope?: LocalReceiptScope;
 }
@@ -152,14 +154,17 @@ export class PluginContributionTrustStore {
           if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field))) throw new Error(`invalid ${kind} plugin contribution trust record`);
           record = { ...identityOf(raw), approvalDigest: null };
         } else {
-          if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field) && field !== "approvalDigest" && field !== "carriedFrom" && field !== "localScope")
+          if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field) && field !== "approvalDigest" && field !== "carriedFrom" && field !== "localScope" && field !== "declarationDigest")
             || !(raw.approvalDigest === null || (typeof raw.approvalDigest === "string" && SHA256.test(raw.approvalDigest)))
             || (raw.localScope !== undefined && !validLocalScope(raw.localScope))
+            || (raw.declarationDigest !== undefined && (kind !== "mcpServer" || !raw.localScope
+              || typeof raw.declarationDigest !== "string" || !SHA256.test(raw.declarationDigest)))
             || (raw.carriedFrom !== undefined && (typeof raw.carriedFrom !== "string" || !SHA256.test(raw.carriedFrom)))) {
             throw new Error(`invalid ${kind} plugin contribution trust record`);
           }
           record = { ...identityOf(raw), approvalDigest: raw.approvalDigest!, ...(raw.carriedFrom ? { carriedFrom: raw.carriedFrom } : {}),
-            ...(raw.localScope ? { localScope: Object.freeze(raw.localScope) } : {}) };
+            ...(raw.localScope ? { localScope: Object.freeze(raw.localScope) } : {}),
+            ...(raw.declarationDigest ? { declarationDigest: raw.declarationDigest } : {}) };
         }
         this.approvals.set(key(record), Object.freeze(record));
       }
@@ -205,11 +210,12 @@ export class PluginContributionTrustStore {
     this.approvals = next;
   }
 
-  approveLocal(owner: LocalContributionOwner, digest: string | null): void {
+  approveLocal(owner: LocalContributionOwner, digest: string | null, declarationDigest?: string): void {
     if (digest === null) throw new Error("Local component definition cannot be verified");
     const scope = owner.localExecution?.receiptScope;
     if (!scope || !validLocalScope(scope)) throw new Error("Local component admission scope is invalid");
-    this.save({ ...localContributionReceiptIdentity(owner), approvalDigest: digest, localScope: Object.freeze({ ...scope }) });
+    this.save({ ...localContributionReceiptIdentity(owner), approvalDigest: digest, localScope: Object.freeze({ ...scope }),
+      ...(declarationDigest === undefined ? {} : { declarationDigest }) });
     this.bindLocalGeneration(owner, digest);
   }
 
@@ -285,6 +291,7 @@ export class PluginContributionTrustStore {
         pluginId: record.pluginId.slice(separator + 1),
         localId: record.localId,
         digest: record.approvalDigest,
+        declarationDigest: record.declarationDigest,
         scope: record.localScope,
       })) next.delete(id);
     }

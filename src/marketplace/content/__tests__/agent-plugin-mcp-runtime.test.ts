@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -314,6 +314,65 @@ describe("installed agent plugin MCP publication", () => {
     refuse = false;
     await runtime.activate(update);
     expect(prepared[3]?.admitted).toEqual([true]);
+  });
+
+  it("carries equivalent root expansions and requires review for changed launch inputs", async () => {
+    const { item, dataDir } = packageFixture();
+    const notes = {
+      ...item.content.components.mcpServers.notes!,
+      args: ["--config=${PLUGIN_ROOT}/config", "${PLUGIN_DATA}/state"],
+      env: { WORK: "${PLUGIN_ROOT}:${PLUGIN_DATA}" },
+    };
+    const candidate: InstalledAgentPluginRuntime = { ...item, content: {
+      ...item.content, components: { ...item.content.components, mcpServers: { notes } },
+    } };
+    const trust = new PluginMcpTrustStore();
+    const options = { dataDir, trust };
+    const { runtime, prepared } = leased(options);
+
+    await runtime.activate(candidate, [{ name: "notes", digest: notes.digest }]);
+    const [original] = prepared[0]!.projections;
+    if (!original?.approval.bundled) throw new Error("Missing original launch");
+    const governance = governanceWithPolicy({ ...buildPolicy([]), bundledServers: [original.approval.bundled] });
+
+    const dir = `${item.dir}-next`;
+    cpSync(item.dir, dir, { recursive: true });
+    const reinstall = { ...candidate, dir, generationId: "c".repeat(64) };
+    await runtime.activate(reinstall);
+    const [equivalent] = prepared[1]!.projections;
+    expect(equivalent?.config.args).not.toEqual(original.config.args);
+    expect(equivalent?.config.env).not.toEqual(original.config.env);
+    expect(prepared[1]?.admitted).toEqual([true]);
+    expect(governance.policyFingerprintApproval(equivalent!.approval)).not.toBeNull();
+
+    renameSync(dataDir, `${dataDir}-prior`);
+    mkdirSync(dataDir);
+    await runtime.reconnect(reinstall);
+    const [changedRoot] = prepared[2]!.projections;
+    expect(changedRoot?.config.args).toEqual(equivalent?.config.args);
+    expect(prepared[2]?.admitted).toEqual([false]);
+    expect(governance.policyFingerprintApproval(changedRoot!.approval)).toBeNull();
+
+    options.dataDir = `${dataDir}-other`;
+    mkdirSync(options.dataDir);
+    await runtime.reconnect(reinstall);
+    const [otherRoot] = prepared[3]!.projections;
+    expect(otherRoot?.config.args).not.toEqual(equivalent?.config.args);
+    expect(prepared[3]?.admitted).toEqual([false]);
+    expect(governance.policyFingerprintApproval(otherRoot!.approval)).toBeNull();
+
+    options.dataDir = dataDir;
+    renameSync(dataDir, `${dataDir}-foreign`);
+    renameSync(`${dataDir}-prior`, dataDir);
+    await runtime.reconnect(reinstall);
+    expect(prepared[4]?.admitted).toEqual([true]);
+    const changedArgs = { ...notes, args: [...notes.args, "--changed"] };
+    await runtime.activate({ ...reinstall, generationId: "d".repeat(64), content: {
+      ...reinstall.content, components: { ...reinstall.content.components, mcpServers: { notes: changedArgs } },
+    } });
+    const [changedValue] = prepared[5]!.projections;
+    expect(prepared[5]?.admitted).toEqual([false]);
+    expect(governance.policyFingerprintApproval(changedValue!.approval)).toBeNull();
   });
 
   it("requires current launch evidence for an existing HTTP component and carries current consent", async () => {

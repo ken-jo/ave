@@ -30,6 +30,8 @@ export interface PreparedPluginMcpProjection {
   config: McpServerConfig;
   approval: McpServerApproval;
   approvalDigest: string | null;
+  /** Static evidence used for local source reconciliation and credential binding. */
+  declarationApprovalDigest?: string | null;
 }
 
 /** Approval binds an exact generation and carries only when the approval digest matches. */
@@ -41,7 +43,7 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
   }
 
   approve(projection: PreparedPluginMcpProjection, carriedFrom?: string): void {
-    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest);
+    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest, projection.declarationApprovalDigest ?? undefined);
     else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
   }
 
@@ -202,12 +204,13 @@ export function prepareBundledMcpProjection(
   owner: PluginMcpOwner,
   rawConfig: unknown,
   approvalDigest: string | null,
-  roots?: { readonly pluginDataDir: string; readonly bundledPayloadRoot: string },
+  roots?: { readonly pluginDataDir: string; readonly bundledPayloadRoot: string; readonly declarationApprovalDigest?: string | null },
 ): PreparedPluginMcpProjection {
   const projection = buildProjection(owner, parseStaticConfig(rawConfig, `bundled MCP '${owner.localId}'`), approvalDigest);
   if (roots === undefined || projection.config.transport !== "stdio") return projection;
   return Object.freeze({
     ...projection,
+    declarationApprovalDigest: roots.declarationApprovalDigest,
     config: Object.freeze({ ...projection.config, pluginDataDir: roots.pluginDataDir, bundledPayloadRoot: roots.bundledPayloadRoot }),
   });
 }

@@ -6,11 +6,12 @@ import { requireMcpSubject, type AgentPluginMcpDiagnostic } from "../shared/agen
 import { isPortablePluginName } from "../shared/portable-plugin-name.js";
 import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
 import { pluginDataRoot } from "../plugins/resolve-bundled-argv.js";
-import { expandPluginStdioValue, portableStdioLaunchFingerprint, portableStdioOperand, usesLegacyStdioEvidence, validatePortableStdioEnvironment } from "./portable-stdio.js";
-import { resolvePortableStdioCwd, walkPortableStdioPath } from "./portable-stdio-paths.js";
+import { expandPluginStdioValue, portableStdioCwd, portableStdioLaunchFingerprint, portableStdioOperand, usesLegacyStdioEvidence, validatePortableStdioEnvironment } from "./portable-stdio.js";
+import { portableDirectoryIdentity, resolvePortableStdioCwd, walkPortableStdioPath } from "./portable-stdio-paths.js";
+import { verifyLocalFilesystemChain } from "../shared/shell-filesystem-path.js";
 import { agentPluginHttpLaunchFingerprint } from "./agent-plugin-http.js";
 import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 
@@ -56,9 +57,13 @@ export function resolveRuntimeMcp(
   if (Object.keys(activation.approvalDigests).length !== entries.length) throw new Error("Unexpected Agent Plugin MCP approval digest");
 
   // Both roots belong to the whole activation. A refusal here cannot be isolated to an entry.
-  const dataRoot = entries.some(({ server }) => server.transport === "stdio")
-    ? pluginDataRoot(activation.dataDir, "Agent Plugin MCP activation")
-    : undefined;
+  const hasStdio = entries.some(({ server }) => server.transport === "stdio");
+  if (hasStdio) {
+    verifyLocalFilesystemChain(activation.dataDir);
+    verifyLocalFilesystemChain(activation.generationRoot);
+  }
+  const dataRoot = hasStdio ? pluginDataRoot(activation.dataDir, "Agent Plugin MCP activation") : undefined;
+  const dataIdentity = dataRoot === undefined ? undefined : portableDirectoryIdentity(dataRoot);
   const packageRoot = dataRoot === undefined ? undefined : realpathSync(activation.generationRoot);
   if (packageRoot && !statSync(packageRoot).isDirectory()) throw new Error("Agent Plugin MCP generation is not a directory");
   const files = new Map(activation.files.map(file => [file.path, file.data]));
@@ -80,14 +85,16 @@ export function resolveRuntimeMcp(
       projections.push(prepareBundledMcpProjection({ ...owner, fingerprint: agentPluginHttpLaunchFingerprint(server.digest) }, http, approvalDigest));
       continue;
     }
-    if (!packageRoot || !dataRoot) throw new Error("Agent Plugin MCP filesystem roots were not prepared");
+    if (!packageRoot || !dataRoot || dataIdentity === undefined) throw new Error("Agent Plugin MCP filesystem roots were not prepared");
     const generationRoot = activation.localExecution?.componentDir("mcp", localId) ?? packageRoot;
+    verifyLocalFilesystemChain(generationRoot);
     const generationReal = realpathSync(generationRoot);
     const label = "Agent Plugin MCP";
     let reason: PreparationFailure["reason"] = "working-directory";
     const { digest: _digest, ...staticConfig } = server;
     let config: typeof staticConfig;
     let fingerprint: string;
+    let effectiveApprovalDigest: string | null;
     try {
       const cwd = resolvePortableStdioCwd(server.cwd, generationReal, dataRoot);
       reason = "launch-path";
@@ -129,16 +136,37 @@ export function resolveRuntimeMcp(
         env: Object.freeze({ ...env, PLUGIN_ROOT: generationReal, PLUGIN_DATA: dataRoot }),
       };
       Object.freeze(config.args);
-      fingerprint = anchored.fingerprint;
+      const cwdRoot = portableStdioCwd(server.cwd).root;
+      // Tag substitutions at their source. Replacing substrings in the result
+      // would also normalize unrelated literal paths and nested token spellings.
+      const canonicalValue = (value: string, authored: string | undefined) =>
+        authored !== undefined && value === expandPluginStdioValue(authored, generationReal, dataRoot)
+          ? ["template", authored] : ["literal", value];
+      const canonicalArgv = anchored.command.map((value, index) => index === operand?.index
+        ? ["package-path", relative(generationReal, value)]
+        : canonicalValue(value, server.args?.[index - 1]));
+      const effective = sha256Hex(JSON.stringify([
+        "agent-plugin-stdio-effective-v1", owner.pluginId, activation.localExecution?.sourceId ?? null,
+        dataIdentity, canonicalArgv,
+        [cwdRoot, relative(cwdRoot === "data" ? dataRoot : generationReal, cwd)],
+        Object.entries(config.env ?? {}).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, value]) => [
+          process.platform === "win32" ? key.toUpperCase() : key,
+          key === "PLUGIN_ROOT" ? ["root", "package"] : key === "PLUGIN_DATA" ? ["root", "data"]
+            : canonicalValue(value, server.env?.[key]),
+        ]),
+      ]));
+      fingerprint = sha256Hex(JSON.stringify([anchored.fingerprint, effective]));
+      effectiveApprovalDigest = approvalDigest === null ? null : sha256Hex(JSON.stringify([approvalDigest, effective]));
     } catch (error) {
       if (!isPathRefusal(error)) throw error;
       diagnostics.push({ packageName: activation.packageName, subject: diagnosticSubject,
         stage: "preparation", reason, severity: "warning" });
       continue;
     }
-    projections.push(prepareBundledMcpProjection({ ...owner, fingerprint }, config, approvalDigest, {
+    projections.push(prepareBundledMcpProjection({ ...owner, fingerprint }, config, effectiveApprovalDigest, {
       pluginDataDir: dataRoot,
       bundledPayloadRoot: generationReal,
+      declarationApprovalDigest: approvalDigest,
     }));
   }
   return { projections: Object.freeze(projections), diagnostics: Object.freeze(diagnostics) };

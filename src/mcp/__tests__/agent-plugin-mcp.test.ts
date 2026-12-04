@@ -1,13 +1,16 @@
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { validatePortableStdioEnvironment } from "../portable-stdio.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
 import { discoverPortableMcp, parsePortableMcp, projectPortableMcp } from "../portable-mcp.js";
+
+vi.mock("../../shared/windows-path-facts.js", async original =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 const roots: string[] = [];
@@ -70,9 +73,12 @@ describe("agent plugin MCP runtime resolution", () => {
     expect(projection.config.transport === "stdio" && projection.config.cwd).toBe(realpathSync(item.dataDir));
   });
 
-  it("carries the server's approval digest and refuses an activation that has none", () => {
+  it("binds approval to the prepared launch and refuses an activation without digest evidence", () => {
     const item = fixture("node", ["./server/run"]);
-    expect(resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!.approvalDigest).toBe("c".repeat(64));
+    const [projection] = resolveRuntimeMcp(item.staticServers, item.activation).projections;
+    expect(projection?.declarationApprovalDigest).toBe("c".repeat(64));
+    expect(projection?.approvalDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(projection?.approvalDigest).not.toBe(projection?.declarationApprovalDigest);
     expect(resolveRuntimeMcp(item.staticServers, { ...item.activation, approvalDigests: { local: null } }).projections[0]!.approvalDigest).toBeNull();
     expect(() => resolveRuntimeMcp(item.staticServers, { ...item.activation, approvalDigests: {} })).toThrow(/has no approval digest/u);
   });
