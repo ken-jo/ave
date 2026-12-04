@@ -41,7 +41,12 @@ jobs:
       - name: Build the ordinary x64 release payload
         env:
           AVE_MXC_VERIFICATION_BUILD: "0"
-        run: node scripts/build-installers.mjs --win --arch x64 --dir --skip-code-sign --skip-native-rebuild --publish never
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = X64
+          node -e 'if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Windows x64 Node is required")'
+          node scripts/build-installers.mjs --win --dir --skip-code-sign --skip-native-rebuild --publish never
       - name: Archive the retained payload
         run: tar -cf release/mxc-payload-x64.tar -C release/win-unpacked .
       - name: Retain immutable x64 payload
