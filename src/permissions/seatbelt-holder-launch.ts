@@ -351,7 +351,17 @@ export async function startSeatbeltHolderNow(launch: SeatbeltHolderLaunch, optio
     },
   }).catch(async (error: unknown) => {
     // Nothing passed the gate. Its shell was killed by the gate; wait for its group so the owner can release.
-    if (spawned !== undefined && observed !== undefined) await observed.confirmExit("holder launch gate refused");
+    if (spawned !== undefined) {
+      let receipt: ConfirmedExit | undefined;
+      try {
+        receipt = await observed?.confirmExit("holder launch gate refused");
+      } catch (stopError) {
+        throw new MxcProcessCleanupError("Container holder launch gate cleanup unverified", {
+          cause: new AggregateError([error, stopError]),
+        });
+      }
+      if (receipt === undefined) throw new MxcProcessCleanupError("Container holder launch gate cleanup unverified", { cause: error });
+    }
     throw error;
   });
   const exit = observed as ReturnType<typeof observeManagedProcessGroup>;
