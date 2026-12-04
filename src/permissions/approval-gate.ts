@@ -110,15 +110,14 @@ const PROCESS_CWD_CARD_KINDS = {
   "extension-start": false,
 } satisfies Record<ApprovalKind, boolean>;
 
-// The egress-host ask's payload (`kind: "egress-host"`): a sandboxed shell call or workspace terminal tab wants to reach `host:port`, and the person picks how long an allow lasts from `scopes`. Built by `egress-approval.ts`.
+// A sandboxed shell invocation asks to reach `host:port`. The person picks how long an allow lasts from `scopes`. Built by `egress-approval.ts`.
 interface EgressHostApproval {
   readonly host: string;
   readonly port: number;
   // Offered scopes, narrowest first; the answer must name one of them.
   readonly scopes: readonly EgressGrantScope[];
-  // `local`: this machine or a private network (loopback, RFC 1918, ULA…). `unverified`: the upstream proxy resolves the name; Ave could not check the address. For both the card warns, and only Allow once / This conversation (a terminal: This tab) are offered.
+  // For a local address or a name resolved only by the upstream proxy, the card warns and limits grants to once or the requesting conversation.
   readonly network: EgressGrantNetwork;
-  // Confined terminal identity. Conversation attribution must match its main-owned delivery binding; its lifetime grant remains `tab` rather than the shell tool's `session` scope.
   // The exact `Network(<host>:<port>)` host rule "Always deny" stores unless edited (owner 2026-10-25), host-derived; null for a destination the rule grammar cannot name (an address literal).
   readonly rule: string | null;
   // A shell call's working directory: where a project host rule is saved. Set only when This project is offered.
@@ -858,7 +857,6 @@ interface PendingEntry {
   extensionStartRowAnswers?: Map<string, ExtensionStartChoice>;
   // The scopes an `egress-host` ask offered, kept host-side for the answer check.
   egressScopes?: readonly EgressGrantScope[];
-  // A workspace terminal tab's egress ask: only the window that owns the tab may fetch or answer it (`listPendingRendererRequests`, `resolveFromDesktopRenderer`).
   // An `egress-host` ask's destination and host rule context, kept host-side for a card's rule save (`getRequestSnapshot`).
   egressRule?: {
     host: string;
@@ -1021,10 +1019,9 @@ function verifyApprovalIntegrity(
 
 // ApprovalGate
 
-// Resolve registered session/terminal owners and the initial unattributed recipient. Release observation lets a parked unattributed card hand off only when its recipient leaves.
+// Resolve the registered conversation owner or the initial unattributed recipient. Release observation lets a parked unattributed card hand off only when its recipient leaves.
 export type ApprovalSurfaceResolver = ((
   sessionId: string | undefined,
-  // Set for a workspace terminal tab's ask: the window that owns the tab, or null.
 ) => WebContents | null) & {
   observeOwnerReleased?: (listener: (owner: WebContents) => void) => () => void;
   projectOf?: (sessionId: string | undefined) => WorkBoardApprovalProject | undefined;
@@ -2401,14 +2398,14 @@ export class ApprovalGate {
     return this.resolveDecision(requestId, decision, "desk", true, responder);
   }
 
-  // Additional terminal-tab ownership restriction for remembered rule writes.
+  // Remembered rule writes for project-delivered cards require the current project recipient.
   mayRecordFrom(requestId: string, contents: WebContents | undefined): boolean {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
     return entry.projectDelivery === undefined || this.isRendererOwner(entry, contents);
   }
 
-  // Conversation and terminal cards follow their live registration; unattributed cards retain their bound recipient.
+  // Conversation cards follow their live registration. Project cards follow project delivery, and unattributed cards retain their bound recipient.
   private isRendererOwner(entry: PendingEntry, contents: WebContents | undefined): boolean {
     if (contents === undefined || contents.isDestroyed()) return false;
     if (entry.projectDelivery) return this.ownsProjectDelivery(entry.projectDelivery, contents);
@@ -2835,7 +2832,7 @@ export class ApprovalGate {
     return null;
   }
 
-  // Pending cards for this renderer's currently hosted sessions and terminals. Reloaded or moved conversations recover their signed cards without disclosing other windows' requests.
+  // Pending cards for this renderer's current recipients. Reloaded or moved conversations recover their signed cards without disclosing other windows' requests.
   listPendingRendererRequests(recipient: WebContents): ApprovalRequest[] {
     const out: ApprovalRequest[] = [];
     for (const [id, entry] of this.pending) {
