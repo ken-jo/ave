@@ -498,17 +498,63 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       context: { approvalSurface: "unavailable", sessionId: undefined, workspaceRoot: project },
     }, options.signal ? { abortSignal: options.signal } : {});
     lease.onRevoke(egress.release);
-    return prepareMxcPosixShellLaunch({
+    const prepared = await prepareMxcPosixShellLaunch({
       egressToken: egress.token, commandLine, timeoutMs: options.timeoutMs ?? 10_000,
       cwd: options.cwd ?? project, allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [project],
       denyRead: options.denyRead ?? [], floorPierces: [],
       env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", ...options.env },
     }, lease);
+    return { ...prepared, lease };
   }
 
   function run(launch: Awaited<ReturnType<typeof prepare>>) {
     return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease));
   }
+
+  function bindPort(port: number, host: string): Promise<void> {
+    const server = createServer();
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => server.close(error => error === undefined ? resolve() : reject(error)));
+    });
+  }
+
+  async function expectRefusingProxy(port: number, host: string): Promise<void> {
+    const reply = await new Promise<string>((resolve, reject) => {
+      let connected = false;
+      let data = "";
+      const socket = connect(port, host, () => {
+        connected = true;
+        socket.write("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+      });
+      socket.setTimeout(2_000, () => socket.destroy(new Error("Held proxy did not close the connection")));
+      socket.on("data", chunk => { data += chunk.toString(); });
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        if (!connected || error.code !== "ECONNRESET") reject(error);
+      });
+      socket.on("close", () => resolve(data));
+    });
+    expect(reply).toBe("");
+    await expect(bindPort(port, host)).rejects.toMatchObject({ code: "EADDRINUSE" });
+  }
+
+  it("holds both refusing sockets for 30 minutes after verified native exit", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const prepared = await prepare("/usr/bin/true");
+    expect(await run(prepared)).toMatchObject({ code: 0, cleanupUnverified: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(await prepared.lease.dispose()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000 - 1);
+      await expectRefusingProxy(prepared.proxyPort, "127.0.0.1");
+      await expectRefusingProxy(prepared.proxyPort, "::1");
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(bindPort(prepared.proxyPort, "127.0.0.1")).resolves.toBeUndefined();
+    await expect(bindPort(prepared.proxyPort, "::1")).resolves.toBeUndefined();
+  });
 
   it("admits inbound connections with local ports enabled and keeps direct connections isolated", async () => {
     startEgressRelayService({ ask: async () => false });
@@ -1246,9 +1292,11 @@ req.end();
     }
   }, 40_000);
 
-  it("reports cleanup unverified when the supervisor is killed mid-run and signals nothing else", async () => {
+  it.each([false, true])("retains the refusing port after supervisor loss with local ports enabled = %s", async (localPorts) => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-killed", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
+    configureSeatbeltLocalPorts(() => localPorts);
+    const prepared = await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 });
+    const started = prepared.start("test:supervisor-killed", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     const signals = vi.spyOn(process, "kill");
@@ -1259,9 +1307,21 @@ req.end();
       expect(signals).not.toHaveBeenCalled();
       // The disclosed fault limit: the workload outlives a killed supervisor, still confined.
       expect(livePids([pids.daemon, pids.nohup])).toHaveLength(2);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        expect(await prepared.lease.dispose()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      } finally {
+        vi.useRealTimers();
+      }
+      await expectRefusingProxy(prepared.proxyPort, "127.0.0.1");
+      await expectRefusingProxy(prepared.proxyPort, "::1");
+      const later = await prepare("/usr/bin/true");
+      expect(later.proxyPort).not.toBe(prepared.proxyPort);
     } finally {
       signals.mockRestore();
       reapRecorded(pids);
+      configureSeatbeltLocalPorts(() => false);
     }
   });
 

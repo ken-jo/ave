@@ -29,10 +29,12 @@ export function openShellEgressAdmission(input: {
   readonly isRouteCurrent: () => boolean;
   /** A platform's own admission check, run after the shared ones. */
   readonly assertPlatform?: () => void;
+  /** Retain the port of a started shell whose profile names it. */
+  readonly proxyPortRetention?: () => "quarantine" | "until-quit";
   /** Release the invocation when the lifecycle is revoked, for a launch whose caller does not. */
   readonly releaseOnRevoke?: true;
 }): ShellEgressAdmission {
-  const { token, lifecycle, isRouteCurrent } = input;
+  const { token, lifecycle, isRouteCurrent, proxyPortRetention } = input;
   const owner = egressInvocationOwner(token);
   if (owner?.kind !== "shell" || owner.requiresListener !== true) {
     throw new Error("Container egress requires a live shell invocation");
@@ -74,6 +76,7 @@ export function openShellEgressAdmission(input: {
       assertAdmission();
       const listener = await openInvocationProxyListener({
         admission,
+        retainPort: proxyPortRetention === undefined ? undefined : () => active ? proxyPortRetention() : undefined,
         upstream: () => admission.acceptsConnections()
           ? { host: "127.0.0.1", port: relay.port, proxyAuthorization: relay.proxyAuthorization }
           : undefined,

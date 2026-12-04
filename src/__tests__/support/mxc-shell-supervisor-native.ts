@@ -48,7 +48,7 @@ const VARIANTS = {
         const holder = spawn("/bin/sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
         holder.unref();
         writeFileSync(join(staging, "holder.pid"), String(holder.pid));
-        await channel.send({ type: "shell-cwd-verified", id: 1 });
+        await channel.send({ type: "shell-cwd-verified" });
       } else if (frame.type === "spawn-authorized" && staging !== undefined) {
         await channel.send({ type: "shell-ready", id: 1 });
       } else if (frame.type === "stop" && staging !== undefined) {

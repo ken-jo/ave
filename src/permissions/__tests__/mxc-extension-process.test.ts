@@ -31,8 +31,10 @@ describe("native shell supervisor protocol", () => {
     expect(() => encode({ ...shellStart, requestSha256: "invalid" })).toThrow(MxcProcessContractError);
     expect(() => encode({ ...shellStart, requestPath: "relative.json" })).toThrow(MxcProcessContractError);
     expect(() => encode({ ...shellReady, id: 0 })).toThrow(MxcProcessContractError);
-    const verified = { ...header, type: "shell-cwd-verified", id: 42 } as const;
+    const verified = { ...header, type: "shell-cwd-verified" } as const;
     expect([...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(encode(verified))]).toEqual([verified]);
+    const obsolete = { ...verified, id: 42 };
+    expect(() => encode(obsolete)).toThrow(MxcProcessContractError);
   });
 
   it("refuses a staged start without a complete, absolute cwd identity", () => {

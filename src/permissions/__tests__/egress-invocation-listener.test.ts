@@ -5,6 +5,8 @@ import * as asrtSandbox from "../asrt-sandbox.js";
 
 import {
   canonicalDestinationHost,
+  InvocationProxySocketLimitError,
+  MAX_RETAINABLE_PROXY_SOCKETS,
   openInvocationProxyListener,
   refusedInvocationProxyDestination,
   type InvocationProxyListener,
@@ -57,6 +59,35 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
   vi.restoreAllMocks();
+});
+
+it("refuses another launch when quarantined socket pairs fill the budget", async () => {
+  const options = {
+    upstream: () => undefined,
+    retainPort: () => "quarantine" as const,
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = await openInvocationProxyListener(options);
+    await first.close();
+    for (let i = 1; i < MAX_RETAINABLE_PROXY_SOCKETS / 2; i++) {
+      const listener = await openInvocationProxyListener(options);
+      await listener.close();
+    }
+    await expect(openInvocationProxyListener(options)).rejects.toBeInstanceOf(InvocationProxySocketLimitError);
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect(first.port, "127.0.0.1", () => { socket.destroy(); resolve(); });
+      socket.once("error", reject);
+    });
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    // The close callbacks return the budget only after the sockets unbind.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const next = await openInvocationProxyListener({ ...options, retainPort: () => undefined });
+    await next.close();
+  } finally {
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    vi.useRealTimers();
+  }
 });
 
 async function setup(identity: string): Promise<{ listener: InvocationProxyListener; upstream: Awaited<ReturnType<typeof startRecordingUpstream>>; refused: string[] }> {

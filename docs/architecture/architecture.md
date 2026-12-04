@@ -2139,11 +2139,18 @@ The desktop can stop individual tasks or every stoppable task in scope.
 Conversation close and app shutdown wait for the native exit and cleanup.
 
 The desktop-only local ports switch defaults off. When enabled, new isolated
-macOS commands can open ports reachable from this device’s network. Connections
-from the command to local services, including its own listener, require Ave’s
-proxy and network rules. A running block can take a port after Ave closes it.
+macOS commands can open ports reachable from this device’s network. Direct
+connections from the command to local addresses are refused. The invocation
+proxy always refuses loopback and unspecified destinations. Other destinations
+follow Ave’s network rules.
 The command’s relay and proxy listen before its profile is built, and the
-Tailnet listener keeps its socket open while serving. Linux keeps
+Tailnet listener keeps its socket open while serving. After a macOS command
+ends, its proxy stops forwarding and keeps both available loopback binds
+refusing connections for 30 minutes after verified exit, or until Ave quits
+when exit is unconfirmed. The socket limit refuses new launches when there
+is no room to retain their binds. Restarting Ave releases the held ports,
+so a surviving block may reach a listener later assigned one of those ports.
+Linux keeps
 its private network namespace and a running writable command can hold host Git
 operations until post-exit cleanup. A Linux recovery marker binds a launcher
 to its process identity. An unconfirmed exit retains the staging marker.
