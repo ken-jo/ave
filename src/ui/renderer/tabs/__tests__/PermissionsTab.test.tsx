@@ -1291,7 +1291,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       confines: { filesystem: true, process: false, network: true },
       boot: { action: "activate", reason: "activate-windows-mxc-proxy-only", onSignal: "default-settings", causes: [] },
       windowsSubstrate: {
-        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: false,
+        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711",
         shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel", extensionEgressIdentity: "shared",
       },
     } as never);
@@ -1347,7 +1347,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       extraPrincipals: [{ sid: "S-1-5-11", account: "NT AUTHORITY\\Authenticated Users" }, { sid: "S-1-5-32-545" }],
     };
     const extensionPlan: SandboxWindowsExtensionPlan = {
-      requestedBackend: "mxc", selectedBackend: "none", fallbackVersion: null, uiPolicy: "ui-enabled", egressIdentity: "shared",
+      requestedBackend: "mxc", selectedBackend: "none", uiPolicy: "ui-enabled", egressIdentity: "shared",
       proxyOwnerVerified: false, hostLoopback: "bidirectional", inboundProtection: "host-firewall",
       egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" },
       ancestorAccess: "query-enumerate-only", ancestorNameExposure: true, readiness: "unavailable", reason: "native-validation-required",
@@ -1363,7 +1363,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       homePrivacyError,
       boot: { action: "degrade", reason: "degrade-ave-home-privacy-failed", onSignal: "default-settings", causes: ["ave-home-privacy-failed"] },
       windowsSubstrate: {
-        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: false,
+        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711",
         shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared", extensionPlan,
       },
     } as never);
@@ -1602,10 +1602,9 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       ancestorAccess: "query-enumerate-only", ancestorNameExposure: true,
     } as const;
     function plan(readiness: SandboxWindowsExtensionPlan["readiness"], reason: SandboxWindowsExtensionReason): SandboxWindowsExtensionPlan {
-      const selectedBackend = readiness === "ready" ? "mxc" : readiness === "fallback" ? "srt-win" : "none";
+      const selectedBackend = readiness === "ready" ? "mxc" : "none";
       return {
         requestedBackend: readiness === "off" ? "none" : "mxc", selectedBackend, readiness, reason,
-        fallbackVersion: selectedBackend === "srt-win" ? "0.0.80" : null,
         egressProtocolCoverage: { dns: selectedBackend === "mxc" ? "host-resolver" : "unknown", rawIp: "unknown" },
         egressIdentity: selectedBackend === "mxc" ? "kernel-channel" : "shared", ...POSTURE,
       };
@@ -1618,7 +1617,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
         confines: { filesystem: true, process: false, network: true },
         boot: { action: "activate", reason: "activate-windows-mxc-proxy-only", onSignal: "default-settings", causes: [] },
         windowsSubstrate: {
-          mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: extensionPlan.selectedBackend === "srt-win",
+          mxc: { state: "available" }, windowsBuild: "10.0.26300.9711",
           shells, extensions: extensionPlan.selectedBackend, extensionPlan,
           shellEgressIdentity: shells === "mxc" ? "kernel-channel" : "shared", extensionEgressIdentity: extensionPlan.egressIdentity,
         },
@@ -1766,7 +1765,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       confines: { filesystem: true, process: false, network: true },
       boot: { action: "activate", reason: "activate-windows-mxc-proxy-only", onSignal: "default-settings", causes: [] },
       windowsSubstrate: {
-        mxc: { state: "available" }, windowsBuild: "10.0.26300", srtWinReady: false,
+        mxc: { state: "available" }, windowsBuild: "10.0.26300",
         shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel", extensionEgressIdentity: "shared",
       },
     } as never);
@@ -1914,7 +1913,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       confines: { filesystem: true, process: false, network: true },
       boot: { action: "activate", reason: "activate-windows-mxc-proxy-only", onSignal: "default-settings", causes: [] },
       windowsSubstrate: {
-        mxc: { state: "checking" }, windowsBuild: "10.0.26300", srtWinReady: false,
+        mxc: { state: "checking" }, windowsBuild: "10.0.26300",
         shells: "approved-host", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",
       },
     } as never);
@@ -1933,7 +1932,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       confines: { filesystem: true, process: false, network: true },
       boot: { action: "degrade", reason: "degrade-windows-init-failed", onSignal: "default-settings", causes: ["init-failed"] },
       windowsSubstrate: {
-        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: true,
+        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711",
         shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",
       },
     } as never);
@@ -1951,7 +1950,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       confines: { filesystem: true, process: false, network: true },
       boot: { action: "activate", reason: "deps-present", onSignal: "default-settings", causes: [] },
       windowsSubstrate: {
-        mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: "10.0.22631.4317", srtWinReady: true,
+        mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: "10.0.22631.4317",
         shells: "approved-host", extensions: "srt-win", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",
       },
     } as never);

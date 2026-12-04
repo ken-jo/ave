@@ -161,7 +161,7 @@ describe("Tailnet observer lifecycle", () => {
     // The dependency check passed, but background Windows isolation has not selected the worker yet.
     const substrate = vi.spyOn(sandboxCapability, "getWindowsSandboxSubstrate").mockReturnValue({
       mxc: { state: "available" }, windowsBuild: "26100", shells: "mxc", extensions: "none",
-      srtWinReady: true, shellEgressIdentity: "kernel-channel", extensionEgressIdentity: "shared",
+      shellEgressIdentity: "kernel-channel", extensionEgressIdentity: "shared",
     });
     const stock = [...sandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE] as [number, number];
     const configured = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue(stock);

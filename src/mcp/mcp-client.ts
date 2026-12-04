@@ -68,7 +68,6 @@ import {
 } from "../main/managed-child-processes.js";
 import {
   isPluginWorkerConfinementActive,
-  isWindowsExtensionAccountConfinementActive,
   assertExtensionStartAllowed,
   cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
@@ -78,7 +77,6 @@ import {
   isMxcExtensionBackendSelected,
   MxcHolderQuarantinedError,
   spawnMxcBundledHolder,
-  spawnWindowsBundledProcess,
   wrapBundledCommand,
   type MxcBundledHolder,
 } from "../sandbox/wrap-bundled-command.js";
@@ -1820,7 +1818,7 @@ class StdioTransport implements McpTransport {
   private sandboxHomeCleanup: (() => void) | null = null;
   /** The macOS/Linux wrap's egress token; released with the ASRT cleanup. */
   private egressInvocation: EgressInvocation | null = null;
-  /** Where requests are written and responses read: the process's own pipes, or on Windows with the sandbox on the stdio relay's streams (`spawnWindowsBundledProcess`). */
+  /** Streams carrying MCP requests and responses. */
   private processStdin: Writable | null = null;
   private processStdout: Readable | null = null;
 
@@ -1940,12 +1938,14 @@ class StdioTransport implements McpTransport {
     holderEnv: Record<string, string>,
     retry: boolean,
   ): Promise<void> {
-    // When the OS-tool sandbox is active, route this long-lived stdio worker through ASRT's wrapWorkerCommand so its egress is enforced by the attributed worker proxy policy and its writes are confined to the per-server filesystem jail. ASRT is stdio-transparent on mac/linux: it wraps as `[shell, -c, <wrapped>]`; a child spawned with
-    // inherited stdio:["pipe","pipe","pipe"] passes stdin/stdout through, so MCP's newline-delimited framing survives. srt-win relays no stdin and grants no per-exec allow, so on Windows openWrapped hands the server to the host's stdio relay under a held ACL grant (openWrappedWindows). Gate OFF ⇒ the plain spawn below is UNCHANGED.
+    if (retry || (process.platform === "win32" && isPluginWorkerConfinementActive())) {
+      throw new MxcProcessContractError("Windows MCP admission requires the managed entry");
+    }
     // One crossing for this server start: it takes the consent waiting for it, if any, and spends it.
     const startKey = mcpStdioStartKey(this.config.id);
-    assertExtensionStartAllowed({ start: { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: retry ? undefined : takeExtensionStartGrant(startKey), spend: true } });
-    if (retry ? isWindowsExtensionAccountConfinementActive() : isPluginWorkerConfinementActive()) {
+    const start = { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
+    assertExtensionStartAllowed({ start: { ...start, spend: process.platform !== "win32" } });
+    if (isPluginWorkerConfinementActive()) {
       try {
         assertConfiguredLauncherEnvironment(holderEnv);
         await this.openWrapped(spawnCommand, baseEnv);
@@ -1964,7 +1964,6 @@ class StdioTransport implements McpTransport {
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
-    if (retry) throw new MxcProcessContractError("The deferred Windows MCP admission no longer stands");
     const executable = resolveHostProgram(spawnCommand.command, baseEnv);
     this.attempt.assertPrepare("legacy", true);
     if (this.attempt.needsHandoff("legacy")) {
@@ -1975,13 +1974,19 @@ class StdioTransport implements McpTransport {
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
     this.admitStart?.();
-    this.process = this.attempt.createChild("legacy", () => spawn(executable, spawnCommand.args, {
+    this.process = this.attempt.createChild("legacy", () => {
+      if (process.platform === "win32") {
+        if (isPluginWorkerConfinementActive()) throw new MxcProcessContractError("Windows MCP confinement requires a container holder");
+        assertExtensionStartAllowed({ start: { ...start, spend: true } });
+      }
+      return spawn(executable, spawnCommand.args, {
       stdio: ["pipe", "pipe", "pipe"],
       // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
       windowsHide: true,
       env: baseEnv,
-      ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-    }));
+        ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+      });
+    });
 
     trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}` });
     this.processStdin = this.process.stdin;
@@ -1996,8 +2001,7 @@ class StdioTransport implements McpTransport {
     baseEnv: NodeJS.ProcessEnv,
   ): Promise<void> {
     if (process.platform === "win32") {
-      await this.openWrappedWindows(spawnCommand, baseEnv);
-      return;
+      throw new MxcProcessContractError("Windows MCP confinement requires a container holder");
     }
 
     const command = resolveHostProgram(spawnCommand.command, baseEnv);
@@ -2069,45 +2073,6 @@ class StdioTransport implements McpTransport {
       }
       throw err;
     }
-  }
-
-  /** The Windows form of {@link openWrapped}: srt-win relays no stdin and delivers no spawn environment, and grants no per-exec allow, so the server runs through the host's stdio relay under an ACL grant held for its lifetime; WRITE on its sandbox root and its plugin's data root, READ on
-   * those and on its bundled payload; via `spawnWindowsBundledProcess`. The configured working directory is NOT granted: srt-win itself starts in it, so a server whose `cwd` the `srt-sandbox` account cannot read fails to start (srt-win reports that as `mapped_drive_cwd`, exit 16), rather than widening the grant to wherever `cwd` points. Without one it starts in its granted sandbox HOME. */
-  private async openWrappedWindows(
-    spawnCommand: { command: string; args: string[] },
-    baseEnv: NodeJS.ProcessEnv,
-  ): Promise<void> {
-    this.attempt.assertPrepare("account", true);
-    const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
-      ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
-    const spawned = await spawnWindowsBundledProcess({
-      label: `mcp:${this.config.id}`,
-      command: spawnCommand.command,
-      args: spawnCommand.args,
-      baseEnv,
-      ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-      allowRead: this.config.bundledPayloadRoot ? [this.config.bundledPayloadRoot] : [
-        ...marketplaceDataReads(this.config),
-        ...(process.platform === "win32" && this.config.marketplacePayloadRoot ? [this.config.marketplacePayloadRoot] : []),
-      ],
-      allowWrite,
-      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
-      ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
-      windowsAttempt: this.attempt,
-      ...(this.startSignal ? { windowsStartSignal: this.startSignal } : {}),
-      ...(this.attempt.needsHandoff("account") ? { refreshStillValid: async () => {
-        await this.attempt.handoff("account");
-        if (this.closedExternally) throw new Error("MCP transport is closing");
-        this.startSignal?.throwIfAborted();
-      } } : {}),
-    });
-    this.wrappedThroughAsrt = true;
-    this.sandboxHomeCleanup = spawned.releaseHold;
-    this.wrappedOwner = markMcpServerWrapped(this.config.id);
-    this.process = spawned.child;
-    this.processStdin = spawned.stdin;
-    this.processStdout = spawned.stdout;
-    this.setupProcessHandlers();
   }
 
   /** The container form: native pipes carry the MCP framing, and the server keeps its sandbox/data write roots and payload

@@ -121,7 +121,7 @@ describe.each(['container', 'unconfined', 'account', 'projection'] as const)('%s
     state.beforeCommit = state.afterRead = undefined;
     const container = route === 'container' || route === 'projection';
     state.plan = container ? { selectedBackend: 'mxc', readiness: 'ready' } : { selectedBackend: 'none', readiness: 'off' };
-    state.substrate = container ? { srtWinReady: false, shells: 'mxc', mxc: { state: 'available' } } : {
+    state.substrate = container ? { shells: 'mxc', mxc: { state: 'available' } } : {
       srtWinReady: state.account, shells: state.account ? 'approved-host' : 'none',
       ...(route === 'unconfined' ? { accountBackendAbsent: true } : {}),
       mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
@@ -239,7 +239,7 @@ it.each(['catalog scan fails', 'scope options change before takeover'] as const)
   setProcessPlatform('win32');
   state.account = false;
   state.plan = { selectedBackend: 'mxc', readiness: 'ready' };
-  state.substrate = { srtWinReady: false, shells: 'mxc', mxc: { state: 'available' } };
+  state.substrate = { shells: 'mxc', mxc: { state: 'available' } };
   state.beforeCommit = state.afterRead = undefined;
 
   unregister = registerMxcReleaseGateEvidence({
@@ -316,7 +316,7 @@ it('keeps the replacement running while a superseded scope polls status and face
   state.operational = true;
   state.beforeCommit = state.afterRead = undefined;
   state.plan = { selectedBackend: 'none', readiness: 'off' };
-  state.substrate = { srtWinReady: true, shells: 'approved-host' };
+  state.substrate = { shells: 'approved-host' };
 
   const a = { scope: { projectRoot: 'D:/example/a' }, buildId: randomUUID() };
   const b = { scope: { projectRoot: 'D:/example/b' }, buildId: randomUUID() };
@@ -386,7 +386,7 @@ it('returns the graph committed before resolved scope options change', async () 
   state.operational = true;
   state.beforeCommit = state.afterRead = undefined;
   state.plan = { selectedBackend: 'none', readiness: 'off' };
-  state.substrate = { srtWinReady: true, shells: 'approved-host' };
+  state.substrate = { shells: 'approved-host' };
 
   state.runWorker.mockReset().mockImplementation(async (_folder, task) => {
     if (task.kind === 'embed-batch') return task.texts.map(() => [1, ...Array<number>(383).fill(0)]);
@@ -445,8 +445,8 @@ describe.each(['account', 'container'] as const)('%s admission', backend => {
       state.operational = true;
       state.beforeCommit = state.afterRead = undefined;
       state.plan = state.account ? { selectedBackend: 'none', readiness: 'off' } : { selectedBackend: 'mxc', readiness: 'ready' };
-      state.substrate = state.account ? { srtWinReady: true, shells: 'approved-host', mxc: { state: 'unavailable', reason: 'container-unavailable' } }
-        : { srtWinReady: false, shells: 'mxc', mxc: { state: 'available' } };
+      state.substrate = state.account ? { shells: 'approved-host', mxc: { state: 'unavailable', reason: 'container-unavailable' } }
+        : { shells: 'mxc', mxc: { state: 'available' } };
       if (!state.account) unregister = registerMxcReleaseGateEvidence({
         ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
         forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,

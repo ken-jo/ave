@@ -163,7 +163,7 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability(windowsProxyOnlyCapability());
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
-      mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: false });
+      mxc: { state: "available" }, windowsBuild: "10.0.26300.9711" });
     setWindowsSandboxSubstrate(substrate, mxcShellCapability());
     const tool = toolName === "bash" ? new BashTool() : new PowerShellTool();
     // Admission ends at the permit check before the shell would start.

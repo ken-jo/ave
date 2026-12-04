@@ -389,11 +389,10 @@ export type SandboxContainerShellInfo = SandboxContainerShellSupport & {
 /** A plan is selection evidence, never proof that a particular process has started. */
 export interface SandboxWindowsExtensionPlan {
   readonly requestedBackend: "mxc" | "none";
-  readonly selectedBackend: "mxc" | "srt-win" | "none";
-  readonly readiness: "off" | "checking" | "ready" | "fallback" | "unavailable" | "rejected";
+  readonly selectedBackend: "mxc" | "none";
+  readonly readiness: "off" | "checking" | "ready" | "unavailable" | "rejected";
   readonly reason: SandboxWindowsExtensionReason;
-  readonly fallbackVersion: "0.0.80" | null;
-  /** Requested container posture; UI/ancestor fields do not describe fallback confinement. */
+  /** Requested container posture. */
   readonly uiPolicy: "ui-enabled";
   readonly egressIdentity: EgressIdentityStrength;
   /** Endpoint scoping does not authenticate the host process owning that endpoint. */
@@ -420,7 +419,7 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
   const fail = (): never => { throw new Error("Invalid Windows extension backend plan"); };
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
   const plan = value as SandboxWindowsExtensionPlan;
-  const keys: readonly (keyof SandboxWindowsExtensionPlan)[] = ["requestedBackend", "selectedBackend", "readiness", "reason", "fallbackVersion",
+  const keys: readonly (keyof SandboxWindowsExtensionPlan)[] = ["requestedBackend", "selectedBackend", "readiness", "reason",
     "uiPolicy", "egressIdentity", "proxyOwnerVerified", "hostLoopback", "inboundProtection", "egressProtocolCoverage", "ancestorAccess", "ancestorNameExposure"];
   if (Object.keys(plan).length !== keys.length || Object.keys(plan).some(key => !keys.includes(key as keyof SandboxWindowsExtensionPlan))
       || !Object.hasOwn(WINDOWS_EXTENSION_REASONS, plan.reason)
@@ -434,7 +433,6 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
     switch (plan.readiness) {
       case "checking": if (plan.selectedBackend !== "none" || plan.reason !== "checking") fail(); break;
       case "ready": if (plan.selectedBackend !== "mxc" || plan.reason !== "ready") fail(); break;
-      case "fallback": if (plan.selectedBackend !== "srt-win" || ["not-requested", "checking", "ready", "ancestor-already-admitted"].includes(plan.reason)) fail(); break;
       case "unavailable": if (plan.selectedBackend !== "none" || ["not-requested", "checking", "ready", "ancestor-already-admitted"].includes(plan.reason)) fail(); break;
       case "rejected": if (plan.selectedBackend !== "none" || !["ancestor-already-admitted", "request-rejected"].includes(plan.reason)) fail(); break;
       default: fail();
@@ -445,7 +443,6 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
   if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)
       || Object.keys(coverage).length !== 2 || !Object.hasOwn(coverage, "dns") || !Object.hasOwn(coverage, "rawIp")
       || coverage.dns !== expectedCoverage.dns || coverage.rawIp !== expectedCoverage.rawIp
-      || plan.fallbackVersion !== (plan.selectedBackend === "srt-win" ? "0.0.80" : null)
       || plan.egressIdentity !== (plan.selectedBackend === "mxc" ? "kernel-channel" : "shared")) fail();
 }
 
@@ -514,13 +511,11 @@ export interface SandboxWindowsSubstrateInfo {
   /** `major.minor.build.ubr` of the host, for the reason text; null if unread. */
   readonly windowsBuild: string | null;
   /** Whether srt-win (the one-time administrator install) was ready at boot. */
-  readonly srtWinReady: boolean;
-  readonly accountBackendAbsent?: true;
   /** Bash/PowerShell tool commands: each in its own MXC container (`mxc`), or; with srt-win active and no MXC; as
    * an ordinary process after a per-command approval (`approved-host`), or without the sandbox at all (`none`). */
   readonly shells: "mxc" | "approved-host" | "none";
   /** Plugin processes: under srt-win's shared account, or not confined. */
-  readonly extensions: "mxc" | "srt-win" | "none";
+  readonly extensions: "mxc" | "none";
   /** Absent only in older snapshots; absence cannot establish MXC readiness. New boot producers always set it. */
   readonly extensionPlan?: SandboxWindowsExtensionPlan;
   readonly shellEgressIdentity: EgressIdentityStrength;

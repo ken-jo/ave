@@ -113,7 +113,7 @@ describe("native governed XLSX command", () => {
         vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([policyFixture]);
         await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
         const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
-          mxc: { state: "available" }, windowsBuild: started.windowsBuild, srtWinReady: false });
+          mxc: { state: "available" }, windowsBuild: started.windowsBuild });
         setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       } else {

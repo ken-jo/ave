@@ -9,14 +9,13 @@ import {
 } from "../../shared/sandbox-capability-info.js";
 
 import { getMxcReleaseGateState, getWindowsNoRecordPolicy } from "../../permissions/windows-extension-release-gate.js";
-import SRT_WIN_PINS from "../../permissions/srt-win-pins.json" with { type: "json" };
 import {
   planWindowsExtensionHolder,
   type AdmittedAncestorBackend,
   type WindowsExtensionMxcState,
 } from "../../permissions/mxc-extension-readiness.js";
 
-type WindowsAsrtStart = "srt-win" | "proxy-only" | "none";
+type WindowsAsrtStart = "proxy-only" | "none";
 
 export interface WindowsSandboxPlanInputs {
   readonly shellRequested: boolean;
@@ -27,14 +26,9 @@ export interface WindowsSandboxPlanInputs {
    * neither can a holder's start evidence, which exists only after a start: it follows the install's release-gate record.
    * `checking` while boot's container start check, which holders share, is pending. */
   readonly extensionMxc?: WindowsExtensionMxcState;
-  /** Readiness must belong to this boot, and the installed fallback must have the exact version. */
-  readonly fallbackVersion?: string;
   /** Backend of an already-admitted holder/ancestor, if any; boot itself has none. */
   readonly admittedAncestorBackend?: AdmittedAncestorBackend;
   readonly windowsBuild: string | null;
-  /** ASRT's Windows dependency check passed (srt-win provisioned, WFP fence usable). */
-  readonly srtWinReady: boolean;
-  readonly accountBackendAbsent?: true;
 }
 
 export interface WindowsSandboxPlan {
@@ -42,17 +36,10 @@ export interface WindowsSandboxPlan {
   readonly substrate: SandboxWindowsSubstrateInfo;
 }
 
-/** Slice 3 Stage 1 keeps the guarded account route. In Slice 3 Stage 2, a
- * confinement request starts the relay even on hosts without containers. */
+/** Start the relay for either requested confinement scope. */
 export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSandboxPlan {
-  const fallbackReady = input.srtWinReady && (input.fallbackVersion ?? SRT_WIN_PINS.version) === "0.0.80";
-  const start: WindowsAsrtStart = fallbackReady ? "srt-win" : mxcCandidate(input) ? "proxy-only" : "none";
+  const start = input.shellRequested || input.workerRequested ? "proxy-only" : "none";
   return { start, substrate: windowsSubstrateFor(input, start) };
-}
-
-function mxcCandidate(input: WindowsSandboxPlanInputs): boolean {
-  return (input.mxc.state !== "unavailable" && input.shellRequested)
-    || (input.workerRequested && extensionMxcFor(input).state === "available");
 }
 
 /** Extension selection follows the install-wide record independently of shell readiness. */
@@ -65,11 +52,6 @@ function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSa
     : releaseGate;
 }
 
-/** Retry failed session setup as proxy-only only while container shells remain a candidate and none has run. */
-export function canRetryWindowsAsProxyOnly(input: WindowsSandboxPlanInputs, started: WindowsAsrtStart): boolean {
-  return started === "srt-win" && input.admittedAncestorBackend === undefined && mxcCandidate(input);
-}
-
 /** A failed probe on proxy-only boot keeps the proxy running; shells use the approved host route. */
 export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: WindowsAsrtStart): SandboxWindowsSubstrateInfo {
   const shells: SandboxWindowsSubstrateInfo["shells"] =
@@ -78,15 +60,12 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
     mxc: extensionMxcFor(input),
-    fallback: { version: input.fallbackVersion ?? SRT_WIN_PINS.version, ready: started === "srt-win" && input.srtWinReady && getWindowsNoRecordPolicy() === undefined },
     ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;
   return {
     mxc: input.mxc,
     windowsBuild: input.windowsBuild,
-    srtWinReady: input.srtWinReady,
-    ...(input.accountBackendAbsent === true ? { accountBackendAbsent: true } : {}),
     shells,
     extensions,
     shellEgressIdentity: shells === "mxc" ? "kernel-channel" : "shared",
@@ -96,8 +75,9 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
 }
 
 export function windowsSubstrateWithoutAsrt(substrate: SandboxWindowsSubstrateInfo): SandboxWindowsSubstrateInfo {
-  const { accountBackendAbsent: _absenceEvidence, ...degraded } = substrate;
-  return { ...degraded, shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",
+  const mxc = substrate.mxc.state === "unavailable"
+    ? { state: substrate.mxc.state, reason: substrate.mxc.reason } : substrate.mxc;
+  return { ...substrate, mxc, shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared",
     ...(substrate.extensionPlan ? { extensionPlan: withoutWindowsExtensionBackend(substrate.extensionPlan) } : {}),
   };
 }
@@ -106,7 +86,7 @@ function withoutWindowsExtensionBackend(plan: SandboxWindowsExtensionPlan): Sand
   if (plan.selectedBackend === "none") return plan;
   return {
     ...plan, selectedBackend: "none", readiness: "unavailable", reason: "runtime-unavailable",
-    fallbackVersion: null, egressIdentity: "shared", egressProtocolCoverage: egressProtocolCoverageFor("none"),
+    egressIdentity: "shared", egressProtocolCoverage: egressProtocolCoverageFor("none"),
   };
 }
 

@@ -196,7 +196,6 @@ function bootMxcShells(): void {
     workerRequested: false,
     mxc: { state: "available" },
     windowsBuild: "10.0.26300.9711",
-    srtWinReady: false,
   });
   setWindowsSandboxSubstrate(substrate, mxcShellCapability());
 }

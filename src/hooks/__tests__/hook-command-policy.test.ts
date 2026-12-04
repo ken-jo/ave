@@ -639,7 +639,7 @@ describe("hook command permission admission", () => {
 
   it.each(["approval", "authority refresh"])("keeps an approved hook on its captured shell route when the stamp succeeds during %s", async stage => {
     const input: WindowsSandboxPlanInputs = {
-      shellRequested: true, workerRequested: true, srtWinReady: true, windowsBuild: null,
+      shellRequested: true, workerRequested: true, windowsBuild: null,
       mxc: { state: "unavailable", reason: "container-unavailable" },
     };
     plans.windowsPartial = true;
@@ -649,7 +649,7 @@ describe("hook command permission admission", () => {
     const capturedGeneration = getSandboxGeneration();
     const promote = (): void => {
       windowsPartialPlan();
-      setWindowsSandboxSubstrate(windowsSubstrateFor(input, "srt-win"));
+      setWindowsSandboxSubstrate(windowsSubstrateFor(input, "proxy-only"));
     };
     const p = policy();
     p.permissionManager.setMode("strict");

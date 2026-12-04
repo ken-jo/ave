@@ -1250,7 +1250,7 @@ describe.skipIf(process.platform !== "win32")("container backend selection chang
     const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
     const { dir, entryPath } = writePluginModule();
     const select = (): void => setWindowsSandboxSubstrate(planWindowsSandbox({ shellRequested: false, workerRequested: true,
-      mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null, srtWinReady: false }).substrate);
+      mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null }).substrate);
     const start = (factory: ReturnType<typeof createOutOfProcessPluginFactory>) =>
       Promise.resolve().then(() => factory(hostContext(fakeHostApi(), roots.context)));
     spawnNativeChild.mockReset();

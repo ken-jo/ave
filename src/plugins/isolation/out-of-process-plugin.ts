@@ -9,7 +9,6 @@ import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-hom
  * Worker confinement is independent of shell confinement: disabled children receive no isolation relaxation; enabled wrapping is mandatory and failure prevents loading. */
 import { statSync } from "node:fs";
 import { sameFileIdentity, type FileIdentity } from "../../lib/file-identity.js";
-import type { Socket } from "node:net";
 import { Writable, type Readable } from "node:stream";
 import { assertProcessEntryAdmitted, ProcessEntryUnconfinedError, resolveProcessLaunch, type ProcessEntryProvenance, type ProcessLaunch } from "../process-entry.js";
 import { assertRetainedLocalCapture } from "../plugin-artifact-store.js";
@@ -22,23 +21,21 @@ import { admitWindowsLookupPaths, windowsObligationsApply } from "../../permissi
 import { capturePluginStderr } from "./plugin-stderr.js";
 import { sandboxTargetSetupFailed } from "../../permissions/launcher-environment.js";
 import {
-  NODE_PRESERVE_SYMLINK_FLAGS,
   resolvePluginChildEntryPath,
   spawnConfinedChild,
-  srtWinTargetEnv,
   type SpawnConfinement,
 } from "../../permissions/confined-child.js";
 import {
   markPluginChildConfined,
   unmarkPluginChildConfined,
 } from "../../permissions/sandbox-capability.js";
+import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
+import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
   cleanupAsrtSandboxAfterCommand,
   isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
-  outermostContainingRoots,
-  pluginGrantPathsBeyondOwnRoots,
   appOwnedSandboxPrivateRoots,
   aveHomeReadBoundaryCovering,
   protectedReadDenyCovering,
@@ -47,7 +44,6 @@ import {
   userDenyInsidePierceNotices,
 } from "../../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
-import { assertWindowsPluginGrantRequests, holdWindowsFilesystemGrant, type HeldWindowsGrant } from "../../permissions/windows-acl-grant-holder.js";
 import { assertWriteGrantsOutsideConfinementState, ConfinementStateWriteGrantError, declaredConfinementStatePaths } from "../../permissions/confinement-state-paths.js";
 import {
   resolvePluginSocketDir,
@@ -85,10 +81,7 @@ import {
 } from "./host-api-wire.js";
 import { PluginChildTerminationUnverifiedError, terminationUnverified, type ChildLink } from "./plugin-child-transport.js";
 import {
-  CHILD_LOOPBACK_TRANSPORT_ARG,
   CHILD_PRIVATE_STDIO_TRANSPORT_ARG,
-  connectToAnnouncedChild,
-  encodeChildEnv,
 } from "./child-loopback-link.js";
 import { pacePluginChildInput, PLUGIN_CHILD_INPUT_FD } from "./plugin-child-credit.js";
 import {
@@ -99,7 +92,7 @@ import { openPluginProtocolSession } from "./plugin-protocol-session.js";
 import { prepareMxcPluginChildLaunch } from "./mxc-plugin-child-launch.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { attachMxcPluginChild, spawnMxcPluginChild, type MxcPluginChild, type MxcPluginChildLaunch } from "./mxc-plugin-child.js";
-import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../shared/tool-timeout-policy.js";
+import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
 import { assertConfiguredLauncherEnvironment } from "../../permissions/launcher-environment.js";
 import { resolvePosixHolderLaunch } from "../../sandbox/wrap-bundled-command.js";
@@ -457,29 +450,6 @@ export interface ObservedPluginChild {
   readonly exited: Promise<string>;
 }
 
-/** The sandboxed Windows launch of the reference runtime: Node's symlink- preserving flags, the child entry, the loopback transport, and the child's environment as one argument. The flags are {@link NODE_PRESERVE_SYMLINK_FLAGS}, which says
- * why. For the child the trade is narrow: the entry path is already the host's real path (decision 33), and the host's integrity and path checks run on its side. The environment is {@link srtWinTargetEnv}'s, which says what stays srt-win's. */
-function windowsLoopbackLaunchLine(
-  args: readonly string[],
-  baseEnv: NodeJS.ProcessEnv,
-  extraEnv: Readonly<Record<string, string>>,
-): {
-  readonly args: string[];
-  readonly windowsShell: "cmd";
-  readonly windowsCommandLineEnv: Readonly<Record<string, string>>;
-} {
-  return {
-    args: [
-      ...NODE_PRESERVE_SYMLINK_FLAGS,
-      ...args,
-      CHILD_LOOPBACK_TRANSPORT_ARG,
-      encodeChildEnv(srtWinTargetEnv(baseEnv, extraEnv)),
-    ],
-    windowsShell: "cmd",
-    windowsCommandLineEnv: { ELECTRON_RUN_AS_NODE: "1" },
-  };
-}
-
 /** On holder platforms, the legacy spawn cannot supply process-kind confinement. */
 function processLaunchRefusedOnThisPlatform(): boolean {
   return isContainerHolderRouteEnabled(process.platform);
@@ -487,12 +457,13 @@ function processLaunchRefusedOnThisPlatform(): boolean {
 
 /** Writes include the envelope, private home, principal temp, and runtime device defaults; protect bundle roots while permitting own data.
  * Read re-allows require a covering install-root deny on macOS/Linux; an unresolved symlinked sibling remains a residual.
- * Windows holds permitted envelope ACL grants for the child lifetime and refuses reach into other plugin-owned roots; use authenticated loopback transport and preserved symlink imports.
- * Release grants on every exit and stop the child if its holder dies; launch failures must clean up.
- * Windows confines host filesystem and network access without process isolation or isolation between plugins sharing the sandbox account. */
+ */
 export async function spawnConfinedPluginChild(
   spec: ConfinedPluginChildSpec,
 ): Promise<ConfinedPluginChild> {
+  if (process.platform === "win32" && (isMxcExtensionBackendSelected() || isPluginWorkerConfinementActive())) {
+    throw new MxcProcessContractError("Windows plugin confinement requires a container holder");
+  }
   // A spawn its factory did not identify presents no start, so no consent passes for it.
   const extensionStart = spec.extensionStart === undefined ? undefined : { key: pluginChildStartKey(spec.pluginId), ...spec.extensionStart };
   assertExtensionStartAllowed(extensionStart ? { start: extensionStart } : {});
@@ -500,10 +471,6 @@ export async function spawnConfinedPluginChild(
   const processLaunch = launch.kind === "process";
   if (processLaunch && processLaunchRefusedOnThisPlatform()) throw new ProcessEntryUnconfinedError();
   spec.assertStillValid?.();
-  const usesWindowsGrant = process.platform === "win32" && isPluginWorkerConfinementActive();
-  if (usesWindowsGrant) {
-    assertWindowsPluginGrantRequests(spec.envelope.read, spec.envelope.write);
-  }
   const admitStart = bindAveHomeAuthority();
   admitStart();
   const sandboxHome = createSandboxProcessHome();
@@ -511,13 +478,9 @@ export async function spawnConfinedPluginChild(
   let socketDirRegistered = false;
   const socketHolder = {};
   let wrapped = false;
-  let windowsGrant: HeldWindowsGrant | undefined;
   const releaseSandboxState = (): void => {
     // Reviewer no-leak: the confined marker must not outlive the child. Runs unconditionally (idempotent) so a spawn that failed AFTER onWrapped and a normal exit both clear it.
     unmarkPluginChildConfined(spec.pluginId);
-    // The Windows grant is the child's own reach; it must not outlive the child on any path; exit,
-    // close, a spawn that produced no process, or a failure before the spawn. `release` is idempotent.
-    windowsGrant?.release();
     if (socketDirRegistered) {
       socketDirRegistered = false;
       // The ALLOW is a SHARED-config entry, so it outlives the child that needed it and would accumulate one
@@ -547,59 +510,16 @@ export async function spawnConfinedPluginChild(
       await registerWorkerUnixSocketDir(socketDir, socketHolder);
       socketDirRegistered = true;
     }
-    // Windows: the wrap takes denies only, so the child's own directories are granted to the shared `srt-sandbox` account for exactly the child's lifetime, against a holder the host owns; the model a delegated worker already uses (`worker-spawn.ts`). Without it the child reaches only
-    // what the directories' existing ACLs admit, which under the default `<AVE_HOME>` in the user profile is nothing: not its entry, not its data. The grant is held to the plugin's own roots, because Windows has no `denyPluginsRoot` to stop an inheriting grant from covering a neighbour.
-    if (usesWindowsGrant) {
-      // Each grant names the outermost envelope root only: `srt-win` stamps the ACE on what a path resolves to, and a root nested in another; `data/` under a runtime root that holds it, one chosen directory inside another; is a path the
-      // inheriting grant on the outer root already covers, and naming it again would hand `srt-win` a spelling to resolve (`outermostContainingRoots`, decision 66). A chosen directory inside `data/` never gets here: derivation folds it into `data/`.
-      const { allowRead, allowWrite } = withLocalityDecision(() => {
-        const allowRead = [...outermostContainingRoots(spec.envelope.read, spec.envelope.read), sandboxHome.path];
-        const allowWrite = [...outermostContainingRoots(spec.envelope.write, spec.envelope.write), sandboxHome.path];
-        const beyond = [
-          ...pluginGrantPathsBeyondOwnRoots(spec.pluginId, [...allowRead, ...allowWrite]),
-          // An ACL grant inherits: a write grant on the plugin root would cover the host-only storage directory beside the data
-          // directory. The spec carries `socketDir`, a sibling of `data/`, so the storage directory derived beside it is the same one.
-          ...writeGrantsReachingHostStorage(spec.socketDir, allowWrite),
-        ];
-        if (beyond.length > 0) {
-          throw new Error(
-            `[out-of-process-plugin] ${spec.pluginId}: refusing a Windows grant beyond the plugin's own roots: `
-              + `${[...new Set(beyond)].join(", ")}`,
-          );
-        }
-        return { allowRead, allowWrite };
-      });
-      windowsGrant = await holdWindowsFilesystemGrant({
-        label: `plugin-child:${spec.pluginId}:asrt-win-acl`,
-        allowRead,
-        allowWrite,
-        // Check again at the head of the grant queue, before the holder or ACL changes.
-        assertStillValid: () => {
-          spec.assertStillValid?.();
-          admitStart();
-        },
-        sandboxHome: sandboxHome.path,
-      });
-      // The deadline may also pass during the turn; a refusal here releases the grant.
-      spec.assertStillValid?.();
-    }
-    const grant = windowsGrant;
     const command = processLaunch ? launch.command : process.execPath;
     const args = processLaunch ? launch.args : [launch.childEntryPath];
     const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
     // Process entries require POSIX confinement, which delivers this environment through fd 4.
     const extraEnv = { ...(processLaunch ? launch.env : undefined), ...sandboxHome.env };
-    // Windows, wrapped: srt-win relays no stdin, delivers none of this spawn's environment, and PowerShell does not wait for `electron.exe`; so the child is launched through `cmd.exe`, told its environment in
-    // an argument, and spoken to over an authenticated loopback connection instead of its pipes (`child-loopback-link.ts`).
-    const windowsLoopback = !processLaunch && process.platform === "win32" && isPluginWorkerConfinementActive();
-    const referenceStdio = !processLaunch && !windowsLoopback;
-    const launchLine = windowsLoopback
-      ? windowsLoopbackLaunchLine(args, baseEnv, extraEnv)
-      : { args: referenceStdio ? [...args, CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : args };
+    const referenceStdio = !processLaunch;
     const floorPierces = spec.envelope.read.filter((path) => hostDirectoryFloorPierces().includes(path));
     const { child, confinement } = await spawnConfinedChild({
       command,
-      ...launchLine,
+      args: referenceStdio ? [...args, CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : args,
       label: `plugin-child:${spec.pluginId}`,
       ...(extensionStart ? { extensionStart } : {}),
       egressOwner: { kind: "worker", role: "plugin-child", pluginId: spec.pluginId },
@@ -610,8 +530,6 @@ export async function spawnConfinedPluginChild(
       tempPrincipal: { kind: "plugin", id: spec.pluginId },
       allowRead: [...spec.envelope.read, sandboxHome.path],
       allowWrite: [...spec.envelope.write, sandboxHome.path],
-      // A grant is held exactly when this spawn is srt-wrapped; srt-win starts only in a directory the sandbox account is granted, and the host's own cwd is not one.
-      ...(grant !== undefined ? { cwd: sandboxHome.path } : {}),
       // Every other plugin's code and data: the floor does not cover the plugins root, so this spawn does wherever a deny can re-allow.
       ...(process.platform === "win32" ? {} : { denyPluginsRoot: true }),
       // The envelope names a floor-piercing host directory only when the plugin's reviewed declaration asked for it.
@@ -621,7 +539,7 @@ export async function spawnConfinedPluginChild(
       baseEnv,
       extraEnv,
       // The reference runtime's fd 0 is inert. Its owner reads fd 3 or the authenticated socket.
-      stdio: referenceStdio ? ["ignore", "pipe", "pipe", "pipe"] : [windowsLoopback ? "ignore" : "pipe", "pipe", "pipe"],
+      stdio: referenceStdio ? ["ignore", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
       onWrapped: () => {
         wrapped = true;
         // Only a wrapped child has the deny withheld; an unwrapped one reads nothing through the pierce rules.
@@ -633,7 +551,6 @@ export async function spawnConfinedPluginChild(
       ...(spec.windowsAttempt ? { windowsAttempt: spec.windowsAttempt } : {}),
       assertStillValid: () => {
         spec.assertStillValid?.();
-        grant?.assertAlive();
         admitStart();
       },
     });
@@ -642,7 +559,7 @@ export async function spawnConfinedPluginChild(
       throw new ProcessEntryUnconfinedError();
     }
     const pipe = referenceStdio ? child.stdio[PLUGIN_CHILD_INPUT_FD] : child.stdin;
-    if (!child.stdout || (!windowsLoopback && !(pipe instanceof Writable))) {
+    if (!child.stdout || !(pipe instanceof Writable)) {
       child.kill("SIGKILL");
       throw new Error(`[out-of-process-plugin] ${spec.pluginId}: child has no pipes`);
     }
@@ -698,49 +615,8 @@ export async function spawnConfinedPluginChild(
       if (alreadyExited) terminateChild();
       else child.once("exit", terminateChild);
     }
-    // A holder that dies takes the grant's guarantee with it; the child it served stops rather than run on a grant nobody holds.
-    grant?.onLost(terminateChild);
     let input: Readable = child.stdout;
-    let output: Writable = pipe as Writable;
-    let channel: Socket | undefined;
-    if (windowsLoopback) {
-      if (confinement !== "windows-srt") {
-        terminateChild();
-        throw new Error(
-          `[out-of-process-plugin] ${spec.pluginId}: a sandboxed Windows launch came back '${confinement}', not 'windows-srt'`,
-        );
-      }
-      try {
-        channel = await connectToAnnouncedChild({
-          stdout: child.stdout,
-          exited: gone,
-          timeoutMs: TOOL_TIMEOUT_POLICY.windowsPluginChildConnectMs,
-        });
-      } catch (error) {
-        terminateChild();
-        throw error;
-      }
-      // The child may have died in the moment the handshake finished, its `exit` not yet delivered: a channel to a dead child is no channel.
-      if (child.exitCode !== null || child.signalCode !== null) {
-        channel.destroy();
-        terminateChild();
-        throw new Error(
-          `${await exitedReason(child.exitCode, child.signalCode)} as its channel was connected`,
-        );
-      }
-      // stdout now carries nothing the protocol reads; keep it drained and logged, as stderr is.
-      child.stdout.on("data", (chunk: Buffer) => {
-        log.debug(`[${spec.pluginId}] stdout: ${chunk.toString("utf-8").trimEnd()}`);
-      });
-      // The transport owns grace for socket EOF and termination for socket errors.
-      const connected = channel;
-      connected.on("error", (error: Error) => {
-        log.debug(`[${spec.pluginId}] channel error: ${error.message}`);
-        connected.destroy();
-      });
-      input = connected;
-      output = connected;
-    }
+    let output: Writable = pipe;
     if (spec.launch.kind === "entry") ({ input, output } = pacePluginChildInput(input, output));
     return {
       pid: hasProcess() ? child.pid : undefined,
@@ -751,7 +627,6 @@ export async function spawnConfinedPluginChild(
         output,
         terminate: (reason) => {
           log.debug(`[${spec.pluginId}] terminating child: ${reason}`);
-          channel?.destroy();
           terminateChild();
         },
         onGone: (handler) => {
@@ -1039,7 +914,7 @@ export function createOutOfProcessPluginFactory(
         assertStillValid: () => {
           assertLocalCurrent();
           registration?.assertCurrent();
-          attempt.assertPrepare(isPluginWorkerConfinementActive() ? "account" : "legacy");
+          attempt.assertPrepare("legacy");
         },
         ...(process.platform === "win32" ? { windowsAttempt: attempt } : {}),
         socketDir: resolvePluginSocketDir(context.pluginDataDir),
@@ -1086,8 +961,15 @@ export function createOutOfProcessPluginFactory(
     }
 
     // The SAME envelope value the spawn received, so the boundary checks delegated workers against the jail the child actually runs in.
+    const workerParent = "containerConfinement" in spawned && spawned.containerConfinement === "windows-mxc" ? { holder: liveMxcPluginChildHolder(pluginId) } : undefined;
+    const delegateWorker = hostApi.spawnWorker;
+    const boundHostApi = workerParent && delegateWorker ? {
+      ...hostApi,
+      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) =>
+        runWithWindowsMxcWorkerParent(workerParent.holder, () => delegateWorker.call(hostApi, worker)),
+    } : hostApi;
     const table = createBoundHostApiDispatchTable(
-      hostApi,
+      boundHostApi,
       envelope,
       spec.onMalformedCredentialSelector
         ? () => spec.onMalformedCredentialSelector?.(pluginId)
@@ -1142,21 +1024,15 @@ export function createOutOfProcessPluginFactory(
     return session.instance;
   };
   if (spec.prepareMxcChild || (spec.launch.kind === "entry" && windowsExtensionPlatformCandidate())) nativeFactories.add(factory);
-  else childFactories.add(factory);
   return factory;
 }
 
 const nativeFactories = new WeakSet<RuntimePluginFactory>();
-const childFactories = new WeakSet<RuntimePluginFactory>();
 const nativeInstances = new WeakSet<RuntimePlugin>();
 
-/** The runtime's deadline for one factory call: a native child also needs startup, construct and disposal time, and an srt-win child
- * (the same test `spawnConfinedPluginChild` grants by) its setup, connect and construct. */
+/** Include the holder setup, construction and disposal budget for native factories. */
 export function pluginFactoryDeadlineMs(factory: RuntimePluginFactory, fallbackMs: number): number {
   if (nativeFactories.has(factory)) return Math.max(fallbackMs, nativePluginChildFactoryBudgetMs());
-  if (childFactories.has(factory) && process.platform === "win32" && isPluginWorkerConfinementActive()) {
-    return Math.max(fallbackMs, windowsSrtPluginChildFactoryBudgetMs());
-  }
   return fallbackMs;
 }
 

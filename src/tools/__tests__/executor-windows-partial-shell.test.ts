@@ -191,7 +191,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     if (platform === "win32") {
       partialWindowsAsrt();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
-        mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: null, srtWinReady: true }, "srt-win"));
+        mxc: { state: "unavailable", reason: "container-unavailable" }, windowsBuild: null }, "proxy-only"));
     } else requestedSandboxUnavailable(platform);
     const child = "sub-0f93fa03-45fbc0aa-3c8e-4aed-8c1d-06428c73b143";
     const parent = "8f3b953b-2027-4da5-85e9-d862ee643356";
@@ -259,7 +259,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
   it.each([false, true])("writes one terminal row per card that saves its own session rule (competing card: %s)", async (competing) => {
     partialWindowsAsrt();
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false,
-      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true }, "srt-win"), mxcShellCapability());
+      mxc: { state: "available" }, windowsBuild: null }, "proxy-only"), mxcShellCapability());
     const pm = new PermissionManager(join(testRoot, "card-rule-transition.json"));
     pm.setMode("strict");
     const execute = vi.fn();

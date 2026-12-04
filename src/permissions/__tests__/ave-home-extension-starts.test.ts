@@ -75,7 +75,7 @@ describe.each([
   { cause: "no-backend" as const, arrange: () => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: path, sid: "S-1-5-21-1" });
     setWindowsSandboxSubstrate(planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc: { state: "available" },
-      extensionMxc: { state: "unavailable", reason: "runtime-start-failed" }, windowsBuild: null, srtWinReady: false }).substrate);
+      extensionMxc: { state: "unavailable", reason: "runtime-start-failed" }, windowsBuild: null }).substrate);
   } },
 ])("extension spawn boundaries with nothing to confine the start ($cause)", ({ cause, arrange }) => {
   beforeEach(() => {

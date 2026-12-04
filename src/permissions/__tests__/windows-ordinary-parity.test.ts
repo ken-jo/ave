@@ -449,7 +449,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
         forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
       });
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-        srtWinReady: false, windowsBuild: null, mxc: { state: "available" } });
+        windowsBuild: null, mxc: { state: "available" } });
       let refusal: unknown;
       const registry = new ToolRegistry();
       const client = new McpClient({ id: label, transport: "stdio", command: process.execPath, cwd, args: ["parity-mcp"] },
@@ -682,7 +682,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
     });
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-      srtWinReady: false, windowsBuild: null, mxc: { state: "available" } });
+      windowsBuild: null, mxc: { state: "available" } });
     try {
       for (const path of [cwd, launch.home, launch.temp]) mkdirSync(path, { recursive: true });
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
@@ -1101,7 +1101,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   it("ordinary user account hook handles shell policy change after creation", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-parity-hook-policy-"));
     const { substrate } = planWindowsSandbox({
-      shellRequested: true, workerRequested: true, srtWinReady: true, windowsBuild: null, mxc: { state: "available" },
+      shellRequested: true, workerRequested: true, windowsBuild: null, mxc: { state: "available" },
     });
     observed.account = true;
     observed.hookFault = "invalidate";

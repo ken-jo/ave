@@ -740,70 +740,15 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
     expect(isMcpServerWrapped("overlap")).toBe(false);
   });
 
-  it("win32 runs the server through the stdio relay under a held ACL grant", async () => {
+  it("refuses Windows MCP when confinement lacks a container entry", async () => {
     setProcessPlatform("win32");
-    const priorSystemRoot = process.env.SystemRoot;
-    process.env.SystemRoot = "C:\\Windows";
     gateActive = true;
-    const sandboxRoot = join(aveHome(), "mcp", "fs", "sandbox");
-    wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["srt-win.exe", "exec", "--", "cmd.exe"], env: { ...process.env } });
-    const broker = new FakeChildProcess();
-    Object.assign(broker.responses, handshakeResponses("relayed-fs"));
-    let peer: Awaited<ReturnType<typeof startFakeRelayPeer>> | undefined;
-    spawnMock.mockImplementationOnce(() => {
-      // Announce after the relay host side has attached to the broker's stdout, then play the program: requests
-      // that arrive over the channel are answered on the broker's stdout, which is where srt-win carries output.
-      setImmediate(() => {
-        void startFakeRelayPeer(broker.stdout).then((started) => {
-          peer = started;
-          started.onInput((text) => broker.stdin.write(text));
-        });
-      });
-      return broker;
-    });
-
-    const gov = governanceWithPolicy(
-      buildPolicy([stdioApproval("fs", "ave-mcp-fs")]),
-    );
-    const client = new McpClient(
-      {
-        id: "fs",
-        transport: "stdio",
-        command: "ave-mcp-fs",
-        args: ["--root", "C:\\data", "100%", 'say "hi"'],
-        sandboxRoot,
-      },
-      gov,
-      new ToolRegistry(),
-      unusedNetworkFetch,
-    );
-
-    try {
-      await client.connect();
-      expect(holdGrantMock).toHaveBeenCalledTimes(1);
-      const grant = holdGrantMock.mock.calls[0]![0] as { label: string; allowRead: string[]; allowWrite: string[] };
-      expect(grant.label).toBe("mcp:fs:asrt-win-acl");
-      expect(grant.allowWrite).toEqual([SANDBOX_HOME, sandboxRoot]);
-      expect(grant.allowRead).toEqual([SANDBOX_HOME, sandboxRoot]);
-      // The line srt-win runs carries the host's runtime only; the server's command and its arguments; `%` and `"` included; are in the request.
-      const [cmdline] = wrapWorkerCommandMock.mock.calls[0] as [string];
-      expect(cmdline).toContain('"--ave-child-transport=relay"');
-      expect(cmdline).not.toContain("ave-mcp-fs");
-      const request = await peer!.request;
-      expect(request.command).toBe("ave-mcp-fs");
-      expect(request.args).toEqual(["--root", "C:\\data", "100%", 'say "hi"']);
-      expect((request.env as Record<string, string>).HOME).toBe(SANDBOX_HOME);
-      expect(isMcpServerWrapped("fs")).toBe(true);
-
-      await client.disconnect();
-      await peer!.inputEnded;
-      expect(isMcpServerWrapped("fs")).toBe(false);
-      expect(grantReleaseMock).toHaveBeenCalled();
-    } finally {
-      peer?.close();
-      if (priorSystemRoot === undefined) delete process.env.SystemRoot;
-      else process.env.SystemRoot = priorSystemRoot;
-    }
+    const command = "C:/fixture/server.exe";
+    const gov = governanceWithPolicy(buildPolicy([stdioApproval("fs", command)]));
+    const client = new McpClient({ id: "fs", transport: "stdio", command }, gov, new ToolRegistry(), unusedNetworkFetch);
+    await expect(client.connect()).rejects.toThrow(/requires the managed entry/);
+    expect(spawnMock).not.toHaveBeenCalled();
+    expect(holdGrantMock).not.toHaveBeenCalled();
   });
 });
 

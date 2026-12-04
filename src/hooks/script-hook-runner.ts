@@ -57,7 +57,7 @@ import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import {
-  assertExtensionStartAllowed, isPluginWorkerConfinementActive, isWindowsUserHookAccountRouteActive,
+  assertExtensionStartAllowed, isPluginWorkerConfinementActive,
 } from "../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
@@ -66,12 +66,9 @@ import {
   isMxcExtensionBackendSelected,
   MxcBashIncompatibleError,
   spawnMxcBundledHolder,
-  spawnWindowsBundledProcess,
   wrapManagedBundledCommand,
   type MxcBundledHolder,
-  type WindowsBundledSpawn,
 } from "../sandbox/wrap-bundled-command.js";
-import { getMxcReleaseGateState } from "../permissions/mxc-extension-admission.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed, type SandboxTargetLaunch } from "../permissions/launcher-environment.js";
 
 const log = createLogger("hook-runner");
@@ -357,12 +354,7 @@ export async function runOneHookScript(
     ? isMxcExtensionBackendSelected()
     : userHook && containerShellPlan
       && (process.platform === "win32" ? isMxcExtensionBackendSelected() : process.platform === "darwin" || process.platform === "linux");
-  // Retain the provisioned account route during boot's transition to certified holders.
-  const hasProvisionedHookRoute = () => getMxcReleaseGateState() === undefined
-    && isWindowsUserHookAccountRouteActive();
-  const provisionedHookRoute = process.platform === "win32" && userHook && containerShellPlan
-    && !containedRoute && hasProvisionedHookRoute();
-  if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute && !provisionedHookRoute) {
+  if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute) {
     return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
   }
   if (containedRoute && process.platform === "win32") {
@@ -379,7 +371,6 @@ export async function runOneHookScript(
   const hookResources = process.platform === "win32" || containedRoute ? undefined : createManagedResources();
   let noteProcessGroup: ((pid: number) => void) | undefined;
   let targetLaunch: SandboxTargetLaunch | undefined;
-  let windowsSpawn: WindowsBundledSpawn | undefined;
   let sandboxArgv = false;
   let contained: MxcBundledHolder | WindowsExtensionJobHolder | undefined;
   // Bundled hooks require the worker-confinement gate; user hooks use the host-shell plan under which they were admitted, or its live plan.
@@ -403,9 +394,6 @@ export async function runOneHookScript(
       throw new Error("Hook shell execution policy changed before spawn");
     }
     assertCommandAllowed?.();
-    if (provisionedHookRoute && !hasProvisionedHookRoute()) {
-      throw new Error("Windows account route changed before hook spawn");
-    }
     admitHook?.();
   };
   const stopHookChild = (child: ChildProcess, reason: string) => {
@@ -426,6 +414,9 @@ export async function runOneHookScript(
     } : undefined, {
       mxcSelected: () => containedRoute,
       ordinary: async () => {
+        if (process.platform === "win32" && (containerShellPlan || (confinement && isPluginWorkerConfinementActive()))) {
+          return deny("sandbox unavailable: Windows hook requires a container holder");
+        }
         if (extensionPluginId !== undefined) {
           try {
             try {
@@ -496,32 +487,7 @@ export async function runOneHookScript(
     if (abortSignal?.aborted) return deny("Hook execution cancelled");
     return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
   }
-  if (!contained && sandboxEnabled && process.platform === "win32" && (confinement || provisionedHookRoute)) {
-    // Windows hooks use a stdio relay with read access to their generation and write access to their data.
-    try {
-      assertConfiguredLauncherEnvironment(runnable.env ?? {});
-      await refreshCommandAllowed?.();
-      attempt?.assertPrepare("account");
-      windowsSpawn = await spawnWindowsBundledProcess({
-        label: `hook:${confinement?.pluginId ?? "user"}`,
-        command: spawnCmd,
-        args: spawnArgs,
-        baseEnv: spawnEnv,
-        cwd,
-        allowRead: confinement ? [confinement.generationRoot] : userScriptReads,
-        allowWrite: confinement ? [confinement.dataDir] : [projectDir],
-        egressOwner: hookEgressOwner,
-        refreshStillValid: refreshCommandAllowed,
-        assertStillValid: assertHookStillAdmitted,
-        ...(attempt ? { windowsAttempt: attempt, assertRelayAdmission: assertHookStillAdmitted } : {}),
-        ...(abortSignal ? { windowsStartSignal: abortSignal } : {}),
-        ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
-        ownsCommandSandbox: true,
-      });
-    } catch (error) {
-      return deny(`sandbox unavailable: ${(error as Error).message}`);
-    }
-  } else if (!contained && sandboxEnabled && hookResources) {
+  if (!contained && sandboxEnabled && hookResources) {
     try {
       assertConfiguredLauncherEnvironment(runnable.env ?? {});
       const wrapped = await wrapManagedBundledCommand({ command: spawnCmd, args: spawnArgs,
@@ -547,8 +513,6 @@ export async function runOneHookScript(
   const settlePreparedResources = (): void => {
     if (contained) {
       stopPreparedHolder(contained, runnable.id);
-    } else if (windowsSpawn) {
-      windowsSpawn.releaseHold();
     } else if (hookResources) {
       void abandonManagedLaunch(hookResources).catch((error: unknown) => log.warn("hook sandbox release failed: %s (%s)", runnable.id, (error as Error).message));
     }
@@ -562,12 +526,10 @@ export async function runOneHookScript(
     refreshError = error;
   }
   if (abortSignal?.aborted) {
-    if (windowsSpawn) await stopHookChild(windowsSpawn.child, "hook caller aborted");
     settlePreparedResources();
     return deny("Hook execution cancelled");
   }
   if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
-    if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook shell policy changed");
     settlePreparedResources();
     return deny("hook shell execution policy changed before spawn");
   }
@@ -575,7 +537,6 @@ export async function runOneHookScript(
     if (refreshError !== undefined) throw refreshError;
     assertHookStillAdmitted();
   } catch (error) {
-    if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook command permission changed");
     settlePreparedResources();
     return deny(`hook command denied before spawn: ${(error as Error).message}`);
   }
@@ -626,40 +587,19 @@ export async function runOneHookScript(
     abortSignal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      child = windowsSpawn?.child ?? startHook();
+      child = startHook();
     } catch (error) {
       abortSignal?.removeEventListener("abort", onAbort);
       settlePreparedResources();
       resolve(deny(`hook spawn error: ${(error as Error).message}`));
       return;
     }
-    // Relay streams, not child pipes, carry hook input and output.
-    const hookStdin = windowsSpawn?.stdin ?? child.stdin;
-    const hookStdout = windowsSpawn?.stdout ?? child.stdout;
-    // Relayed output can lag child close; wait up to one second before parsing the verdict.
-    const outputDrained: Promise<void> = windowsSpawn === undefined
-      ? Promise.resolve()
-      : new Promise<void>((resolveDrained) => {
-        const stdout = windowsSpawn!.stdout;
-        const done = (): void => {
-          clearTimeout(drainTimer);
-          stdout.removeListener("end", done);
-          stdout.removeListener("close", done);
-          abortSignal?.removeEventListener("abort", done);
-          resolveDrained();
-        };
-        stdout.once("end", done);
-        stdout.once("close", done);
-        const drainTimer = setTimeout(done, 1_000).unref();
-        abortSignal?.addEventListener("abort", done, { once: true });
-      });
-
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stdoutCapped = false;
 
-    hookStdout?.on("data", (c: Buffer) => {
+    child.stdout?.on("data", (c: Buffer) => {
       stdoutBytes += c.byteLength;
       if (stdoutBytes > MAX_HOOK_STDOUT_BYTES) {
         if (!stdoutCapped) {
@@ -678,7 +618,7 @@ export async function runOneHookScript(
       stderrChunks.push(captured);
       stderrBytes += captured.byteLength;
     });
-    hookStdin?.on("error", (err: NodeJS.ErrnoException) => {
+    child.stdin?.on("error", (err: NodeJS.ErrnoException) => {
       if (err.code === "EPIPE") return;
       log.warn("hook stdin error: %s (%s)", runnable.id, err.message);
     });
@@ -705,7 +645,7 @@ export async function runOneHookScript(
     }, timeoutMs);
 
     child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
-      void outputDrained.then(() => finish(code, signal));
+      void Promise.resolve().then(() => finish(code, signal));
     });
 
     child.on("error", (err: Error) => {
@@ -731,8 +671,8 @@ export async function runOneHookScript(
     }
 
     try {
-      hookStdin?.write(stdinJson);
-      hookStdin?.end();
+      child.stdin?.write(stdinJson);
+      child.stdin?.end();
     } catch (err) {
       settled = true;
       clearTimeout(timer);

@@ -356,7 +356,7 @@ describe("bash-incompatible before admission", () => {
     expect(refusal).toBeInstanceOf(MxcBashIncompatibleError);
     const plan = (refusal as InstanceType<typeof MxcBashIncompatibleError>).plan;
     assertSandboxWindowsExtensionPlan(plan);
-    expect(plan).toMatchObject({ reason: "bash-incompatible", readiness: "unavailable", selectedBackend: "none", fallbackVersion: null });
+    expect(plan).toMatchObject({ reason: "bash-incompatible", readiness: "unavailable", selectedBackend: "none" });
     expect((refusal as { code: string }).code).toBe("bash-incompatible");
     expect(state.spawn).not.toHaveBeenCalled();
   });

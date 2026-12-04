@@ -1,7 +1,7 @@
+import { isWindowsBackgroundConfinementRuntimeActive } from "./asrt-sandbox.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "../memory/session-search-index.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
 import { windowsExtensionPlan } from "../shared/sandbox-capability-info.js";
-import { isWindowsBackgroundConfinementRuntimeActive } from "./asrt-sandbox.js";
 import { getMxcReleaseGateGeneration, getWindowsNoRecordPolicy, hasMxcReleaseGateEvidence } from "./mxc-extension-admission.js";
 import { mxcSandboxHomesParent } from "./mxc-runtime-root.js";
 import {
@@ -54,20 +54,20 @@ function admissionOver(stateOf: (owner: WindowsBackendEvidenceOwner) => WindowsB
   const hasDefinitiveBackendAbsence = (): boolean => {
     const substrate = getWindowsSandboxSubstrate();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
-    if (plan?.selectedBackend !== "none" || substrate?.shells !== "none"
+    if (plan?.selectedBackend !== "none" || substrate === null || substrate.shells === "mxc"
       || !BACKEND_OWNERS.every((owner) => owner.provider.isAbsentAtBoot(substrate) && stateOf(owner) === "absent")) return false;
     return plan.readiness === "off" || (plan.readiness === "unavailable"
       && (plan.reason === (substrate.mxc.state === "unavailable" ? substrate.mxc.reason : undefined) || plan.reason === "native-validation-required"));
   };
   return {
-    areSwitchesAvailable: () => isWindowsBackgroundFeatureReleaseEnabled() && !isSandboxGateUndecidedAtBoot() && !isWindowsBackgroundConfinementRuntimeActive()
+    areSwitchesAvailable: () => isWindowsBackgroundFeatureReleaseEnabled() && !isSandboxGateUndecidedAtBoot()
       && hasDefinitiveBackendAbsence() && hasWindowsBackgroundHealth(),
     searchIndexPolicy: (preference) => {
       if (isSandboxGateUndecidedAtBoot()) return "inactive";
       const substrate = getWindowsSandboxSubstrate();
       const confinementOperational = substrate !== null && isWindowsBackgroundConfinementRuntimeActive() && BACKEND_OWNERS
         .some((owner) => owner.provider.isRoutePublished(substrate) && stateOf(owner) === "operational");
-      if (!confinementOperational && (isWindowsBackgroundConfinementRuntimeActive() || !hasDefinitiveBackendAbsence())) return "inactive";
+      if (!confinementOperational && !hasDefinitiveBackendAbsence()) return "inactive";
       if (!hasWindowsBackgroundHealth()) return "inactive";
       return !confinementOperational && preference === false ? "paused" : "enabled-with-recovery";
     },

@@ -318,7 +318,7 @@ const WINDOWS_EXTENSION_REASON_KEY = {
 } as const satisfies Record<SandboxWindowsExtensionReason, string>;
 
 /** What a selected container does not hide or block (design D2/D3 and the contract's measured residuals). Shown only
- * for a selected MXC plan: these describe the container request, never the srt-win fallback or an unconfined process. */
+ * for a selected MXC plan: these describe the container request, and describe the Windows container posture. */
 const WINDOWS_MXC_EXTENSION_DISCLOSURE_KEYS = [
   ["windows", "permissionsTab.osSandboxWindowsExtensionsWindows"],
   ["folder-names", "permissionsTab.osSandboxWindowsExtensionsFolderNames"],
@@ -371,9 +371,7 @@ function WindowsExtensionStatus({ substrate }: { substrate: SandboxWindowsSubstr
   if (!plan) {
     return (
       <p data-testid="os-sandbox-windows-substrate-extensions">
-        {substrate.extensions === "srt-win"
-          ? t("permissionsTab.osSandboxWindowsExtensionsSrtWin")
-          : t("permissionsTab.osSandboxWindowsExtensionsNone")}
+        {t("permissionsTab.osSandboxWindowsExtensionsNone")}
       </p>
     );
   }
@@ -387,9 +385,7 @@ function WindowsExtensionStatus({ substrate }: { substrate: SandboxWindowsSubstr
         ? t("permissionsTab.osSandboxWindowsExtensionsChecking")
         : plan.readiness === "rejected"
           ? t("permissionsTab.osSandboxWindowsExtensionsRejected", { reason })
-          : plan.readiness === "fallback"
-            ? t("permissionsTab.osSandboxWindowsExtensionsFallback", { reason })
-            : t("permissionsTab.osSandboxWindowsExtensionsUnavailable", { reason });
+          : t("permissionsTab.osSandboxWindowsExtensionsUnavailable", { reason });
   return (
     <>
       <p
@@ -1474,9 +1470,6 @@ export function PermissionsTab({
               </Button>
               <p role="status">{extensionTrustStatus === "revoked" ? t("permissionsTab.windowsExtensionTrustRevoked")
                 : extensionTrustStatus === "error" ? t("permissionsTab.windowsExtensionTrustRevokeError") : ""}</p>
-              {windowsSubstrate.extensionEgressIdentity === "shared" && windowsSubstrate.extensions === "srt-win" ? (
-                <p data-testid="os-sandbox-windows-shared-identity">{t("permissionsTab.osSandboxWindowsSharedIdentity")}</p>
-              ) : null}
             </div>
           ) : null}
           {/* ── Windows srt-win consent flow ── */}

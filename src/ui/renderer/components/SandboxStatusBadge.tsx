@@ -9,7 +9,6 @@ const EXTENSION_STATUS = {
   ready: { label: null, detail: "sandboxStatus.extensionsOn" },
   checking: { label: "sandboxStatus.checking", detail: "sandboxStatus.extensionsChecking" },
   rejected: { label: "sandboxStatus.limited", detail: "sandboxStatus.extensionsRejected" },
-  fallback: { label: "sandboxStatus.limited", detail: "sandboxStatus.extensionsFallback" },
   unavailable: { label: "sandboxStatus.limited", detail: "sandboxStatus.extensionsUnavailable" },
   partial: { label: null, detail: "sandboxStatus.extensionsPartial" },
   unknown: { label: null, detail: "sandboxStatus.extensionsUnknown" },

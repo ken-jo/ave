@@ -249,10 +249,14 @@ it.each([
   const context = harness.context(true, true);
   await initSandboxGate(context);
 
-  expect(h.initialize).not.toHaveBeenCalled();
-  expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-ave-home-privacy-failed", causes: ["ave-home-privacy-failed"] });
+  if (category === "helper-unavailable") {
+    expect(h.initialize).not.toHaveBeenCalled();
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-ave-home-privacy-failed", causes: ["ave-home-privacy-failed"] });
+    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining("isolation is OFF"), category, path, remedy);
+  } else {
+    expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
+  }
   expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
-  expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining("isolation is OFF"), category, path, remedy);
   expect(() => assertAveHomePrivacyForConfinement()).toThrow(refusal);
   await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none" }));
 });
@@ -260,15 +264,13 @@ it.each([
 const ACCOUNT_DEPS_READY = { errors: [], warnings: [] };
 
 it.each([
-  { label: "operational account runtime", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, accountStarted: true },
   { label: "verified container shell", mxc: MXC_OK, deps: SRT_WIN_MISSING, containerStarted: true },
   { label: "inconclusive container with dependencies only", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, inactive: true },
   { label: "inconclusive container without dependencies", mxc: MXC_OLD, deps: SRT_WIN_MISSING, inactive: true },
-  { label: "degraded after account initialization fails", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, initFailure: "startup", inactive: true },
-  { label: "degraded after deferred account isolation fails", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, initFailure: "background", inactive: true },
+  { label: "degraded after relay initialization fails", mxc: MXC_OLD, deps: ACCOUNT_DEPS_READY, initFailure: "startup", inactive: true },
   { label: "still checking", mxc: MXC_OK, deps: NO_ACCOUNT_BACKEND, inactive: true },
   { label: "confirmed absent", mxc: NO_CONTAINER, deps: NO_ACCOUNT_BACKEND, absent: true },
-])("defers boot and reconciliation indexing with stored false until the backend is $label", async ({ mxc, deps, absent, inactive, accountStarted, containerStarted, initFailure }) => {
+])("defers boot and reconciliation indexing with stored false until the backend is $label", async ({ mxc, deps, absent, inactive, containerStarted, initFailure }) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
   const mainDir = join(dir, "main");
@@ -303,26 +305,14 @@ it.each([
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       h.checkDeps.mockResolvedValue(deps);
       h.detectMxc.mockResolvedValue(mxc);
-      if (initFailure === "startup") h.initialize.mockRejectedValueOnce(new Error("account isolation startup failed"));
-      if (initFailure === "background") {
-        h.initialize.mockResolvedValueOnce({
-          windowsIsolation: Promise.resolve({ status: "failed", error: new Error("account isolation setup failed") }),
-          isCurrent: () => true,
-        });
-      }
-      if (accountStarted) {
-      h.initialize.mockImplementationOnce(async () => {
-        h.runtimeActive.mockReturnValue(true);
-        h.offlineConfinement.mockReturnValue(true);
-      });
-      }
-      await initSandboxGate(harness.context(Boolean(accountStarted || containerStarted || initFailure), false));
+      if (initFailure === "startup") h.initialize.mockRejectedValueOnce(new Error("relay initialization failed"));
+      await initSandboxGate(harness.context(Boolean(containerStarted || initFailure), false));
       if (containerStarted) await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
       if (initFailure) {
         expect(h.initialize).toHaveBeenCalledOnce();
         expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-windows-init-failed" });
         expect(getWindowsSandboxSubstrate()).toMatchObject({
-          srtWinReady: true, shells: initFailure === "startup" ? "none" : "approved-host", extensions: "none",
+          shells: "none", extensions: "none",
         });
       }
       await main.verifyOrRebuildSearchIndex();
@@ -369,15 +359,12 @@ it.each([
   { label: "withdrawn shell route", revoke: () => setShellSandboxRequestedAtBoot(false) },
   { label: "stopped proxy runtime", revoke: () => h.runtimeActive.mockReturnValue(false) },
   { label: "container launcher loss", preservesRoute: true, revoke: () => h.requireLauncher.mockImplementation(() => { throw new Error("launcher missing"); }) },
-  { label: "account readiness loss", preservesRoute: true, account: true, revoke: () => h.accountOperational.mockReturnValue(false) },
-  { label: "account egress or identity proof that cannot be gathered", preservesRoute: true, account: true,
-    revoke: () => h.accountOperational.mockImplementation(() => { throw new Error("egress proof failed"); }) },
   { label: "container native startup loss", preservesRoute: true,
     revoke: () => h.startProbe.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", windowsBuild: "10.0.26300.9711" }) },
   { label: "container start that cannot be attempted", preservesRoute: true, revoke: () => h.startProbe.mockRejectedValue(new Error("start failed")) },
   { label: "loss signal before final admission", preservesRoute: true,
     revoke: () => h.startProbe.mockImplementation(async () => { invalidateWindowsBackendEvidence(); return MXC_OK; }) },
-])("preserves the host index after live confinement loses health: $label", async ({ revoke, account, preservesRoute }) => {
+])("preserves the host index after live confinement loses health: $label", async ({ revoke, preservesRoute }) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
   const indexPath = join(dir, "search", "index.db");
@@ -386,17 +373,11 @@ it.each([
   const repository = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(account ? ACCOUNT_DEPS_READY : SRT_WIN_MISSING);
-    h.detectMxc.mockResolvedValue(account ? MXC_OLD : MXC_OK);
-    if (account) h.initialize.mockImplementationOnce(async () => {
-      h.runtimeActive.mockReturnValue(true);
-      h.offlineConfinement.mockReturnValue(true);
-    });
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
-    if (!account) {
-      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
-      expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
-    }
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
     const publishedSubstrate = getWindowsSandboxSubstrate();
     await repository.saveSession(sessionId, [{ role: "user", content: "indexed before refusal" }]);
     await repository.saveSessionMetadata(sessionId, { projectRoot });
@@ -427,8 +408,7 @@ it.each([
         expect.soft(getWindowsSandboxSubstrate()).toBe(publishedSubstrate);
         expect.soft(getSandboxHomesUnavailable()).toBe(false);
         expect.soft(h.runtimeActive()).toBe(true);
-        if (account) expect.soft(h.offlineConfinement()).toBe(true);
-        else expect.soft(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
+        expect.soft(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
       }
       expect(readFileSync(indexPath).equals(originalIndex)).toBe(true);
     } finally {
@@ -474,60 +454,6 @@ it.each(["route withdrawal", "launcher identity replacement", "launcher verifica
     }
   },
 );
-
-it.each([false, true])("does no SQLite work for a superseded refresh (first inventory clean: %s)", async firstClean => {
-  const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
-  const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
-  const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
-  const seed = new SessionRepository({ aveDir: dir });
-  await seed.saveSession(sessionId, [{ role: "user", content: "indexed before overlap" }]);
-  seed.closeSearchIndex();
-  const repository = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
-  try {
-    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(NO_ACCOUNT_BACKEND);
-    h.detectMxc.mockResolvedValue(NO_CONTAINER);
-    await initSandboxGate(harness.context(false, false));
-    h.checkDeps.mockClear();
-    const rejected = { ...NO_ACCOUNT_BACKEND, warnings: ["inventory incomplete"] };
-    h.checkDeps.mockResolvedValue(rejected).mockResolvedValueOnce(firstClean ? NO_ACCOUNT_BACKEND : rejected)
-      .mockResolvedValueOnce(firstClean ? rejected : NO_ACCOUNT_BACKEND);
-    const slow = deferred<object>();
-    const late = deferred<object>();
-    const lateProbeStarted = deferred<void>();
-    h.detectMxc.mockClear().mockReturnValueOnce(slow.promise).mockImplementationOnce(() => {
-      lateProbeStarted.resolve();
-      return late.promise;
-    });
-    const methods = ["open", "writeRebuiltSessions", "upsertSession", "deleteSession", "discard"] as const;
-    const sqlite = methods.map(method => vi.spyOn(SessionSearchIndex.prototype, method));
-    try {
-      const search = repository.searchSessionsWithCurrentPolicy("indexed before overlap");
-      await repository.saveSession(sessionId, [{ role: "user", content: "saved during overlap" }]);
-      const second = refreshWindowsBackgroundAdmission();
-      await afterQueuedCallbacks();
-      slow.resolve(NO_CONTAINER);
-      expect((await second).areSwitchesAvailable()).toBe(!firstClean);
-      expect(await search).toEqual([]);
-      await lateProbeStarted.promise;
-      for (const call of sqlite) expect.soft(call).not.toHaveBeenCalled();
-      late.resolve(NO_CONTAINER);
-      await repository.searchIndexIdle();
-      expect(h.detectMxc).toHaveBeenCalledTimes(2);
-      expect(h.checkDeps).toHaveBeenCalledTimes(3);
-      for (const call of sqlite) expect.soft(call).not.toHaveBeenCalled();
-    } finally {
-      slow.resolve(NO_CONTAINER);
-      late.resolve(NO_CONTAINER);
-      await repository.searchIndexIdle();
-      for (const call of sqlite) call.mockRestore();
-    }
-  } finally {
-    repository.closeSearchIndex();
-    unregister();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 it.each(["failed", "refused"] as const)("keeps progress and other reads responsive while a native answer is delayed, and indexes nothing once it has %s", async (outcome) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
@@ -630,72 +556,6 @@ it("refuses index work still waiting for a native answer when the store closes, 
   }
 });
 
-it.each([
-  ["a present account backend", () => h.checkDeps.mockResolvedValue(ACCOUNT_DEPS_READY)],
-  ["an account backend that cannot be queried", () => h.checkDeps.mockRejectedValue(new Error("inventory failed"))],
-  ["a present container backend", () => h.detectMxc.mockResolvedValue(MXC_OK)],
-  ["a container backend that cannot be queried", () => h.detectMxc.mockRejectedValue(new Error("probe failed"))],
-] as const)("stops unconfined indexing and both switches once published absence meets %s", async (_label, change) => {
-  const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
-  const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
-  const indexPath = join(dir, "search", "index.db");
-  const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
-  const repository = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => true) });
-  try {
-    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(NO_ACCOUNT_BACKEND);
-    h.detectMxc.mockResolvedValue(NO_CONTAINER);
-    await initSandboxGate(harness.context(false, false));
-    const publishedSubstrate = getWindowsSandboxSubstrate();
-    expect((await refreshWindowsBackgroundAdmission("switches")).areSwitchesAvailable()).toBe(true);
-    expect(assertLocalEmbeddingRuntime(true, await refreshWindowsBackgroundAdmission())).toBe("unconfined");
-    const settingsService = {
-      getAll: () => DEFAULT_SETTINGS,
-      get: (key: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[key],
-      set: vi.fn(),
-      hasStoredSecret: async () => false,
-    };
-    const memoryMap = createMemoryMapRuntime({ settingsService, singleHopNetworkFetch: vi.fn() } as unknown as IpcDeps, vi.fn());
-    const generalSettings = async () => (await rendererSettingsSnapshot(settingsService as unknown as IpcDeps["settingsService"])).features ?? {};
-    expect(await generalSettings()).toHaveProperty("sessionIndexingWithoutContainment");
-    expect(await memoryMap.settingsGet()).toHaveProperty("localInferenceWithoutSandbox");
-    await repository.saveSession(sessionId, [{ role: "user", content: "indexed without a backend" }]);
-    expect(await repository.searchSessionsWithCurrentPolicy("indexed without a backend")).toHaveLength(1);
-    const originalIndex = readFileSync(indexPath);
-
-    change();
-    const openIndex = vi.spyOn(SessionSearchIndex.prototype, "open");
-    const updateIndex = vi.spyOn(SessionSearchIndex.prototype, "upsertSession");
-    const discardIndex = vi.spyOn(SessionSearchIndex.prototype, "discard");
-    try {
-      await repository.verifyOrRebuildSearchIndex();
-      await repository.saveSession(sessionId, [{ role: "user", content: "changed after the backend appeared" }]);
-      await repository.searchIndexIdle();
-      expect.soft(await repository.searchSessionsWithCurrentPolicy("indexed without a backend")).toEqual([]);
-      expect.soft((await refreshWindowsBackgroundAdmission("switches")).areSwitchesAvailable()).toBe(false);
-      expect.soft(await generalSettings()).not.toHaveProperty("sessionIndexingWithoutContainment");
-      expect.soft(await memoryMap.settingsGet()).not.toHaveProperty("localInferenceWithoutSandbox");
-      await expect.soft(memoryMap.settingsSet({ localInferenceWithoutSandbox: false })).rejects.toMatchObject({ code: "local-runtime-unavailable" });
-      expect.soft(settingsService.set).not.toHaveBeenCalled();
-      const admission = await refreshWindowsBackgroundAdmission();
-      expect.soft(() => assertLocalEmbeddingRuntime(true, admission)).toThrow(expect.objectContaining({ code: "local-runtime-unavailable" }));
-      expect.soft(openIndex).toHaveBeenCalledTimes(0);
-      expect.soft(updateIndex).toHaveBeenCalledTimes(0);
-      expect.soft(discardIndex).toHaveBeenCalledTimes(0);
-      expect.soft(getWindowsSandboxSubstrate()).toBe(publishedSubstrate);
-      expect(readFileSync(indexPath).equals(originalIndex)).toBe(true);
-    } finally {
-      openIndex.mockRestore();
-      updateIndex.mockRestore();
-      discardIndex.mockRestore();
-    }
-  } finally {
-    repository.closeSearchIndex();
-    unregister();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 it.each([undefined, false])("retains indexes and recovers skipped writes across boots with preference %s", async (preference) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
@@ -735,7 +595,9 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
       h.runtimeActive.mockReturnValue(true);
       h.offlineConfinement.mockReturnValue(true);
     });
+    h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
     const restarted = new WindowsSessionRepository({ aveDir: dir, ...searchIndexPolicy });
     const restartedEmpty = new WindowsSessionRepository({ aveDir: emptyDir, ...searchIndexPolicy });
     await restarted.verifyOrRebuildSearchIndex();
@@ -751,11 +613,10 @@ it.each([undefined, false])("retains indexes and recovers skipped writes across 
 
 describe("initSandboxGate — Windows sandbox HOME parent", () => {
   it("establishes the HOME parent first, before the sweep or the backend checks ask for it", async () => {
-    h.checkDeps.mockImplementation(async () => {
+    h.detectMxc.mockImplementation(async () => {
       h.homesCalls.push("backend");
-      return SRT_WIN_MISSING;
+      return MXC_OK;
     });
-    h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(true, false));
     await vi.waitFor(() => expect(h.homesCalls).toContain("parent"));
     expect(h.homesCalls[0]).toBe("establish");
@@ -774,7 +635,7 @@ describe("initSandboxGate — Windows sandbox HOME parent", () => {
       { mxcRuntimeRootState: "unavailable", mxcRuntimeRootReason: "runtime-root-unproved" },
       "boot: Windows sandbox HOME root unavailable: %s", "root not private",
     );
-    expect(h.checkDeps).toHaveBeenCalled();
+    expect(h.checkDeps).not.toHaveBeenCalled();
     expect(getSandboxBootOutcome()).not.toBeNull();
   });
 
@@ -853,11 +714,9 @@ it.each([false, true])("checks background feature availability with both tool sc
 const ABSENCE_FACTS = HOST_CONTAINER_ABSENCE_PROBE.probes;
 
 it.each([
-  ["container", true],
-  ["container", false],
-  ["account", true],
-  ["account", false],
-] as const)("preserves the host index when backend absence carries a warning (%s, preference %s)", async (backend, preference) => {
+  true,
+  false,
+] as const)("preserves the host index when backend absence carries a warning (preference %s)", async (preference) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   const dir = mkdtempSync(join(tmpdir(), "ave-boot-session-index-"));
   const indexPath = join(dir, "search", "index.db");
@@ -869,11 +728,9 @@ it.each([
     await new SessionRepository({ aveDir: dir }).saveSession(sessionId, [{ role: "user", content: "retained evidence" }]);
     const originalIndex = readFileSync(indexPath);
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
-    h.checkDeps.mockResolvedValue(backend === "account" ? { ...NO_ACCOUNT_BACKEND, warnings: [warning] } : NO_ACCOUNT_BACKEND);
     const run = vi.fn(async () => ({
       code: 0, stderr: "",
-      stdout: JSON.stringify(backend === "container"
-        ? { ...HOST_CONTAINER_ABSENCE_PROBE, warnings: [warning] } : HOST_CONTAINER_ABSENCE_PROBE),
+      stdout: JSON.stringify({ ...HOST_CONTAINER_ABSENCE_PROBE, warnings: [warning] }),
     }));
     h.detectMxc.mockImplementation(() => detectMxcPrerequisites({
       platform: "win32", arch: "x64", resourcePath: "C:\\example\\resources", windowsBuild: null,
@@ -918,11 +775,11 @@ it.each([
     '"baseContainerApiPresent":false', '"baseContainerApiPresent":true,"baseContainerApiPresent":false',
   ) },
   { label: "definitive host absence", response: HOST_CONTAINER_ABSENCE_PROBE, available: true, inventory: EMPTY_ACCOUNT_INVENTORY },
-  { label: "account group remains", mxc: NO_CONTAINER, inventory: { ...EMPTY_ACCOUNT_INVENTORY, user: { ...EMPTY_ACCOUNT_INVENTORY.user, groupExists: true } } },
-  { label: "account setup marker remains", mxc: NO_CONTAINER, inventory: { ...EMPTY_ACCOUNT_INVENTORY, user: { ...EMPTY_ACCOUNT_INVENTORY.user, markerVersion: 1 } } },
-  { label: "network filters remain", mxc: NO_CONTAINER, inventory: { ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "absent", filters: 1 } } },
-  { label: "network inventory unreadable", mxc: NO_CONTAINER, inventory: { ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "cannot-read", filters: 0 } } },
-  { label: "account inventory probe failed", mxc: NO_CONTAINER, inventory: new Error("inventory unavailable") },
+  { label: "account group remains", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, user: { ...EMPTY_ACCOUNT_INVENTORY.user, groupExists: true } } },
+  { label: "account setup marker remains", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, user: { ...EMPTY_ACCOUNT_INVENTORY.user, markerVersion: 1 } } },
+  { label: "network filters remain", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "absent", filters: 1 } } },
+  { label: "network inventory unreadable", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "cannot-read", filters: 0 } } },
+  { label: "account inventory probe failed", mxc: NO_CONTAINER, available: true, inventory: new Error("inventory unavailable") },
   { label: "container API present", mxc: { ...MXC_OLD, baseContainerApiPresent: true }, deps: NO_ACCOUNT_BACKEND },
   { label: "container API fact missing", mxc: MXC_OLD, deps: NO_ACCOUNT_BACKEND },
   { label: "contradictory container facts", mxc: { ...NO_CONTAINER, baseContainerApiPresent: true }, deps: NO_ACCOUNT_BACKEND },
@@ -930,13 +787,13 @@ it.each([
   { label: "launcher mismatched", mxc: { ...MXC_OLD, reason: "launcher-mismatch" }, deps: NO_ACCOUNT_BACKEND },
   { label: "probe failed", mxc: { ...MXC_OLD, reason: "probe-failed" }, deps: NO_ACCOUNT_BACKEND },
   { label: "runtime root unproved", mxc: NO_CONTAINER, deps: NO_ACCOUNT_BACKEND, rootFailed: true },
-  { label: "account dependency missing", mxc: NO_CONTAINER, deps: SRT_WIN_MISSING },
-  { label: "account dependency integrity failed", mxc: NO_CONTAINER, deps: {
+  { label: "account dependency missing", mxc: NO_CONTAINER, available: true, deps: SRT_WIN_MISSING },
+  { label: "account dependency integrity failed", mxc: NO_CONTAINER, available: true, deps: {
     errors: ["helper integrity check failed"], warnings: [], dependencyFailure: { code: "srt-win-integrity-mismatch" },
   } },
-  { label: "account setup failed", mxc: NO_CONTAINER, deps: { errors: ["setup failed"], warnings: [] } },
-  { label: "contradictory account result", mxc: NO_CONTAINER, deps: { ...NO_ACCOUNT_BACKEND, errors: ["setup failed"] } },
-  { label: "backend ready", mxc: NO_CONTAINER, deps: { errors: [], warnings: [] } },
+  { label: "account setup failed", mxc: NO_CONTAINER, available: true, deps: { errors: ["setup failed"], warnings: [] } },
+  { label: "contradictory account result", mxc: NO_CONTAINER, available: true, deps: { ...NO_ACCOUNT_BACKEND, errors: ["setup failed"] } },
+  { label: "backend ready", mxc: NO_CONTAINER, available: true, deps: { errors: [], warnings: [] } },
 ])("projects settings and admits unconfined inference only with boot evidence: $label", async ({ mxc, deps, response, available, rootFailed, inventory }) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   try {
@@ -968,7 +825,7 @@ it.each([
     await initSandboxGate(harness.context(false, false));
     if (response) expect(run).toHaveBeenCalledOnce();
     if (inventory !== undefined) {
-      expect(getWindowsSandboxSubstrate()?.accountBackendAbsent).toBe(available ? true : undefined);
+      expect(h.accountInventory).not.toHaveBeenCalled();
     }
 
     const settingsService = {
@@ -984,8 +841,8 @@ it.each([
     expect.soft(Object.hasOwn(embeddingSettings, "localInferenceWithoutSandbox")).toBe(Boolean(available));
     if (available) {
       expect(assertLocalEmbeddingRuntime(undefined, await refreshWindowsBackgroundAdmission())).toBe("unconfined");
-      expect(h.accountInventory.mock.calls.length).toBeGreaterThan(1);
-      h.accountInventory.mockResolvedValue({ ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "cannot-read", filters: 0 } });
+      expect(h.accountInventory).not.toHaveBeenCalled();
+      h.detectMxc.mockResolvedValue(MXC_OLD);
       expect((await refreshWindowsBackgroundAdmission()).areSwitchesAvailable()).toBe(false);
     }
     else await expect((async () => memoryMap.build(undefined, "11111111-1111-4111-8111-111111111111",
@@ -998,6 +855,33 @@ it.each([
 });
 
 describe("initSandboxGate — Windows MXC substrate", () => {
+  it.each([
+    [true, false],
+    [false, true],
+  ])("starts the relay for shell=%s and worker=%s when the host has no container backend", async (shell, worker) => {
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OLD);
+
+    await initSandboxGate(harness.context(shell, worker));
+
+    expect(h.checkDeps).not.toHaveBeenCalled();
+    expect(h.initialize).toHaveBeenCalledOnce();
+    expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: shell ? "approved-host" : "none", extensions: "none" });
+    expect(detectSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
+  });
+
+  it("does not probe or initialize the legacy account on a provisioned host", async () => {
+    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+    h.detectMxc.mockResolvedValue(MXC_OLD);
+
+    await initSandboxGate(harness.context(true, true));
+
+    expect(h.checkDeps).not.toHaveBeenCalled();
+    expect(h.initialize).toHaveBeenCalledOnce();
+    expect(h.initialize.mock.calls[0]?.[0]?.windows).toEqual({ externalConfinement: true });
+  });
+
   it("withholds boot shell evidence when the measured launcher changes before publication", async () => {
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1044,63 +928,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.startProbe).not.toHaveBeenCalled();
   });
 
-  it.each([["slow", MXC_OK, "mxc"], ["hung", MXC_OLD, "approved-host"]] as const)("reaches ready while a %s ACL stamp remains pending", async (_delay, mxc, shells) => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(mxc);
-    let finishStamp!: () => void;
-    const stamp = new Promise<void>(resolve => { finishStamp = resolve; });
-    h.initialize.mockImplementation(async settings => {
-      if (!settings.windows?.backgroundInitialization) await stamp;
-      return { windowsIsolation: stamp.then(() => ({ status: "ready" })), isCurrent: () => true };
-    });
-    let ready = false;
-    const boot = initSandboxGate(harness.context(true, true)).then(() => { ready = true; });
-    try {
-      await vi.waitFor(() => expect(ready).toBe(true));
-      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells, extensions: "none" }));
-      const plan = getHostShellExecutionPlan();
-      expect(plan).toMatchObject(shells === "mxc"
-        ? { mode: "asrt", substrate: "mxc", sandboxed: true }
-        : { mode: "plain", substrate: "none", sandboxed: false, requiresExplicitUserApproval: true });
-      if (shells !== "mxc") {
-        expect(decidePermission({
-          tool: { name: "powershell", source: "builtin", kind: "shell" }, mode: "strict", headless: false,
-          shell: { sandboxed: plan.sandboxed, readOnlyProven: true, unproven: false, destructive: false },
-        })).toMatchObject({ outcome: "ask" });
-      }
-      expect(detectSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
-      expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
-      expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
-    } finally {
-      finishStamp();
-      await boot;
-    }
-  });
-
-  it("keeps packaged extension holders unavailable without a record after the account stamp succeeds", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    let finishStamp!: (result: { status: "ready" }) => void;
-    h.initialize.mockResolvedValue({ windowsIsolation: new Promise(resolve => { finishStamp = resolve; }), isCurrent: () => true });
-
-    await initSandboxGate({ ...harness.context(true, true), host: createBootHostFixture({ isPackaged: true }) });
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" }));
-    const pendingPlan = getHostShellExecutionPlan();
-    finishStamp({ status: "ready" });
-
-    await vi.waitFor(() => {
-      expect(detectSandboxCapability().confines).toEqual({ filesystem: true, process: false, network: true });
-      expect(getWindowsSandboxSubstrate()).toMatchObject({
-        shells: "mxc", extensions: "none",
-        extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "native-validation-required" },
-      });
-    });
-    expect(isMxcExtensionBackendSelected()).toBe(false);
-    expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
-    expect(pendingPlan).toMatchObject({ substrate: "mxc", sandboxed: true });
-    expect(h.initialize).toHaveBeenCalledOnce();
-  });
-
   it("keeps packaged extension holders unavailable without a record on proxy-only boot", async () => {
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1115,56 +942,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
-  it.each(["failed", "timed out after 60000ms"])("keeps the degraded route and diagnostic after a late stamp %s", async failure => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    let finishStamp!: (result: { status: "failed"; error: Error }) => void;
-    h.initialize.mockResolvedValue({ windowsIsolation: new Promise(resolve => { finishStamp = resolve; }), isCurrent: () => true });
-
-    await initSandboxGate(harness.context(true, true));
-    finishStamp({ status: "failed", error: new Error(`srt-win acl stamp ${failure}`) });
-
-    await vi.waitFor(() => expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining(`srt-win acl stamp ${failure}`)));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none" });
-    expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
-    expect(detectSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
-    expect(getSandboxBootOutcome()).toMatchObject({ reason: "activate-windows-mxc-proxy-only", causes: ["init-failed"] });
-    expect(h.initialize).toHaveBeenCalledOnce();
-  });
-
-  it("publishes the unavailable startup diagnostic after late failure without containers", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(MXC_OLD);
-    let finishStamp!: (result: { status: "failed"; error: Error }) => void;
-    h.initialize.mockResolvedValue({ windowsIsolation: new Promise(resolve => { finishStamp = resolve; }), isCurrent: () => true });
-
-    await initSandboxGate(harness.context(true, true));
-    finishStamp({ status: "failed", error: new Error("srt-win acl stamp failed") });
-
-    await vi.waitFor(() => expect(getSandboxBootOutcome()).toMatchObject({
-      action: "degrade", reason: "degrade-windows-init-failed", causes: ["init-failed"],
-    }));
-    expect(getHostShellExecutionPlan()).toMatchObject({ sandboxed: false, requiresExplicitUserApproval: true });
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none", shells: "approved-host" });
-  });
-
-  it.each(["ready", "failed"] as const)("ignores a stale %s stamp result after its session ends", async status => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    let finishStamp!: (result: { status: "ready" } | { status: "failed"; error: Error }) => void;
-    let current = true;
-    h.initialize.mockResolvedValue({ windowsIsolation: new Promise(resolve => { finishStamp = resolve; }), isCurrent: () => current });
-    await initSandboxGate(harness.context(true, true));
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" }));
-    const outcome = getSandboxBootOutcome();
-    finishStamp(status === "ready" ? { status } : { status, error: new Error("retired stamp") });
-    current = false;
-    await Promise.resolve();
-    expect(getSandboxBootOutcome()).toBe(outcome);
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none" });
-    expect(detectSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
-  });
-
   it("MXC without srt-win: starts ASRT as the proxy only and runs agent shells in containers", async () => {
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1176,8 +953,8 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getSandboxBootOutcome()).toMatchObject({
       action: "activate",
       reason: "activate-windows-mxc-proxy-only",
-      dependencyErrors: SRT_WIN_MISSING.errors,
-      causes: ["windows-sandbox-missing"],
+      dependencyErrors: [],
+      causes: [],
     });
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel" }));
     expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
@@ -1185,18 +962,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     // Never claim confinement outside the containers.
     expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
     expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
-  });
-
-  it("uses containers for shells and leaves extensions without a backend on an account-only boot", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(MXC_OK);
-
-    await initSandboxGate(harness.context(true, true));
-
-    expect(h.initialize.mock.calls[0]?.[0]).toHaveProperty("windows.backgroundInitialization", true);
-    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "deps-present" });
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" }));
-    expect(getHostShellExecutionPlan().substrate).toBe("mxc");
   });
 
   it("srt-win without MXC: approved-host shells and a shared identity, with the MXC reason recorded and logged", async () => {
@@ -1219,25 +984,24 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     );
   });
 
-  it("neither: degrades and records that nothing is confined", async () => {
+  it("starts the relay when nothing can confine the shell", async () => {
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OLD);
 
     await initSandboxGate(harness.context(true, false));
 
-    expect(h.initialize).not.toHaveBeenCalled();
-    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade" });
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
+    expect(h.initialize).toHaveBeenCalledOnce();
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", extensions: "none" });
     const plan = getHostShellExecutionPlan();
-    expect(plan).toMatchObject({ mode: "plain", sandboxed: false, fallbackReason: "requested-sandbox-unavailable", requiresExplicitUserApproval: true });
+    expect(plan).toMatchObject({ mode: "plain", sandboxed: false, fallbackReason: "active-sandbox-not-shell-contained", requiresExplicitUserApproval: true });
     expect(requiresUnsandboxedShellAsk(plan)).toBe(true);
     expect(plan.capability.confines).toEqual({ filesystem: false, process: false, network: false });
     expect(decidePermission({
       tool: { name: "powershell", source: "builtin", kind: "shell" }, mode: "strict", headless: false,
       shell: { sandboxed: plan.sandboxed, readOnlyProven: true, unproven: false, destructive: false },
     })).toMatchObject({ outcome: "ask" });
-    expect(getSandboxBootOutcome()).toMatchObject({ onSignal: "default-settings", causes: ["windows-sandbox-missing"] });
-    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining("NO OS isolation"));
+    expect(h.checkDeps).not.toHaveBeenCalled();
   });
 
   it("never aborts on Windows: an explicit extension request without srt-win still gets contained shells and a loud warning", async () => {
@@ -1439,25 +1203,6 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getHostShellExecutionPlan().substrate).not.toBe("mxc");
   });
 
-  it("retries as the proxy only when srt-win passes its check but fails to start, so shells still run in containers", async () => {
-    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    h.initialize
-      .mockRejectedValueOnce(new Error("srt-win acl stamp timed out after 60000ms"))
-      .mockResolvedValueOnce(undefined);
-
-    await initSandboxGate(harness.context(true, true));
-
-    expect(h.initialize).toHaveBeenCalledTimes(2);
-    expect(h.initialize.mock.calls[0]?.[0]).toHaveProperty("windows.backgroundInitialization", true);
-    expect(h.initialize.mock.calls[1]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
-    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" }));
-    expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
-    expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
-    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining("srt-win acl stamp timed out"));
-  });
-
   it("does not retry a failed srt-win start when MXC is unavailable", async () => {
     h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OLD);
@@ -1603,8 +1348,8 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getSandboxBootOutcome()).toMatchObject({
       action: "activate",
       reason: "activate-windows-mxc-proxy-only",
-      dependencyErrors: SRT_WIN_MISSING.errors,
-      causes: ["windows-sandbox-missing"],
+      dependencyErrors: [],
+      causes: [],
     });
     expect(detectSandboxCapability()).toMatchObject({
       kind: "asrt",
@@ -1807,14 +1552,14 @@ describe("release-gate record at boot", () => {
     },
   );
 
-  it("selects the ready fallback after a shared container loss", async () => {
+  it("leaves certified extensions without a backend after shared container loss", async () => {
     h.loadRecord.mockReturnValue(record());
     h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.startProbe.mockResolvedValue(failedStart(SHARED_LOSS[0]));
     await initSandboxGate(harness.context(false, true));
     expect(getWindowsSandboxSubstrate()).toMatchObject({
-      extensions: "srt-win", extensionPlan: { selectedBackend: "srt-win", readiness: "fallback", reason: "unverified-session" },
+      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "unverified-session" },
     });
   });
 
@@ -1906,35 +1651,6 @@ describe("boot messages follow the effective plan", () => {
     expect(initLabel()).toBe("proxy only, shells on the approved host route");
   });
 
-  it.each((["startup", "background"] as const).flatMap(when => [true, false].map(shells => ({ when, shells }))))(
-    "does not claim unisolated extensions when the account sandbox fails and containers stay ready ($when, shells: $shells)",
-    async ({ when, shells }) => {
-      h.loadRecord.mockReturnValue(record);
-      h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-      h.detectMxc.mockResolvedValue(MXC_OK);
-      failAccount(when);
-      await initSandboxGate(harness.context(shells, true));
-      await vi.waitFor(() => expect(warnings().some(line => line.includes("(srt-win) failed to start"))).toBe(true));
-      expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
-      expect(warnings().filter(line => line.includes("NO OS isolation"))).toEqual([]);
-      expect(warnings().some(line => line.includes("agent shells"))).toBe(when === "startup" && shells);
-    });
-
-  it.each([
-    { when: "startup", shells: true },
-    { when: "background", shells: true },
-    { when: "background", shells: false },
-  ] as const)("names the per-start approval floor when the account sandbox fails with no extension backend ($when, shells: $shells)",
-    async ({ when, shells }) => {
-      h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
-      h.detectMxc.mockResolvedValue(MXC_OK);
-      failAccount(when);
-      await initSandboxGate(harness.context(shells, true));
-      const floor = "each wait for a per-start approval and then run with NO OS isolation; a start nobody can approve is refused";
-      await vi.waitFor(() => expect(warnings().filter(line => line.includes(floor))).toHaveLength(1));
-      expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none", extensionPlan: { readiness: "unavailable" } });
-      expect(warnings().filter(line => line.includes("NO OS isolation"))).toHaveLength(1);
-    });
 });
 
 describe("one start probe owner per boot", () => {

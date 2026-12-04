@@ -122,8 +122,8 @@ const ANALYSIS_LIMIT_COMMAND = [0, 1, 2, 3, 4, 5, 6].map(index => `if test -f q$
 type StartOptions = Parameters<typeof assertExtensionStartAllowed>[0];
 type ExtensionState = NonNullable<Parameters<typeof planWindowsSandbox>[0]["extensionMxc"]>;
 
-function publishExtensionPlan(extensionMxc: ExtensionState, srtWinReady = false): string {
-  const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc: { state: "available" }, extensionMxc, windowsBuild: null, srtWinReady });
+function publishExtensionPlan(extensionMxc: ExtensionState): string {
+  const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc: { state: "available" }, extensionMxc, windowsBuild: null });
   setWindowsSandboxSubstrate(substrate);
   return `${substrate.extensionPlan?.readiness}:${substrate.extensionPlan?.reason}`;
 }
@@ -344,7 +344,7 @@ const ROWS: readonly Row[] = [
     core: { reason: "registry-code" },
     observe: () => {
       setProcessPlatform("win32");
-      expect(publishExtensionPlan({ state: "unavailable", reason: "runtime-start-failed" }, true)).toBe("fallback:runtime-start-failed");
+      expect(publishExtensionPlan({ state: "unavailable", reason: "runtime-start-failed" })).toBe("unavailable:runtime-start-failed");
       return extensionStart({ backend: "mxc" });
     } },
   // No setting answers it. The waiver is observed: a person's yes starts one start, and the same yes does not start a second.
@@ -412,9 +412,8 @@ const ROWS: readonly Row[] = [
       expect(classifyMxcExtensionReadiness({ ...READY, ancestorQueriesSupported: false })).toEqual({ state: "unavailable", reason: "ancestor-policy-unsupported" });
       expect(classifyMxcReleaseGate(RELEASE_GATE)).toEqual({ state: "available" });
       expect(classifyMxcReleaseGate({ ...RELEASE_GATE, otherListenerRefused: false })).toEqual({ state: "unavailable", reason: "endpoint-isolation-unverified" });
-      const fallback = { version: "0.0.80", ready: false };
-      expect(planWindowsExtensionHolder({ requested: true, mxc: { state: "checking" }, fallback }).readiness).toBe("checking");
-      const settled = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "readiness-deadline" }, fallback });
+      expect(planWindowsExtensionHolder({ requested: true, mxc: { state: "checking" } }).readiness).toBe("checking");
+      const settled = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "readiness-deadline" } });
       return { outcome: "state", reason: `${settled.readiness}:${settled.reason}` };
     } },
   // Host-owned code: the extension-start floor never asks about it, and its own gate decides. Today that gate refuses with
@@ -446,7 +445,7 @@ const ROWS: readonly Row[] = [
     today: { outcome: "contained", reason: "shells=mxc substrate=mxc" },
     observe: () => {
       setProcessPlatform("win32");
-      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null, srtWinReady: false });
+      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null });
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());

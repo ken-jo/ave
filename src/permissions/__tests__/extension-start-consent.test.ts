@@ -27,9 +27,9 @@ const ATTENDED = { sessionId: "s1", attended: true };
 const HEADLESS = { sessionId: "s1", attended: false };
 
 type ExtensionState = NonNullable<Parameters<typeof planWindowsSandbox>[0]["extensionMxc"]>;
-function publish(extensionMxc: ExtensionState, admittedAncestorBackend?: "srt-win"): void {
+function publish(extensionMxc: ExtensionState, admittedAncestorBackend?: "mxc"): void {
   const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc: { state: "available" }, extensionMxc,
-    windowsBuild: null, srtWinReady: false, ...(admittedAncestorBackend ? { admittedAncestorBackend } : {}) });
+    windowsBuild: null, ...(admittedAncestorBackend ? { admittedAncestorBackend } : {}) });
   setWindowsSandboxSubstrate(substrate);
 }
 
@@ -270,7 +270,7 @@ describe("extension start states a consent does not answer", () => {
     setExtensionStartAsker(fakeAsker(["yes"]));
     const authority = await requestExtensionStartConsent(start("plugin-child:a"), ATTENDED);
     __resetWindowsSandboxSubstrateForTest();
-    publish({ state: "unavailable", reason: "runtime-start-failed" }, "srt-win");
+    publish({ state: "unavailable", reason: "runtime-start-failed" }, "mxc");
     expect(getExtensionBackendPlan()).toMatchObject({ readiness: "rejected", reason: "ancestor-already-admitted" });
     expect(gate("plugin-child:a", undefined)).toBe("extension-readiness-refused");
     expect(gate("plugin-child:a", authority, true)).toBe("extension-readiness-refused");
@@ -447,7 +447,7 @@ describe("extension start states a consent does not answer", () => {
 
   it("cannot publish a checking plan, so no start meets one", () => {
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc: { state: "available" },
-      extensionMxc: { state: "unavailable", reason: "runtime-start-failed" }, windowsBuild: null, srtWinReady: false });
+      extensionMxc: { state: "unavailable", reason: "runtime-start-failed" }, windowsBuild: null });
     expect(() => setWindowsSandboxSubstrate({ ...substrate, extensionPlan: { ...substrate.extensionPlan, readiness: "checking", reason: "checking" } as NonNullable<typeof substrate.extensionPlan> }))
       .toThrow("cannot be published");
   });
@@ -811,18 +811,18 @@ describe("extension start after the backend readiness deadline expired", () => {
     publish({ state: "unavailable", reason: "runtime-start-failed" });
     expect(hostOwned()).toBe("passed-to-own-gate");
     __resetWindowsSandboxSubstrateForTest();
-    publish({ state: "unavailable", reason: "runtime-start-failed" }, "srt-win");
+    publish({ state: "unavailable", reason: "runtime-start-failed" }, "mxc");
     expect(hostOwned()).toBe("extension-readiness-refused");
   });
 });
 
 describe("a start after boot found the container substrate lost", () => {
   // The plan boot publishes on a proxy-only start once its start probe reports a shared container loss and no fallback.
-  const publishLost = (shellRequested: boolean, admittedAncestorBackend?: "mxc" | "srt-win") => {
+  const publishLost = (shellRequested: boolean, admittedAncestorBackend?: "mxc" | "none") => {
     __resetWindowsSandboxSubstrateForTest();
     const lost = { state: "unavailable", reason: "unverified-session" } as const;
     setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested, workerRequested: true, mxc: lost, extensionMxc: lost,
-      windowsBuild: null, srtWinReady: false, ...(admittedAncestorBackend ? { admittedAncestorBackend } : {}) }, "proxy-only"));
+      windowsBuild: null, ...(admittedAncestorBackend ? { admittedAncestorBackend } : {}) }, "proxy-only"));
   };
 
   it.each([true, false])("asks once per attended start, starts no headless one and refuses a descendant (shells: %s)", async (shellRequested) => {
@@ -839,7 +839,7 @@ describe("a start after boot found the container substrate lost", () => {
     expect(asker.ask).toHaveBeenCalledTimes(2);
     expect(await requestExtensionStartConsent(start("mcp-stdio:b"), HEADLESS)).toBe("unavailable");
     expect(gate("mcp-stdio:b", undefined, true)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);
-    for (const ancestor of ["mxc", "srt-win"] as const) {
+    for (const ancestor of ["mxc", "none"] as const) {
       publishLost(shellRequested, ancestor);
       expect(gate("plugin-child:c", undefined, true)).toBe("extension-readiness-refused");
     }

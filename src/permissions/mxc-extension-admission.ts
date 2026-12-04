@@ -110,7 +110,6 @@ export async function admitMxcExtensionStart(admission: MxcExtensionAdmission, i
         observed = classifyMxcExtensionReadiness(started.evidence);
         return started.evidence;
       },
-      fallback: { version: "0.0.80", ready: false },
       // This holder is itself being admitted under the selected MXC plan: no fallback, no other backend.
       admittedAncestorBackend: () => "mxc",
       signal: input.signal,

@@ -14,7 +14,7 @@ import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
 import { isMxcHostLimitation, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessContractError, MxcWritableDenyAncestorError, WindowsExtensionDefinitionChangedError, type MxcHostLimitation, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
-import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
+import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
@@ -262,10 +262,12 @@ export async function startWindowsExtension<T>(
   const eligible = trustedWindowsEligibility(input);
   const retry = getTrustedWindowsRetry(input?.waitingKey);
   const mxcSelected = () => adapter.mxcSelected() || (retry !== undefined && adapter.retryMxc === true && windowsExtensionContainerReady());
-  const platformCandidate = Boolean(eligible && !mxcSelected() && windowsExtensionPlatformCandidate());
-  if (retry && !mxcSelected() && !isWindowsExtensionAccountConfinementActive()
+  const selectedAtEntry = mxcSelected();
+  const platformCandidate = Boolean(eligible && !selectedAtEntry && windowsExtensionPlatformCandidate());
+  if (retry && !mxcSelected()
     && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")) throw refusal();
-  if (!mxcSelected() && !platformCandidate) return adapter.ordinary(retry !== undefined);
+  if (process.platform === "win32" && input?.confinedAncestor && !selectedAtEntry) throw refusal();
+  if (!selectedAtEntry && !platformCandidate) return adapter.ordinary(retry !== undefined);
   return adapter.managed(async <P>(managed: ManagedExtensionAdapter<P>) => {
     for (;;) {
       const classification = eligible && windowsExtensionBackendAllowsHost(true);
@@ -282,7 +284,7 @@ export async function startWindowsExtension<T>(
           limitation = error;
         }
       }
-      if (!input || !eligible) throw refusal();
+      if (!input || !eligible || (selectedAtEntry && !limitation)) throw refusal();
       try {
         return await startTrustedWindowsExtension(input, eligible, managed, limitation);
       } catch (error) {
@@ -332,12 +334,8 @@ async function startTrustedWindowsExtension<T>(
       assertMxcExtensionSupervisorArtifacts();
       cause = { kind: "verified-mxc-limitation", code: limitation.code, scope: limitation.scope };
     } else {
-      const { account, container } = WINDOWS_BACKEND_EVIDENCE;
-      const plan = getExtensionBackendPlan();
-      const accountDisabled = plan?.selectedBackend === "none" && plan.readiness === "off";
-      const [mxc, accountEvidence] = await Promise.all([container.refresh(), accountDisabled ? undefined : account.refresh()]);
-      if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
-        || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
+      const mxc = await WINDOWS_BACKEND_EVIDENCE.container.refresh();
+      if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined) throw refusal();
       cause = { kind: "unsupported-isolation-backend", code: mxc.platformIncompatibility };
     }
     signal.throwIfAborted();
@@ -348,7 +346,7 @@ async function startTrustedWindowsExtension<T>(
       throw new TrustedWindowsDesktopRequiredError(
         { key: input.waitingKey, identity: startKey }, { cause, generation: launch.generation },
         () => {
-          if (windowsExtensionContainerReady() || isWindowsExtensionAccountConfinementActive()) return "confined";
+          if (windowsExtensionContainerReady()) return "confined";
           return cause.kind === "unsupported-isolation-backend" && windowsExtensionPlatformCandidate()
             && getAveHomePrivacyFailure() === undefined ? "no-backend" : "refused";
         },
@@ -410,15 +408,20 @@ async function startTrustedWindowsExtension<T>(
       if (!limitation && windowsExtensionContainerReady()) {
         return { route: "mxc", process: await adapter.mxc({ assertDefinitionCurrent }) };
       }
+      let absence: Awaited<ReturnType<typeof WINDOWS_BACKEND_EVIDENCE.container.refresh>>;
       const launched = await startWindowsExtensionJob({
         signal, attempt,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
         image: definition.image.path, cwd: definition.cwd.path, args: definition.argv, environment: launchEnvironment,
         beforeCreate: async () => {
           if (attempt.needsHandoff("host")) await attempt.handoff("host");
+          if (cause.kind === "unsupported-isolation-backend") absence = await WINDOWS_BACKEND_EVIDENCE.container.refresh();
         },
         assertCreate: () => {
           assertDefinitionCurrent();
+          if (cause.kind === "unsupported-isolation-backend"
+            && (!windowsExtensionPlatformCandidate() || absence?.state !== "absent" || absence.platformIncompatibility !== cause.code
+              || !WINDOWS_BACKEND_EVIDENCE.container.isCurrent(absence))) throw refusal();
           assertManagedChildProcessAdmissionOpen(startKey);
           if (!permit.spend()) throw refusal();
         },

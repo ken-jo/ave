@@ -23,7 +23,7 @@ const state = vi.hoisted(() => ({
   accountOperational: vi.fn(async () => true), accountInventory: vi.fn(async (): Promise<object> => ({})),
   containerInventory: vi.fn(async (): Promise<object> => ({})), containerStart: vi.fn(async (): Promise<object> => ({})),
   plan: undefined as Pick<SandboxWindowsExtensionPlan, 'selectedBackend' | 'readiness' | 'reason'> | undefined,
-  substrate: undefined as Pick<SandboxWindowsSubstrateInfo, 'mxc' | 'srtWinReady' | 'accountBackendAbsent' | 'shells'> | undefined,
+  substrate: undefined as Pick<SandboxWindowsSubstrateInfo, 'mxc' | 'shells'> | undefined,
 }));
 vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnMxcBundledHolder: state.spawnMxc }));
 vi.mock('../../../permissions/asrt-sandbox.js', () => ({
@@ -61,8 +61,8 @@ let unregister: (() => void) | undefined;
 const policy = async (preference: boolean | undefined) => (await refreshWindowsBackgroundAdmission()).searchIndexPolicy(preference);
 const switches = async () => (await refreshWindowsBackgroundAdmission()).areSwitchesAvailable();
 const runtime = async (preference?: boolean) => assertLocalEmbeddingRuntime(preference, await refreshLocalInferenceAdmission());
-const ACCOUNT_ROUTE = { mxc: { state: 'unavailable', reason: 'container-unavailable' }, srtWinReady: true, shells: 'approved-host' } as const;
-const CONTAINER_ROUTE = { mxc: { state: 'available' }, srtWinReady: false, shells: 'mxc' } as const;
+const ACCOUNT_ROUTE = { mxc: { state: 'unavailable', reason: 'container-unavailable' }, shells: 'approved-host' } as const;
+const CONTAINER_ROUTE = { mxc: { state: 'available' }, shells: 'mxc' } as const;
 
 beforeEach(() => {
   setProcessPlatform('win32');
@@ -77,7 +77,7 @@ beforeEach(() => {
   invalidateWindowsBackendEvidence();
   state.plan = { selectedBackend: 'none', readiness: 'unavailable', reason: 'container-unavailable' };
   state.substrate = { mxc: { state: 'unavailable', reason: 'container-unavailable', containerBackendAbsent: true },
-    srtWinReady: false, accountBackendAbsent: true, shells: 'none' };
+    shells: 'none' };
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -190,14 +190,6 @@ describe('Windows local inference release gate', () => {
     expect(await runtime()).toBe('unconfined');
   });
 
-  it('preserves the active offline sandbox independently of the preference', async () => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-    state.confined = true;
-    state.substrate = ACCOUNT_ROUTE;
-    expect(await runtime(false)).toBe('offline-sandbox');
-    expect(await switches()).toBe(false);
-  });
-
   it('defaults to indexing and honors an explicit pause without complete packaged evidence', async () => {
     expect(await policy(undefined)).toBe('enabled');
     expect(await policy(false)).toBe('paused');
@@ -227,12 +219,17 @@ describe('Windows local inference release gate', () => {
     expect(await runtime()).toBe('unconfined');
   });
 
-  it('treats a live account runtime contradicting the absence record as inactive', async () => {
+  it('keeps both background switches with typed absence and residual account artifacts', async () => {
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     state.confined = true;
-    expect(await switches()).toBe(false);
-    expect(await policy(false)).toBe('inactive');
-    expect(await policy(true)).toBe('inactive');
+    state.substrate = { ...state.substrate!, shells: 'approved-host' };
+    state.accountInventory.mockRejectedValue(new Error('inventory unavailable'));
+    expect(await switches()).toBe(true);
+    expect(await runtime()).toBe('unconfined');
+    expect(await policy(false)).toBe('paused');
+    expect(await policy(true)).toBe('enabled-with-recovery');
+    expect(state.accountInventory).not.toHaveBeenCalled();
+    expect(state.accountOperational).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -241,9 +238,8 @@ describe('Windows local inference release gate', () => {
     ['pending plan', () => { state.plan = { selectedBackend: 'none', readiness: 'checking', reason: 'checking' }; }],
     ['rejected plan', () => { state.plan = { selectedBackend: 'none', readiness: 'rejected', reason: 'request-rejected' }; }],
     ['readiness deadline', () => { state.plan = { selectedBackend: 'none', readiness: 'unavailable', reason: 'readiness-deadline' }; }],
-    ['unproved runtime root', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'runtime-root-unproved' }, srtWinReady: false, shells: 'none' }; }],
-    ['installed account backend', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'container-unavailable' }, srtWinReady: true, shells: 'none' }; }],
-    ['inconclusive container probe', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'probe-failed' }, srtWinReady: false, shells: 'none' }; }],
+    ['unproved runtime root', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'runtime-root-unproved' }, shells: 'none' }; }],
+    ['inconclusive container probe', () => { state.substrate = { mxc: { state: 'unavailable', reason: 'probe-failed' }, shells: 'none' }; }],
   ] as const)('refuses the host route with %s', async (_name, configure) => {
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     configure();
@@ -251,8 +247,6 @@ describe('Windows local inference release gate', () => {
   });
 
   it.each([
-    ['account egress or identity proof', ACCOUNT_ROUTE, () => { state.confined = true; }, () => state.accountOperational.mockResolvedValue(false)],
-    ['account proof that cannot be gathered', ACCOUNT_ROUTE, () => { state.confined = true; }, () => state.accountOperational.mockRejectedValue(new Error('helper failed'))],
     ['native container startup', CONTAINER_ROUTE, () => {}, () => state.containerStart.mockResolvedValue({ state: 'unavailable', reason: 'powershell-start-failed' })],
     ['a container start that cannot be attempted', CONTAINER_ROUTE, () => {}, () => state.containerStart.mockRejectedValue(new Error('launcher failed'))],
   ] as const)('stops indexing when a published route loses %s with every boot record intact', async (_name, substrate, start, lose) => {
@@ -267,9 +261,6 @@ describe('Windows local inference release gate', () => {
   });
 
   it.each([
-    ['an account backend that is now present', () => state.accountInventory.mockResolvedValue({ errors: [], warnings: [] })],
-    ['an account backend that is now degraded', () => state.accountInventory.mockResolvedValue({ ...NO_ACCOUNT, warnings: ['inventory incomplete'] })],
-    ['an account backend that cannot be queried', () => state.accountInventory.mockRejectedValue(new Error('inventory failed'))],
     ['a container backend that is now present', () => state.containerInventory.mockResolvedValue({ state: 'available', windowsBuild: null })],
     ['a container backend that is now degraded', () => state.containerInventory.mockResolvedValue({ ...NO_CONTAINER, baseContainerApiPresent: true })],
     ['a container backend that cannot be queried', () => state.containerInventory.mockRejectedValue(new Error('probe failed'))],
@@ -317,28 +308,6 @@ describe('Windows local inference release gate', () => {
     expect.soft(released.areSwitchesAvailable()).toBe(false);
     expect.soft(released.searchIndexPolicy(true)).toBe('inactive');
     expect((await refreshWindowsBackgroundAdmission()).areSwitchesAvailable()).toBe(true);
-  });
-
-  it.each([false, true])('keeps each probe receipt when a fast backend changes next to a shared slow backend (first clean: %s)', async firstClean => {
-    unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-    const slow = deferred<object>();
-    const rejected = { ...NO_ACCOUNT, warnings: ['inventory incomplete'] };
-    state.accountInventory.mockResolvedValueOnce(firstClean ? NO_ACCOUNT : rejected)
-      .mockResolvedValueOnce(firstClean ? rejected : NO_ACCOUNT);
-    state.containerInventory.mockReturnValue(slow.promise);
-
-    const first = refreshWindowsBackgroundAdmission();
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const second = refreshWindowsBackgroundAdmission();
-    await new Promise<void>(resolve => setImmediate(resolve));
-    slow.resolve(NO_CONTAINER);
-    const [earlier, later] = await Promise.all([first, second]);
-    expect(state.accountInventory).toHaveBeenCalledTimes(2);
-    expect(state.containerInventory).toHaveBeenCalledOnce();
-    expect.soft(earlier.areSwitchesAvailable()).toBe(false);
-    expect.soft(earlier.searchIndexPolicy(true)).toBe('inactive');
-    expect.soft(() => assertLocalEmbeddingRuntime(true, earlier)).toThrow(expect.objectContaining({ code: 'local-runtime-unavailable' }));
-    expect(later.areSwitchesAvailable()).toBe(!firstClean);
   });
 
   it('revokes a settled admission as soon as its replacement begins', async () => {
@@ -415,45 +384,4 @@ it('keeps a stored pause across release evidence withdrawal without opening SQLi
   } finally {
     repository.closeSearchIndex();
   }
-});
-
-it('a late search cannot reuse an earlier batch account receipt', async () => {
-  unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-  const container = deferred<object>();
-  state.containerInventory.mockReturnValue(container.promise);
-  const aveDir = indexDirs.track(mkdtempSync(join(tmpdir(), 'ave-index-batch-')));
-  const initial = new SessionRepository({ aveDir });
-  const sessionId = 'aaaaaaaa-1111-2222-3333-444444444444';
-  await initial.saveSession(sessionId, [{ role: 'user', content: 'indexed result' }]);
-  initial.closeSearchIndex();
-  const repository = new SessionRepository({ aveDir, ...sessionSearchIndexPolicySource(() => true) });
-  const bootCheck = repository.verifyOrRebuildSearchIndex();
-  try {
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(state.accountInventory).toHaveBeenCalledTimes(1);
-    state.accountInventory.mockResolvedValue({ ...NO_ACCOUNT, warnings: ['late inventory failure'] });
-    const search = repository.searchSessionsWithCurrentPolicy('indexed result');
-    container.resolve(NO_CONTAINER);
-    await bootCheck;
-    expect.soft(await search).toEqual([]);
-    expect.soft(state.accountInventory).toHaveBeenCalledTimes(2);
-    expect((await refreshWindowsBackgroundAdmission()).areSwitchesAvailable()).toBe(false);
-  } finally {
-    container.resolve(NO_CONTAINER);
-    await bootCheck;
-    repository.closeSearchIndex();
-  }
-});
-
-it('revokes an account receipt when its verified helper identity changes', async () => {
-  unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-  state.confined = true;
-  state.substrate = ACCOUNT_ROUTE;
-  const admission = await refreshWindowsBackgroundAdmission();
-  expect(admission.searchIndexPolicy(true)).toBe('enabled-with-recovery');
-
-  state.accountHelperIdentity = 'account-helper-2';
-  expect.soft(admission.searchIndexPolicy(true)).toBe('inactive');
-  state.accountHelperIdentity = 'account-helper-1';
-  expect(admission.searchIndexPolicy(true)).toBe('inactive');
 });
