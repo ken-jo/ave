@@ -892,6 +892,35 @@ describe("PermissionsTab — explicit-approval policy editability", () => {
 });
 
 describe("PermissionsTab — OS sandbox toggle and capability rendering", () => {
+  it.each([
+    ["en", /this device’s network.*Direct connections.*local addresses are refused.*always refuses loopback and unspecified addresses.*Other destinations follow Ave’s network rules/u],
+    ["ko", /이 기기의 네트워크.*로컬 주소로 직접 연결할 수 없습니다.*루프백 주소와 미지정 주소를 항상 거부합니다.*그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다/u],
+  ] as const)("describes local port access and saves through security settings in %s", async (locale, description) => {
+    const previousLocale = getLocale();
+    setLocale(locale);
+    try {
+      const ave = installApi([]);
+      ave.permission.sandboxCapability.mockResolvedValue({ ...await ave.permission.sandboxCapability(), platform: "darwin" });
+      settingsApi().updateSettings.mockResolvedValue({ features: { isolatedCommandLocalPorts: true } });
+      await act(async () => { render(<PermissionsTab />); });
+      const control = screen.getByRole("switch", { name: t("permissionsTab.localPortsLabel") });
+      expect(control).toHaveAttribute("aria-checked", "false");
+      expect(control).toHaveAccessibleDescription(description);
+      fireEvent.click(control);
+      await waitFor(() => expect(control).toHaveAttribute("aria-checked", "true"));
+      expect(settingsApi().updateSettings).toHaveBeenCalledWith({ features: { isolatedCommandLocalPorts: true } });
+    } finally {
+      setLocale(previousLocale);
+    }
+  });
+
+  it("shows the private network namespace limit on Linux", async () => {
+    installApi([]);
+    await act(async () => { render(<PermissionsTab />); });
+    expect(screen.getByText(t("permissionsTab.localPortsLinuxLimit"))).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: t("permissionsTab.localPortsLabel") })).toBeNull();
+  });
+
   function settingsApi() {
     return window.aveApi as unknown as {
       getSettings: ReturnType<typeof vi.fn>;

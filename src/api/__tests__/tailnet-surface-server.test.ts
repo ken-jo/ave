@@ -30,6 +30,7 @@ import { unknownToolEffects } from "../../__tests__/support/tool-effect-resolver
 import * as fetchLoopback from "../../shared/fetch-loopback-listener.js";
 import { openEgressRelay, startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
+import { openInvocationProxyListener } from "../../permissions/egress-invocation-listener.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import * as allowedDirectories from "../../permissions/allowed-directories.js";
 import { TAILNET_OUTPUT_CARD_HEADER, TAILNET_WORK_DECISION_PATH, type TailnetWorkDecisionRequest, type TailnetWorkDecisionResponse, type TailnetWorkReview, type TailnetWorkReviewSnapshot } from "../../shared/tailnet-work-decisions.js";
@@ -423,6 +424,15 @@ describe("Tailnet observer HTTP boundary", () => {
       range.mockRestore();
       platform.mockRestore();
     }
+  });
+
+  it("reports an in-use address when a closed shell proxy is retaining its port", async () => {
+    const listener = await openInvocationProxyListener({
+      upstream: () => undefined,
+      retainPort: () => "until-quit",
+    });
+    await listener.close();
+    await expect(fixture({ port: listener.port })).rejects.toMatchObject({ code: "EADDRINUSE" });
   });
 
   it("binds only fixed literal loopback ports", async () => {

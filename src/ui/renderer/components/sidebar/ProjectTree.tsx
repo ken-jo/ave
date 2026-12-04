@@ -148,6 +148,7 @@ function SessionRow({
   onTogglePin,
   onOpenMenu,
   unread,
+  backgroundRunning,
   pendingAnswer = false,
   pendingCount = 0,
   responding,
@@ -183,6 +184,7 @@ function SessionRow({
   onOpenMenu?: (event: MouseEvent<HTMLElement>) => void;
   /** Marked unread — drawn as a dot plus a heavier title. */
   unread?: boolean;
+  backgroundRunning?: boolean;
   /** This conversation's turn is parked on a request, on screen or not — the warning badge on the glyph says "interrupted
    * here, something is waiting for an answer". */
   pendingAnswer?: boolean;
@@ -351,6 +353,8 @@ function SessionRow({
               data-testid={`sidebar-session-unread-${session.id}`}
             />
           ) : null}
+          {backgroundRunning && <span className="size-1.5 shrink-0 rounded-full bg-agent"
+            role="img" aria-label={t("terminalObservation.backgroundRunning")} title={t("terminalObservation.backgroundRunning")} />}
           <span
             className={`min-w-0 flex-1 truncate ${unread ? "font-semibold text-foreground" : ""}`}
             data-testid={`sidebar-conversation-title-${session.id}`}
@@ -575,6 +579,26 @@ export function ProjectTree({
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const treeRef = useRef<HTMLDivElement | null>(null);
   const keyActions = useRef(new Map<string, RowKeyActions>());
+  const [backgroundSessions, setBackgroundSessions] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    const shellTasks = window.aveApi?.shellTasks;
+    if (!shellTasks) return;
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const tasks = await shellTasks.list();
+        if (closed) return;
+        const next = new Set(tasks.filter((task) => task.status === "running").map((task) => task.sessionId));
+        setBackgroundSessions((old) => old.size === next.size && [...next].every((id) => old.has(id)) ? old : next);
+      } catch {
+        if (closed) return;
+      }
+      timer = setTimeout(() => { void poll(); }, 3000);
+    };
+    void poll();
+    return () => { closed = true; clearTimeout(timer); };
+  }, []);
 
   const isSessionPinned = (sessionId: string) => Boolean(isSessionStarred?.(sessionId));
   const isSessionArchived = (session: SessionSummary) => Boolean(session.archivedAt);
@@ -859,6 +883,7 @@ export function ProjectTree({
         onTogglePin={onToggleSessionStar ? () => onToggleSessionStar(session.id, session.title) : undefined}
         onOpenMenu={(event) => openNativeContextMenu(event, "conversation", conversationMenuHandlers(session))}
         unread={conversationActions?.isUnread(session.id)}
+        backgroundRunning={backgroundSessions.has(session.id)}
         pendingAnswer={pendingAnswerSessionIds?.has(session.id) ?? false}
         responding={conversationActions?.isResponding(session.id)}
         archived={isSessionArchived(session)}

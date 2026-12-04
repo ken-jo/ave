@@ -1939,7 +1939,7 @@ index d52e0f809..4ca4c004c 100644
 \ No newline at end of file
 +//# sourceMappingURL=sandbox-config.js.map
 diff --git a/dist/sandbox/sandbox-manager.d.ts b/dist/sandbox/sandbox-manager.d.ts
-index 5c46e7a464d33675bbfedafd0780cfef1f30a9e4..5aea50d2b57919fb5a2d8d4e021ab72580cdcfb3 100644
+index 5c46e7a464d33675bbfedafd0780cfef1f30a9e4..d618ce179d67de6a9757289c6198e2003b911452 100644
 --- a/dist/sandbox/sandbox-manager.d.ts
 +++ b/dist/sandbox/sandbox-manager.d.ts
 @@ -1,3 +1,18 @@
@@ -2089,7 +2089,7 @@ index 5c46e7a464d33675bbfedafd0780cfef1f30a9e4..5aea50d2b57919fb5a2d8d4e021ab725
      /**
       * True when the network filter understands an ask callback's
       * `{ allow: false, reason }` answer (see {@link SandboxAskCallback}). Read
-@@ -143,11 +267,54 @@ export interface ISandboxManager {
+@@ -143,11 +267,56 @@ export interface ISandboxManager {
      getMaskedFileStore(): MaskedFileStore;
      updateConfig(newConfig: SandboxRuntimeConfig): void;
      cleanupAfterCommand(): void;
@@ -2136,6 +2136,8 @@ index 5c46e7a464d33675bbfedafd0780cfef1f30a9e4..5aea50d2b57919fb5a2d8d4e021ab725
 +    family?: number;
 +}[]>) | undefined): void;
 +export declare function setListenerQuarantineForTesting(ms: number | undefined): void;
++export declare function refuseInvocationListenerConnections(server: import('node:net').Server): void;
++export declare function scheduleInvocationListenerRelease(release: () => void, extend?: () => boolean): () => void;
 +export declare function setWindowsAclReleaseForTesting(session: {
 +    sandboxUserSid: string;
 +    srtWin: string;
@@ -2147,7 +2149,7 @@ index 5c46e7a464d33675bbfedafd0780cfef1f30a9e4..5aea50d2b57919fb5a2d8d4e021ab725
  //# sourceMappingURL=sandbox-manager.d.ts.map
 \ No newline at end of file
 diff --git a/dist/sandbox/sandbox-manager.js b/dist/sandbox/sandbox-manager.js
-index 810b0aa54..e4f008dac 100644
+index 810b0aa54..c413d6220 100644
 --- a/dist/sandbox/sandbox-manager.js
 +++ b/dist/sandbox/sandbox-manager.js
 @@ -1,3 +1,4 @@
@@ -2797,7 +2799,7 @@ index 810b0aa54..e4f008dac 100644
      });
      const mux = muxProxyServer;
      // Backend first so the front-end never accepts a connection that would
-@@ -588,10 +1013,946 @@ async function startMuxProxyServer(sandboxAskCallback, portRange) {
+@@ -588,10 +1013,956 @@ async function startMuxProxyServer(sandboxAskCallback, portRange) {
      logForDebugging(`Mux proxy (HTTP+SOCKS) listening on localhost:${muxPort}`);
      return muxPort;
  }
@@ -3063,6 +3065,29 @@ index 810b0aa54..e4f008dac 100644
 +export function setListenerQuarantineForTesting(ms) {
 +    assertTestRunner('setListenerQuarantineForTesting');
 +    quarantineMsForTesting = ms;
++}
++/** Keep the existing bind and drop every new connection at accept. */
++export function refuseInvocationListenerConnections(server) {
++    server.removeAllListeners('connection');
++    server.on('connection', socket => socket.destroy());
++}
++/** Share the quarantine clock across listeners whose port is pinned in a profile. */
++export function scheduleInvocationListenerRelease(release, extend) {
++    const endedAt = Date.now();
++    let timer;
++    const armRelease = () => {
++        timer = setTimeout(() => {
++            if (extend?.() &&
++                Date.now() - endedAt + INVOCATION_LISTENER_QUARANTINE_MS <= INVOCATION_LISTENER_QUARANTINE_MAX_MS) {
++                armRelease();
++                return;
++            }
++            release();
++        }, quarantineMsForTesting ?? INVOCATION_LISTENER_QUARANTINE_MS);
++        timer.unref?.();
++    };
++    armRelease();
++    return () => clearTimeout(timer);
 +}
 +/** Test seam: an ACL session for reset() to release with `revoke`/`restore` in place of srt-win (undefined removes it). */
 +export function setWindowsAclReleaseForTesting(session) {
@@ -3673,8 +3698,7 @@ index 810b0aa54..e4f008dac 100644
 +        }
 +        if (getPlatform() === 'macos' && lane.mux) {
 +            // Tombstone: keep the port, refuse whatever connects to it.
-+            lane.mux.server.removeAllListeners('connection');
-+            lane.mux.server.on('connection', socket => socket.destroy());
++            refuseInvocationListenerConnections(lane.mux.server);
 +            const closing = [forceCloseHttpServer(lane.http)];
 +            if (lane.socks)
 +                closing.push(lane.socks.close().catch(() => { }));
@@ -3685,27 +3709,15 @@ index 810b0aa54..e4f008dac 100644
 +            // The port is released once the quarantine has passed and no
 +            // process is left in the invocation's process group (when the
 +            // embedder named it); a live group extends it, up to the maximum.
-+            const endedAt = Date.now();
-+            const armRelease = () => {
-+                const release = setTimeout(() => {
-+                    if (invocationListeners.get(key) !== lane)
-+                        return;
-+                    if (processGroup !== undefined &&
-+                        processGroupAlive(processGroup) &&
-+                        Date.now() - endedAt + INVOCATION_LISTENER_QUARANTINE_MS <= INVOCATION_LISTENER_QUARANTINE_MAX_MS) {
-+                        armRelease();
-+                        return;
-+                    }
-+                    invocationListeners.delete(key);
-+                    retiredInvocationKeys.add(key);
-+                    if (lane.port !== undefined)
-+                        retiredListenerPorts.add(lane.port);
-+                    lane.mux.server.close();
-+                }, quarantineMsForTesting ?? INVOCATION_LISTENER_QUARANTINE_MS);
-+                release.unref?.();
-+                lane.quarantine = release;
-+            };
-+            armRelease();
++            if (invocationListeners.get(key) !== lane)
++                return;
++            lane.cancelQuarantine = scheduleInvocationListenerRelease(() => {
++                invocationListeners.delete(key);
++                retiredInvocationKeys.add(key);
++                if (lane.port !== undefined)
++                    retiredListenerPorts.add(lane.port);
++                lane.mux.server.close();
++            }, processGroup === undefined ? undefined : () => processGroupAlive(processGroup));
 +            return;
 +        }
 +        invocationListeners.delete(key);
@@ -3744,7 +3756,7 @@ index 810b0aa54..e4f008dac 100644
      try {
          await initializeSteps(runtimeConfig, sandboxAskCallback, enableLogMonitor);
      }
-@@ -604,6 +1965,222 @@ async function initialize(runtimeConfig, sandboxAskCallback, enableLogMonitor =
+@@ -604,6 +1975,222 @@ async function initialize(runtimeConfig, sandboxAskCallback, enableLogMonitor =
          throw error;
      }
  }
@@ -3967,7 +3979,7 @@ index 810b0aa54..e4f008dac 100644
  async function initializeSteps(runtimeConfig, sandboxAskCallback, enableLogMonitor) {
      // Return if already initializing
      if (initializationPromise) {
-@@ -616,7 +2193,12 @@ async function initializeSteps(runtimeConfig, sandboxAskCallback, enableLogMonit
+@@ -616,7 +2203,12 @@ async function initializeSteps(runtimeConfig, sandboxAskCallback, enableLogMonit
      // Resolve parent/upstream proxy from config or HTTP_PROXY env before we
      // start our own listeners (which will later shadow those vars in the child).
      parentProxy = resolveParentProxy(runtimeConfig.network.parentProxy);
@@ -3980,7 +3992,7 @@ index 810b0aa54..e4f008dac 100644
          logForDebugging(`Parent proxy configured: http=${redactUrl(parentProxy.httpUrl)} ` +
              `https=${redactUrl(parentProxy.httpsUrl)}`);
      }
-@@ -705,171 +2287,18 @@ async function initializeSteps(runtimeConfig, sandboxAskCallback, enableLogMonit
+@@ -705,171 +2297,18 @@ async function initializeSteps(runtimeConfig, sandboxAskCallback, enableLogMonit
      // sandboxed child can be spawned. Doing this at initialize() (not
      // wrap-time) means the host gets a single actionable error before
      // any per-exec work happens, instead of exit-15 on every command.
@@ -4164,7 +4176,7 @@ index 810b0aa54..e4f008dac 100644
      }
      // Initialize network infrastructure
      initializationPromise = (async () => {
-@@ -992,6 +2421,12 @@ function checkDependenciesCommon(ripgrepConfig) {
+@@ -992,6 +2431,12 @@ function checkDependenciesCommon(ripgrepConfig) {
          errors.push(...linuxDeps.errors);
          warnings.push(...linuxDeps.warnings);
      }
@@ -4177,7 +4189,7 @@ index 810b0aa54..e4f008dac 100644
      else if (platform === 'windows') {
          let srtWin;
          try {
-@@ -1284,6 +2719,17 @@ function getFsWriteConfig() {
+@@ -1284,6 +2729,17 @@ function getFsWriteConfig() {
   *
   * `maskedFiles`: see {@link windowsMaskedFileDenies}.
   */
@@ -4195,7 +4207,7 @@ index 810b0aa54..e4f008dac 100644
  function computeWindowsFsAccessSet(c, maskedFiles) {
      const fs = c.filesystem;
      // filesystem.disabled bypasses ALL filesystem rule generation —
-@@ -1306,16 +2752,17 @@ function computeWindowsFsAccessSet(c, maskedFiles) {
+@@ -1306,16 +2762,17 @@ function computeWindowsFsAccessSet(c, maskedFiles) {
      // creates a placeholder chain and stamps it (deny lands on the
      // exact target path). `mode: 'grant'` drops them (a grant on
      // nothing is meaningless).
@@ -4222,7 +4234,7 @@ index 810b0aa54..e4f008dac 100644
  }
  /**
   * The `mode: "mask"` files, as credential denies: an ACL cannot redirect a
-@@ -1515,6 +2962,9 @@ async function waitToWalk(signal) {
+@@ -1515,6 +2972,9 @@ async function waitToWalk(signal) {
      };
  }
  async function wrapWithSandbox(command, binShell, customConfig, abortSignal, options) {
@@ -4232,7 +4244,7 @@ index 810b0aa54..e4f008dac 100644
      return wrapWithSandboxAgain(0, command, binShell, customConfig, abortSignal, options);
  }
  /** {@link wrapWithSandbox}, having started over `restarts` times. */
-@@ -1710,15 +3160,18 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1710,15 +3170,18 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
      const allowNestedUserNamespaces = customConfig?.allowNestedUserNamespaces ?? config?.allowNestedUserNamespaces;
      const gitSafeDirectories = getGitSafeDirectories(customConfig);
      switch (platform) {
@@ -4254,7 +4266,7 @@ index 810b0aa54..e4f008dac 100644
                  proxyAuthToken: needsNetworkProxy ? proxyAuthToken : undefined,
                  caCertPath: mitmCA?.trustBundlePath,
                  javaAgentJarPath: needsNetworkProxy ? javaAgentJarPath : undefined,
-@@ -1728,29 +3181,37 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1728,29 +3191,37 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  setEnvVars: credentialRestrictions.setEnvVars,
                  maskedFileBinds: credentialRestrictions.maskedFileBinds,
                  degradeToDenyPaths: credentialRestrictions.degradeToDenyPaths,
@@ -4297,7 +4309,7 @@ index 810b0aa54..e4f008dac 100644
                      : undefined,
                  httpProxyPort: needsNetworkProxy
                      ? managerContext?.httpProxyPort
-@@ -1769,7 +3230,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1769,7 +3240,8 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                  maskedFileStoreDir: credentialRestrictions.maskedFileStoreDir,
                  enableWeakerNestedSandbox: getEnableWeakerNestedSandbox(),
                  allowNestedUserNamespaces,
@@ -4307,7 +4319,7 @@ index 810b0aa54..e4f008dac 100644
                  binShell,
                  ripgrepConfig: getRipgrepConfig(),
                  mandatoryDenySearchDepth: getMandatoryDenySearchDepth(),
-@@ -1786,6 +3248,7 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1786,6 +3258,7 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
                      return startOver();
                  throw err;
              });
@@ -4315,7 +4327,7 @@ index 810b0aa54..e4f008dac 100644
          case 'windows':
              // Windows wraps to an argv array, not a shell string. Forcing
              // callers through wrapWithSandboxArgv() means they spawn with
-@@ -1821,7 +3284,16 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
+@@ -1821,7 +3294,16 @@ async function wrapWithSandboxOnce(walkEnded, restarts, command, binShell, custo
   *   `process.cwd()`. Currently unused on macOS/Linux.
   */
  async function wrapWithSandboxArgv(command, binShell, customConfig, abortSignal, cwd, options) {
@@ -4332,7 +4344,7 @@ index 810b0aa54..e4f008dac 100644
      if (platform === 'windows') {
          const hasNetworkConfig = customConfig?.network?.allowedDomains !== undefined ||
              config?.network?.allowedDomains !== undefined;
-@@ -1853,6 +3325,7 @@ async function wrapWithSandboxArgv(command, binShell, customConfig, abortSignal,
+@@ -1853,6 +3335,7 @@ async function wrapWithSandboxArgv(command, binShell, customConfig, abortSignal,
          // Per-exec allowRead/allowWrite throw — `srt-win exec` only
          // exposes `--deny-*`; per-exec grants are not implemented.
          const fsCfg = customConfig?.filesystem;
@@ -4340,7 +4352,7 @@ index 810b0aa54..e4f008dac 100644
          const maskedFiles = windowsMaskedFileDenies(credentialRestrictions);
          let rawRead = [];
          let rawWrite = [];
-@@ -1877,16 +3350,10 @@ async function wrapWithSandboxArgv(command, binShell, customConfig, abortSignal,
+@@ -1877,16 +3360,10 @@ async function wrapWithSandboxArgv(command, binShell, customConfig, abortSignal,
              maskedFiles.length > 0) {
              const sessRead = new Set(windowsFsStampedSet?.denyRead ?? []);
              const sessWrite = new Set(windowsFsStampedSet?.denyWrite ?? []);
@@ -4358,7 +4370,7 @@ index 810b0aa54..e4f008dac 100644
                  held: windowsFsStampedSet,
              });
              perExecDenyRead = ranked.denyRead.filter(p => !sessRead.has(p));
-@@ -1950,7 +3417,7 @@ function getConfig() {
+@@ -1950,7 +3427,7 @@ function getConfig() {
   *
   * **Network/allowlist changes are a live swap**: the running
   * mux proxy reads `config.network.allowedDomains` /
@@ -4367,7 +4379,7 @@ index 810b0aa54..e4f008dac 100644
   * reassigning `config` here takes effect on the next connection
   * with no proxy rebind and no port change — on every platform,
   * including Windows. This is what lets a host enable/deny domains
-@@ -1965,6 +3432,9 @@ function getConfig() {
+@@ -1965,6 +3442,9 @@ function getConfig() {
   * @param newConfig - The new configuration to use
   */
  function updateConfig(newConfig) {
@@ -4377,7 +4389,7 @@ index 810b0aa54..e4f008dac 100644
      if (getPlatform() === 'windows' &&
          config &&
          !sameWindowsStampSet(newConfig)) {
-@@ -1989,6 +3459,7 @@ function updateConfig(newConfig) {
+@@ -1989,6 +3469,7 @@ function updateConfig(newConfig) {
      // effect only on re-initialize. This keeps the state consistent for the
      // next initialize() call.
      parentProxy = resolveParentProxy(newConfig.network.parentProxy);
@@ -4385,7 +4397,7 @@ index 810b0aa54..e4f008dac 100644
      logForDebugging('Sandbox configuration updated');
  }
  /**
-@@ -2113,7 +3584,30 @@ function forceCloseHttpServer(server) {
+@@ -2113,7 +3594,30 @@ function forceCloseHttpServer(server) {
          });
      });
  }
@@ -4417,7 +4429,7 @@ index 810b0aa54..e4f008dac 100644
      // Windows: release this session's sandbox-user ACEs. Best-effort
      // — log anomalies rather than throw, so teardown always
      // completes. Leftover ACEs are recoverable later via
-@@ -2123,28 +3617,54 @@ async function reset() {
+@@ -2123,28 +3627,54 @@ async function reset() {
          // Captured at initialize() — the SAME binary the grants/stamps
          // were applied with, immune to `config` mutation between.
          const srtWin = srtWinSpawn;
@@ -4491,7 +4503,7 @@ index 810b0aa54..e4f008dac 100644
      // windowsWfpVerified is NOT cleared — per-process, not per-session.
      // Clean up any leftover bwrap mount points. Force past the
      // active-sandbox counter — reset() means the session is over.
-@@ -2222,6 +3742,8 @@ async function reset() {
+@@ -2222,6 +3752,8 @@ async function reset() {
      managerContext = undefined;
      initializationPromise = undefined;
      parentProxy = undefined;
@@ -4500,7 +4512,7 @@ index 810b0aa54..e4f008dac 100644
      resolvedAddressGuard = createResolvedAddressGuard();
      mitmCA = undefined;
      javaAgentJarPath = undefined;
-@@ -2229,7 +3751,50 @@ async function reset() {
+@@ -2229,7 +3761,49 @@ async function reset() {
      awsPairRegistry.clear();
      commandTextsByKey.clear();
      commandNetworkListsByKey.clear();
@@ -4517,8 +4529,7 @@ index 810b0aa54..e4f008dac 100644
 +    for (const lane of lanes) {
 +        lane.ended = true;
 +        destroyInvocationSockets(lane);
-+        if (lane.quarantine)
-+            clearTimeout(lane.quarantine);
++        lane.cancelQuarantine?.();
 +    }
 +    invocationAskCallback = undefined;
 +    await Promise.all(lanes.map(lane => lane.ready?.catch(() => { }).then(() => disposeInvocationListener(lane))
@@ -4551,7 +4562,7 @@ index 810b0aa54..e4f008dac 100644
  }
  function getSandboxViolationStore() {
      return sandboxViolationStore;
-@@ -2314,6 +3879,7 @@ function getLinuxGlobPatternWarnings() {
+@@ -2314,6 +3888,7 @@ function getLinuxGlobPatternWarnings() {
   */
  export const SandboxManager = {
      initialize,
@@ -4559,7 +4570,7 @@ index 810b0aa54..e4f008dac 100644
      isSupportedPlatform,
      isSandboxingEnabled,
      checkDependencies,
-@@ -2336,6 +3902,12 @@ export const SandboxManager = {
+@@ -2336,6 +3911,12 @@ export const SandboxManager = {
      wrapWithSandboxArgv,
      registerCommandNetworkLists,
      unregisterCommandNetworkLists,
@@ -4572,7 +4583,7 @@ index 810b0aa54..e4f008dac 100644
      askCallbackDenyReason: true,
      cleanupAfterCommand,
      reset,
-@@ -2349,4 +3921,4 @@ export const SandboxManager = {
+@@ -2349,4 +3930,4 @@ export const SandboxManager = {
      getConfig,
      updateConfig,
  };

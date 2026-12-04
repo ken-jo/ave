@@ -6,7 +6,8 @@ import type { Readable } from "node:stream";
 import { createLogger } from "../lib/logger.js";
 import { trackManagedChildProcess } from "../main/managed-child-processes.js";
 import {
-  LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxShellExtraDescriptors, type MxcLinuxShellPrograms, writeLinuxShellEnvironment,
+  closeLinuxShellEnvironment, LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxShellExtraDescriptors,
+  type MxcLinuxShellPrograms, writeLinuxShellEnvironment,
 } from "../permissions/mxc-linux.js";
 import { removeLinuxLauncherStateDir } from "../permissions/mxc-linux-raw-ip.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -58,6 +59,7 @@ export function startMxcLinuxShell(
   signal: AbortSignal,
   revoke: () => void,
   label: string,
+  authorizeEnvironment?: (pid: number) => boolean,
 ) {
   signal.throwIfAborted();
   if (createHash("sha256").update(readFileSync(staged.requestPath)).digest("hex") !== staged.requestSha256) {
@@ -82,7 +84,6 @@ export function startMxcLinuxShell(
     env: { ...programs.env, TMPDIR: launcherTmp }, detached: true,
     stdio: ["ignore", "pipe", "pipe", ...linuxShellExtraDescriptors(), "pipe"],
   }) as ChildProcessByStdio<null, Readable, Readable>;
-  writeLinuxShellEnvironment(child, bytes);
   let timeout = false;
   let cancelled = false;
   let escalator: ReturnType<typeof setTimeout> | undefined;
@@ -101,17 +102,24 @@ export function startMxcLinuxShell(
   let watchdog = setTimeout(() => {
     timeout = true;
     revoke();
-  }, timeoutMs + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
+  }, (timeoutMs || TOOL_TIMEOUT_POLICY.shellDefaultMs) + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
   watchdog.unref();
   signal.addEventListener("abort", stop, { once: true });
   let launchError = false;
   // Only the shell's bootstrap writes here, under the filter, once the environment loaded, just before the command.
   let started = false;
+  let reportReady!: (ready: boolean) => void;
+  const readiness = new Promise<boolean>((resolve) => { reportReady = resolve; });
   const ready = child.stdio[LINUX_SHELL_READY_FD] as Readable | null;
-  ready?.on("data", () => { started = true; });
+  ready?.on("data", () => {
+    started = true;
+    reportReady(true);
+    if (timeoutMs === 0) clearTimeout(watchdog);
+  });
   child.on("error", () => { launchError = true; });
   const closed = new Promise<number | null>(resolve => { child.once("close", resolve); });
   const completion = closed.then(async (code): Promise<LinuxContainerShellExit> => {
+    reportReady(false);
     clearTimeout(watchdog);
     clearTimeout(escalator);
     signal.removeEventListener("abort", stop);
@@ -159,5 +167,13 @@ export function startMxcLinuxShell(
       rejected: (refused && !started) || neverRan, runFailed: refused && started, environmentFailed };
   });
   trackManagedChildProcess(child, { label, killProcessGroup: true, cooperativeStop: stop });
-  return { child, completion };
+  // The confined bootstrap blocks on this descriptor before it can run the command.
+  if (authorizeEnvironment === undefined || (child.pid !== undefined && authorizeEnvironment(child.pid))) {
+    writeLinuxShellEnvironment(child, bytes);
+  } else if (child.pid !== undefined) {
+    stop();
+    // A bootstrap that inherited the socket can outlive the launcher. EOF releases its read without granting execution.
+    closeLinuxShellEnvironment(child);
+  }
+  return { child, completion, readiness };
 }

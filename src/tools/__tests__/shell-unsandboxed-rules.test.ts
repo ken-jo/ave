@@ -692,7 +692,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     }
   });
 
-  it("rechecks the selection before spawning even after entering the native handler", async () => {
+  it.each([false, true])("rechecks the selection before spawning in the native handler (background=%s)", async (background) => {
     const entered = deferred<void>();
     const resume = deferred<void>();
     const pm = new PermissionManager(join(dir, "permissions.json"));
@@ -701,7 +701,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
       entered.resolve();
       await resume.promise;
     });
-    const pending = run({ ...common, pm, beforeExecute, command: "touch start-marker", mockContainedOutput: "contained fixture", rules: [] });
+    const pending = run({ ...common, pm, beforeExecute, background, command: "touch start-marker", mockContainedOutput: "contained fixture", rules: [] });
     try {
       await Promise.race([entered.promise, pending.then(() => { throw new Error("Command settled before the handler"); })]);
       pm.setConversationShellRoute("unsandboxed-rules", "contained");
@@ -711,6 +711,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
       expect(execute.mock.calls.map(([, ctx]) => ctx.hostShellExecutionPlan?.sandboxed)).toEqual([false, true]);
       expect(cards).toHaveLength(0);
       expect(existsSync(join(dir, "start-marker"))).toBe(false);
+      expect(listShellTasks("unsandboxed-rules")).toEqual([]);
     } finally {
       resume.resolve();
       await pending;
@@ -858,7 +859,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     try {
       const beforeFlip = observeCommands("before-flip");
       const { result, pm } = await runWithAgentObservationTurn({ sessionId, turnId: "background-turn" }, () =>
-        run({ ...common, rules: [], background: true, command: "sleep 10" }));
+        run({ ...common, mode: "allow", rules: [], background: true, command: "sleep 10" }));
       expect(result.is_error, result.content).toBeUndefined();
       const tasks = listShellTasks(sessionId);
       expect(tasks).toEqual([expect.objectContaining({ status: "running", backgrounded: true })]);

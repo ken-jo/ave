@@ -838,6 +838,7 @@ describe("bootstrap() integration lock", () => {
         "bashAstValidator",
         "clearAuthPartitionService",
         "conversationLoop",
+        "finalizeBackgroundShellsForExit",
         "findChatGroupLoop",
         "findLoopBySessionId",
         "flushTracing",

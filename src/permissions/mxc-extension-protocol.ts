@@ -45,7 +45,7 @@ type StartFrame = { type: "start"; request: ContainerRequest };
 type MxcShellCwdIdentity = { realpath: string; dev: string; ino: string };
 type ShellStartFrame = { type: "shell-start"; requestPath: string; requestSha256: string; cwdIdentity: MxcShellCwdIdentity };
 /** The workload checked its inherited cwd and waits for the host's grant (`spawn-authorized`) before user code runs. */
-type ShellCwdVerifiedFrame = { type: "shell-cwd-verified"; id: number };
+type ShellCwdVerifiedFrame = { type: "shell-cwd-verified" };
 type ShellReadyFrame = { type: "shell-ready"; id: number };
 type ReadyFrame = { type: "ready"; id: number; nodeVersion: string; nativeModules: string[]; nativeModuleCount: number; nativeModulesTruncated: boolean; ownerHandle: string;
   requestDigest: string; startEvidence: MxcExtensionStartEvidence };
@@ -120,7 +120,7 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       validateShellCwdIdentity(frame.cwdIdentity);
       fields = ["requestPath", "requestSha256", "cwdIdentity"];
       break;
-    case "shell-cwd-verified":
+    case "shell-cwd-verified": fields = []; break;
     case "shell-ready":
       if (!Number.isSafeInteger(frame.id) || (frame.id as number) <= 0 || (frame.id as number) > 0xffffffff) fail();
       fields = ["id"];

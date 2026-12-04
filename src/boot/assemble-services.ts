@@ -11,7 +11,9 @@ import type { AppServices } from "./types.js";
 import type { ReadyBootContext } from "./context.js";
 import { createTailnetWorkDecisions } from "../main/tailnet-work-decisions.js";
 
-export function assembleAppServices(ctx: ReadyBootContext): AppServices {
+export function assembleAppServices(
+  ctx: ReadyBootContext, finalizeBackgroundShellsForExit?: () => Promise<void>,
+): AppServices {
   let shutdownPromise: Promise<void> | null = null;
   let activeLlmWildcardDisposed = false;
 
@@ -102,6 +104,7 @@ export function assembleAppServices(ctx: ReadyBootContext): AppServices {
     startRoutinesScheduler: () => ctx.routinesScheduler.start(),
     startWorkBoardDueSoon: ctx.startWorkBoardDueSoon,
     startAlerts: () => ctx.alertsService.start(),
+    finalizeBackgroundShellsForExit,
     shutdown: () => {
       if (shutdownPromise) return shutdownPromise;
       shutdownPromise = (async () => {

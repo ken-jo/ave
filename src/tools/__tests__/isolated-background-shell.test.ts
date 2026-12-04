@@ -1,0 +1,236 @@
+import { ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
+import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
+import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
+import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
+  setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
+import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
+import { EgressGrantStore } from "../../permissions/egress-grants.js";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
+import type { LinuxContainerShellExit } from "../../sandbox/linux-container-shell.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
+import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
+import { preparedShellCommand } from "../prepared-shell-invocation.js";
+import { backgroundShellManager, BashToolInputSchema, controlShellTask, endShellSession, listShellTasks, spawnWithSandbox } from "../shell-tools.js";
+import { prepareSandboxFixture } from "./support/prepared-shell.js";
+
+vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
+withSourceHostResources();
+
+const owner = { sessionId: "6e32bdf1-085f-4cea-8f3a-947755d5d237", turnId: "background-turn", toolUseId: "background-invocation" };
+const route = { kind: "contained", backend: "seatbelt" } as const;
+
+afterEach(() => {
+  setAgentTerminalObservationSink(undefined);
+  backgroundShellManager._resetForTest();
+  __resetActiveSandboxCapabilityForTest();
+  __resetContainerShellSubstrateForTest();
+  __resetSandboxRequestedAtBootForTest();
+  vi.clearAllMocks();
+});
+
+function fixture(release?: () => void, changedAtRelease?: "grant" | "environment") {
+  const platform = process.platform;
+  if (platform !== "darwin" && platform !== "linux") throw new Error("Expected POSIX shell platform");
+  setShellSandboxRequestedAtBoot(true);
+  setActiveSandboxCapability({ kind: "asrt", platform, confidence: "verified", reason: "test container",
+    confines: { filesystem: true, process: true, network: true } });
+  setContainerShellSubstrate(platform, { state: "available" });
+  const routes = new ConversationShellRouteStore();
+  const selection = routes.select(owner.sessionId, () => routes.get(owner.sessionId));
+  const plan = getHostShellExecutionPlan("default", "shell", { conversationRoute: selection });
+  const cwd = process.cwd();
+  const command = "printf ready";
+  const prepared = prepareSandboxFixture(command, cwd);
+  const home = preparedShellCommand(prepared).homePath;
+  if (!home) throw new Error("Sandbox fixture has no owned HOME");
+  const ready = deferred<boolean>();
+  const completion = deferred<{ code: number; cancelled: boolean; timedOut: boolean; cleanupUnverified: boolean; rejected: boolean;
+    environmentReleaseFailure?: { error: unknown } }>();
+  const out = new PassThrough();
+  const child = Object.assign(new ChildProcess(), { pid: 1234, stdout: out, stderr: new PassThrough() });
+  const started = deferred<void>();
+  const stop = vi.fn();
+  const finish = vi.fn();
+  const markBackground = vi.fn();
+  const releaseWorkload = vi.fn(() => true);
+  const output = vi.fn();
+  setAgentTerminalObservationSink({
+    start: () => ({
+      signal: new AbortController().signal, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn(),
+      write: output, finish, markBackground,
+    }),
+    egress: vi.fn(), releaseSessions: vi.fn(),
+  });
+  vi.mocked(prepareMxcPosixShellLaunch).mockImplementation(async (_input, lifecycle) => {
+    lifecycle.onRevoke(stop);
+    if (release) lifecycle.defer(release);
+    return {
+      proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
+      retryStop: async () => false,
+      spendsPermitAtGrant: changedAtRelease === "grant", checkBackend: () => {},
+      start: (_label, authorize, authorizeEnvironmentRelease) => {
+        lifecycle.jobStarted(completion.promise);
+        const releaseEnvironment = () => authorizeEnvironmentRelease() && releaseWorkload();
+        if (changedAtRelease !== undefined) {
+          routes.set(owner.sessionId, "host");
+          const released = changedAtRelease === "grant" ? authorize(releaseWorkload) : releaseEnvironment();
+          void Promise.resolve(released).then((allowed) => {
+            ready.resolve(allowed);
+            completion.resolve({ code: -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: !allowed });
+          });
+        } else releaseEnvironment();
+        started.resolve();
+        return {
+          child: child as ReturnType<Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>["start"]>["child"],
+          readiness: ready.promise,
+          completion: completion.promise.then<LinuxContainerShellExit>((exit) => ({ ...exit, runFailed: false, environmentFailed: false })),
+        };
+      },
+    };
+  });
+  const controller = new AbortController();
+  const start = (startInBackground: boolean, headless = false, seconds?: number) => {
+    const parsed = BashToolInputSchema.parse({ command, run_in_background: startInBackground,
+      ...(seconds === undefined ? {} : { timeoutSeconds: seconds }) });
+    return runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
+      runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
+        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
+          undefined, false, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
+  };
+  return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, releaseWorkload, start };
+}
+
+describe.skipIf(process.platform === "win32")("isolated background Bash", () => {
+  it.each(["grant", "environment"] as const)("refuses an obsolete plan at the %s release before publishing a background handle", async (release) => {
+    const run = fixture(undefined, release);
+    await expect(run.start(true)).rejects.toBeInstanceOf(ConversationShellRouteChangedError);
+    expect(run.releaseWorkload).not.toHaveBeenCalled();
+    expect(run.markBackground).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledWith({ kind: "not-run", reason: "denied" });
+    expect(listShellTasks(owner.sessionId)).toEqual([]);
+    expect(existsSync(run.home)).toBe(false);
+  });
+
+  it("B3 BG1 BG6 keeps the issued block, owned HOME and invocation when the turn ends", async () => {
+    const run = fixture();
+    const start = run.start(true);
+    await run.started.promise;
+    expect(run.finish).not.toHaveBeenCalled();
+    run.ready.resolve(true);
+    const result = await start;
+    const shellId = JSON.parse(result.output).shellId as string;
+    const [setup] = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0] ?? [];
+    if (!setup) throw new Error("Expected a prepared container launch");
+    expect(setup.timeoutMs).toBe(0);
+    expect(setup.backgroundHandle).toEqual({ sessionId: owner.sessionId, shellId });
+    expect(run.markBackground).toHaveBeenCalledExactlyOnceWith(shellId, false);
+    expect(listShellTasks(owner.sessionId)[0]).toMatchObject({ route, backgrounded: true, status: "running" });
+    run.controller.abort();
+    expect(run.stop).not.toHaveBeenCalled();
+    expect(egressInvocationAbortSignal(setup.egressToken)?.aborted).toBe(false);
+    expect(egressInvocationOwner(setup.egressToken)).toMatchObject({ kind: "shell", context: { sessionId: owner.sessionId } });
+    const ask = vi.fn(async () => ({ allow: false as const, reason: "denied by owner" }));
+    const decide = createEgressAskCallback({
+      identityStrength: () => "kernel-channel", ownerOf: egressInvocationOwner, abortSignalOf: egressInvocationAbortSignal,
+      grants: new EgressGrantStore(join(tmpdir(), "isolated-background-egress.json")), workerAllowedDomains: () => [],
+      networkRule: async () => undefined, shellAskEnabled: () => true, requester: () => ask, audit: vi.fn(),
+    });
+    await expect(decide({ host: "fixture.example", port: 443 }, {
+      attributionKey: setup.egressToken, identity: "listener", phase: "name",
+    })).resolves.toEqual({ allow: false, reason: "denied by owner" });
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ sessionId: owner.sessionId }));
+    expect(existsSync(run.home)).toBe(true);
+    run.out.write("after turn");
+    expect(backgroundShellManager.read(owner.sessionId, shellId)?.output).toBe("after turn");
+    const stopped = endShellSession(owner.sessionId, { forDeletion: true });
+    run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false });
+    await stopped;
+    expect(run.finish).toHaveBeenCalledTimes(1);
+    expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
+  });
+
+  it.each([
+    [false, 600, 600_000],
+    [true, undefined, TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs],
+    [true, 120, 120_000],
+    [true, 9000, TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs],
+  ] as const)(
+    "keeps the foreground or headless deadline without re-launching",
+    async (headless, seconds, deadline) => {
+      const run = fixture();
+      const start = run.start(headless, headless, seconds);
+      await run.started.promise;
+      run.ready.resolve(true);
+      await run.ready.promise;
+      if (!headless) expect(controlShellTask(owner.sessionId, "background")).toMatchObject({ ok: true });
+      const result = await start;
+      expect(result.metadata.backgrounded).toBe(true);
+      expect(prepareMxcPosixShellLaunch).toHaveBeenCalledTimes(1);
+      expect(prepareMxcPosixShellLaunch).toHaveBeenCalledWith(
+        expect.objectContaining({ timeoutMs: deadline }), expect.anything(),
+      );
+      run.controller.abort();
+      expect(run.stop).not.toHaveBeenCalled();
+      run.completion.resolve({ code: 0, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: false });
+      await endShellSession(owner.sessionId);
+    },
+  );
+
+  it("BG3 BG10 reports failed cleanup in both the task and its issued block", async () => {
+    const run = fixture(() => { throw new Error("Cleanup failed"); });
+    const start = run.start(true);
+    await run.started.promise;
+    run.ready.resolve(true);
+    const result = await start;
+    const shellId = JSON.parse(result.output).shellId as string;
+    const stopped = endShellSession(owner.sessionId, { forDeletion: true });
+    run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false });
+    await expect(stopped).rejects.toMatchObject({ code: "shell-cleanup-unproven" });
+    expect(listShellTasks(owner.sessionId).find((task) => task.shellId === shellId))
+      .toMatchObject({ status: "failed", endedBy: "cleanup-unverified" });
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "ran", status: "failed", cleanupUnverified: true,
+    }));
+  });
+
+  it("BG4 keeps the start failure on the selected route and issues no background handle", async () => {
+    const run = fixture();
+    const start = run.start(true);
+    await run.started.promise;
+    run.ready.resolve(false);
+    run.completion.resolve({ code: -1, cancelled: false, timedOut: false, cleanupUnverified: false, rejected: true });
+    expect(await start).toMatchObject({ isError: true, metadata: { sandboxAttempted: true } });
+    expect(run.markBackground).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+  });
+
+  it("releases a confirmed background launch refusal and its egress before returning", async () => {
+    const dispose = vi.fn();
+    const run = fixture(dispose);
+    const start = run.start(true);
+    await run.started.promise;
+    const [setup] = vi.mocked(prepareMxcPosixShellLaunch).mock.calls[0] ?? [];
+    if (!setup) throw new Error("Expected a prepared container launch");
+    const releaseError = new Error("Owner marker write failed");
+    run.ready.resolve(false);
+    run.completion.resolve({ code: -1, cancelled: true, timedOut: false, cleanupUnverified: false, rejected: false,
+      environmentReleaseFailure: { error: releaseError } });
+    expect(await start).toMatchObject({ isError: true, metadata: { sandboxAttempted: true } });
+    await vi.waitFor(() => expect(listShellTasks(owner.sessionId)).toEqual([]));
+    expect(run.markBackground).not.toHaveBeenCalled();
+    expect(run.finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+    expect(egressInvocationOwner(setup.egressToken)).toBeUndefined();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(existsSync(run.home)).toBe(false);
+  });
+});

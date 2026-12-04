@@ -182,7 +182,10 @@ export async function runIncompleteBootShutdown(host: BootHost | undefined = shu
   sealMxcHolderLifetimeAdmission(reason);
   sealManagedChildProcessAdmission(reason);
   const heldStop = new AbortController();
-  const heldCleanup = backgroundShellManager.stopAllHeldShells(heldStop.signal);
+  const heldCleanup = Promise.all([
+    backgroundShellManager.stopAllHeldShells(heldStop.signal),
+    backgroundShellManager.stopAllContainedBackground(heldStop.signal),
+  ]).then(() => {});
   runShutdownHooks();
   const result = await runCleanupWithHardTimeout((signal) => cleanupIncompleteBoot(host, signal, heldCleanup), resolveShutdownCleanupTimeoutMs(undefined));
   if (result.status !== "completed") heldStop.abort();
@@ -250,7 +253,10 @@ export async function runAppShutdownCleanup(options: {
     svc?.settingsService.get("system")?.shutdownCleanupTimeoutMs,
   );
   const heldStop = new AbortController();
-  const heldCleanup = backgroundShellManager.stopAllHeldShells(heldStop.signal);
+  const heldCleanup = Promise.all([
+    backgroundShellManager.stopAllHeldShells(heldStop.signal),
+    backgroundShellManager.stopAllContainedBackground(heldStop.signal),
+  ]).then(() => {});
   appShutdownCleanupPromise = (async () => {
     const result = await runCleanupWithHardTimeout(async (signal) => {
       if (options.resourceStartup) {
@@ -351,6 +357,9 @@ export async function runAppShutdownCleanup(options: {
       // macOS: the holder label watcher's quit sweep, after every holder was drained.
       if (process.platform === "darwin") await (await import("../permissions/seatbelt-holder-boot.js")).stopSeatbeltHolderBootServices();
       await heldCleanup;
+      if (signal.aborted) return;
+      // An unsettled turn may still publish a running result. Its verified marker stays available to boot recovery.
+      if (interrupted.settled) await svc.finalizeBackgroundShellsForExit?.();
       if (signal.aborted) return;
       // Runtime stop hooks can return after scheduling TERM→KILL. Keep the app alive for a bounded definitive-exit drain so ASRT/HOME finalizers run before
       // Electron completes an otherwise clean shutdown.

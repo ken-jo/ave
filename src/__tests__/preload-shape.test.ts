@@ -751,6 +751,10 @@ describe("preload contextBridge world shape lock", () => {
           "setPluginEnabled": "function",
           "setWebApiKey": "function",
           "setWorkBoardProjectScope": "function",
+          "shellTasks": [
+            "list",
+            "stop",
+          ],
           "sideChat": [
             "abort",
             "controlShellTask",

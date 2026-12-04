@@ -17,6 +17,9 @@ export const TOOL_TIMEOUT_POLICY = {
   stageWorkspaceGitMs: 120_000,
   // Reserve host-owned handshake, receipt, cleanup, and outer-timer headroom beyond semantic shell time on every route.
   shellCeilingGraceMs: 31_000,
+  containedHeadlessBackgroundDefaultMs: 30 * 60 * 1_000,
+  containedHeadlessBackgroundMaxMs: 2 * 60 * 60 * 1_000,
+  containedBackgroundStopWaitMs: 30_000,
   globalCeilingMs: 120_000,
   browserLayoutWakeMs: 3_000,
   browserChallengeProbeMs: 750,

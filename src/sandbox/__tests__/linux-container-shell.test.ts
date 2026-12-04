@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { blockMainThread } from "../../__tests__/support/block-main-thread.js";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { linuxLauncherStateDir } from "../../permissions/mxc-linux-raw-ip.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -56,7 +57,9 @@ describe.runIf(process.platform !== "win32")("Linux container shell exit classif
 
   // A stand-in launcher: copies its environment descriptor, writes the given log to `--log-file`, the given stderr, and
   // exits with the given status.
-  async function run(log: string, stderr: string, status: number, options: { readonly started?: boolean; readonly stdout?: string } = {}) {
+  async function run(log: string, stderr: string, status: number, options: {
+    readonly started?: boolean; readonly stdout?: string;
+  } = {}) {
     const staging = mkdtempSync(join(root, "shell-"));
     lastStaging = staging;
     const launcher = join(staging, "launcher");
@@ -89,6 +92,52 @@ describe.runIf(process.platform !== "win32")("Linux container shell exit classif
   it("reports a refused start only from the launcher log", async () => {
     await expect(run(START_FAILED, "", 255)).resolves.toMatchObject({ rejected: true, timedOut: false });
     await expect(run(PARSE_FAILED, "", 1)).resolves.toMatchObject({ code: 1, rejected: true });
+  });
+
+  it("BG10 withholds the command environment when its owner marker cannot be recorded", async () => {
+    const launcher = join(root, "launcher");
+    const readerStarted = join(root, "reader-started");
+    const received = join(root, "received-environment");
+    // The launcher can exit on SIGTERM after its bootstrap has inherited the release socket.
+    writeFileSync(launcher, `#!/bin/sh
+(
+  : > ${JSON.stringify(readerStarted)}
+  cat <&9 > ${JSON.stringify(received)} || exit 125
+  test -s ${JSON.stringify(received)} || exit 125
+  printf '\\n' >&4
+  printf ran
+) &
+wait
+`, { mode: 0o700 });
+    let inheritedSocket = false;
+    const authorizeEnvironment = vi.fn(() => {
+      // Keep the synchronous owner check pending until the descendant owns the descriptor.
+      const deadline = Date.now() + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs;
+      while (!existsSync(readerStarted) && Date.now() < deadline) blockMainThread(5);
+      inheritedSocket = existsSync(readerStarted);
+      return false;
+    });
+    const { child, completion, readiness } = startMxcLinuxShell({ launcher, helper: "/bin/true", env: { PATH: "/usr/bin:/bin" } },
+      stage(root), 0, new AbortController().signal, () => {}, "test:linux-shell-refused-environment", authorizeEnvironment);
+    const stdout: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.resume();
+    let exit: Awaited<typeof completion> | undefined;
+    void completion.then(result => { exit = result; });
+    try {
+      expect(inheritedSocket).toBe(true);
+      expect(authorizeEnvironment).toHaveBeenCalledExactlyOnceWith(child.pid);
+      await vi.waitFor(() => expect(child.signalCode).toBe("SIGTERM"), { timeout: TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs });
+      await vi.waitFor(() => expect(exit).toMatchObject({ cancelled: true, timedOut: false, cleanupUnverified: false }),
+        { timeout: 2 * TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs });
+      await expect(readiness).resolves.toBe(false);
+      expect(Buffer.concat(stdout).toString("utf8")).toBe("");
+      expect(readFileSync(received, "utf8")).toBe("");
+    } finally {
+      // Unblock the fixture even if the production close regresses.
+      child.stdio.at(9)?.destroy();
+      await completion;
+    }
   });
 
   it("reports a launcher failure after the command started as a failed run with its output, not a refused start", async () => {
@@ -228,9 +277,10 @@ wait "$supervisor"
       .toThrow(expect.objectContaining({ code: "EEXIST" }));
   });
 
-  it("hands the launcher the staged environment on its descriptor, from the start, never as arguments", async () => {
+  it("sends the release frame on the launcher's environment descriptor", async () => {
     await run(EXITED_255, "", 255);
-    expect(readFileSync(join(lastStaging, "received-environment"), "utf8")).toBe(ENVIRONMENT);
+    expect(readFileSync(join(lastStaging, "received-environment"), "utf8"))
+      .toBe(`grant ${Buffer.byteLength(ENVIRONMENT)}\n${ENVIRONMENT}.`);
   });
 
   it("refuses an environment that changed after it was staged", () => {

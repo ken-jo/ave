@@ -1,6 +1,6 @@
 // The single owner of one contained-shell invocation's resources. Each resource registers as it is allocated;
-// ending the invocation revokes its authority synchronously; disposal waits for the native job to exit, so its
-// ports are never handed back while anything the job started can still reach them.
+// ending the invocation revokes its authority synchronously. Disposal waits for the native completion receipt so
+// resources can distinguish verified exit from uncertain cleanup.
 
 export interface ContainedShellLifecycle {
   /** Aborted at revocation: listeners holding it stop forwarding at once. */

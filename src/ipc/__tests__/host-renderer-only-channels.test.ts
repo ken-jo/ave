@@ -100,7 +100,7 @@ function makeDeps(): never {
       generateText: vi.fn(async () => ""),
       getActiveStreamTurn: () => null,
     },
-    memoryManager: { sessions: {} },
+    memoryManager: { sessions: { loadSessionMetadata: () => null } },
     sideChatConversationLoop: undefined,
     approvalGate: undefined,
     settingsService: {
@@ -132,6 +132,26 @@ function guardRowsFor(channel: string) {
   return permissionEvents.filter((row) => row.event === "ipc_sender_refused" && row.channel === channel);
 }
 
+it("returns only masked, explicitly expanded shell output across conversations", async () => {
+  const { backgroundShellManager } = await import("../../tools/shell-tools.js");
+  onTestFinished(() => backgroundShellManager._resetForTest());
+  const fixtureValue = "synthetic-credential-value";
+  const shellId = backgroundShellManager.registerContained({
+    sessionId: "test-session", command: `TOKEN=${fixtureValue} run`, cwd: process.cwd(), startedAt: "t",
+    initialOutput: `TO\x1b[32mKEN=${fixtureValue}\nvisible`, outputStart: 0, stop: vi.fn(),
+    completion: Promise.resolve({ status: "exited", exitCode: 0, cleanupUnverified: false }),
+  });
+  const channel = CHANNELS.chat.listAllShellTasks;
+  const event = registeredHostEvent();
+  const collapsed = await invoke(channel, event, []);
+  expect(collapsed).toEqual([expect.objectContaining({ shellId, hasOutput: true, output: "" })]);
+  expect(JSON.stringify(collapsed)).not.toContain(fixtureValue);
+  const expanded = await invoke(channel, event, [shellId]);
+  expect(expanded).toEqual([expect.objectContaining({ shellId, output: expect.stringContaining("visible") })]);
+  expect(JSON.stringify(expanded)).not.toContain(fixtureValue);
+  expect(backgroundShellManager.read("test-session", shellId)?.output).toContain(fixtureValue);
+});
+
 /** What {@link invoke} returns when the handler threw. */
 const THREW = Symbol("handler threw");
 
@@ -161,6 +181,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["chat", CHANNELS.chat.decideTurnReview, ["s", { action: "undo", scope: "turn" }, "main"]],
   ["chat", CHANNELS.chat.listShellTasks, ["main", "11111111-1111-4111-8111-111111111111"]],
   ["chat", CHANNELS.chat.controlShellTask, ["main", "11111111-1111-4111-8111-111111111111", "background"]],
+  ["chat", CHANNELS.chat.listAllShellTasks, []],
+  ["chat", CHANNELS.chat.stopShellTasks, ["all"]],
   ["chat", CHANNELS.memory.detailGet, ["11111111-1111-4111-8111-111111111111", {}]],
   ["chat", CHANNELS.memory.summariesGet, [{}]],
   ["chat", CHANNELS.skillMemory.list, []],

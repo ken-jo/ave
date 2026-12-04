@@ -453,7 +453,7 @@ export async function queryLoop(
       round: number;
     };
     let pendingGuidanceDelivery: PendingGuidanceDelivery | null = null;
-    const ownedOutputCaptures: ToolOutputCapture[] = [];
+    const ownedOutputCaptures = new Set<ToolOutputCapture>();
 
     const rollbackPendingGuidance = (): void => {
       const delivery = pendingGuidanceDelivery;
@@ -1693,8 +1693,8 @@ export async function queryLoop(
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
-            ownedOutputCaptures.push(capture);
-            return capture;
+            ownedOutputCaptures.add(capture);
+            return { ...capture, retainForShellTask: () => { ownedOutputCaptures.delete(capture); } };
           },
           executionCwd: self.getSessionExecutionCwd(),
           permissionContext: {

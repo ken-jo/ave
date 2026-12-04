@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect, createServer, type Server } from "node:net";
@@ -8,25 +8,30 @@ import { release, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { authorizeNativeFixtureGrant, buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
+import { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease, buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
+import { recoverBackgroundShellTranscripts } from "../../boot/steps/sandbox-init.js";
+import { setAppShutdownStarted } from "../../main/app-state.js";
+import { SessionRepository } from "../../memory/session-repository.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, forceKillManagedChildProcesses,
-  trackManagedChildProcess } from "../../main/managed-child-processes.js";
+  sealManagedChildProcessAdmission, trackManagedChildProcess } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
 import { t } from "../../i18n/index.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
-import { BashTool } from "../../tools/shell-tools.js";
+import { BashTool, backgroundShellManager, createBashKillTool, createBashOutputTool, endShellSession } from "../../tools/shell-tools.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { liveEgressInvocationCount, openEgressInvocation } from "../egress-invocations.js";
+import { InvocationProxySocketLimitError, MAX_RETAINABLE_PROXY_SOCKETS, openInvocationProxyListener, type InvocationProxyListener } from "../egress-invocation-listener.js";
 import { startEgressRelayService, stopEgressRelayService, type EgressRelayServiceOptions } from "../egress-relay/relay.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
-import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, setActiveSandboxCapability,
+import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan, setActiveSandboxCapability,
   setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import pins from "../mxc-launcher-pins.json" with { type: "json" };
 import { _runSeatbeltCanaryForTest, buildSeatbeltShellRequest, detectHostMxcMacShellSupport } from "../mxc-macos.js";
+import { configureSeatbeltLocalPorts } from "../seatbelt-local-ports.js";
 import { rawIpProbeShellLines } from "../mxc-macos-raw-ip.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
@@ -498,17 +503,145 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       context: { approvalSurface: "unavailable", sessionId: undefined, workspaceRoot: project },
     }, options.signal ? { abortSignal: options.signal } : {});
     lease.onRevoke(egress.release);
-    return prepareMxcPosixShellLaunch({
+    const prepared = await prepareMxcPosixShellLaunch({
       egressToken: egress.token, commandLine, timeoutMs: options.timeoutMs ?? 10_000,
       cwd: options.cwd ?? project, allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [project],
       denyRead: options.denyRead ?? [], floorPierces: [],
       env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", ...options.env },
     }, lease);
+    return { ...prepared, lease };
   }
 
   function run(launch: Awaited<ReturnType<typeof prepare>>) {
-    return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant));
+    return collectShell(launch.start("test:native-posix-shell", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease));
   }
+
+  function bindPort(port: number, host: string): Promise<void> {
+    const server = createServer();
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => server.close(error => error === undefined ? resolve() : reject(error)));
+    });
+  }
+
+  async function expectRefusingProxy(port: number, host: string): Promise<void> {
+    const reply = await new Promise<string>((resolve, reject) => {
+      let connected = false;
+      let data = "";
+      const socket = connect(port, host, () => {
+        connected = true;
+        socket.write("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n");
+      });
+      socket.setTimeout(2_000, () => socket.destroy(new Error("Held proxy did not close the connection")));
+      socket.on("data", chunk => { data += chunk.toString(); });
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        if (!connected || error.code !== "ECONNRESET") reject(error);
+      });
+      socket.on("close", () => resolve(data));
+    });
+    expect(reply).toBe("");
+    await expect(bindPort(port, host)).rejects.toMatchObject({ code: "EADDRINUSE" });
+  }
+
+  it("returns both proxy binds and their budget after supervisor start fails before handoff", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const options = { upstream: () => undefined, retainPort: () => undefined };
+    const reservations: InvocationProxyListener[] = [];
+    try {
+      const prepared = await prepare("/usr/bin/true");
+      await expect(bindPort(prepared.proxyPort, "127.0.0.1")).rejects.toMatchObject({ code: "EADDRINUSE" });
+      await expect(bindPort(prepared.proxyPort, "::1")).rejects.toMatchObject({ code: "EADDRINUSE" });
+      for (let i = 1; i < MAX_RETAINABLE_PROXY_SOCKETS / 2; i++) {
+        reservations.push(await openInvocationProxyListener(options));
+      }
+      await expect(openInvocationProxyListener(options)).rejects.toBeInstanceOf(InvocationProxySocketLimitError);
+
+      sealManagedChildProcessAdmission("test pre-handoff refusal");
+      expect(() => prepared.start("test:pre-handoff", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease))
+        .toThrow(/refusing to spawn/);
+      expect(await prepared.lease.dispose()).toEqual([]);
+      await expect(bindPort(prepared.proxyPort, "127.0.0.1")).resolves.toBeUndefined();
+      await expect(bindPort(prepared.proxyPort, "::1")).resolves.toBeUndefined();
+      reservations.push(await openInvocationProxyListener(options));
+    } finally {
+      __resetManagedChildProcessesForTest();
+      await Promise.all(reservations.map(listener => listener.close()));
+    }
+  });
+
+  it("holds both refusing sockets for 30 minutes after verified native exit", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const prepared = await prepare("/usr/bin/true");
+    expect(await run(prepared)).toMatchObject({ code: 0, cleanupUnverified: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(await prepared.lease.dispose()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000 - 1);
+      await expectRefusingProxy(prepared.proxyPort, "127.0.0.1");
+      await expectRefusingProxy(prepared.proxyPort, "::1");
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(bindPort(prepared.proxyPort, "127.0.0.1")).resolves.toBeUndefined();
+    await expect(bindPort(prepared.proxyPort, "::1")).resolves.toBeUndefined();
+  });
+
+  it("admits inbound connections with local ports enabled and keeps direct connections isolated", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const fixturePort = await listen(createServer(socket => socket.destroy()));
+    const other = await prepare("/usr/bin/true");
+    const portFile = join(project, "listener.port");
+    const command = `/usr/bin/perl -e ${quote(`
+use Socket;
+use Errno qw(EPERM EACCES);
+sub expect_blocked {
+  my ($port) = @_;
+  socket(my $client, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
+  connect($client, sockaddr_in($port, INADDR_LOOPBACK)) and die "unexpected connection to $port";
+  die "connect to $port: $!" unless $! == EPERM || $! == EACCES;
+}
+expect_blocked($_) for @ARGV;
+socket(my $server, AF_INET, SOCK_STREAM, 0) or die "socket: $!";
+bind($server, sockaddr_in(0, INADDR_ANY)) or exit(($! == EPERM || $! == EACCES) ? 1 : 9);
+listen($server, 1) or die "listen: $!";
+my ($port) = sockaddr_in(getsockname($server));
+expect_blocked($port);
+open(my $ready, ">", "listener.port") or die "open port file: $!";
+print $ready "$port\\n";
+close($ready) or die "close port file: $!";
+accept(my $peer, $server) or die "accept: $!";
+print scalar <$peer>;
+`)} -- ${fixturePort} ${other.proxyPort}`;
+    let enabled = false;
+    configureSeatbeltLocalPorts(() => enabled);
+    try {
+      const off = await prepare(command);
+      enabled = true;
+      const on = await prepare(command);
+      const offResult = await run(off);
+      expect(offResult, offResult.stderr).toMatchObject({ code: 1, rejected: false });
+      const completion = run(on);
+      const port = await Promise.race([
+        vi.waitFor(() => {
+          expect(existsSync(portFile)).toBe(true);
+          const ready = readFileSync(portFile, "utf8");
+          expect(ready).toMatch(/^\d+\n$/u);
+          return Number(ready);
+        }, { timeout: PID_FILE_WAIT_MS }),
+        completion.then(exit => { throw new Error(`Listener exited before accepting a connection: ${exit.code} ${exit.stderr}`); }),
+      ]);
+      await new Promise<void>((resolve, reject) => {
+        const client = connect(port, "127.0.0.1", () => client.end("host connection\n"));
+        client.once("error", reject);
+        client.once("close", resolve);
+      });
+      const onResult = await completion;
+      expect(onResult, onResult.stderr).toMatchObject({ code: 0, rejected: false, stdout: "host connection\n" });
+    } finally {
+      configureSeatbeltLocalPorts(() => false);
+    }
+  }, LAUNCHER_START_TIMEOUT_MS);
 
   it("suppresses system Git config outside the standard install paths only for scheduled shells", async () => {
     startEgressRelayService({ ask: async () => false });
@@ -794,7 +927,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     };
     startEgressRelayService(relay);
     const other = await prepare("sleep 10");
-    const otherRun = other.start("test:second-proxy", authorizeNativeFixtureGrant);
+    const otherRun = other.start("test:second-proxy", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     otherRun.child.stdout.resume();
     otherRun.child.stderr.resume();
     const nodeScript = join(project, "tls-client.cjs");
@@ -942,7 +1075,7 @@ req.end();
       await vi.waitFor(() => expect(() => process.kill(shellBackground, 0)).toThrow(), { timeout: 10_000, interval: 50 });
       for (const pid of [...holders.map(started => started.process.id), ...holderChildren]) expect(() => process.kill(pid, 0)).not.toThrow();
       // A running shell command survives a holder's stop and its label sweep.
-      const long = (await prepare("echo sh:$$; exec /bin/sleep 57")).start("test:n14-shell", authorizeNativeFixtureGrant);
+      const long = (await prepare("echo sh:$$; exec /bin/sleep 57")).start("test:n14-shell", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
       const shellPid = Number((await firstLine(long.child.stdout)).replace("sh:", ""));
       const [first, second] = holders;
       const [firstChild, secondChild] = holderChildren;
@@ -992,6 +1125,90 @@ req.end();
       reapRecorded(pids);
     }
   }, 60_000);
+
+  it("BG1 BG2 BG3 keeps a native background Bash command alive after turn cancellation and stops it through its owner", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const invocationsBefore = liveEgressInvocationCount();
+    const controller = new AbortController();
+    const sessionId = "native-background";
+    const context = { cwd: project, extraAllowedDirectories: [], metadata: { sessionId, toolUseId: "native-background-bash" } };
+    try {
+      const result = await new BashTool().execute(
+        { command: "printf 'ready\\n'; sleep 30", run_in_background: true },
+        { ...context, abortSignal: controller.signal, hostShellExecutionPlan: getHostShellExecutionPlan() },
+      );
+      expect(result, result.output).toMatchObject({ isError: false, metadata: { sandboxed: true, backgrounded: true } });
+      const shellId: unknown = result.metadata?.shellId;
+      if (typeof shellId !== "string") throw new Error("Expected a background shell handle");
+      controller.abort();
+      let output = "";
+      await vi.waitFor(async () => {
+        const result = await createBashOutputTool().execute({ shellId }, context);
+        const read = JSON.parse(result.output);
+        output += read.output;
+        expect(read.status).toBe("running");
+        expect(output).toContain("ready");
+      });
+      expect(liveEgressInvocationCount()).toBe(invocationsBefore + 1);
+      const stopped = await createBashKillTool().execute({ shellId }, context);
+      expect(stopped.isError, stopped.output).toBe(false);
+      expect(JSON.parse(stopped.output)).toMatchObject({ shellId, status: "killed" });
+      expect(backgroundShellManager.read(sessionId, shellId)?.status).toBe("killed");
+      expect(liveEgressInvocationCount()).toBe(invocationsBefore);
+    } finally {
+      controller.abort();
+      await endShellSession(sessionId);
+    }
+  }, 60_000);
+
+  it("persists the native background Bash disposition before removing its quit marker", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const sessionId = randomUUID();
+    const toolUseId = "background-quit";
+    const repository = new SessionRepository({ aveDir: join(home, ".ave") });
+    const context = { cwd: project, extraAllowedDirectories: [], metadata: { sessionId, toolUseId } };
+    try {
+      const result = await new BashTool().execute(
+        { command: "touch ready-to-quit; sleep 30", run_in_background: true },
+        { ...context, hostShellExecutionPlan: getHostShellExecutionPlan() },
+      );
+      const shellId = result.metadata?.shellId;
+      if (typeof shellId !== "string") throw new Error(result.output);
+      await vi.waitFor(() => expect(existsSync(join(project, "ready-to-quit"))).toBe(true), { timeout: 10_000 });
+      const staging = readdirSync(runtime).find(name => name.startsWith("shell-"));
+      if (staging === undefined) throw new Error("Missing shell staging directory");
+      const marker = join(runtime, staging, "background-owner.json");
+      const running = { role: "tool_result", toolName: "bash", toolUseId, content: result.output };
+      await repository.saveSession(sessionId, [running]);
+      await repository.saveCheckpointSnapshot(sessionId, 1, [running]);
+
+      setAppShutdownStarted(true);
+      await backgroundShellManager.stopAllContainedBackground(new AbortController().signal);
+      expect(backgroundShellManager.read(sessionId, shellId)?.status).toBe("killed");
+      expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ handle: { sessionId, shellId }, exitVerified: true });
+
+      const recover = repository.recoverBackgroundShell.bind(repository);
+      const write = vi.spyOn(repository, "recoverBackgroundShell").mockImplementation(async (...args) => {
+        expect(existsSync(marker)).toBe(true);
+        await recover(...args);
+      });
+      await recoverBackgroundShellTranscripts([repository], undefined, { onlyVerifiedExits: true });
+      expect(write).toHaveBeenCalledWith({ sessionId, shellId }, "exit-confirmed");
+      expect(existsSync(marker)).toBe(false);
+      const reopened = new SessionRepository({ aveDir: join(home, ".ave") });
+      for (const rows of [reopened.loadSession(sessionId), reopened.loadCheckpointSnapshot(sessionId, 1)]) {
+        expect(rows).toMatchObject([{
+          ...running, content: JSON.stringify({
+            backgrounded: true, shellId, status: "interrupted", reason: "host-exit",
+            recovery: "exit-confirmed", disposition: "interrupted (app exited)",
+          }),
+        }]);
+      }
+    } finally {
+      setAppShutdownStarted(false);
+      await endShellSession(sessionId);
+    }
+  }, LAUNCHER_START_TIMEOUT_MS);
 
   /** A staged request outside the product launch, for supervisor-level cases; the profile admits `project` only. */
   async function stageDirect(
@@ -1106,9 +1323,11 @@ req.end();
     }
   }, 40_000);
 
-  it("reports cleanup unverified when the supervisor is killed mid-run and signals nothing else", async () => {
+  it.each([false, true])("retains the refusing port after supervisor loss with local ports enabled = %s", async (localPorts) => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-killed", authorizeNativeFixtureGrant);
+    configureSeatbeltLocalPorts(() => localPorts);
+    const prepared = await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 });
+    const started = prepared.start("test:supervisor-killed", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     const signals = vi.spyOn(process, "kill");
@@ -1119,15 +1338,27 @@ req.end();
       expect(signals).not.toHaveBeenCalled();
       // The disclosed fault limit: the workload outlives a killed supervisor, still confined.
       expect(livePids([pids.daemon, pids.nohup])).toHaveLength(2);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        expect(await prepared.lease.dispose()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      } finally {
+        vi.useRealTimers();
+      }
+      await expectRefusingProxy(prepared.proxyPort, "127.0.0.1");
+      await expectRefusingProxy(prepared.proxyPort, "::1");
+      const later = await prepare("/usr/bin/true");
+      expect(later.proxyPort).not.toBe(prepared.proxyPort);
     } finally {
       signals.mockRestore();
       reapRecorded(pids);
+      configureSeatbeltLocalPorts(() => false);
     }
   });
 
   it("reaps everything and exits cleanly when its owner pipe closes", async () => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:owner-lost", authorizeNativeFixtureGrant);
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:owner-lost", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     try {
@@ -1142,7 +1373,7 @@ req.end();
 
   it("reaps everything and exits when the supervisor receives SIGTERM", async () => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-term", authorizeNativeFixtureGrant);
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:supervisor-term", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     try {
@@ -1210,7 +1441,7 @@ req.end();
     ["draining", () => forceKillAndDrainManagedChildProcesses("test quit", TOOL_TIMEOUT_POLICY.mxcMacShellStopMs)],
   ] as const)("stops a live command cooperatively in the %s quit sweep and still force-kills other children", async (_name, sweep) => {
     startEgressRelayService({ ask: async () => false });
-    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:quit-sweep", authorizeNativeFixtureGrant);
+    const started = (await prepare(DETACH_WORKLOAD, { timeoutMs: 60_000 })).start("test:quit-sweep", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     const pending = collectShell(started);
     const pids = await recordedPids(project, DETACH_KINDS);
     const other = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
@@ -1234,7 +1465,7 @@ req.end();
     startEgressRelayService({ ask: async () => false });
     expect((await run(await prepare("/usr/bin/true"))).code).toBe(0);
     const standby = await vi.waitFor(standbyPid);
-    const warm = (await prepare("printf warm")).start("test:warm-standby", authorizeNativeFixtureGrant);
+    const warm = (await prepare("printf warm")).start("test:warm-standby", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     expect(warm.child.pid).toBe(standby);
     expect(await collectShell(warm)).toMatchObject({ code: 0, stdout: "warm" });
 

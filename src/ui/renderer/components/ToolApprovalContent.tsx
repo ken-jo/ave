@@ -1748,6 +1748,8 @@ function approvalReviewRows(
   } else if (category === "shell") {
     rows.push(
       { label: t("toolApprovalDialog.rowCommand"), value: pickSummary(parsed, ["command", "cmd", "args", "script", "argv"], inputSummary), monospace: true, testId: "tool-approval-input" },
+      ...kept(request.toolName === "bash" && parsed?.run_in_background === true
+        ? { label: t("toolApprovalDialog.rowLifetime"), value: t("toolApprovalDialog.backgroundRequested") } : null),
       ...kept(
         optRow(t("toolApprovalDialog.rowCwdEnv"), ["cwd", "workingDirectory", "env", "environment"], { monospace: true }),
       ),

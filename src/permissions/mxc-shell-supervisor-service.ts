@@ -170,7 +170,7 @@ export async function serveMxcShellSupervisor(
     let granted = false;
     if (verdict === "R" && !stopping) {
       const grant = new Promise<void>((resolve) => { awaitingGrant = resolve; });
-      try { await channel.send({ type: "shell-cwd-verified", id: workload.id }); } catch { handleFailure(); }
+      try { await channel.send({ type: "shell-cwd-verified" }); } catch { handleFailure(); }
       await Promise.race([grant, stopSignal, terminal]);
       awaitingGrant = undefined;
       granted = !stopping;

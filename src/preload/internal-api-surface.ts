@@ -5,7 +5,7 @@ import type { MemoryDetailResult, MemorySummariesResult } from "../shared/memory
 import type { HookTrustListResult, HookTrustReviewRequest, HookTrustReviewResult } from "../shared/hook-trust-review.js";
 import type { RevocableEgressGrant } from "../shared/egress-grant-scopes.js";
 import type { AppRelaunchResult } from "../shared/app-relaunch.js";
-import type { ShellTask, ShellTaskAction, ShellTaskActionResult } from "../shared/shell-tasks.js";
+import type { DesktopShellTasksApi, ShellTask, ShellTaskAction, ShellTaskActionResult } from "../shared/shell-tasks.js";
 // The internal renderer API is intentionally assembled in one typed surface.
 import { ipcRenderer } from "electron";
 import { appearanceApiSurface } from "./appearance-api-surface.js";
@@ -254,6 +254,10 @@ export function buildInternalApiSurface() {
   // Host-renderer-only surface. spawn/input/resize/kill are invokes; onData / onExit subscribe to main→renderer events and return an unsubscribe fn
   // (the settings.updated / auth.progress pattern). All channels are INTERNAL; an external origin can never reach them (fail-closed isPublicChannel).
   terminal: buildTerminalApiSurface(),
+  shellTasks: {
+    list: (outputFor?: string) => ipcRenderer.invoke(CHANNELS.chat.listAllShellTasks, outputFor),
+    stop: (target) => ipcRenderer.invoke(CHANNELS.chat.stopShellTasks, target),
+  } satisfies DesktopShellTasksApi,
   browserTabs: buildBrowserTabsApiSurface(),
   browserWorkspace: buildBrowserWorkspaceApiSurface(),
   setActiveSurface: async (surface: ActiveWorkspaceSurface | null) =>
@@ -261,8 +265,8 @@ export function buildInternalApiSurface() {
   // A second, independently-streaming chat session. send/new/load/abort are invokes; onStream/onFallback subscribe to the DEDICATED CHANNELS.sidechat.{stream,fallback} events
   // (NOT chat.stream) and return an unsubscribe fn (the onChatStream pattern). All channels are INTERNAL; an external origin can never reach them (fail-closed isPublicChannel).
   sideChat: {
-    listShellTasks: async (expectedSessionId: string) =>
-      ipcRenderer.invoke(CHANNELS.sidechat.listShellTasks, expectedSessionId) as Promise<ShellTask[]>,
+    listShellTasks: async (expectedSessionId: string, outputFor?: string) =>
+      ipcRenderer.invoke(CHANNELS.sidechat.listShellTasks, expectedSessionId, outputFor) as Promise<ShellTask[]>,
     controlShellTask: async (expectedSessionId: string, action: ShellTaskAction, shellId?: string) =>
       ipcRenderer.invoke(CHANNELS.sidechat.controlShellTask, expectedSessionId, action, shellId) as Promise<ShellTaskActionResult>,
     send: async (

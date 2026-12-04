@@ -124,7 +124,7 @@ import { wireWorkApprovalsChanged } from "./boot/steps/work-approvals-wiring.js"
 import { wireRoutinesScheduler } from "./boot/steps/routines-wiring.js";
 import { setupRemoteA2A } from "./boot/steps/remote-a2a-setup.js";
 import { setupMcp } from "./boot/steps/mcp-setup.js";
-import { initSandboxGate } from "./boot/steps/sandbox-init.js";
+import { initSandboxGate, recoverBackgroundShellTranscripts } from "./boot/steps/sandbox-init.js";
 import { markSandboxGatePendingAtBoot } from "./permissions/sandbox-capability.js";
 import { createA2ARemoteRuntime } from "./main/a2a-remote-runtime.js";
 import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
@@ -575,6 +575,10 @@ export async function bootstrap(
     isolatedConversationMemoryManagers.sideChatMemoryManager,
     isolatedConversationMemoryManagers.subAgentMemoryManager,
   ];
+  const workspaceSessions = workspaceSessionStores.map((manager) => manager.sessions);
+  if (process.platform === "darwin" || process.platform === "linux") {
+    await recoverBackgroundShellTranscripts(workspaceSessions);
+  }
   // Project roots are persisted permissions, so reconcile them before any
   // plugin receives a HostApi. Confirmed missing/non-directory roots are
   // removed and their path grants pruned; transient filesystem failures retain
@@ -945,5 +949,5 @@ export async function bootstrap(
 
   assertBootContextReady(ctx);
   startupSignal?.throwIfAborted();
-  return assembleAppServices(ctx);
+  return assembleAppServices(ctx, () => recoverBackgroundShellTranscripts(workspaceSessions, undefined, { onlyVerifiedExits: true }));
 }

@@ -251,6 +251,8 @@ export function TerminalObservationCommands({ observation, commands = observatio
               ? commandRouteLabel(command.route, t)
               : t(command.sandbox.mode === "unconfined" ? "terminalObservation.approvedHostLabel" : "terminalObservation.isolatedLabel")}
           </span>
+          {command.status === "running" && command.backgroundShellId && window.aveApi?.shellTasks
+            ? <ObservedShellStop sessionId={sessionId} shellId={command.backgroundShellId} /> : null}
           {command.canPrefill && command.status !== "running" ? <button
             type="button"
             className="ml-2 rounded px-1.5 py-0.5 text-dense text-primary hover:bg-muted"
@@ -265,7 +267,9 @@ export function TerminalObservationCommands({ observation, commands = observatio
               {command.outputAvailability === "withheld-user-input"
                 ? <span className="shrink-0 text-muted-foreground" data-testid="terminal-observation-withheld-marker">{t("terminalObservation.outputWithheldShort")}</span> : null}
               {command.status === "not-run" ? null
-                : <span className="shrink-0 text-muted-foreground">{t(`terminalObservation.status.${command.status}`)}</span>}
+                : <span className="shrink-0 text-muted-foreground">{t(command.cleanupUnverified ? "terminalObservation.stopUnconfirmed"
+                  : command.status === "running" && command.backgroundShellId ? "terminalObservation.backgroundRunning"
+                    : `terminalObservation.status.${command.status}`)}</span>}
               <span className="shrink-0 font-mono text-muted-foreground">{elapsedSeconds(command, now)}s</span>
               <span className="flex w-full min-w-0 gap-2 pl-3 text-tiny text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono" title={command.cwd} data-testid="terminal-observation-cwd">{command.cwd}</span>
@@ -285,6 +289,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
               <div className="flex flex-wrap gap-x-2 gap-y-0.5">
                 {command.route === undefined ? <span>{t(`terminalObservation.sandbox.${command.sandbox.mode}`)}</span> : null}
                 {command.outputAvailability === "on-completion" ? <span>{t("terminalObservation.outputOnCompletion")}</span> : null}
+                {command.status === "running" && command.holdsHostGit ? <span>{t("terminalObservation.holdsHostGit")}</span> : null}
               </div>
               {command.route === undefined && command.sandbox.detail ? <div className="break-words">{command.sandbox.detail}</div> : null}
               {command.outputAvailability === "withheld-user-input"
@@ -312,4 +317,29 @@ export function TerminalObservationCommands({ observation, commands = observatio
       </ol> : null}
     </section>
   );
+}
+
+function ObservedShellStop({ sessionId, shellId }: { sessionId: string; shellId: string }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const handleStop = async () => {
+    const tasks = window.aveApi?.shellTasks;
+    if (!tasks || busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const result = await tasks.stop({ sessionId, shellId });
+      if (result.ok) return;
+    } catch {
+      // The command card stays active while the host still owns the process.
+    }
+    setBusy(false);
+    setFailed(true);
+  };
+  return <>
+    <button type="button" disabled={busy} className="ml-2 rounded px-1.5 py-0.5 text-dense text-primary hover:bg-muted"
+      onClick={() => void handleStop()}>{t("shellTasks.stop")}</button>
+    {failed && <span role="alert" className="text-xs text-destructive">{t("shellTasks.unavailable")}</span>}
+  </>;
 }

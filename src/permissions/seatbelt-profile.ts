@@ -188,7 +188,7 @@ function caseVariantFilter(path: string, root: string): string {
   return regexFilter(`^${escapeRegex(root)}${tail}(/.*)?$`);
 }
 
-/** The profile's one IP egress rule: outbound to the invocation proxy's loopback port, nothing else. */
+/** The profile's one IP egress rule matches the proxy port on this host's local addresses. */
 function seatbeltProxyEgressAllow(proxyPort: number): string {
   return `(allow network-outbound (remote ip "localhost:${proxyPort}"))`;
 }
@@ -285,8 +285,15 @@ interface SeatbeltProfileInput {
   readonly unixSocketRoots: readonly string[];
 }
 
-export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & { readonly proxyPort: number }): string {
-  return assertSeatbeltProfileSize(buildSeatbeltProfile(input, input.proxyPort), "Container shell");
+export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
+  readonly proxyPort: number;
+  readonly allowLocalPorts?: boolean;
+}): string {
+  let profile = buildSeatbeltProfile(input, input.proxyPort);
+  if (input.allowLocalPorts) {
+    profile += '(allow network-bind network-inbound (local ip "*:*"))\n';
+  }
+  return assertSeatbeltProfileSize(profile, "Container shell");
 }
 
 /** One holder start's label names (`holder-label-sweep.ts`): its own, its app run's, and its instance's. */

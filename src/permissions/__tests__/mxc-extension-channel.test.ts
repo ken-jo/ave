@@ -33,6 +33,31 @@ describe("launch rejection receipt", () => {
 });
 
 describe("bounded supervisor channel writer", () => {
+  it("marks shell handoff before an attempted write can fail", async () => {
+    const handoff = vi.fn();
+    const failure = new Error("Control pipe write failed");
+    const output = new Writable({ write(_chunk, _encoding, callback) {
+      expect(handoff).toHaveBeenCalledOnce();
+      callback(failure);
+    } });
+    output.on("error", () => {});
+    const channel = new MxcExtensionChannel(new PassThrough(), output, GENERATION, KEY, "host");
+    const sent = channel.send({ type: "stop" }, handoff);
+    expect(handoff).not.toHaveBeenCalled();
+    await expect(sent).rejects.toBe(failure);
+    expect(handoff).toHaveBeenCalledOnce();
+  });
+
+  it("does not mark shell handoff when the pipe is destroyed before the queued write", async () => {
+    const handoff = vi.fn();
+    const output = new PassThrough();
+    const channel = new MxcExtensionChannel(new PassThrough(), output, GENERATION, KEY, "host");
+    const sent = channel.send({ type: "stop" }, handoff);
+    output.destroy();
+    await expect(sent).rejects.toThrow("Supervisor send is not available");
+    expect(handoff).not.toHaveBeenCalled();
+  });
+
   it("caps queued frames while a slow consumer blocks the pipe", async () => {
     const callbacks: Array<() => void> = [];
     const packets: Buffer[] = [];

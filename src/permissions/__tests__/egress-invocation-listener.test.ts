@@ -5,6 +5,8 @@ import * as asrtSandbox from "../asrt-sandbox.js";
 
 import {
   canonicalDestinationHost,
+  InvocationProxySocketLimitError,
+  MAX_RETAINABLE_PROXY_SOCKETS,
   openInvocationProxyListener,
   refusedInvocationProxyDestination,
   type InvocationProxyListener,
@@ -57,6 +59,51 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
   vi.restoreAllMocks();
+});
+
+it.each([
+  { bindFact: "paired binds", ipv6Available: true, capacity: MAX_RETAINABLE_PROXY_SOCKETS / 2 },
+  { bindFact: "IPv4-only binds", ipv6Available: false, capacity: MAX_RETAINABLE_PROXY_SOCKETS - 1 },
+])("refuses another launch when quarantined $bindFact exhaust admission headroom", async ({ ipv6Available, capacity }) => {
+  const listen = net.Server.prototype.listen;
+  const peerBinds = vi.fn();
+  vi.spyOn(net.Server.prototype, "listen").mockImplementation(function (this: net.Server, ...args: unknown[]) {
+    const [target, callback] = args as [net.ListenOptions | number, () => void];
+    if (typeof target !== "object" || target.host !== "::1") return Reflect.apply(listen, this, args);
+    peerBinds();
+    // Use a second real socket without requiring the host to provide IPv6 loopback.
+    if (ipv6Available) return listen.call(this, { host: "127.0.0.1", port: 0 }, callback);
+    queueMicrotask(() => this.emit("error", Object.assign(new Error("IPv6 loopback unavailable"), { code: "EADDRNOTAVAIL" })));
+    return this;
+  });
+  const options = {
+    upstream: () => undefined,
+    retainPort: () => "quarantine" as const,
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = await openInvocationProxyListener(options);
+    await first.close();
+    // Even on an IPv4-only host the next launch must reserve two slots before attempting its binds.
+    for (let i = 1; i < capacity; i++) {
+      const listener = await openInvocationProxyListener(options);
+      await listener.close();
+    }
+    await expect(openInvocationProxyListener(options)).rejects.toBeInstanceOf(InvocationProxySocketLimitError);
+    expect(peerBinds).toHaveBeenCalledTimes(capacity);
+    await new Promise<void>((resolve, reject) => {
+      const socket = net.connect(first.port, "127.0.0.1", () => { socket.destroy(); resolve(); });
+      socket.once("error", reject);
+    });
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    // The close callbacks return the budget only after the sockets unbind.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const next = await openInvocationProxyListener({ ...options, retainPort: () => undefined });
+    await next.close();
+  } finally {
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    vi.useRealTimers();
+  }
 });
 
 async function setup(identity: string): Promise<{ listener: InvocationProxyListener; upstream: Awaited<ReturnType<typeof startRecordingUpstream>>; refused: string[] }> {

@@ -87,8 +87,10 @@ describe("background shell lifetime contract", () => {
   });
 
   it("states the lifetime in the parameter the model chooses from", () => {
-    expect(bashSection).toContain("The shell is bound to this session and is ");
-    expect(bashSection).toContain("terminated when the session ends");
+    expect(bashSection).toContain("session-bound shellId");
+    expect(bashSection).toContain("attended conversation has no fixed deadline");
+    expect(bashSection).toContain("conversation close, app exit");
+    expect(bashSection).toContain("Headless isolated starts default to 30 minutes and cap timeoutSeconds at 7200 seconds");
   });
 
   it("states the lifetime again in the result the model reads back", () => {
