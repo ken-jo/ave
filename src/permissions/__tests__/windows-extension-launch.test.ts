@@ -197,7 +197,6 @@ async function mockMxcStart<T extends { release(): Promise<void> }, S extends Mo
 
 async function mockHostStart(input: Parameters<typeof startWindowsExtensionJob>[0]) {
   const attempt = input.attempt;
-  if (!attempt) return runtime.spawn(input);
   const exited = deferred<MockExit>();
   const authorizeCreate = () => attempt.commitCreate({
     route: "host", create: () => {}, authorize: input.assertCreate, bindExit: () => exited.promise,

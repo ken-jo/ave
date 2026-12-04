@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { startWindowsExtensionJob } from "../windows-extension-job.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 
 const spawnManaged = vi.hoisted(() => vi.fn());
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged }));
@@ -41,13 +42,16 @@ it.runIf(process.platform === "win32")("refuses target creation when authority i
     return child;
   });
 
+  const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, "job-revocation"));
+  attempt.enterHost();
   const launched = await startWindowsExtensionJob({
     image: "C:/fixture/server.exe", cwd: "C:/fixture", args: [], environment: {},
-    signal: new AbortController().signal, assertCreate,
+    signal: new AbortController().signal, assertCreate, attempt,
   }).then(async job => {
     await job.stop();
     return true;
   }, error => error);
+  attempt.abandon();
   expect(ready).toBe(true);
   expect(launched).toMatchObject({ cause: { message: "Launch revoked" } });
   expect(assertCreate).toHaveBeenCalledOnce();
