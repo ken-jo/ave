@@ -12,6 +12,7 @@ import { MODEL_FILES } from '../model-manifest.js';
 const state = vi.hoisted(() => ({
   assertReady: vi.fn(),
   confinedSpawn: vi.fn(),
+  offlineSpawn: vi.fn(),
   connect: vi.fn(),
 }));
 vi.mock('../local-runtime.js', async importOriginal => ({
@@ -24,6 +25,7 @@ vi.mock('../../../permissions/confined-child.js', () => ({
   NODE_PRESERVE_SYMLINK_FLAGS: [],
   srtWinTargetEnv: () => ({}),
 }));
+vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnLinuxOfflineHolder: state.offlineSpawn }));
 vi.mock('../../../permissions/sandbox-process-home.js', () => ({
   createSandboxProcessHome: () => ({ env: {}, cleanup() {} }),
   isSandboxHomeUnavailable: () => false,
@@ -56,7 +58,7 @@ it('finishes an already confined inference without rereading readiness', async (
   });
   child.kill.mockImplementation(() => child.emit('close'));
   state.connect.mockResolvedValue(transport);
-  state.confinedSpawn.mockImplementation(async () => {
+  const start = () => {
     readsAtSpawn = state.assertReady.mock.calls.length;
     ready = false;
     setImmediate(() => {
@@ -64,7 +66,11 @@ it('finishes an already confined inference without rereading readiness', async (
       destination.write('{"kind":"result","value":"fixture-result"}\n');
       if (process.platform === 'win32') child.emit('close');
     });
-    return { child };
+  };
+  state.confinedSpawn.mockImplementation(async () => { start(); return { child }; });
+  state.offlineSpawn.mockImplementation(async () => {
+    start();
+    return { process: { ...child, completion: new Promise(() => {}) }, release: async () => child.kill() };
   });
   try {
     await Promise.all(MODEL_FILES.map(file => writeFile(join(folder, file.name), 'a')));

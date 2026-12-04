@@ -106,7 +106,7 @@ export async function startLinuxContainerHolder(input: {
   readonly label: string;
   readonly route: ProvenLinuxHolderRoute;
   readonly rows: LinuxHolderRows;
-  readonly staging: LinuxHolderStaging;
+  readonly staging: Pick<LinuxHolderStaging, "folder">;
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;

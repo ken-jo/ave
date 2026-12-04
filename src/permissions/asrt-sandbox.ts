@@ -1465,15 +1465,14 @@ function matchesLinuxSocketFilterProof(proof: LinuxSocketFilterProof, configured
 
 /** Offline host processes always require OS isolation, independently of shell and extension routing. */
 export function isOfflineProcessConfinementActive(): boolean {
-  // Linux keeps its offline host processes on the wrap with its holder route on: a host-owned process is never a holder there.
-  return active && (!holderConfinementIsExternal || process.platform === "linux") && getAveHomePrivacyFailure() === undefined;
+  return active && !holderConfinementIsExternal && getAveHomePrivacyFailure() === undefined;
 }
 
-/** macOS once its holder route is on: an offline host process runs in an offline holder, never on the wrap, and only on
- * the boot check's proof. Like the wrap it needs the shared Ave home privacy floor; it follows neither setting. */
+/** The offline holder requires this boot's proof and the shared Ave home privacy floor. */
 export function isOfflineHolderConfinementActive(): boolean {
-  return process.platform === "darwin" && active && holderConfinementIsExternal && getMacHolderCapability()?.state === "ready"
-    && getAveHomePrivacyFailure() === undefined;
+  if (!active || !holderConfinementIsExternal || getAveHomePrivacyFailure() !== undefined) return false;
+  if (process.platform === "linux") return provenLinuxHolderRoute()?.offlineProven === true;
+  return process.platform === "darwin" && getMacHolderCapability()?.state === "ready";
 }
 
 function requireWindowsSandboxUserSid(user: ReturnType<WindowsAccountRuntime["getWindowsSandboxUserStatus"]>): string {

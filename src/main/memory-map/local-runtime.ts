@@ -8,7 +8,6 @@ import { MemoryMapHostError } from "./errors.js";
 export function assertLocalEmbeddingRuntime(): void {
   const plan = process.platform === "win32" ? getExtensionBackendPlan() : undefined;
   const planRefuses = plan !== undefined && (plan.readiness === "checking" || plan.readiness === "rejected" || plan.selectedBackend === "mxc");
-  // macOS with its holder route on: the offline holder, on the boot check's proof; unproven is refused, never asked.
   if (isOfflineHolderConfinementActive()) return;
-  if (!isOfflineProcessConfinementActive() || planRefuses) throw new MemoryMapHostError("local-runtime-unavailable");
+  if (process.platform === "linux" || !isOfflineProcessConfinementActive() || planRefuses) throw new MemoryMapHostError("local-runtime-unavailable");
 }

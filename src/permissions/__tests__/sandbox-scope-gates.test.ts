@@ -15,10 +15,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { registerLinuxWrapperProgramFixtures } from "../../__tests__/support/linux-wrapper-programs.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { ConversationShellRouteStore } from "../conversation-shell-route-store.js";
+import { setProvenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "../linux-holder-route.js";
 
 import {
   initializeAsrtSandbox,
   isAsrtSandboxActive,
+  isOfflineHolderConfinementActive,
   isOfflineProcessConfinementActive,
   isPluginWorkerConfinementActive,
   isShellSandboxActive,
@@ -31,6 +35,10 @@ import {
 } from "../sandbox-capability.js";
 
 const ORIGINAL_PLATFORM = process.platform;
+const LINUX_ONLINE_ROUTE: ProvenLinuxHolderRoute = {
+  programs: { launcher: "/test/launcher", helper: "/test/filter", env: {}, validate() {} },
+  helperSha256: "test-filter-pin", captureFolder: "/test/capture", bwrap: { path: "/test/bwrap", identity: "test-bwrap" },
+};
 const CONFIGURED_LINUX_BWRAP_COMMAND =
   "/configured/asrt/bwrap --new-session --die-with-parent --unshare-pid --unshare-user --cap-drop ALL --ro-bind / / --proc /proc -- /bin/bash -c true";
 const probeMocks = vi.hoisted(() => ({
@@ -57,6 +65,8 @@ afterEach(async () => {
   try {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
   } finally {
+    _resetAveHomePrivacyForTest();
+    setProvenLinuxHolderRoute(undefined);
     __resetSandboxRequestedAtBootForTest();
     setProcessPlatform(ORIGINAL_PLATFORM);
     vi.clearAllMocks();
@@ -101,8 +111,6 @@ describe("scoped sandbox gates", () => {
     );
   });
 
-  // Invariant 1 (slice 8 design): with the Linux holder route on, no extension meets the wrap, whatever was requested;
-  // a host-owned offline process still does.
   it.each([true, false])("with the Linux holder route on and ASRT active, workers=%s never confines an extension on the wrap", async (workers) => {
     linuxRoute.on = true;
     try {
@@ -111,7 +119,28 @@ describe("scoped sandbox gates", () => {
       await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
       expect(isAsrtSandboxActive()).toBe(true);
       expect(isPluginWorkerConfinementActive()).toBe(false);
-      expect(isOfflineProcessConfinementActive()).toBe(true);
+      expect(isOfflineProcessConfinementActive()).toBe(false);
+    } finally {
+      linuxRoute.on = false;
+    }
+  });
+
+  it("requires the live runtime, offline proof and home privacy for Linux inference independently of the conversation route", async () => {
+    linuxRoute.on = true;
+    const conversation = new ConversationShellRouteStore();
+    try {
+      setProvenLinuxHolderRoute({ ...LINUX_ONLINE_ROUTE, offlineProven: true });
+      expect(isOfflineHolderConfinementActive()).toBe(false);
+      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      expect(isOfflineHolderConfinementActive()).toBe(true);
+      conversation.set("session", "host");
+      expect(conversation.get("session")).toBe("host");
+      expect(isOfflineHolderConfinementActive()).toBe(true);
+      setProvenLinuxHolderRoute(LINUX_ONLINE_ROUTE);
+      expect(isOfflineHolderConfinementActive()).toBe(false);
+      setProvenLinuxHolderRoute({ ...LINUX_ONLINE_ROUTE, offlineProven: true });
+      setAveHomePrivacyAtBoot({ enforcement: "none", home: "/test/home", category: "boundary-link", reason: "test boundary refusal" });
+      expect(isOfflineHolderConfinementActive()).toBe(false);
     } finally {
       linuxRoute.on = false;
     }

@@ -48,7 +48,7 @@ describe("a Linux holder start that fails after its ready byte", () => {
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
     rows: { model: {} as never, lookups: {} as never, gitControlSnapshot: undefined, writeRoots: [] },
-    staging: { folder, socketPath: join(folder, "proxy.sock"), remove: async () => {} },
+    staging: { folder },
     argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
   });
