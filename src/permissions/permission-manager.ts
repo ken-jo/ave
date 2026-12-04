@@ -8,6 +8,8 @@ import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import type { HostTerminalCommandScope } from "../tools/terminal-run.js";
 import { isIssuedUserOwnedBrowserScope, type UserOwnedBrowserScope } from "./user-owned-browser-scope.js";
+import type { ConversationShellRoute } from "../shared/conversation-shell-route.js";
+import { ConversationShellRouteStore } from "./conversation-shell-route-store.js";
 import { UserOwnedSurfaceStore } from "./user-owned-surface-store.js";
 import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
 import { UserOwnedSurfaceReviewError, type UserOwnedSurfaceReviewInput } from "./reviewer/user-owned-surface-reviewer.js";
@@ -649,6 +651,7 @@ export class PermissionManager {
   private surfaceReviewer: RiskClassifier["reviewUserOwnedSurface"];
   readonly browserSites = new BrowserSitePermissions();
   private readonly userOwnedSurfaceChoices = new UserOwnedSurfaceStore();
+  private readonly conversationShellRoutes = new ConversationShellRouteStore();
   private reviewerDisabled = false;
   private reviewerModel: string | undefined;
   private reviewerUnavailableReason: string | undefined;
@@ -1226,6 +1229,25 @@ export class PermissionManager {
     return this.floorSessionGrants.has(sessionId);
   }
 
+  canSetConversationShellRoute(sessionId: string): boolean {
+    return !turnExtensionPolicyContext.getStore()?.unattendedStage
+      && !sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))
+      && runSessionOf(sessionId) === undefined;
+  }
+
+  conversationShellRoute(sessionId: string | undefined): ConversationShellRoute {
+    return sessionId !== undefined && this.conversationShellRoutes.get(sessionId) === "host" && this.canSetConversationShellRoute(sessionId)
+      ? "host"
+      : "contained";
+  }
+
+  setConversationShellRoute(sessionId: string, route: ConversationShellRoute): void {
+    if (!this.canSetConversationShellRoute(sessionId)) throw new Error("Conversation shell route authority is withheld");
+    if (!this.conversationShellRoutes.set(sessionId, route)) return;
+    this.policyGeneration += 1;
+    this.broadcastConfigChanged?.();
+  }
+
   // The "This session" rules a conversation holds.
   getUserOwnedSurfaceChoice(sessionId: string, surface: UserOwnedSurface): UserOwnedSurfaceChoice {
     return this.userOwnedSurfaceChoices.get(sessionId, surface);
@@ -1255,11 +1277,12 @@ export class PermissionManager {
     for (const held of this.floorSessionGrants) if (ended(held)) dropped = this.floorSessionGrants.delete(held) || dropped;
     const clearedSites = this.browserSites.clearMatching(ended);
     const clearedSurfaces = this.userOwnedSurfaceChoices.clearMatching(ended);
-    if (dropped) {
+    const clearedRoutes = this.conversationShellRoutes.clearMatching(ended);
+    if (dropped || clearedRoutes) {
       this.policyGeneration += 1;
       this.broadcastConfigChanged?.();
     }
-    return dropped || clearedSurfaces || clearedSites;
+    return dropped || clearedSurfaces || clearedSites || clearedRoutes;
   }
 
   // remove a rules-language rule from the user-global or a project scope.
