@@ -2922,7 +2922,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.mcpDiagnostic.excluded-link": "MCP 설정 링크가 제외되었습니다",
   "gitMarketplace.mcpDiagnostic.excluded-special": "MCP 설정을 가져올 수 없습니다",
   "gitMarketplace.mcpDiagnostic.invalid-document": "MCP 설정 문서가 올바르지 않습니다",
-  "gitMarketplace.mcpDiagnostic.version-mismatch": "MCP 스키마 버전이 플러그인 매니페스트와 다릅니다",
+  "gitMarketplace.mcpDiagnostic.version-mismatch": "MCP 스키마 버전이 확장 매니페스트와 다릅니다",
   "gitMarketplace.mcpDiagnostic.unsupported-version": "지원하지 않는 MCP 스키마 버전입니다",
   "gitMarketplace.mcpDiagnostic.server-limit": "MCP 서버 수가 패키지 한도를 초과했습니다",
   "gitMarketplace.mcpDiagnostic.invalid-server": "MCP 서버 선언이 올바르지 않습니다",
