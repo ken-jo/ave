@@ -5,7 +5,7 @@ Baseline `b06e62407`. The original inventory covers every zero-context hunk that
 `Before` and `After` show starting line and count. `Neutral by parity` identifies evidence in `src/permissions/__tests__/windows-ordinary-parity.test.ts` and states the observed scope where the trace uses a substitute. `Host-only` identifies an effect limited to trusted-host eligibility, construction or approval, or an extraction that leaves the original ordinary operation intact. `Reverted` retains an inventory row for a restored baseline range. `Open` records the exact ordinary behavior that still requires a pinned trace or a safe restoration of main.
 
 
-Of the 135 hunks open at the start of this pass, 22 were reverted, 71 traced, and 42 classified as host-only. 0 remain open. Across all 202 historical hunks, 99 have scoped parity evidence, 81 are host-only, 22 are reverted, and 0 are open.
+Across all 202 historical hunks, 23 are reverted to main, 80 are kept as host-only, and 99 are kept with scoped parity evidence. Zero remain open.
 
 Reproduce the live inventory with `git diff --no-renames --unified=0 b06e62407 HEAD -- src`. Skip test paths and zero-length old ranges. An em dash means the old range is absent. Every other coordinate pair occurs exactly once in the live diff.
 
@@ -254,7 +254,7 @@ Ordinary route or adjacent launch integration.
 
 | Before | After | Disposition | Evidence or review location |
 | --- | --- | --- | --- |
-| 29 | 29 | Host-only | Desktop owner context or host authorization at ingress |
+| 29 | — | Reverted | Pinned-main lines restored. This old range is absent from the current zero-context diff. |
 
 ## `src/permissions/mxc-extension-process.ts`
 
@@ -286,9 +286,9 @@ Ordinary route or adjacent launch integration.
 
 | Before | After | Disposition | Evidence or review location |
 | --- | --- | --- | --- |
-| 3,2 | 4,18 | Neutral by parity | Ordinary MXC deny ranking and provenance |
-| 22 | 45,0 | Neutral by parity | Ordinary MXC deny ranking and provenance |
-| 33 | 56,45 | Neutral by parity | Ordinary MXC deny ranking and provenance |
+| 3,2 | 4,8 | Neutral by parity | Ordinary MXC deny ranking and provenance |
+| 22 | 35,0 | Neutral by parity | Ordinary MXC deny ranking and provenance |
+| 33 | 46,45 | Neutral by parity | Ordinary MXC deny ranking and provenance |
 
 ## `src/permissions/mxc-supervisor-bootstrap.ts`
 
