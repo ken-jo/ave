@@ -7,6 +7,7 @@ import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -32,8 +33,8 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
-import { isMcpServerWrapped } from "../sandbox-capability.js";
+import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
@@ -837,6 +838,50 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       expect(create).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["unchanged", "checking"] as const)("rechecks an approved ordinary plugin hook at creation (%s)", async readiness => {
+    runtime.typedPlatformAbsence = false;
+    runtime.legacyTarget = command;
+    const reachedSpawn = "Fixture reached hook spawn";
+    runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error(reachedSpawn); });
+    setPluginWorkerConfinementRequestedAtBoot(true);
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: cwd, sid: "S-1-5-21-1000" });
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(
+      async starts => new Map(starts.map(start => [start.key, "yes"])),
+    );
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const refreshAllowed = vi.fn(async () => {
+      await Promise.resolve();
+      expect(ask).toHaveBeenCalledOnce();
+      if (readiness === "checking") runtime.readiness = "checking";
+    });
+    try {
+      const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true }, () => runOneHookScript({
+        id: "ordinary-hook", hookType: "pre", command: [command], hookPath: command, configDir: cwd,
+        pluginOwner: { pluginId: "fixture", pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture",
+          activationId: "active", generationId: "installed" },
+        isPluginActivationCurrent: () => true,
+      }, { hookType: "pre", toolName: "fs_write", source: "builtin", category: "write", input: {},
+        sessionId: "ordinary-hook", trustOrigin: "user-keyboard" },
+      { cwd, authorizeCommand: async () => ({ decision: "allow", reason: "fixture approval", refreshAllowed }) }));
+
+      expect(ask).toHaveBeenCalledOnce();
+      expect(refreshAllowed).toHaveBeenCalledOnce();
+      expect(runtime.spawnHolder).not.toHaveBeenCalled();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect(runtime.legacySpawn).toHaveBeenCalledTimes(readiness === "checking" ? 0 : 1);
+      expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining(
+        readiness === "checking" ? new MxcExtensionReadinessRefusedError().message : reachedSpawn,
+      ) });
+    } finally {
+      runtime.legacyTarget = undefined;
+      runtime.typedPlatformAbsence = true;
+      runtime.legacySpawn.mockReset();
+      setPluginWorkerConfinementRequestedAtBoot(false);
+      _resetAveHomePrivacyForTest();
+      __resetExtensionStartsForTest();
+    }
+  });
 
   it("holds a failed legacy plugin hook after a process error until direct-child close", async () => {
     const id = "failed-legacy-hook";

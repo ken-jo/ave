@@ -59,7 +59,7 @@ import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCach
 import {
   assertExtensionStartAllowed, isPluginWorkerConfinementActive,
 } from "../permissions/asrt-sandbox.js";
-import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession } from "../permissions/extension-start-consent.js";
+import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
 import {
   assertMxcHolderNotBashForm,
@@ -400,6 +400,7 @@ export async function runOneHookScript(
     const stop = () => forceKillManagedChildProcess(child, reason);
     return attempt ? attempt.stop(stop) : stop();
   };
+  let ordinaryExtensionStart: ExtensionStartPresentation | undefined;
   try {
     const hookInvocation = { sessionId: payload.sessionId, environmentConfiguration: buildSafeChildEnv({ ...runnable.env, ...pluginEnv }) };
     const ordinaryResult = await startWindowsExtension(extensionPluginId && attempt ? {
@@ -430,7 +431,9 @@ export async function runOneHookScript(
               const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
                 label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
               if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`);
-              assertExtensionStartAllowed({ start: { key, identity, authority, spend: true } });
+              const start = { key, identity, authority };
+              assertExtensionStartAllowed({ start: { ...start, spend: attempt === undefined } });
+              ordinaryExtensionStart = start;
             }
           } catch (error) {
             return deny(`sandbox unavailable: ${(error as Error).message}`);
@@ -551,11 +554,16 @@ export async function runOneHookScript(
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
     const executable = sandboxArgv || /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
     admitHook?.();
-    const create = () => spawnManaged(
-      executable, spawnArgs,
-      { cwd, env: spawnEnv, stdio: targetLaunch?.withStdio(["pipe", "pipe", "pipe"]) ?? ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
-      { label: "hook:script" }, onSpawn,
-    );
+    const create = () => {
+      if (attempt) {
+        assertExtensionStartAllowed(ordinaryExtensionStart ? { start: { ...ordinaryExtensionStart, spend: true } } : undefined);
+      }
+      return spawnManaged(
+        executable, spawnArgs,
+        { cwd, env: spawnEnv, stdio: targetLaunch?.withStdio(["pipe", "pipe", "pipe"]) ?? ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
+        { label: "hook:script" }, onSpawn,
+      );
+    };
     const child = attempt ? attempt.createChild("legacy", create) : create();
     targetLaunch?.sendEnvironment(child);
     auditLocalStart("stdio");
