@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import { describe, expect, it, vi } from "vitest";
 import { PYTHON_VERSION } from "../../../.github/scripts/python-archive-cache.mjs";
@@ -33,10 +34,18 @@ const RUN_RUNTIME = [
   'const { spawnSync } = require("node:child_process");',
   'const [command, ...args] = process.argv.slice(1);',
   'const result = spawnSync(command, args, { encoding: "utf8" });',
+  // The host closes stdin after checking the boundary while this holder is still alive.
+  'process.stdin.resume();',
   'console.log(JSON.stringify({ error: result.error?.code, status: result.status, stdout: result.stdout, stderr: result.stderr }));',
 ].join("\n");
 
-async function runRuntime(launcher: string, command: string, args: string[], allowRead: string[]): Promise<RuntimeResult> {
+async function runRuntime(
+  launcher: string,
+  command: string,
+  args: string[],
+  allowRead: string[],
+  runtimeBoundary?: string,
+): Promise<RuntimeResult> {
   const reads = [dirname(launcher), ...allowRead];
   const systemRoot = windowsSystemRoot();
   const holder = await spawnMxcBundledHolder({
@@ -53,10 +62,25 @@ async function runRuntime(launcher: string, command: string, args: string[], all
   });
   try {
     if (holder.confinement !== "windows-mxc") throw new Error("Expected a Windows runtime holder");
-    const { stdout, stderr, completion } = holder.process;
-    const [output, errors, result] = await Promise.all([text(stdout), text(stderr), completion]);
-    expect(result, errors).toMatchObject({ exitCode: 0, timedOut: false });
-    return JSON.parse(output) as RuntimeResult;
+    const { stdin, stdout, stderr, completion } = holder.process;
+    const lines = createInterface({ input: stdout, crlfDelay: Infinity });
+    try {
+      const [runtimeResult, errors, result] = await Promise.all([
+        lines[Symbol.asyncIterator]().next().then(({ done, value }) => {
+          if (done) throw new Error("Runtime holder closed stdout before reporting a result");
+          const runtimeResult = JSON.parse(value) as RuntimeResult;
+          if (runtimeBoundary !== undefined) expectBoundaryUntouched(runtimeBoundary);
+          stdin.end();
+          return runtimeResult;
+        }),
+        text(stderr),
+        completion,
+      ]);
+      expect(result, errors).toMatchObject({ exitCode: 0, timedOut: false });
+      return runtimeResult;
+    } finally {
+      lines.close();
+    }
   } finally {
     await holder.release();
   }
@@ -136,17 +160,15 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
 
       const uvReads = hostRuntimeReads(uv);
       expect(uvReads).toEqual([join(runtime, "uv")]);
-      expect(await runRuntime(node, uv, ["--version"], uvReads)).toMatchObject({
+      expect(await runRuntime(node, uv, ["--version"], uvReads, runtime)).toMatchObject({
         status: 0,
         stdout: expect.stringMatching(/^uv \d/),
       });
-      expectBoundaryUntouched(runtime);
-
       const pythonReads = hostRuntimeReads(python);
       expect(pythonReads).toEqual([join(env, "venv"), join(env, "python")]);
       const probe = join(work, "probe.py");
       writeFileSync(probe, "import sys, six\nprint(sys.prefix)\nprint(sys.base_prefix)\nprint(six.__file__)\n");
-      const result = await runRuntime(node, python, ["-I", probe], [work, ...pythonReads]);
+      const result = await runRuntime(node, python, ["-I", probe], [work, ...pythonReads], runtime);
       expect(result.status, result.error ?? result.stderr).toBe(0);
       const [prefix, basePrefix, sixFile] = result.stdout?.trim().toLowerCase().split(/\r?\n/) ?? [];
       expect(prefix).toBe(join(env, "venv").toLowerCase());
