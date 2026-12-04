@@ -19,7 +19,7 @@ import { revocationRegistry } from "../../plugins/revocation/revocation-registry
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
 import type { LocalReceiptScope } from "../../plugins/plugin-contribution-trust.js";
-import type { WindowsExtensionProject } from "../../permissions/windows-extension-launch.js";
+import type { WindowsExtensionLocalEvidence, WindowsExtensionProject } from "../../permissions/windows-extension-launch.js";
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
 
@@ -64,6 +64,7 @@ export interface LocalExecutionAuthority {
   assertStart(): void;
   assertReconnect(): void;
   componentDir(kind: "hook" | "mcp", id: string): string;
+  componentLaunchEvidence(kind: "hook" | "mcp", id: string): WindowsExtensionLocalEvidence;
 }
 
 export interface InstalledAgentPluginRuntime extends InstalledAgentPlugin {

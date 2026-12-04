@@ -281,7 +281,7 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
       if (!leaf || mappingError) return;
       try {
         // The current SDK only yields a PID. The supervisor's transferred
-        // PID pin enables mapping diagnostics but carries no creator provenance.
+        // PID pin lets the probe observe the mapped image after spawn.
         return inspector.observeMappedImage(leaf, pin, pid, createdNotBefore);
       } catch (error) {
         mappingError = String(error);

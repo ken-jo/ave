@@ -657,7 +657,7 @@ export class PluginArtifactStore {
   /** Prepare only captured bytes in an isolated stage. The caller cannot promote it to an install. */
   async withLocalCapture<T>(
     slug: string,
-    input: { sourceBinding: string; files: readonly { path: string; data: Buffer }[] },
+    input: { sourceBinding: string; files: readonly { path: string; data: Buffer }[]; expectedDigest?: string },
     use: (stage: { pluginRoot: string; receipt: LocalCaptureReceipt; receiptRaw: string }) => Promise<T>,
   ): Promise<T> {
     const safeSlug = assertSafeArtifactSlug(slug);
@@ -697,6 +697,9 @@ export class PluginArtifactStore {
         sourceBinding: input.sourceBinding,
         verifiedPayload: payload,
       });
+      if (input.expectedDigest !== undefined && input.expectedDigest !== receipt.artifactSha256) {
+        throw new Error("Local build bytes do not match the captured inventory");
+      }
       const verified = await verifyInstallReceiptRaw(raw, safeSlug, stage, receipt);
       if (!verified.ok) throw new Error(`Local build stage failed verification: ${verified.reason}`);
       return await use({ pluginRoot: stage, receipt, receiptRaw: raw });

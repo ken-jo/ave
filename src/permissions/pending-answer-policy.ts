@@ -1,3 +1,4 @@
+import { ConversationShellRouteChangedError } from "./host-shell-execution-plan-issuance.js";
 // Whether a person's answer to an approval card still stands when the permission policy moved while the card was open.
 //
 // Every change refuses the answer, with one exception: steps that only added or dropped a memory-only allow rule of one conversation
@@ -13,14 +14,14 @@
 // folder grant, a shell permit, terminal typing, a remembered effect grant, a remembered allow) takes that object and spends it,
 // once per kind of use.
 // The kinds an action needs are named when its card is opened; the answer can be spent on no other kind.
-import { decidePermission } from "./decision-pipeline.js";
+import { decidePermission, isDirectRuleAsk } from "./decision-pipeline.js";
 import type { PermissionCheckResult, PermissionManager } from "./permission-manager.js";
 import type { ApprovalDecision, ApprovalGate, ApprovalRequestInput } from "./approval-gate.js";
 
 /** The policy a card was opened under. */
 export interface AnswerEpochs { readonly epoch: string; readonly contextEpoch: string }
 
-type EpochSource = Pick<PermissionManager, "getPolicyEpoch" | "getPolicyContextEpoch">;
+type EpochSource = Pick<PermissionManager, "getPolicyEpoch" | "getPolicyContextEpoch"> & Partial<Pick<PermissionManager, "rememberAskRuleAnswer">>;
 type Rechecked = Pick<PermissionCheckResult, "decision" | "forceModal">;
 type Questioned = Pick<PermissionCheckResult, "decision" | "forceModal" | "reasonCode" | "pipelineRequest">;
 
@@ -48,7 +49,7 @@ export function permissionQuestionOf(result: Pick<PermissionCheckResult, "forceM
   return Object.freeze({
     ...(floor === undefined ? {} : { floor: floor.code, floorReason: floor.reason }),
     // Derived from the request, which a person's allow keeps; the result's own reason text is replaced by the approval.
-    ...(floor === undefined && result.forceModal === true && request !== undefined ? { ask: `${result.reasonCode ?? ""}: ${decidePermission(request).reason}` } : {}),
+    ...(floor === undefined && (result.forceModal === true || isDirectRuleAsk(result.reasonCode)) && request !== undefined ? { ask: `${result.reasonCode ?? ""}: ${decidePermission(request).reason}` } : {}),
     shellAnalysisLimited: request?.shellAnalysisLimited === true,
     sessionEligible: request?.floorSessionEligible === true,
     ...(competing === undefined ? {} : { competingFloor: `${competing.code}: ${competing.reason}` }),
@@ -84,7 +85,9 @@ export function answerSurvivesRecheck(now: Rechecked, cardForced: boolean): bool
 /** The one rule for a question against what the call asks now: an allow or an ordinary ask asks no more than the card did, and a
  * forced ask only when it is the card's own forced question. */
 function asksNoMoreThan(question: PermissionQuestion, forced: boolean, now: Questioned): boolean {
-  return !(now.decision === "ask" && now.forceModal === true && !(forced && samePermissionQuestion(question, permissionQuestionOf(now))));
+  if (now.decision !== "ask") return true;
+  const directAsk = isDirectRuleAsk(now.reasonCode);
+  return now.forceModal !== true && !directAsk || (forced || directAsk) && samePermissionQuestion(question, permissionQuestionOf(now));
 }
 
 /** A card not yet asked: `now` still asks, and asks no more than `pending`, the question about to be put. No answer is judged. */
@@ -114,7 +117,7 @@ export interface PendingAnswerCard {
 }
 
 /** What a standing answer may be spent on. A card names the kinds its action needs at open; each is taken once per answer. */
-export type StandingAnswerUse = "directory-grant" | "shell-permit" | "shell-policy" | "terminal-write" | "effect" | "rule-save";
+export type StandingAnswerUse = "directory-grant" | "shell-permit" | "shell-policy" | "terminal-write" | "effect" | "rule-save" | "ask-rule-conversation";
 
 /** What a standing answer is bound to: the card's request, the answer it got, the action it was asked for and the question it put. */
 export interface StandingAnswerFacts {
@@ -167,7 +170,7 @@ export function spendStandingAnswer(answer: StandingAnswer | undefined, use: Sta
 /** What a card is bound to at open: the gate that asks it, the request it is asked under, the action it is asked for and the
  * kinds of use that action needs. */
 export interface PendingAnswerBinding {
-  readonly gate: Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves">>;
+  readonly gate: Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves" | "hasHumanApprovalAnswer">>;
   readonly requestId: string;
   readonly action: string;
   readonly uses: readonly StandingAnswerUse[];
@@ -179,18 +182,22 @@ interface BoundCard extends Omit<PendingAnswerBinding, "uses"> {
   readonly manager: EpochSource;
   readonly check: () => PermissionCheckResult;
   readonly onStale: StaleAnswerOutcome;
+  readonly directAsk: boolean;
+  readonly askSubject?: string;
+  readonly sessionId?: string;
   judged: boolean;
 }
 
 const boundCards = new WeakMap<PendingAnswerCard, BoundCard>();
-const boundRequests = new WeakMap<ApprovalRequestInput, Pick<BoundCard, "gate" | "requestId" | "uses">>();
+const boundRequests = new WeakMap<ApprovalRequestInput, Pick<BoundCard, "gate" | "requestId" | "uses" | "directAsk" | "askSubject" | "sessionId">>();
 
 /** Open a card on `opened`, the decision it shows. `check` is the call's current permission check; the owner alone runs it. */
 export function openPendingAnswerCard(manager: EpochSource, opened: Questioned, check: () => PermissionCheckResult, onStale: StaleAnswerOutcome,
   binding: PendingAnswerBinding): PendingAnswerCard {
   const card: PendingAnswerCard = { epochs: binding.epochs ?? answerEpochsOf(manager), question: permissionQuestionOf(opened), forced: opened.forceModal === true };
   boundCards.set(card, { manager, check, onStale, gate: binding.gate, requestId: binding.requestId, action: binding.action,
-    uses: new Set(binding.uses), judged: false });
+    uses: new Set([...binding.uses, "ask-rule-conversation"]), directAsk: isDirectRuleAsk(opened.reasonCode),
+    askSubject: opened.pipelineRequest?.askRuleSubject, sessionId: opened.pipelineRequest?.sessionId, judged: false });
   return card;
 }
 
@@ -213,8 +220,15 @@ export function forwardPendingAnswerRequest(
   if (bound.gate !== sourceGate || bound.requestId !== request.id || bound.requestId !== forwarded.id || boundRequests.has(forwarded)) {
     throw new Error("Approval request does not match its pending answer binding");
   }
-  boundRequests.set(forwarded, { gate: receivingGate, requestId: bound.requestId, uses: bound.uses });
+  boundRequests.set(forwarded, { ...bound, gate: receivingGate });
   return forwarded;
+}
+
+export function pendingRuleAsk(request: ApprovalRequestInput, gate: PendingAnswerBinding["gate"]): { conversation: boolean } | undefined {
+  const bound = boundRequests.get(request);
+  if (!bound?.directAsk) return undefined;
+  if (bound.gate !== gate || bound.requestId !== request.id) throw new Error("Approval request does not match its pending answer binding");
+  return { conversation: bound.askSubject !== undefined && bound.sessionId !== undefined && bound.sessionId === request.sessionId };
 }
 
 export function pendingAnswerDefersAllowSaves(request: ApprovalRequestInput, gate: PendingAnswerBinding["gate"]): boolean {
@@ -230,8 +244,18 @@ export async function saveStandingAnswerRule(card: PendingAnswerCard, decision: 
   const bound = boundCards.get(card);
   const verdict = card.verdict;
   if (bound === undefined || verdict?.kind !== "stands") return { saved: false };
+  if (bound.directAsk && decision.choice === "allow-session") {
+    const saved = bound.gate.hasHumanApprovalAnswer?.(decision) === true && bound.askSubject !== undefined && bound.sessionId !== undefined &&
+      bound.manager.rememberAskRuleAnswer?.(verdict.proof, bound.action, bound.askSubject, bound.sessionId) === true;
+    if (!saved) {
+      standingAnswers.delete(verdict.proof);
+      return { saved: false, refusal: "Conversation approval no longer matches this invocation." };
+    }
+    return { saved: true };
+  }
   const result = await bound.gate.commitStagedAllowSaves?.(decision, verdict.proof, bound.action) ?? { saved: false };
-  if (result.refusal !== undefined) standingAnswers.delete(verdict.proof);
+  if (result.refusal !== undefined || result.routeChanged) standingAnswers.delete(verdict.proof);
+  if (result.routeChanged) throw new ConversationShellRouteChangedError();
   return result;
 }
 

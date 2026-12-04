@@ -1,5 +1,6 @@
 // Reviewer relaxation requires live OS isolation; none forbids intent-only downgrades from MEDIUM/HIGH to LOW. Inactive gates publish verified none; audit stores the resulting verdict rather than the full capability (docs/architecture/permission-policy-design.md).
 
+import { getCachedBashInterpreter } from "../lib/shell-resolver.js";
 import { acceptMeasuredContainerEgress, assertSandboxMacExtensionPlan, assertSandboxWindowsExtensionPlan, containerEgressProtocolCoverage, egressProtocolCoverageFor, posixContainerMeasuredEgress } from "../shared/sandbox-capability-info.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
 import { getAveHomePrivacyFailure, isAveHomePrivacyApprovable, isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
@@ -28,6 +29,7 @@ import {
   type HostShellExecutionRequest,
   type HostShellExecutionPlanAuditProjection,
 } from "./host-shell-execution-plan.js";
+import type { ConversationShellRouteSelection } from "./conversation-shell-route-store.js";
 import { claimHostShellExecutionPlanIssuer, issuedHostShellExecutionPlanGeneration } from "./host-shell-execution-plan-issuance.js";
 
 // RENDERER-SAFETY: this module is imported by the renderer (ToolApprovalContent uses isWeakSandbox / the types), so it MUST NOT statically import `asrt-sandbox.js` — that package (`@anthropic-ai/sandbox-runtime`) pulls Node built-ins (`fs`/`child_process`/`net`) into the renderer webpack bundle. The "is a server genuinely wrapped" signal therefore comes from the MAIN-process wrapped registry below (only StdioTransport, main-only, populates it) plus the active capability snapshot — never a direct gate call into asrt-sandbox.
@@ -513,7 +515,8 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
 // Resolve the boot-sealed shell plan from the capability that applies to the selected child.
 export function getHostShellExecutionPlan(
   executionMode: HostShellExecutionRequest = "default",
-  consumer: "shell" | "hook" = "shell",
+  consumer: "shell" | "hook" | "bash" = "shell",
+  options?: { conversationRoute?: import("../shared/conversation-shell-route.js").ConversationShellRoute | ConversationShellRouteSelection },
 ): HostShellExecutionPlan {
   const generation = getSandboxGeneration();
   const darwin = process.platform === "darwin";
@@ -524,7 +527,7 @@ export function getHostShellExecutionPlan(
   // existing sandbox.
   const holderHook = posix && consumer === "hook" && isContainerHolderRouteEnabled(process.platform);
   const holderReady = darwin ? _macHolderCapability?.state === "ready" : _linuxHolderSupport?.state === "available";
-  const selectsPosixContainer = posix && (consumer === "shell" || holderHook) && isContainerShellRouteEnabled(process.platform);
+  const selectsPosixContainer = posix && (consumer !== "hook" || holderHook) && isContainerShellRouteEnabled(process.platform);
   const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();
   const mxc = holderHook && !holderReady ? undefined : shellContainer;
   const privacyFailure = getAveHomePrivacyFailure();
@@ -534,6 +537,10 @@ export function getHostShellExecutionPlan(
     ? holderHook && !darwin ? _linuxHolderSupport : containerShellSubstrates[process.platform as "darwin" | "linux"]
     : undefined;
   const containerRawIpProbe = recorded?.state === "available" ? recorded.rawIpProbe : undefined;
+  const conversationRoute = consumer !== "hook" ? options?.conversationRoute : undefined;
+  const selection = typeof conversationRoute === "object" ? conversationRoute : undefined;
+  const bashInterpreter = consumer === "bash" && process.platform === "win32" && mxc !== undefined
+    ? getCachedBashInterpreter() : undefined;
   const plan = buildHostShellExecutionPlan({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
@@ -543,12 +550,14 @@ export function getHostShellExecutionPlan(
       ? getWindowsMxcShellEgressMeasurement()?.coverage
       : posixContainerMeasuredEgress(containerRawIpProbe),
     executionMode,
+    conversationRoute: typeof conversationRoute === "object" ? conversationRoute.route : conversationRoute,
+    ...(bashInterpreter === undefined ? {} : { bashInterpreter }),
     unavailableCauses: _bootOutcome?.causes,
     unavailableSandboxRequiresAsk: privacyFailure !== undefined || windowsDenyUnenforceableAtBoot() !== undefined,
     unconfinedShellDenied: privacyFailure !== undefined && !isAveHomePrivacyApprovable(privacyFailure.category),
     homePrivacyVerified: isAveHomePrivacyVerifiedAtBoot(),
   });
-  recordIssuedHostShellExecutionPlan(plan, generation);
+  recordIssuedHostShellExecutionPlan(plan, generation, selection);
   return plan;
 }
 

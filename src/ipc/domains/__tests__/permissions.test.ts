@@ -4,7 +4,7 @@ useConfigurationOwner();
 
 import { describe, it, expect, vi, beforeEach, onTestFinished } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../../__tests__/support/answering-approval-gate.js";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { collectPermissionEvents, watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -133,7 +133,7 @@ function makeDeps(options: {
     setModePersist: vi.fn(async () => undefined),
     listPersistedRules: vi.fn(async () => []),
     listScopedRules: vi.fn(async (): Promise<{ rules: ScopedPermissionRule[]; errors: ScopedPermissionRuleError[] }> => ({ rules: [], errors: [] })),
-    addRulePersist: vi.fn(async () => undefined),
+    addRulePersist: vi.fn<import("../../../permissions/permission-manager.js").PermissionManager["addRulePersist"]>(async () => undefined),
     addSessionRule: vi.fn(() => undefined),
     removeRulePersist: vi.fn(async () => undefined),
     addAlwaysAskedPersist: vi.fn(async () => undefined),
@@ -620,6 +620,17 @@ describe("permissions IPC handlers", () => {
     expect(permissionManager.addRulePersist).not.toHaveBeenCalled();
     expect(await invoke(PERMISSIONS.addRule, { pattern: "Bash(make build)", action: "allow", intent: USER_INTENT })).toMatchObject({ ok: true });
     expect(permissionManager.addRulePersist).toHaveBeenCalledWith({ pattern: "Bash(make build)", action: "allow" }, { kind: "user" });
+  });
+
+  it.each(["GitBash(printf ready)", "GitBashPrefix(printf ready)"])("rejects a global %s rule before writing it", async (pattern) => {
+    const { permissionManager } = await setup();
+    const file = join(useOwnedAveHome(), "permissions.json");
+    const { PermissionManager } = await import("../../../permissions/permission-manager.js");
+    const manager = new PermissionManager(file);
+    permissionManager.addRulePersist.mockImplementation(manager.addRulePersist.bind(manager));
+    const result = await invoke(PERMISSIONS.addRule, { pattern, action: "allow", intent: USER_INTENT });
+    expect(result).toMatchObject({ ok: false, error: "add-failed", message: "These shell rules require project scope." });
+    expect(existsSync(file)).toBe(false);
   });
 
   it("reviewerDispatch rejects invalid reviewer slash grammar without mutating local deps", async () => {

@@ -153,7 +153,9 @@ export interface ShellSandboxStatusInput {
   readonly shellPlanFallback:
     | "none"
     | "disabled-by-setting"
+    | "disabled-for-conversation"
     | "platform-unsupported"
+    | "git-bash-host"
     | "requested-sandbox-unavailable"
     | "active-sandbox-not-shell-contained"
     | "home-privacy-helper-unavailable";

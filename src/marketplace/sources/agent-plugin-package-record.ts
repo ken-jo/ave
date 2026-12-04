@@ -1,6 +1,7 @@
+import { requireMcpSubject, MCP_DIAGNOSTIC_MESSAGES, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { validatePortableFolderDescriptor } from "../catalog/validate.js";
 import type { AgentPluginComponents, PackageDescriptor } from "../catalog/types.js";
-import { agentPluginDiagnosticMessage, discoverAgentPluginComponents, projectWindowsStudioComponents } from "../content/agent-plugin-components.js";
+import { agentPluginDiagnosticMessage, discoverAgentPluginComponents, projectWindowsStudioComponents, toMcpDiscoveryDiagnostic } from "../content/agent-plugin-components.js";
 import { isScopedStudioFolderDenial } from "../content/agent-plugin-folder-evidence.js";
 import { checkContentFiles } from "../content/rules.js";
 import { MarketplaceError } from "../errors.js";
@@ -42,6 +43,8 @@ export interface AgentPluginPackageRecord {
   readonly ignoredManifestFields: readonly { subject: string; message: string }[];
   readonly authoredVersion?: string | null;
   readonly diagnostics: readonly { subject: string; message: string }[];
+  readonly mcpSubjects: Readonly<Record<string, string>>;
+  readonly mcpDiagnostics: readonly AgentPluginMcpDiagnostic[];
   readonly skipped: readonly string[];
   readonly capturedFiles: readonly CapturedPackageFile[];
   descriptor(): AgentPluginDescriptor;
@@ -68,7 +71,7 @@ export function buildAgentPluginPackageRecord(
   const projection = profile === "studio-windows" ? projectWindowsStudioComponents(capture.files, capture.evidence) : undefined;
   const projectedFiles = projection?.files ?? capture.files;
   const ignoredManifestFields: Array<{ subject: string; message: string }> = [];
-  const { components, diagnostics, skipped, manifest } = discoverAgentPluginComponents(
+  const { components, diagnostics, skipped, manifest, mcpSubjects } = discoverAgentPluginComponents(
     projectedFiles,
     {
       ...(authored ? { name: authored.name, version: authored.version, minAppVersion: authored.minAppVersion } : {}),
@@ -80,11 +83,21 @@ export function buildAgentPluginPackageRecord(
     capture.evidence,
     true,
     recognizedManifest,
+    projection?.capturedSubjects,
   );
   const scoped = projection && new Set(capture.evidence.omissions.filter(isScopedStudioFolderDenial).map(({ path }) => path));
   const fatal = diagnostics.find(item => !(item.stage === "capture" && scoped?.has(item.subject)));
   if ((profile === "strict" || (studio && authored)) && fatal) {
     throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${fatal.subject}: ${agentPluginDiagnosticMessage(fatal)}`);
+  }
+  const mcpDiagnostics = diagnostics.flatMap(item => toMcpDiscoveryDiagnostic(item) ?? []);
+  const rejectedMcp = mcpDiagnostics.find(item => item.stage === "discovery" && item.reason !== "wrong-kind");
+  if (authored && rejectedMcp) {
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${rejectedMcp.subject}: ${agentPluginDiagnosticMessage(rejectedMcp)}`);
+  }
+  if (projection?.capturedSubjects) for (const name of projection.removedServers) {
+    mcpDiagnostics.push({ packageName: manifest.name, subject: requireMcpSubject(projection.capturedSubjects, name),
+      stage: "discovery", reason: "capture-denied", severity: "warning" });
   }
   const isSkipped = (path: string) => [...skipped].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
   if (authored) {
@@ -172,7 +185,7 @@ export function buildAgentPluginPackageRecord(
   const checked = authored ? null : validatePortableFolderDescriptor(descriptor);
   if (checked && !checked.ok) throw new MarketplaceError("SOURCE_INDEX_INVALID", checked.error, checked.credential ? { detail: checked.credential } : undefined);
   const effective = structuredClone(descriptor);
-  const decisions = diagnostics.map(({ reason, subject, captureReason }) => ({ reason, subject, captureReason }));
+  const decisions = diagnostics.map(item => ({ reason: item.reason, subject: item.subject, captureReason: "captureReason" in item ? item.captureReason : undefined }));
   const capturedFiles: CapturedPackageFile[] = captured.map((file) => Object.freeze({
     ...file, role: isSkipped(file.path) ? "excluded" : "payload",
   }));
@@ -192,8 +205,12 @@ export function buildAgentPluginPackageRecord(
     ...(versionSynthesized ? { authoredVersion: manifest.version ?? null } : {}),
     diagnostics: Object.freeze([
       ...diagnostics.map((item) => Object.freeze({ subject: item.subject, message: agentPluginDiagnosticMessage(item) })),
-      ...[...(projection?.removedServers ?? [])].map(name => Object.freeze({ subject: "mcp.json", message: `Server ${name} was skipped because a package path was refused` })),
+      ...mcpDiagnostics.flatMap(item => item.reason === "capture-denied"
+        ? [Object.freeze({ subject: item.subject, message: MCP_DIAGNOSTIC_MESSAGES.discovery[item.reason] })]
+        : []),
     ]),
+    mcpSubjects: Object.freeze(mcpSubjects),
+    mcpDiagnostics: Object.freeze(mcpDiagnostics.map(item => Object.freeze(item))),
     skipped: Object.freeze([...skipped].sort()),
     capturedFiles: Object.freeze(capturedFiles),
     descriptor: () => structuredClone(effective),

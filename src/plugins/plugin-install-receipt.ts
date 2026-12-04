@@ -210,6 +210,10 @@ function serializeInstallReceipt(receipt: PluginPayloadReceipt): string {
   return `${JSON.stringify(receipt, null, 2)}\n`;
 }
 
+export function localCaptureDigest(version: string, files: readonly InstallReceiptFile[]): string {
+  return sha256Hex(JSON.stringify([version, files]));
+}
+
 export async function buildLocalCaptureReceipt(
   pluginRoot: string,
   input: { pluginId: string; version: string; sourceBinding: string; verifiedPayload: ReadonlyMap<string, Buffer> },
@@ -221,7 +225,7 @@ export async function buildLocalCaptureReceipt(
     pluginId: input.pluginId,
     version: input.version,
     installSource: "local-capture",
-    artifactSha256: sha256Hex(JSON.stringify([input.version, files])),
+    artifactSha256: localCaptureDigest(input.version, files),
     signerKeyId: null,
     admission: null,
     sourceBinding: input.sourceBinding,
@@ -535,7 +539,7 @@ export async function verifyInstallReceiptRaw(
       || !hasOnlyKeys(candidate, ["schemaVersion", "pluginId", "version", "installSource", "artifactSha256", "signerKeyId", "admission", "sourceBinding", "installedAt", "files"])
       || stored.signerKeyId !== null || stored.admission !== null
       || typeof stored.sourceBinding !== "string" || !SHA256_HEX.test(stored.sourceBinding)
-      || stored.artifactSha256 !== sha256Hex(JSON.stringify([stored.version, stored.files]))) {
+      || stored.artifactSha256 !== localCaptureDigest(stored.version, stored.files)) {
       return { ok: false, reason: "local capture receipt has invalid provenance" };
     }
     receipt = stored;

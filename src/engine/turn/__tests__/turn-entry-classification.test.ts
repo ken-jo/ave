@@ -219,8 +219,8 @@ const CLASSIFIED: Record<string, Classified> = {
     classification: "runTurn spends the verified intent, refuses an unsigned keyboard origin, and records original user text only after that verification. An admitted, session-bound remote controller turn is the user's (owner decision 2026-11-02): its permission, tool-trust and request-anchor origin is user-keyboard, while the verified-keyboard-intent checks still read the transport origin, so a remote turn never spends or forges a keyboard intent. The scheduled turn's literal only checks verified stored owner text for file-content taint before staging skill memory; the turn itself remains unattended",
   },
   "ipc/domains/chat.ts": {
-    sites: { mintUserKeyboardIntent: 5, runStreamedTurn: 5, userKeyboardLiteral: 3, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1 },
-    classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: mints from its click and holds the intent as a single-use grant for that branch's auto-continue. Session-goal revival, the parent mailbox turn and a connected schedule's wake turn (host-started, session authority withheld): agent-message",
+    sites: { mintUserKeyboardIntent: 5, runStreamedTurn: 5, userKeyboardLiteral: 4, runTurn: 1, queueUserGuidance: 1, queueGuidance: 1 },
+    classification: "chat.guide: user guidance only with a consumed gesture, otherwise other-principal guidance. Edit-resend, continue (incl. resume-interrupted) and retry-effort: refused without a consumed gesture, else a user turn carrying the minted intent (a staged envelope replays under its staged origin). Branch-from-checkpoint: mints from its click and holds the intent as a single-use grant for that branch's auto-continue. The natural-language schedule request is the user's turn: preload consumes the submit gesture and the desktop chat command path mints the intent. Session-goal revival and the parent mailbox turn use agent-message. Waking a linked or first-run reserved chat in an open tile is a host-submitted agent-message turn with session authority withheld",
   },
   "ipc/domains/permissions.ts": {
     sites: { userKeyboardLiteral: 2 },
@@ -308,7 +308,7 @@ const CLASSIFIED: Record<string, Classified> = {
   },
   "routines/routine-engine.ts": {
     sites: { runTurn: 1 },
-    classification: "scheduled routines: plugin-emitted",
+    classification: "headless scheduled routines: plugin-emitted, including wakes of linked or first-run reserved chats that have no open tile. These wakes withhold session authority",
   },
   "shared/appearance-settings.ts": {
     sites: { computedCall: 1 },
@@ -341,10 +341,6 @@ const CLASSIFIED: Record<string, Classified> = {
   "ui/renderer/components/InputActionBar.tsx": {
     sites: { userKeyboardLiteral: 1 },
     classification: "the bottom send button's empty snapshot when no gesture token can be captured",
-  },
-  "ui/renderer/components/RoutinePanel.tsx": {
-    sites: { userKeyboardLiteral: 1 },
-    classification: "the natural-language routine request, sent with its click's captured token",
   },
   "ui/renderer/hooks/use-highlighted-code.ts": {
     sites: { computedCall: 1 },

@@ -2,20 +2,20 @@ import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { tmpdir, release } from "node:os";
+import { machine, tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, holderProcessRole, observeProcessDeath, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
-import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllObservation, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
-import { copyPackagedTree } from "./packaged-filesystem.mjs";
+import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, expectedSupervisorLossPassed, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllObservation, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { assertOrdinaryTree, copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { cleanDiagnosticExit, RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
 import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-release-gate-host.mjs";
 import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs";
-import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 
 // Longer than any expected gap between listener samples; the row measures the actual gaps against it.
 const CALIBRATION_MS = 3000;
@@ -35,12 +35,27 @@ function jsonChild(observation, executable, entry, directory, mode, token, budge
 
 async function main(result) {
   if (process.platform !== "win32" || !/^(x64|arm64)$/u.test(process.arch)) return { ...result, verdict: "unavailable", reason: "Run from a standard-user interactive Windows desktop session on a supported architecture" };
-  const { executable } = packagedProbeOptions(process.argv.slice(2));
+  const { executable, driver } = packagedProbeOptions(process.argv.slice(2));
   const original = path.resolve(executable);
   const originalEntry = await lstat(original, { bigint: true });
   if (!originalEntry.isFile() || originalEntry.isSymbolicLink()) throw new Error("Verification requires an ordinary installed executable");
-  const native = openPackagedObserver(original);
-  const sessionId = native.session(), elevated = native.elevated();
+  let native, sessionId, elevated;
+  try {
+    native = openPackagedObserver(original);
+    sessionId = native.session(); elevated = native.elevated();
+    if (driver) {
+      if (!["x86_64", "amd64"].includes(machine().toLowerCase()) || !sessionId || elevated || !native.interactiveDesktop()) {
+        throw new Error("Native x64 standard-user interactive desktop required");
+      }
+      if (native.probeImageReplacementAccess(original).some(({ statuses }) => Object.values(statuses).some((status) => status !== 5))) {
+        throw new Error("Install image and ancestor write protection could not be established");
+      }
+      await assertOrdinaryTree(path.dirname(original), native.assertProtectedInstallEntry);
+    }
+  } catch (error) {
+    if (!driver) throw error;
+    return { ...result, verdict: "unavailable", reason: error.message };
+  }
   if (elevated) return { ...result, verdict: "unavailable", elevated, standardUser: false, reason: "Use a standard-user non-elevated session" };
   if (sessionId === 0) return { ...result, verdict: "unavailable", reason: "Interactive desktop session required" };
   const originalImageChain = native.measureImageChain(original);
@@ -106,7 +121,7 @@ async function main(result) {
         await copyFile(new URL("./plugin-stream-payload.mjs", import.meta.url), path.join(directory, "plugin-stream-payload.mjs"));
       }
       const launchedAfter = native.now();
-      const entry = path.join(path.dirname(executable), "resources/app.asar/dist/src/main/mxc-packaged-probe.js");
+      const entry = driver ?? path.join(path.dirname(executable), "resources/app.asar/dist/src/main/mxc-packaged-probe.js");
       const run = jsonChild(result, executable, entry, directory, mode, randomBytes(16).toString("hex"), budgets, original);
       run.executable = executable;
       run.launchedAfter = launchedAfter; processes.push(run);
@@ -117,10 +132,16 @@ async function main(result) {
       });
       try { addRecord(run, "main", run.child.pid, handle); }
       catch (error) { native.close(handle); throw error; }
-      run.send({ action: "begin" });
+      const preflight = Boolean(driver && name === "stdio");
+      run.send({ action: "begin", preflight });
       // The diagnostic main pins this process synchronously in the public spawn
       // callback and retains it even if startup rejection made it exit already.
-      const supervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined), true);
+      const supervisor = await run.waitFor((frame) => (preflight && frame.event === "qualification-unavailable")
+        || (frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined)), true);
+      if (supervisor.event === "qualification-unavailable") {
+        run.qualificationFailure = supervisor.reason;
+        return run;
+      }
       const supervisorHandle = native.duplicateProcessHandle(handle, supervisor.handle);
       try {
         addRecord(run, "supervisor", supervisor.pid, supervisorHandle, supervisor);
@@ -210,7 +231,16 @@ async function main(result) {
     };
     await observe("packaged-stdio-bytes-eof", async () => {
       const run = await launch("stdio", "echo");
-      const owned = await run.waitFor((frame) => frame.event === "owned");
+      const owned = run.qualificationFailure
+        ? { event: "qualification-unavailable", reason: run.qualificationFailure }
+        : await run.waitFor((frame) => frame.event === "owned" || (driver && frame.event === "qualification-unavailable"));
+      if (owned.event === "qualification-unavailable") {
+        const accounting = await finishRun(run);
+        cleanupVerified &&= accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit);
+        result.qualificationFailed = true;
+        result.reason = owned.reason;
+        return { ...accounting, passed: false, reason: owned.reason };
+      }
       const containerObservationComplete = await pinFixtures(run, false);
       if (!containerObservationComplete) throw new Error("Cannot independently pin stdio container");
       await writeProbeJson(run.directory, "go.json", {}); run.send({ action: "run" });
@@ -220,6 +250,10 @@ async function main(result) {
         passed: stdio.passed && accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit)
           && ["mxc_ffi.dll", "koffi.node"].every((name) => owned.diagnostics.nativeModules.some((file) => path.basename(file).toLowerCase() === name)) };
     });
+    if (driver && result.observations[0]?.passed !== true) {
+      result.reason ??= "Exact-request MXC preflight and stdio control did not complete";
+      return result;
+    }
     // The real plugin child's listener ownership across its whole run feeds the no-worker-port row.
     let workerPorts;
     for (const mode of ["plugin", "plugin-overflow"]) {
@@ -285,6 +319,10 @@ async function main(result) {
             assertPackagedLifetimePinsLive(native, run.records);
             return { passed: false, inconclusive: `Cannot establish lifetime hold: ${error.message}` };
           }
+          if (action === "supervisor-death") {
+            run.send({ action: "arm-supervisor-loss", token: run.token });
+            await run.waitFor((frame) => frame.event === "supervisor-loss-armed" && frame.token === run.token);
+          }
           const liveBeforeAction = assertPackagedLifetimePinsLive(native, run.records);
           let teardown;
           if (disposing) {
@@ -295,8 +333,11 @@ async function main(result) {
           }
           const accounting = await finishRun(run, action !== "main-death");
           const disposal = disposing ? confirmPackagedLifetimeDisposal(teardown, descendants, hold, native) : undefined;
-          const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
+          const exitedAsExpected = action === "supervisor-death"
+            ? native.exitCode(supervisor.handle) === 73 && expectedSupervisorLossPassed(run.token, run.frames, accounting, inheritance)
+            : cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
           return { ...accounting, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules,
+            ...(action === "supervisor-death" && { lossReceipts: run.frames.filter(({ event }) => event === "expected-supervisor-loss") }),
             passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected && (disposal === undefined || disposal.event === "disposed"),
             ...(disposal?.event && { disposal }), ...(disposal?.inconclusive && { inconclusive: disposal.inconclusive }) };
         } finally {
@@ -491,6 +532,7 @@ async function main(result) {
       const accounting = await finishRun(run);
       return { ...accounting, ...plantedDllObservation(run.frames, accounting, relative), planted, originalInstallationMutated: false };
     });
+    result.payloadAfter = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
   } catch (error) { cleanupVerified = false; result.reason = error.message; }
   finally {
     result.processCleanup = [];
@@ -532,10 +574,11 @@ async function main(result) {
       }
     }
     await finalizePackagedObservation(result, root, cleanupVerified);
+    if (result.qualificationFailed && result.cleanupVerified) result.verdict = "unavailable";
   }
   return result;
 }
-const result = { probe: "packaged-extension-process", verdict: "inconclusive", nativeVerified: false, observations: [], cleanupVerified: false, spawned: false };
+const result = { probe: MXC_RELEASE_GATE_PROBE, verdict: "inconclusive", nativeVerified: false, observations: [], cleanupVerified: false, spawned: false };
 try {
   const observation = await main(result); process.stdout.write(JSON.stringify(observation) + "\n"); process.exitCode = observation.verdict === "measured" ? 0 : 2;
 } catch (error) {

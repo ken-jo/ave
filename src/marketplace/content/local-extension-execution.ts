@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import { createLogger } from "../../lib/logger.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, pluginChildStartKey } from "../../permissions/extension-start-consent.js";
+import { deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, pluginChildStartKey, TrustedWindowsDesktopRequiredError } from "../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../permissions/asrt-sandbox.js";
 import type { RetainedLocalCapture } from "../../plugins/plugin-artifact-store.js";
 import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
@@ -35,7 +35,7 @@ interface LocalExtensionActivation {
 
 export class LocalExtensionExecution {
   private readonly builds = new Map<string, LocalExtensionActivation>();
-  private readonly retiring = new Map<string, Promise<void>>();
+  private readonly retiring = new Map<string, { sourceId: string; completion: Promise<void> }>();
 
   constructor(
     private readonly marketplace: Pick<PluginMarketplaceService, "retainLocalCapture">,
@@ -76,13 +76,23 @@ export class LocalExtensionExecution {
       }
     }
     for (const candidate of candidates) {
-      const previous = this.builds.get(candidate.binding);
-      if (!candidate.source.isCurrent(workspace)
-        || previous?.candidate.build.digest === candidate.build.digest && !previous.failed && !previous.waiting) continue;
+      if (!candidate.source.isCurrent(workspace)) continue;
       signal.throwIfAborted();
-      await this.retiring.get(candidate.binding);
-      const { build } = candidate;
-      const capture = await this.marketplace.retainLocalCapture(build.name, { sourceBinding: candidate.binding, files: build.files });
+      let previous = this.builds.get(candidate.binding);
+      if (previous?.candidate.build.digest === candidate.build.digest && !previous.failed && !previous.waiting) {
+        try {
+          await previous.capture.verify();
+          signal.throwIfAborted();
+          continue;
+        } catch {
+          await this.waitForIdle(signal);
+          signal.throwIfAborted();
+          await this.retireGracefully(previous, "withdraw");
+          previous = undefined;
+        }
+      }
+      await this.retiring.get(candidate.binding)?.completion;
+      const capture = await this.stage(candidate);
       try {
         await this.waitForIdle(signal);
         signal.throwIfAborted();
@@ -111,10 +121,9 @@ export class LocalExtensionExecution {
       || (active.failed && decision.action === "use")) {
       throw new Error("Local extension review changed; reload local content");
     }
-    const owner = this.owner(active);
     if (decision.action !== "use") {
       if (decision.action === "revoke") {
-        this.trust.revokeLocal(owner);
+        this.trust.revokeLocal(this.owner(active));
         await this.withdrawActivation(active);
       } else {
         await this.waitForIdle(signal);
@@ -124,16 +133,24 @@ export class LocalExtensionExecution {
       return;
     }
     if (this.isServing(active)) return;
-    this.trust.bindLocalGeneration(owner, decision.digest);
-    if (!this.trust.localRecord(owner) && !await askReview(active.candidate, decision.digest)) return;
-    signal.throwIfAborted();
-    await active.candidate.source.refreshPolicy();
-    signal.throwIfAborted();
-    if (!active.candidate.source.isCurrent(workspace)) throw new Error("Local extension source changed before approval");
-    const selected = active.published ? await this.restage(active, workspace, signal) : active;
+    const selected = active.published || active.waiting ? await this.restage(active, workspace, signal) : active;
     await selected.capture.verify();
     signal.throwIfAborted();
-    this.trust.approveLocal(this.owner(selected), decision.digest);
+    if (this.builds.get(selected.candidate.binding) !== selected || !selected.candidate.source.isCurrent(workspace)) {
+      throw new Error("Local extension review changed; reload local content");
+    }
+    const owner = this.owner(selected);
+    this.trust.bindLocalGeneration(owner, decision.digest);
+    if (!this.trust.localRecord(owner) && !await askReview(selected.candidate, decision.digest)) return;
+    signal.throwIfAborted();
+    await selected.candidate.source.refreshPolicy();
+    signal.throwIfAborted();
+    if (this.builds.get(selected.candidate.binding) !== selected || !selected.candidate.source.isCurrent(workspace)) {
+      throw new Error("Local extension source changed before approval");
+    }
+    await selected.capture.verify();
+    signal.throwIfAborted();
+    this.trust.approveLocal(owner, decision.digest);
     await this.runStart(selected, workspace, signal, true);
   }
 
@@ -141,16 +158,22 @@ export class LocalExtensionExecution {
     return this.runtime.getRuntimeGenerationProjection(active.candidate.build.name)?.localCapture?.capture === active.capture;
   }
 
+  private stage({ build, binding }: LocalExtensionCandidate): Promise<RetainedLocalCapture> {
+    return this.marketplace.retainLocalCapture(build.name,
+      { sourceBinding: binding, files: build.files, expectedDigest: build.digest });
+  }
+
   private async restage(active: LocalExtensionActivation, workspace: string | undefined, signal: AbortSignal): Promise<LocalExtensionActivation> {
     const { candidate } = active;
-    const capture = await this.marketplace.retainLocalCapture(candidate.build.name,
-      { sourceBinding: candidate.binding, files: candidate.build.files });
+    const capture = await this.stage(candidate);
     try {
       signal.throwIfAborted();
       if (this.builds.get(candidate.binding) !== active || !candidate.source.isCurrent(workspace)
         || capture.receipt.artifactSha256 !== active.capture.receipt.artifactSha256) {
         throw new Error("Local extension review changed; reload local content");
       }
+      active.controller.abort(new Error("Local extension generation was replaced"));
+      dropExtensionStart(pluginChildStartKey(localExtensionPrincipal(candidate.binding)));
       const replacement = { id: active.id, candidate, capture, controller: new AbortController(), published: false };
       this.trust.forgetLocalGeneration(this.owner(active));
       this.builds.set(candidate.binding, replacement);
@@ -170,8 +193,11 @@ export class LocalExtensionExecution {
   }
 
   async withdraw(sourceId?: string, forget = false): Promise<void> {
-    const retiring = [...this.builds.values()].filter(({ candidate }) => sourceId === undefined || candidate.source.sourceId === sourceId)
-      .map((active) => this.withdrawActivation(active));
+    for (const active of this.builds.values()) {
+      if (sourceId === undefined || active.candidate.source.sourceId === sourceId) this.withdrawActivation(active);
+    }
+    const retiring = [...this.retiring.values()].filter((item) => sourceId === undefined || item.sourceId === sourceId)
+      .map(({ completion }) => completion);
     await Promise.all([
       ...retiring,
       Promise.resolve().then(() => {
@@ -250,20 +276,25 @@ export class LocalExtensionExecution {
     } catch (error) {
       const retry = isExtensionStartConsentRequired(error) && error.start;
       if (!retry) throw error;
+      assertCurrent(workspace);
       active.waiting = true;
       deferExtensionStart({
         ...retry, kind: "plugin-child", label: candidate.build.name, cause: error.unconfinedCause,
-        recheck: probeExtensionStart,
+        ...(error instanceof TrustedWindowsDesktopRequiredError
+          ? { trustedWindowsTakeover: error.admission, recheck: error.recheck }
+          : { recheck: probeExtensionStart }),
         retry: async (startSignal) => {
           assertCurrent(workspace);
+          const retrySignal = startSignal ? AbortSignal.any([signal, startSignal]) : signal;
+          retrySignal.throwIfAborted();
           // The refused attempt releases the staged generation; retry uses the same captured bytes.
-          const next = await this.marketplace.retainLocalCapture(candidate.build.name,
-            { sourceBinding: candidate.binding, files: candidate.build.files });
+          const next = await this.stage(candidate);
           try {
             assertCurrent(workspace);
+            retrySignal.throwIfAborted();
             const replacement = { ...active, capture: next, starting: undefined, waiting: false };
             this.builds.set(candidate.binding, replacement);
-            await this.runStart(replacement, workspace, startSignal ?? requestSignal, confirmSwitch);
+            await this.runStart(replacement, workspace, retrySignal, confirmSwitch);
           } catch (error) {
             if (this.runtime.getRuntimeGenerationProjection(candidate.build.name)?.localCapture?.capture !== next) await next.release();
             throw error;
@@ -300,7 +331,7 @@ export class LocalExtensionExecution {
       if (this.isServing(active)) await this.runtime.retireLocalArtifact(candidate.build.name, candidate.binding);
       else if (!active.published) await capture.release();
     })().finally(() => this.retiring.delete(candidate.binding));
-    this.retiring.set(candidate.binding, retired);
+    this.retiring.set(candidate.binding, { sourceId: candidate.source.sourceId, completion: retired });
     return retired;
   }
 }

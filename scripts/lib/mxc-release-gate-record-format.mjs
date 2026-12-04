@@ -2,19 +2,31 @@
 import { z } from "zod";
 import { sameMxcReleasePayload, sameMxcReleasePayloadIdentity } from "./mxc-release-payload.mjs";
 
-const MXC_RELEASE_GATE_RECORD_SCHEMA = 3;
+export const MXC_RELEASE_GATE_RECORD_SCHEMA = 4;
 export const MXC_RELEASE_GATE_RECORD_MAX_BYTES = 1 << 20;
 const SHA256 = /^[a-f0-9]{64}$/u;
 
-function observedSchema() {
-  return z.strictObject({
-    inbound: z.strictObject({ listening: z.boolean(), hostConnected: z.boolean(), accepted: z.number().int().nonnegative() }),
-  });
-}
-
-/** Observations the record carries without gating on them. */
+const FileIdentity = z.string().regex(/^[a-f0-9]{48}$/u);
+const MappedImage = z.strictObject({
+  pid: z.number().int().positive(),
+  createdAt: z.string().regex(/^[1-9][0-9]*$/u),
+  identity: FileIdentity,
+  status: z.literal(0),
+  creatorBound: z.boolean(),
+});
+const ObservedSchema = z.strictObject({
+  inbound: z.strictObject({ listening: z.boolean(), hostConnected: z.boolean(), accepted: z.number().int().nonnegative() }),
+  row13: z.strictObject({
+    heldImageIdentity: FileIdentity,
+    control: MappedImage,
+    boundary: MappedImage,
+    cleanupVerified: z.literal(true),
+    denyHostSubstitution: z.enum(["refused", "retained", "exposed", "ambiguous"]),
+  }).refine(({ heldImageIdentity, control, boundary }) =>
+    control.identity === heldImageIdentity && boundary.identity === heldImageIdentity),
+});
 export function readMxcReleaseGateObserved(value) {
-  const parsed = observedSchema().safeParse(value);
+  const parsed = ObservedSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -30,6 +42,7 @@ const RecordSchema = z.strictObject({
     sizes: z.record(z.string().min(1), z.number().int().nonnegative()),
   }),
   observationsSha256: z.string().regex(SHA256),
+  receiptSha256: z.string().regex(SHA256).optional(),
   evidence: z.strictObject({
     ownProxySucceeded: z.boolean(),
     otherListenerRefused: z.boolean(),
@@ -38,7 +51,7 @@ const RecordSchema = z.strictObject({
     noWorkerPort: z.boolean(),
     reparseSubstitutionRefused: z.boolean(),
   }),
-  observed: observedSchema(),
+  observed: ObservedSchema,
 });
 
 const sameKeys = (left, right) => {

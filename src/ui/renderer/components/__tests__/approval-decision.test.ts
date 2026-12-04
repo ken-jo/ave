@@ -45,6 +45,17 @@ describe("approval decision models", () => {
     expect(defaultAllowChoice(model)).toBe("allow-session");
   });
 
+  it("offers only the two project saves on a Git Bash rule card", () => {
+    const model = shellDecisionModel(shell({
+      exactRule: "GitBash(git status)", gitBashPrefixRule: "GitBashPrefix(git status)",
+      denyRule: null, denyAllowed: false, sessionAllowed: false,
+    }));
+    expect(allowMenuChoices(model).map(choice => model.options[choice].labelKey)).toEqual([
+      "toolApprovalDialog.gitBashAllowExact", "toolApprovalDialog.gitBashAllowPrefix",
+    ]);
+    expect(model.warnsOnWildcardAllow).toBe(false);
+  });
+
   it("a shell command with no exact rule refuses every allow and asks for a written deny rule", () => {
     const model = shellDecisionModel(shell({ exactRule: null, denyRule: null, sessionAllowed: false, persistentAllowed: false }));
     expect(offeredChoices(model)).toEqual(["deny-always"]);

@@ -10,6 +10,7 @@ import { parseHookConfig } from "../hooks/hook-config.js";
 import { isBundledPathLikeToken } from "./plugin-bundled-command.js";
 import { resolvePluginContributionDeclarations } from "./plugin-contributions.js";
 import { flattenAgentPluginsManifest } from "./public-contract.js";
+import { agentPluginHttpLaunchFingerprint } from "../mcp/agent-plugin-http.js";
 
 export interface PayloadFile {
   /** Package-relative POSIX path. */
@@ -324,7 +325,7 @@ export function agentPluginComponentDigests(components: AgentPluginComponentInpu
   const reachableHooks = new Map<number, readonly PayloadFile[]>();
   for (const [name, server] of Object.entries(components.mcpServers)) {
     const result = server.transport === "http"
-      ? componentApproval({ declaration: server.digest, baseDir: "", transport: "http", argvs: [] }, files, local)
+      ? componentApproval({ declaration: agentPluginHttpLaunchFingerprint(server.digest), baseDir: "", transport: "http", argvs: [] }, files, local)
       : componentApproval({ declaration: server.digest, baseDir: "", transport: "stdio",
         argvs: [[server.command, ...(server.args ?? []), ...(local ? Object.values(server.env ?? {}) : [])]] }, files, local, server.cwd === undefined || server.cwd === `\${PLUGIN_ROOT}`);
     mcpServers[name] = result.digest;

@@ -26,6 +26,8 @@ import {
   type ShellAllowRuleAuthorization,
 } from "./permission-manager.js";
 import { withShellPolicyHandoff } from "./shell-policy-handoff.js";
+import { gitBashExecutableCurrent, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
+import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "./decision-pipeline.js";
 
 export type HostShellToolName = "bash" | "powershell";
 
@@ -36,6 +38,11 @@ export class HostShellDirectoryHoldError extends Error {
 }
 
 export const HOST_SHELL_AUTHORIZATION_REVOKED_ERROR = "this host shell execution requires a one-shot host approval permit. The working directory or permission policy changed, or the permit is invalid or revoked. Request authorization again.";
+
+export class HeadlessHostRuleRequiredError extends Error {
+  readonly reasonCode = HEADLESS_HOST_RULE_REQUIRED_CODE;
+  constructor() { super(HEADLESS_HOST_RULE_REQUIRED_MESSAGE); }
+}
 
 // Renderer-invisible action description attached to the approval pending entry. The ApprovalGate issues a receipt only after an HMAC-verified allow-once response for exactly this binding.
 export interface HostShellExecutionPermitBinding {
@@ -70,6 +77,7 @@ interface PermitRecord extends HostShellExecutionPermitBinding {
 
 export interface HostShellSpawnAuthorization {
   readonly cwdIdentity: ShellWorkingDirectoryIdentity;
+  readonly gitBashExecutable?: Pick<GitBashExecutableProof, "executable" | "program">;
 }
 
 export function createShellApprovalDirectory(binding: HostShellExecutionPermitBinding) {
@@ -181,6 +189,7 @@ export function mintHostShellExecutionPermit(input: {
   plan: HostShellExecutionPlan;
   answer: StandingAnswer | undefined;
   allowRuleDecision?: PermissionCheckResult | undefined;
+  requireSavedHeadlessRule?: boolean;
   // A floor session allow `checkDetailed` issued for this action: the person's own "This session" answer on the sandbox-unavailable floor card.
   floorSessionDecision?: PermissionCheckResult | undefined;
   permissionManager?: Pick<PermissionManager, "getPolicyEpoch"> | undefined;
@@ -205,6 +214,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
   const approvalDecision = spendStandingAnswer(input.answer, "shell-permit", toolUseAction(input.binding.toolUseId))?.decision;
   if (input.answer !== undefined && approvalDecision === undefined) return undefined;
   let floorSessionAuthorized = false;
+  if (input.requireSavedHeadlessRule && (approvalDecision !== undefined || policyApproved)) return undefined;
   if (approvalDecision === undefined && policyApproved) {
     // The policy lane already decided this exact action.
   } else if (approvalDecision === undefined && isIssuedFloorSessionDecision(input.floorSessionDecision, input.permissionManager)) {
@@ -227,7 +237,8 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
       cwd: input.binding.resolvedCwd,
     }, input.permissionManager);
     if (allowRuleAuthorization === undefined) return undefined;
-    if (input.plan.executionRequest !== "host" && allowRuleAuthorization.floorPlanIdentity === undefined) return undefined;
+    if (input.plan.fallbackReason === "git-bash-host" && allowRuleAuthorization.gitBashExecutable === undefined) return undefined;
+    if (input.plan.executionRequest !== "host" && allowRuleAuthorization.floorPlanIdentity === undefined && allowRuleAuthorization.headlessPlan === undefined) return undefined;
   } else if (
     !consumeHostApprovedOneShotExecutionBinding(
       approvalDecision,
@@ -235,14 +246,15 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
     )
   ) return undefined;
   // Any receipt-bearing mint attempt consumes its receipt before checking plan compatibility, so a mismatch cannot be probed or replayed.
-  if (!requiresExplicitHostShellApproval(input.plan, input.binding.toolName) && !policyApproved) return undefined;
+  if (input.requireSavedHeadlessRule ? allowRuleAuthorization?.headlessPlan !== input.plan : allowRuleAuthorization?.headlessPlan !== undefined) return undefined;
+  if (!requiresExplicitHostShellApproval(input.plan, input.binding.toolName) && !policyApproved && !input.requireSavedHeadlessRule) return undefined;
   // On a plan under the sandbox-unavailable floor a saved rule stands in for fresh consent only as the exact-rule pass issued on this very plan
   // (tree T:151); policy records are made only after a human card. A pass proof answers no other plan.
   if (allowRuleAuthorization !== undefined && (requiresUnsandboxedShellAsk(input.plan)
     ? !exactRulePassesUnsandboxedShellAsk(input.plan) || allowRuleAuthorization.floorPlanIdentity !== input.plan.identity
     : allowRuleAuthorization.floorPlanIdentity !== undefined)) return undefined;
   // A floor session allow answers only the marked plan it was approved under.
-  if (floorSessionAuthorized && (!requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
+  if (floorSessionAuthorized && (input.plan.fallbackReason === "git-bash-host" || !requiresUnsandboxedShellAsk(input.plan) || input.plan.identity !== input.binding.planIdentity)) return undefined;
   if (
     input.binding.plan !== input.plan ||
     input.binding.planIdentity !== input.plan.identity
@@ -269,6 +281,7 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
   justification: string | undefined;
   runInBackground: boolean;
   allowedDirectories: readonly string[] | (() => readonly string[]);
+  shellEnvironment?: Readonly<Record<string, string | undefined>>;
 }): HostShellSpawnAuthorization | undefined {
   if (input.permit === undefined) return undefined;
   const record = permits.get(input.permit);
@@ -276,6 +289,7 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
   permits.delete(input.permit);
   const valid = withLocalityDecision(() => {
     const allowedDirectories = typeof input.allowedDirectories === "function" ? input.allowedDirectories() : input.allowedDirectories;
+    const executable = record.allowRuleAuthorization?.gitBashExecutable;
     return (
       (record.allowRuleAuthorization === undefined || isShellAllowRuleAuthorizationCurrent(record.allowRuleAuthorization)) &&
       matchesShellWorkingDirectoryIdentity(record.resolvedCwd, record.cwdIdentity) &&
@@ -294,11 +308,18 @@ export function consumeHostShellExecutionPermitForSpawn(input: {
       record.allowedDirectories.length === allowedDirectories.length &&
       record.allowedDirectories.every(
         (directory, index) => directory === allowedDirectories[index],
-      )
+      ) &&
+      (executable === undefined || executable.environment === input.shellEnvironment && gitBashExecutableCurrent(executable))
     );
   });
-  if (!valid) return undefined;
-  const authorization = Object.freeze({ cwdIdentity: record.cwdIdentity });
+  if (!valid) {
+    if (record.allowRuleAuthorization?.headlessPlan !== undefined) throw new HeadlessHostRuleRequiredError();
+    return undefined;
+  }
+  const proof = record.allowRuleAuthorization?.gitBashExecutable;
+  const authorization = Object.freeze({ cwdIdentity: record.cwdIdentity,
+    ...(proof === undefined ? {} : { gitBashExecutable: Object.freeze({ executable: proof.executable, program: proof.program }) }),
+  });
   pendingHandoffs.set(authorization, record);
   return authorization;
 }
@@ -363,22 +384,36 @@ export async function withHostShellExecutionHandoff<T>(
   authorization: HostShellSpawnAuthorization,
   handoff: (hold: HostShellSpawnDirectoryHold) => T & (T extends PromiseLike<unknown> ? never : unknown),
   prepare?: () => Promise<void>,
+  validateInputs?: () => Promise<boolean>,
 ): Promise<T | undefined> {
   const record = pendingHandoffs.get(authorization);
   pendingHandoffs.delete(authorization);
   let hold: HostShellSpawnDirectoryHold | undefined;
+  let inputsCurrent = true;
   try {
     return await withShellPolicyHandoff(() => {
-      if (record === undefined || hold === undefined ||
-        (record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
-        !isHostShellSpawnDirectoryCurrent(record)) return undefined;
+      if (!inputsCurrent || record === undefined || hold === undefined) return undefined;
+      const executable = record.allowRuleAuthorization?.gitBashExecutable;
+      if ((record.allowRuleAuthorization !== undefined && !isShellAllowRulePolicyCurrent(record.allowRuleAuthorization)) ||
+        (executable !== undefined && !gitBashExecutableCurrent(executable)) ||
+        !isHostShellSpawnDirectoryCurrent(record)) {
+        if (record.allowRuleAuthorization?.headlessPlan !== undefined) throw new HeadlessHostRuleRequiredError();
+        return undefined;
+      }
       hold.assertHeld();
       // This host's persisted policy mutations share this queue. Uncoordinated external edits after this final validation apply from the next command. The synchronous handoff grants the waiting child (or spawns it on platforms without a child guard); it must never await between validation and grant.
       return handoff(hold);
     }, async () => {
       await prepare?.();
       if (record !== undefined) hold = await holdHostShellSpawnDirectory(authorization);
+    }, record === undefined || validateInputs === undefined ? undefined : async () => {
+      inputsCurrent = await validateInputs();
     });
+  } catch (error) {
+    if (error instanceof HostShellDirectoryHoldError && record?.allowRuleAuthorization?.headlessPlan !== undefined) {
+      throw new HeadlessHostRuleRequiredError();
+    }
+    throw error;
   } finally {
     await hold?.dispose();
   }

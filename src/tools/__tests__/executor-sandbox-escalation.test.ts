@@ -24,7 +24,7 @@ import { createDynamicTool } from "../base.js";
 import type { ToolExecutionContext, ToolExecutionResult } from "../types.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../permissions/approval-gate.js";
-import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REQUIRED_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { attachSandboxBlock, issueFilesystemSandboxBlock } from "../../shared/sandbox-block.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, setActiveSandboxCapability,
@@ -172,7 +172,7 @@ it("denies a headless host escalation without a second native effect", async () 
   const [result] = await invoke(executor, "headless-sandbox-call", "bash", undefined, true);
   expect(execute).toHaveBeenCalledOnce();
   expect(requestAndWait).not.toHaveBeenCalled();
-  expect(result).toMatchObject({ tool_use_id: "headless-sandbox-call", is_error: true, content: expect.stringContaining(NO_APPROVER_MESSAGE) });
+  expect(result).toMatchObject({ tool_use_id: "headless-sandbox-call", is_error: true, content: expect.stringContaining(HEADLESS_HOST_RULE_REQUIRED_MESSAGE) });
 });
 
 it("returns a scheduled stage's sandbox block once without spending a lane denial on a host retry", async () => {
@@ -243,7 +243,7 @@ it("requires a normal card before expanding sandbox filesystem scope", async () 
   expect(execute).not.toHaveBeenCalled();
 });
 
-it("reviews a headless auto host escalation before permitting its single host effect", async () => {
+it("denies a headless auto host escalation without dispatching review", async () => {
   const permission = manager(); permission.setMode("auto");
   const classify = vi.fn(() => ({ level: "low" as const, reason: "Bounded controlled host command" }));
   setReviewerForTest(permission, {
@@ -252,19 +252,14 @@ it("reviews a headless auto host escalation before permitting its single host ef
   });
 
   const native = new BashTool();
-  const execute = vi.spyOn(native, "execute").mockImplementation(async (raw, context) => {
-    if ((raw as Record<string, unknown>).executionMode !== "host") return blockedResult("mkdir ordinary", context.cwd);
-    expect(classify).toHaveBeenCalled();
-    expect(context.hostShellExecutionPermit).toBeDefined();
-    return { output: "reviewed host completed", isError: false };
-  });
+  const execute = vi.spyOn(native, "execute").mockImplementation(async (_raw, context) => blockedResult("mkdir ordinary", context.cwd));
   const registry = new ToolRegistry(); registry.register(native);
   const requestAndWait = vi.fn();
   const executor = new ToolExecutor(registry, undefined, permission, undefined, { requestAndWait } as never, undefined);
   const [result] = await invoke(executor, "headless-auto-sandbox", "bash", undefined, true);
-  expect(result?.content).toBe("reviewed host completed");
-  expect(result?.is_error).not.toBe(true);
-  expect(execute).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({ is_error: true, content: HEADLESS_HOST_RULE_REQUIRED_MESSAGE });
+  expect(execute).toHaveBeenCalledOnce();
+  expect(classify).not.toHaveBeenCalled();
   expect(requestAndWait).not.toHaveBeenCalled();
 });
 
@@ -329,6 +324,15 @@ it.each([false, true])("offers model choice for an auto host request before any 
     { id: "host-choice", name: "bash", input: { command: "mkdir ordinary", executionMode: "host", justification: "Create the requested directory" } },
   ], { executionCwd: directory, sessionId: runtime.requestAnchor.sessionId,
     permissionContext: userPermissionContext({ headless, trustOrigin: "llm-tool-arg" }), rationaleRuntime: runtime });
+  if (headless) {
+    expect(outcome).toMatchObject({ outcome: "completed" });
+    expect(JSON.stringify(outcome)).toContain(HEADLESS_HOST_RULE_REQUIRED_MESSAGE);
+    expect(classify).not.toHaveBeenCalled();
+    expect(materialize).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(0);
+    expect(requestAndWait).not.toHaveBeenCalled();
+    return;
+  }
   expect(outcome.outcome).toBe("rationale-required");
   if (outcome.outcome !== "rationale-required") throw new Error("Expected a sealed model choice for the host request");
   expect(outcome.control.control.sealedAction.finalInput).toMatchObject({ command: "mkdir ordinary", executionMode: "host" });
@@ -358,6 +362,15 @@ it.each([false, true])("offers model choice after a sandbox refusal in auto befo
     { id: "escalation-choice", name: "bash", input: { command: "mkdir ordinary" } },
   ], { executionCwd: directory, sessionId: runtime.requestAnchor.sessionId,
     permissionContext: userPermissionContext({ headless, trustOrigin: "llm-tool-arg" }), rationaleRuntime: runtime });
+  if (headless) {
+    expect(outcome).toMatchObject({ outcome: "completed" });
+    expect(JSON.stringify(outcome)).toContain(HEADLESS_HOST_RULE_REQUIRED_MESSAGE);
+    expect(classify).not.toHaveBeenCalled();
+    expect(materialize).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(requestAndWait).not.toHaveBeenCalled();
+    return;
+  }
   expect(outcome.outcome).toBe("rationale-required");
   if (outcome.outcome !== "rationale-required") throw new Error("Expected a sealed model choice for the sandbox retry");
   expect(outcome.control.control.sealedAction).toMatchObject({ toolUseId: "escalation-choice", finalInput: { command: "mkdir ordinary", executionMode: "host" } });

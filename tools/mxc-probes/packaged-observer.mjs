@@ -117,6 +117,14 @@ export function openPackagedObserver(executable, suppliedPins) {
       const chain = imagePathChain(image);
       return chain.map((entry, index) => measure(entry, index < chain.length - 1));
     },
+    assertProtectedInstallEntry(entry, directory) {
+      const before = measure(entry, directory);
+      const rights = directory ? { ...IMAGE_MUTATION_RIGHTS, ...DIRECTORY_MUTATION_RIGHTS }
+        : { ...IMAGE_MUTATION_RIGHTS, ...FILE_MUTATION_RIGHTS };
+      if (Object.values(rights).some((mask) => checkImageAccess(entry, mask) !== 5) || before.identity !== measure(entry, directory).identity) {
+        throw new Error("Install tree write protection could not be established");
+      }
+    },
     probeImageReplacementAccess(image) {
       const chain = imagePathChain(image);
       return chain.map((entry, index) => {
@@ -194,6 +202,11 @@ export function openPackagedObserver(executable, suppliedPins) {
         if (!security.func("bool __stdcall GetTokenInformation(void *, uint32_t, void *, uint32_t, _Out_ uint32_t *)")(token[0], 20, value, value.length, needed)) throw new Error("Cannot query observer elevation");
         return value.readUInt32LE(0) !== 0;
       } finally { close(token[0]); }
+    },
+    interactiveDesktop() {
+      const user = ffi.load("user32.dll");
+      const desktop = user.func("void * __stdcall OpenInputDesktop(uint32_t, bool, uint32_t)")(0, false, 1);
+      return Boolean(desktop) && user.func("bool __stdcall CloseDesktop(void *)")(desktop);
     },
     session() {
       const value = [0];

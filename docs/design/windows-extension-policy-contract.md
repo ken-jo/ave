@@ -81,6 +81,7 @@ Readiness evidence has thirteen fields, in three groups with different owners
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
 | 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
+| [Row 13 known limit](#row-13-filesystem-evidence) | A same-user process outside the sandbox can replace the sealed dev-reload stage in the owner-only host cache between capture and launch, even though the create gate rechecks the sealed definition before creation. | Documented limit | Outside the release gate |
 
 Per-start admission is the holder's own start, with no separate probe start.
 The supervisor's ready frame carries the digest of the request it started and
@@ -165,6 +166,10 @@ one sample span is the residual this row cannot see.
 
 ### Row 13 filesystem evidence
 
+An approved, unconfined Windows child can still read or execute live-source
+bytes and other files its desktop account can access, including bytes changed
+after approval. The seal and re-approval cover the staged launch definition.
+
 After launch stamps the grant root, working directory and denied
 folder, the host tries to replace them with junctions to a canary folder. The
 grant root and working directory substitutions each need a pre-substitution
@@ -206,21 +211,24 @@ must be access denied (5), with sharing violation (32) also accepted for leaf
 DELETE. The boundary and substitution receipts must agree for every entry.
 
 Both cases must launch the original image and return the expected stdio reply.
-The live mapped-image query must match the retained leaf identity and identify
-the same process object as both the transferred pin and a separately sourced
-creator handle. Its PID must match `native-created`, and its PID and creation
-time must match the signaled container at teardown. The retained supervisor
-must also be signaled, every process must be accounted for, and the installed
-image chain and executable hash must be unchanged. For this observation, the
-SDK exposes a PID. Ave's supervisor opens the process using that PID to derive
-the transferred pin. The mapping evidence remains inconclusive, and Step 4
-remains pending.
+Ave's supervisor opens the SDK-returned PID after spawn and transfers the pin
+used to query the live mapped image. The query must match the retained leaf
+identity. Its PID must match `native-created`, and its PID and creation time
+must match the signaled container at teardown. The retained supervisor must also
+be signaled, every process must be accounted for, and the installed image chain
+and executable hash must be unchanged. Both executable observations record
+`creatorBound: false` with the current SDK.
 
 **Known launch-binding limit (owner accepted 2026-11-29).** Ave retains the
 ordinary ancestors and image leaf with read-only sharing and checks the install
 chain and ACLs. It derives the native volume and path from the held leaf handle
 and checks that reopening the exact SDK token yields the same file identity.
 These checks cover Ave's own opens for both SDK calls.
+
+Row 13 requires a PID-based post-launch match of the mapped image to the held
+image and verified cleanup, with no claim of pre-launch image-identity proof
+or of name-based denies following an object renamed by a same-user host
+process while the holder lives.
 
 If an SDK lookup resolves `GLOBALROOT` through the caller's effective logon
 device map, an ordinary medium-integrity peer in the same logon session that
@@ -335,28 +343,22 @@ including interpreted scripts.
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
-writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
+writes `resources/mxc-release-gate/<arch>.json` (schema 4 with platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
-digest of the probe's observations, fields 8-13 and the inbound observation). The boot identity is each
-payload file's size and the sha256 of the `app.asar` header JSON. It writes nothing unless the output is the
-packaged probe's, measured, cleanup-verified, on the same architecture, names
-the same payload, and carries one passed row per field
-(`MXC_RELEASE_GATE_ROWS`). Bare booleans and earlier observations are refused.
-The Windows package ships the file as `<resources>/mxc-release-gate/<arch>.json`.
-`scripts/check-mxc-release-gate-package.mjs` checks a built package with the
-boot loader's own parser (`scripts/lib/mxc-release-gate-record-format.mjs`)
-against its measured payload. A record is never committed: an operator-run native-verify run
-(`.github/workflows/mxc-native-verify.yml`, which needs a self-hosted Windows
-x64 runner and is not yet in the tree) emits it as the workflow artifact
-`mxc-release-gate-<arch>-<payload digest>`, the digest being
-`mxcReleasePayloadSha256` of the manifest it measured. The installer workflow
-takes the run ID and digest as inputs, refuses the run unless
-`scripts/check-mxc-release-gate-producer.mjs` finds it a completed, successful
-run of that workflow in this repository at the build's commit, checks the
-fetched record before packaging and re-measures the packed bytes against the
-digest after. Without the inputs it withholds any record from the package,
-reports the build ungated and does not fail; the ordinary check never reports
-verified and reports a stray record unverified without reading it.
+digest of the probe's observations and of the complete native receipt, fields
+8-13, inbound observation and Row 13 observations). The boot identity is each
+payload file's size and the sha256 of the `app.asar` header JSON. The writer requires
+a cleanup-verified native receipt for the same architecture, one pass for every
+required observation, and matching pre- and post-probe payload measurements.
+It recomputes the six certified rows and their observations from the raw
+receipt. Candidate staging checks the retained receipt against the record's
+digest. The package ships `<resources>/mxc-release-gate/<arch>.json`.
+`scripts/check-mxc-release-gate-package.mjs` verifies the record with the boot
+loader's own parser and remeasures the package. See the
+[Windows release process](../development/release-process.md#windows-release-gates)
+for the producer, architecture status and installed acceptance required to
+promote an unchanged candidate.
+
 At the start of `initSandboxGate`, a packaged Windows process registers it
 through `registerMxcReleaseGateEvidence`. The process must pass
 `isPackagedElectronProcess()`, must not be a test, end-to-end or

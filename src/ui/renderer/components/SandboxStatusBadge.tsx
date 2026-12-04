@@ -55,6 +55,7 @@ export function SandboxStatusBadge({
       : "sandboxStatus.unknownLabel");
   const reasonText = containerUnavailable ? t("sandboxStatus.shellUnavailable")
     : plan?.fallbackReason === "platform-unsupported" ? t("sandboxStatus.unsupported")
+    : plan?.fallbackReason === "disabled-for-conversation" ? t("commandRoute.reason.conversation-off")
     : plan?.fallbackReason === "disabled-by-setting" ? t("sandboxStatus.disabled")
     : plan?.fallbackReason === "active-sandbox-not-shell-contained"
       ? t("sandboxStatus.shellUnavailable")

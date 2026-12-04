@@ -14,6 +14,7 @@ import { treeDigest } from "../resolve/tree-digest.js";
 import { validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
 import { flattenAgentPluginsManifest } from "../../plugins/public-contract.js";
 import { materializeCapturedPluginText } from "../../plugins/plugin-contributions.js";
+import { hashReceiptFiles, localCaptureDigest } from "../../plugins/plugin-install-receipt.js";
 
 const CAPTURE_LIMITS = { maxFiles: 257, maxBytes: 8 * 1024 * 1024 + 256 * 1024 };
 
@@ -120,7 +121,10 @@ export async function captureLocalExtensionBuild(folder: FolderTree) {
   const manifest = flattenAgentPluginsManifest(projected);
   const contributions = await materializeCapturedPluginText(manifest, files);
   if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
-  return { kind: "extension" as const, name: projected.name, version: projected.version, manifest, files, contributions, digest: treeDigest(files) };
+  const payload = new Map(files.map(({ path, data }) => [path, data]));
+  const hashes = await hashReceiptFiles(folder.root.path, [...payload.keys()], payload);
+  return { kind: "extension" as const, name: projected.name, version: projected.version,
+    manifest, files, contributions, digest: localCaptureDigest(projected.version, hashes) };
 }
 
 export type LocalExtensionBuild = NonNullable<Awaited<ReturnType<typeof captureLocalExtensionBuild>>>;

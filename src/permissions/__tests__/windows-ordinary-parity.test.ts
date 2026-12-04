@@ -10,6 +10,7 @@ import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { pluginChildEntryPath } from "../../__tests__/support/plugin-child-entry.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import type { RunnableHook } from "../../hooks/script-hook-runner.js";
@@ -309,7 +310,11 @@ const INELIGIBLE_POLICIES = [
   { name: "required isolation", policy: { allowExternalHooks: true } },
 ];
 
+withSourceHostResources();
+
 describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e62407", () => {
+  withSourceHostResources();
+
   beforeEach(() => {
     observed.events.length = 0;
     observed.next = 0;
@@ -779,11 +784,14 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     const owner = { pluginId: "local-agent-plugin/parity", generationId: "first" };
     const projection = prepareBundledMcpProjection({
       ...owner, pluginVersion: "1.0.0", activationId: owner.generationId, localId: "fixture", fingerprint: "b".repeat(64),
+      diagnosticSubject: "mcp.json#fixture",
       localExecution: {
         sourceId: "parity-local", receiptScope: { child: "fixture", physicalPath: root },
         signal: new AbortController().signal, launchReason: "reload", source: "linked", scope: "profile",
         refreshPolicy: async () => {}, isCurrent: () => true, assertStart: () => {},
         assertReconnect: () => {}, componentDir: () => root,
+        componentLaunchEvidence: () => ({ generation: owner.generationId, commandDefinition: process.execPath,
+          packageHash: "d".repeat(64), assertPackageCurrent: () => {} }),
       },
     }, { transport: "stdio", command: process.execPath, args: ["parity-mcp"] }, "d".repeat(64));
     const publish = (stage: string) => observed.events.push(`${stage} ${registry.listAll().map(tool => tool.name).sort().join(",")}`);

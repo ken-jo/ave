@@ -1102,6 +1102,7 @@ export function ChatGroupSession({
     <ChatContextProvider value={chatContextValue}>
       <ChatView
         api={api}
+        onOpenRoutine={env.onOpenRoutine}
         sessionChangePending={sessionChangePending}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}

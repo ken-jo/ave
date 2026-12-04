@@ -1,4 +1,5 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { isGitBashHostPlan } from "../../shared/unsandboxed-shell-ask.js";
 import type { HostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { verifiedShellParsed, type VerifiedShellCommand } from "../verified-shell-command.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -40,19 +41,25 @@ export function buildShellRuleApproval(
     const bound = verifiedShellParsed(verifiedCommand, { command, dialect, cwd: projectCwd });
     const syntax: CommandSyntax = bound === undefined ? commandSyntax(dialect, command)
       : "syntax" in bound ? { powershell: bound } : { bash: bound };
-    const exactRule = saves.allow ? exactRuleOf(dialect, command, projectCwd, syntax, plan) : null;
+    const exact = saves.allow ? exactRuleOf(dialect, command, projectCwd, syntax, plan) : null;
+    const gitBashHost = dialect === "bash" && isGitBashHostPlan(plan);
+    const spec = gitBashHost && exact !== null ? parseRuleSpecifier(exact) : undefined;
+    const exactRule = spec?.kind === "bash" ? formatRuleSpecifier({ ...spec, gitBash: "exact" }) : exact;
+    const prefix = spec?.kind === "bash" ? formatRuleSpecifier({ ...spec, gitBash: "prefix" }) : null;
+    const prefixRule = prefix !== null && suggestionCovers(dialect, prefix, "allow", command, projectCwd, syntax, plan) ? prefix : null;
     const denyCandidate = saves.deny ? literalCommandRule(dialect, command, syntax) : null;
     const denyRule = denyCandidate !== null && maskSensitiveData(denyCandidate).masked === denyCandidate && suggestionCovers(dialect, denyCandidate, "deny", command, projectCwd, syntax, plan)
       ? denyCandidate : null;
     return {
       dialect,
       exactRule,
+      ...(gitBashHost ? { gitBashPrefixRule: prefixRule } : {}),
       denyRule,
       denyAllowed: saves.deny,
       projectCwd,
       projectRoot: projectRuleRoot(projectCwd),
       ...(decodedCommands.length === 0 ? {} : { decodedCommands }),
-      sessionAllowed: exactRule !== null && Boolean(sessionId),
+      sessionAllowed: !gitBashHost && exactRule !== null && Boolean(sessionId),
       persistentAllowed: exactRule !== null,
     };
   });
@@ -173,7 +180,7 @@ function shellRuleCoversParsedCommand(dialect: ShellRuleDialect, pattern: string
   const rule = validatePermissionRule(withCurrentShellRuleVersion({ pattern, action }));
   const spec = parseRuleSpecifier(pattern);
   if (dialect === "bash") {
-    if (spec.kind !== "bash") return false;
+    if (spec.kind !== "bash" || (spec.gitBash !== undefined && !isGitBashHostPlan(plan))) return false;
     const input = { pattern, spec };
     const result = evaluateShellRules(syntax.bash ?? command, { allow: action === "allow" ? [input] : [], deny: action === "deny" ? [input] : [], ask: [] }, cwd);
     return result.decision === action;

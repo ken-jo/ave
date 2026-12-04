@@ -1,3 +1,4 @@
+import { isAgentPluginMcpDiagnostic } from "../../../../shared/agent-plugin-mcp-diagnostic.js";
 import { useEffect, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
@@ -12,8 +13,10 @@ import type { ComponentConsent } from "../../../../shared/git-marketplace.js";
 const COMPONENT = /^[a-z][a-z0-9-]{0,62}$/u;
 
 function DiagnosticGroup({ title, diagnostics }: { title: string; diagnostics: StudioDiagnostic[] }) {
+  const { t } = useTranslation();
   if (!diagnostics.length) return null;
-  return <section className="space-y-1 rounded-md border p-3"><h4 className="text-sm font-semibold">{title}</h4><ul className="list-disc pl-5 text-xs">{diagnostics.map((item, index) => <li key={`${item.path}:${index}`}><code>{item.path}</code>: {item.message}</li>)}</ul></section>;
+  return <section className="space-y-1 rounded-md border p-3"><h4 className="text-sm font-semibold">{title}</h4><ul className="list-disc pl-5 text-xs">{diagnostics.map((item, index) => <li key={`${item.path}:${index}`}><code>{item.path}</code>: {isAgentPluginMcpDiagnostic(item.mcpDiagnostic)
+    ? t(`gitMarketplace.mcpDiagnostic.${item.mcpDiagnostic.reason}`) : item.message}</li>)}</ul></section>;
 }
 
 export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: {
@@ -31,7 +34,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
     if (!preview) return;
     setBusy(true);
     const selected: ComponentConsent[] = Object.entries(preview.components.mcpServers)
-      .filter(([name]) => approved[name]).map(([name, server]) => ({ name, digest: server.digest }));
+      .filter(([name]) => Object.hasOwn(approved, name) && approved[name] === true).map(([name, server]) => ({ name, digest: server.digest }));
     selected.push(...preview.components.hooks.flatMap((hook, index) => approvedHooks[index]
       ? [{ kind: "hook" as const, index, digest: hook.digest }] : []));
     const result = local ? await api.approveLocalExecution(preview.previewId, selected) : await api.installFromFile(preview.previewId, selected);
@@ -56,7 +59,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{file.text ?? t("pluginStudio.binaryFile")}</pre>
         </section>)}
         {Object.entries(preview.components.mcpServers).filter(([name]) => !local || local.pendingMcp.includes(name)).map(([name, server]) => <label key={name} className="flex items-start gap-2 rounded-md border p-2">
-          <Checkbox checked={approved[name] === true} onCheckedChange={(checked) => setApproved((current) => ({ ...current, [name]: checked === true }))} />
+          <Checkbox checked={Object.hasOwn(approved, name) && approved[name] === true} onCheckedChange={(checked) => setApproved((current) => ({ ...current, [name]: checked === true }))} />
           <span className="text-xs"><strong>{local ? t("gitMarketplace.review.mcpConsent", { name }) : name}</strong> · {server.transport === "stdio" ? `${server.command} ${(server.args ?? []).join(" ")}` : server.url}
             {!local && <><br />{t("pluginStudio.mcpConsent")}</>}</span>
         </label>)}

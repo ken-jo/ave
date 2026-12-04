@@ -29,6 +29,7 @@ export const ALERTS = {
 
 export const ROUTINES = {
   list: "ave:routines:list",
+  listChatRecords: "ave:routines:list-chat-records",
   add: "ave:routines:add",
 
   remove: "ave:routines:remove",
@@ -147,6 +148,9 @@ export const PERMISSIONS = {
   manifestViolation: "ave:permissions:manifest-violation",
   // Read-only: OS sandbox capability for the current platform; drives the
 
+  getConversationShellRoute: "ave:permissions:get-conversation-shell-route",
+  setConversationShellRoute: "ave:permissions:set-conversation-shell-route",
+  conversationShellRouteChanged: "ave:permissions:conversation-shell-route-changed",
   sandboxCapability: "ave:permissions:sandbox-capability",
   // Main → renderer hint: the sandbox status snapshot changed (for example the Windows MXC start probe settled after boot).
   // Payload-less; listeners re-read `sandboxCapability` rather than trusting a pushed copy.

@@ -26,6 +26,12 @@ function invokeErrorMessage(error: unknown): string | undefined {
 }
 
 export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  "conversation-shell-route-unavailable": "inputActionBar.conversationIsolationUpdateFailed",
+  "invalid-conversation-shell-route": "formatIpcError.invalidRequest",
+  "workload-broker-active": "inputActionBar.conversationIsolationWorkloadBroker",
+  "environment-forced": "inputActionBar.conversationIsolationEnvironmentForced",
+  "home-trust-pending": "inputActionBar.conversationIsolationHomeTrustPending",
+  "session-authority-withheld": "inputActionBar.conversationIsolationWithheld",
   "invalid-shell-action": "formatIpcError.invalidRequest",
   "session-changed": "shellTasks.sessionChanged",
   "shell-not-found": "shellTasks.unavailable",
@@ -519,6 +525,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "open-failed": "formatIpcError.openFailed",
   "checkpoint-not-found": "formatIpcError.checkpointNotFound",
   "session-mismatch": "formatIpcError.sessionMismatch",
+  "session-delete-failed": "sidebar.deleteConversationFailed",
   "streaming-active": "formatIpcError.streamingActive",
   "session-open-in-pane": "formatIpcError.sessionOpenInPane",
   "pane-chat-ended": "formatIpcError.paneChatEnded",

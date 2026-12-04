@@ -10,7 +10,7 @@ import {
 } from "../../shared/installed-content.js";
 import type { GitMarketplaceApi } from "../../shared/git-marketplace.js";
 
-const EMPTY: InstalledContentView = Object.freeze({ fonts: [], routineTemplates: [], broken: [] }) as unknown as InstalledContentView;
+const EMPTY: InstalledContentView = Object.freeze({ fonts: [], routineTemplates: [], broken: [], mcpDiagnostics: [] }) as unknown as InstalledContentView;
 const FONT_STYLE_ID = "ave-installed-fonts";
 
 let current: InstalledContentView = EMPTY;

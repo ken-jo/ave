@@ -23,6 +23,7 @@ export function useScheduleData(
   projectRoot: string | undefined,
   range: { from: Date; to: Date },
   enabled = true,
+  includeCompletedConnected = false,
 ): ScheduleData {
   const [records, setRecords] = useState<RoutineRecord[]>([]);
   const [invalid, setInvalid] = useState<InvalidRoutine[]>([]);
@@ -47,7 +48,7 @@ export function useScheduleData(
     const sequence = ++readSequence.current;
     const filter = projectRoot ? { projectRoot } : undefined;
     const [list, occ] = await Promise.all([
-      api.listRoutines(filter),
+      api.listRoutines(includeCompletedConnected ? { ...filter, includeCompletedConnected } : filter),
       api.listRoutineOccurrences({ ...filter, from: fromIso, to: toIso }),
     ]);
     if (!mounted.current || !enabledRef.current || sequence !== readSequence.current) return;
@@ -60,7 +61,7 @@ export function useScheduleData(
       setRunning(new Map(occ.running.map((r) => [r.routineId, r.firedAt])));
     }
     setLoaded(true);
-  }, [api, projectRoot, fromIso, toIso]);
+  }, [api, projectRoot, fromIso, toIso, includeCompletedConnected]);
 
   // Fetching follows `enabled`; a hidden view reads again when it is shown.
   useEffect(() => {

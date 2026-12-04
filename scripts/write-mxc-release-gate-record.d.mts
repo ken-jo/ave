@@ -1,19 +1,7 @@
-export interface MxcReleaseGateRecord {
-  readonly schema: 3;
-  readonly platform: "win32";
-  readonly arch: string;
-  readonly appVersion: string;
-  readonly launcherSha256: string;
-  readonly payload: Readonly<Record<string, string>>;
-  readonly payloadIdentity: { readonly asarHeaderSha256: string; readonly sizes: Readonly<Record<string, number>> };
-  readonly observationsSha256: string;
-  readonly evidence: Readonly<Record<string, true>>;
-  readonly observed: { readonly inbound: { readonly listening: boolean; readonly hostConnected: boolean; readonly accepted: number } };
-}
+import type { MxcReleaseGateRecord } from "./lib/mxc-release-gate-record-format.mjs";
 
-export declare const MXC_RELEASE_GATE_FIELDS: readonly string[];
-export declare const MXC_RELEASE_GATE_ROWS: Readonly<Record<string, string>>;
-export declare const MXC_RELEASE_GATE_PROBE: string;
+export type { MxcReleaseGateRecord };
+
 export declare function buildMxcReleaseGateRecord(input: {
   appVersion: unknown;
   arch: string;

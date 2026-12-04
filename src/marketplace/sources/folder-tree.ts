@@ -27,7 +27,7 @@ import {
 import { treeDigest } from "../resolve/tree-digest.js";
 import { isAgentPluginComponentEntry, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "../content/package-entry-index.js";
-import { includesExtensionBuildPath } from "../../plugins/sideload-filter.js";
+import { isPluginRuntimeDirName } from "../../plugins/plugin-runtime-dir-names.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../plugins/marketplace-artifact-limits.js";
 import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES } from "../content/rules.js";
 import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
@@ -44,7 +44,10 @@ function folded(name: string): string {
 }
 
 function includesExtensionPayload(path: readonly string[]): boolean {
-  return !path.some(isSkippedFolderEntry) && includesExtensionBuildPath(path);
+  if (path[0] && isPluginRuntimeDirName(path[0])) {
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Extension build contains a reserved runtime path");
+  }
+  return !path.some((name) => folded(name) === ".git");
 }
 
 /** Descriptors are read separately and excluded from payload and left-out lists. */
@@ -940,14 +943,14 @@ export class FolderTree implements SourceTree {
       ?? this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT, kind === "plugin"));
     const metadata = new Map<string, CapturedSlot | null>();
     const retained = [descriptor, manifest];
-    if (descriptor) metadata.set(descriptor.listedPath, null);
+    if (descriptor) metadata.set(descriptor.listedPath, kind === "plugin" ? descriptor : null);
     if (manifest) metadata.set(manifest.listedPath, manifest);
     if (base.segments.length === 0) {
       for (const slot of POLICY_FILES) {
         await this.readPolicySlot(slot);
         const sidecar = await this.slotAt(base, slot, REVOCATIONS_FILE_LIMIT);
         if (sidecar) {
-          metadata.set(sidecar.listedPath, null);
+          metadata.set(sidecar.listedPath, kind === "plugin" ? sidecar : null);
           retained.push(sidecar);
         }
       }
@@ -971,7 +974,7 @@ export class FolderTree implements SourceTree {
       this.recordStudioOmission(evidence, path, reason);
     }
     const directories: string[] = [];
-    const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: true };
+    const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: kind === "agent-plugin" };
     const bytes = new Map<string, CapturedBytes>();
     const { files } = await this.walk(path, null, limits, true, {
       ...(kind === "agent-plugin" ? { agentPlugin: true as const } : { include: includesExtensionPayload }),
@@ -1088,8 +1091,10 @@ export class FolderTree implements SourceTree {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path || "the folder root"} is not a directory`, { detail: { reason: "special-file", path: path || "." } });
     }
 
-    const addFile = async (segments: readonly string[], stat: FolderStat, relative: readonly string[], links?: CaptureScope, manifest?: CapturedSlot) => {
-      const name = manifest ? "plugin.json" : relative.map((segment) => segment.normalize("NFC")).join("/");
+    const addFile = async (segments: readonly string[], stat: FolderStat, relative: readonly string[], links?: CaptureScope, metadata?: CapturedSlot) => {
+      const [leading] = relative;
+      const name = metadata && relative.length === 1 && leading !== undefined && folded(leading) === "plugin.json"
+        ? "plugin.json" : relative.map((segment) => segment.normalize("NFC")).join("/");
       try {
         const packagePath = validateSourceRelative && path ? `${path}/${name}` : name;
         if (sanitizeZipEntryPath(path || "folder", packagePath) === null) throw new Error("empty path");
@@ -1108,7 +1113,7 @@ export class FolderTree implements SourceTree {
         });
       }
       const remaining = Math.max(limits.maxBytes - total, 0);
-      const data = manifest?.data ?? (packageWalk || studio
+      const data = metadata?.data ?? (packageWalk || studio
         ? await this.readCapturedFile(segments, stat, packageWalk?.include
           ? Math.min(remaining, DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxEntryUncompressedBytes)
           : remaining, shown(relative), packageWalk?.bytes, links)
@@ -1143,10 +1148,14 @@ export class FolderTree implements SourceTree {
       }
       const observed = priorListing && new Map(priorListing.entries.map(({ name, stat }) => [name, stat]));
       for (const name of names) {
-        if (isSkippedFolderEntry(name)) continue;
+        if (!packageWalk?.include && isSkippedFolderEntry(name)) continue;
         const childSegments = [...segments, name];
         const childRelative = [...relative, name];
         const logicalPath = (studio ? shown(childRelative) : childRelative.join("/")).normalize("NFC");
+        if (packageWalk?.include && !packageWalk.include(childRelative)) {
+          index?.add(logicalPath, "excluded");
+          continue;
+        }
         let entry: FolderStat | null;
         try {
           entry = observed?.get(name) ?? await this.lstat(childSegments);
@@ -1159,10 +1168,6 @@ export class FolderTree implements SourceTree {
         }
         if (!entry) throw this.changed(childSegments, `${shown(childRelative)} disappeared during the read`);
         listing?.entries.push({ name, stat: entry });
-        if (packageWalk?.include && !packageWalk.include(childRelative)) {
-          index?.add(logicalPath, "excluded");
-          continue;
-        }
         let at = childSegments;
         const metadataSlot = packageWalk?.metadata.get([...base.segments, ...childRelative].join("/"));
         if ((packageWalk || studio) && ++entries > limits.maxFiles * 16 + POLICY_FILES.length + 2) {

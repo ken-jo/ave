@@ -519,7 +519,7 @@ describe("live native approval ownership", () => {
     });
     f.registry.register(bash);
     const running = f.executeAll([{ id: "saved-rule-host", name: "bash",
-      input: { command: "echo sbon-c2", executionMode: "host", justification: "Verify saved rule" } }], {
+      input: { command: "printf approved", executionMode: "host", justification: "Verify saved rule" } }], {
       sessionId: SESSION_ID, executionCwd,
       permissionContext: userPermissionContext({ additionalDirectories: [project] }),
     });
@@ -528,7 +528,7 @@ describe("live native approval ownership", () => {
     expect(await invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
       requestId: card.id, args: JSON.stringify(card.args), decision: action, scope: "persistent",
       verdictAtApproval: f.gate.getRequestSnapshot(card.id)?.verdictAtApproval,
-      rule: { action, scope: action === "allow" ? "project" : "always", pattern: "Bash(echo *)" },
+      rule: { action, scope: action === "allow" ? "project" : "always", pattern: "Bash(printf *)" },
       intent: { inputOrigin: "user-keyboard", userActivation: true },
     })).toMatchObject({ ok: true });
     invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { ...allowOnceCardAnswer(card), choice: scenario === "user deny-always" ? "deny-always" : scenario === "user deny" ? "deny-once" : "allow-once" });
@@ -540,7 +540,7 @@ describe("live native approval ownership", () => {
       expect(execute).toHaveBeenCalledOnce();
     } else {
       expect(result.is_error).toBe(true);
-      expect(result.content).toContain("Bash(echo *)");
+      expect(result.content).toContain("Bash(printf *)");
       expect(execute).not.toHaveBeenCalled();
     }
   });
@@ -1321,9 +1321,10 @@ describe("live native approval ownership", () => {
     expect(f.manager.isAutomatedApprovalPaused(SESSION_ID)).toBe(true);
   });
 
-  it("logs a host denial before closing the fixture with a card still being prepared", async () => {
+  it("logs one saved-rule denial when the host approval owner leaves before the decision", async () => {
     const f = await subject("default");
     vi.stubEnv("AVE_HOME", f.root);
+    setShellSandboxRequestedAtBoot(false);
     const bash = new BashTool();
     const execute = vi.spyOn(bash, "execute").mockResolvedValue({ output: "unexpected execution", isError: false });
     f.registry.register(bash);
@@ -1346,14 +1347,13 @@ describe("live native approval ownership", () => {
     }
     await closing;
 
-    expect(await running).toMatchObject([{ is_error: true }]);
+    expect(await running).toMatchObject([{ is_error: true, content: expect.stringContaining("no approver and no matching saved allow rule; do not retry") }]);
     expect(f.cards(f.windowA)).toEqual([]);
     expect(execute).not.toHaveBeenCalled();
     const correlationId = correlations.get("host-approval-during-cleanup");
     expect(correlationId).toEqual(expect.any(String));
     expect(f.logs.events.filter((entry) => entry.correlationId === correlationId && entry.event === "permission_decision")).toEqual([
-      expect.objectContaining({ event: "permission_decision", decision: "ask", tool: "bash" }),
-      expect.objectContaining({ event: "permission_decision", decision: "deny", tool: "bash" }),
+      expect.objectContaining({ event: "permission_decision", decision: "deny", tool: "bash", reasonCode: "headless-host-rule-required" }),
     ]);
   });
 });

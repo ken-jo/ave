@@ -5,6 +5,13 @@ import { build, type Plugin } from "esbuild";
 import { MAIN_BUNDLE_EXTERNALS } from "../../../scripts/lib/main-bundle-externals.mjs";
 import { dropMxcShellStandbys, mxcShellSupervisorLocation } from "../../permissions/mxc-shell-supervisor-client.js";
 
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
+import { hostShellGrantAuthorizer } from "../../tools/host-shell-control-channel.js";
+
+export async function authorizeNativeFixtureGrant(grant: () => boolean): Promise<boolean> {
+  return await hostShellGrantAuthorizer(undefined, getHostShellExecutionPlan())(grant) === "start";
+}
+
 // Test-only supervisor variants, bundled from source text beside the real entry so no product entry carries a test
 // switch. Each imports the real modules by path.
 const VARIANTS = {

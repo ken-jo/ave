@@ -20,6 +20,7 @@ import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import * as agentPluginManifest from "../../../plugins/agent-plugin-manifest.js";
+import * as portableMcp from "../../../mcp/portable-mcp.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
@@ -536,15 +537,20 @@ it("excludes an indexed descriptor that escapes to a sibling package", async () 
   expect(fs.paths("open")).toEqual([]);
 });
 
-it("refuses an unexplained authored skill claim and a malformed retained MCP document", async () => {
+it("rejects authored mismatches and diagnoses a malformed descriptorless MCP document", async () => {
   const catalog = JSON.parse(DESCRIPTOR);
   catalog.payload.components.skills = [{ name: "demo", hasScripts: false, digest: "a".repeat(64) }];
   const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
     .file("/bundle/ave-package.json", JSON.stringify(catalog)).file("/bundle/skills/demo", "stray");
   await useVolume(fs);
   await expect(preview()).rejects.toMatchObject({ message: expect.stringContaining("components differ") });
-  fs.remove("/bundle/ave-package.json").file("/bundle/mcp.json", "not JSON");
+  fs.file("/bundle/ave-package.json", DESCRIPTOR).file("/bundle/mcp.json", "not JSON");
   await expect(preview()).rejects.toMatchObject({ message: expect.stringContaining("mcp.json") });
+  fs.remove("/bundle/ave-package.json");
+  await expect(preview()).resolves.toMatchObject({ diagnostics: [
+    "skills/demo: File is directly under skills/ and was ignored during discovery",
+    "mcp.json: Invalid MCP configuration document",
+  ] });
 });
 
 it.each([false, true])("projects permitted directory aliases, executable modes and hidden files (authored=%s)", async (authored) => {
@@ -869,6 +875,78 @@ it.each(["portable", "authored", "indexed"] as const)("installs and activates th
     expect(runtime.installedAgentPlugins()).toEqual([]);
   }
 });
+
+it.each(["empty fragment", "duplicate header"] as const)(
+  "withholds retained HTTP with an invalid %s while keeping its healthy sibling",
+  async (invalidField) => {
+    const endpoint = "https://mcp.example.test/rpc";
+    const invalid = invalidField === "empty fragment"
+      ? { url: `${endpoint}#` }
+      : { url: endpoint, headers: { "X-Client": "one", "x-client": "two" } };
+    const retiredName = "a retired";
+    const healthyName = "z healthy";
+    const document = (server: typeof invalid) => JSON.stringify({
+      $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+      mcpServers: {
+        [retiredName]: { type: "streamable-http", ...server },
+        [healthyName]: { type: "streamable-http", url: "https://mcp.example.test/healthy" },
+      },
+    });
+    const bytes = document(invalid);
+    const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file("/bundle/mcp.json", bytes);
+    const { service, store, packages, open, activation } = await useInstalledStore(fs);
+    const discover = portableMcp.discoverPortableMcp;
+    // Emulate the earlier admission of this declaration during capture only.
+    // The normal installer still computes every digest from the captured bytes and projection.
+    const previousDiscovery = vi.spyOn(portableMcp, "discoverPortableMcp").mockImplementation((file, auth, subjects) => {
+      if (file?.toString() !== bytes) return discover(file, auth, subjects);
+      const result = discover(document({ url: endpoint }), auth, subjects);
+      if (!result.ok) throw new Error("Expected a valid MCP envelope");
+      result.projected[retiredName] = { transport: "http", ...invalid };
+      return result;
+    });
+    try {
+      const reviewed = await preview();
+      const added = await service.addSource({ previewId: reviewed.previewId });
+      const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+      await service.executeInstall(plan.planId);
+    } finally {
+      previousDiscovery.mockRestore();
+    }
+
+    const [entry] = store.list();
+    const receipt = entry?.origin.agentPluginReceipt;
+    if (!entry?.origin.installId || receipt?.provenance !== "folder-record") throw new Error("Expected a retained folder receipt");
+    const { components } = receipt.projection;
+    const retired = components.mcpServers[retiredName];
+    if (!retired) throw new Error("Expected the previously accepted HTTP declaration");
+    expect(receipt.projection.mcpSubjects).toEqual({ [retiredName]: "mcp.json#@1", [healthyName]: "mcp.json#@2" });
+    const ledgerPath = join(packages, "ledger.json");
+    const ledgerBefore = await readFile(ledgerPath, "utf8");
+    const reopened = await open();
+    const runtime = new InstalledContentService(reopened, "fixture", () => null);
+    const platform = process.platform === "win32" ? undefined : vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      (await runtime.prepareReload()).publish();
+      expect(runtime.installedAgentPluginRuntime()).toMatchObject([{ generationId: entry.origin.contentSha256 }]);
+      const [item] = runtime.installedAgentPluginRuntime();
+      expect(item?.content.components.mcpServers).toEqual({ [healthyName]: components.mcpServers[healthyName] });
+      expect(item?.content.mcpSubjects).toEqual({ [healthyName]: "mcp.json#@2" });
+      expect(item?.content.mcpDiagnostics).toEqual([{ packageName: "bundle", subject: "mcp.json#@1",
+        stage: "discovery", reason: "invalid-server", severity: "warning" }]);
+      if (!item) throw new Error("Expected the healthy sibling to load");
+      const approvalDigest = agentPluginComponentDigests(components, item.content.files).mcpServers[retiredName];
+      await expect(reopened.approveComponents(entry.name, entry.origin.installId, [
+        { name: retiredName, digest: retired.digest, approvalDigest },
+      ])).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    } finally {
+      platform?.mockRestore();
+    }
+    expect(activation.approveComponents).not.toHaveBeenCalled();
+    expect(reopened.list()).toEqual([entry]);
+    expect(await readFile(ledgerPath, "utf8")).toBe(ledgerBefore);
+  },
+);
 
 it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wrong-kind"] as const)(
   "rejects an installed folder generation with $0 drift before activation",

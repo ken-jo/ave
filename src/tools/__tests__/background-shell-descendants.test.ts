@@ -1,3 +1,5 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getManagedChildProcessCount } from "../../main/managed-child-processes.js";
 import { backgroundShellManager as manager, BashTool } from "../shell-tools.js";
+
+withSourceHostResources();
 
 describe.skipIf(process.platform === "win32")("background shell descendant ownership", () => {
   let dir: string;
@@ -30,7 +34,7 @@ describe.skipIf(process.platform === "win32")("background shell descendant owner
       `printf '%s' "$$" > ${prefix}parent.pid; ` + (parentExits ? "exit 0" : "wait");
     const result = await new BashTool().execute(
       { command, run_in_background: true },
-      { cwd: dir, extraAllowedDirectories: [], metadata: { sessionId } },
+      { cwd: dir, hostShellExecutionPlan: getHostShellExecutionPlan(), extraAllowedDirectories: [], metadata: { sessionId } },
     );
     expect(result.isError).toBe(false);
     expect(result.metadata?.backgrounded).toBe(true);

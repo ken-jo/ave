@@ -1,4 +1,5 @@
 import type { ToolSchema } from "../llm/types.js";
+import type { RoutineScope } from "../../shared/routines-types.js";
 import type { ToolRegistry } from "../../tools/registry.js";
 import {
   EAGER_TOOL_EXPOSURE_CEILING,
@@ -9,6 +10,17 @@ import { createLogger } from "../../lib/logger.js";
 import type { ConversationLoopDeps, ToolScope } from "./types.js";
 
 const log = createLogger("ave");
+
+export function routinePluginToolScope(scope: RoutineScope | undefined, registry: ToolRegistry): Required<
+  Pick<ConversationLoopDeps, "allowedPluginIds" | "forcedActivePluginIds" | "forcedActiveToolNames">
+> {
+  const allowedPluginIds = new Set(scope?.pluginIds.mode === "allow" ? scope.pluginIds.ids : []);
+  const forcedActivePluginIds = new Set(scope?.forcedPluginIds ?? []);
+  const forcedActiveToolNames = new Set(registry.listAll()
+    .filter((tool) => tool.source === "plugin" && tool.pluginId && forcedActivePluginIds.has(tool.pluginId))
+    .map((tool) => tool.name));
+  return { allowedPluginIds, forcedActivePluginIds, forcedActiveToolNames };
+}
 
 function isBuiltinToolInventoryQuestion(input: string): boolean {
   const text = input.toLowerCase();

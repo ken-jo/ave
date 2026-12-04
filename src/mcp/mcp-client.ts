@@ -1,6 +1,6 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtensionMxcAdmission } from "../permissions/windows-extension-launch.js";
+import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtensionMxcAdmission, type WindowsExtensionLocalEvidence } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -10,6 +10,7 @@ import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
 import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
 import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
+import { isHostMcpHttpHeader } from "./agent-plugin-http.js";
 import type {
   McpHttpServerConfig,
   McpServerConfig,
@@ -458,6 +459,7 @@ export class McpClient {
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly windowsLifecycle?: WindowsStdioLifecycle,
+    private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
   ) {
     this.state = {
       id: config.id,
@@ -466,8 +468,9 @@ export class McpClient {
     };
   }
 
-  async connect(signal?: AbortSignal): Promise<void> {
+  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean }): Promise<void> {
     signal?.throwIfAborted();
+    const verifyCleanup = signal !== undefined || options?.requireVerifiedCleanup === true;
 
     const validation = this.governance.validateServer(this.config);
     if (!validation.valid) {
@@ -500,6 +503,9 @@ export class McpClient {
       const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
       const bundled = process.platform === "win32" && this.config.transport === "stdio"
         ? this.governance.getApproval(this.config.id)?.bundled : undefined;
+      const httpPackage = this.config.transport === "http"
+        ? this.governance.getApproval(this.config.id)?.bundled?.package : undefined;
+      const portableHttp = httpPackage?.startsWith("agent-plugin/") === true || httpPackage?.startsWith("local-agent-plugin/") === true;
       const key = windowsExtensionKey("mcp-stdio", bundled?.package ?? null, bundled?.server ?? this.config.id);
       if (process.platform === "win32" && this.config.transport === "stdio") this.windowsStdioKey = key;
       this.transport = this.transportOverride
@@ -508,9 +514,9 @@ export class McpClient {
             openWindowsExtensionAttempt(key, this.windowsLifecycle),
             admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject, this.marketplacePackage)
+            }, this.windowsProject, this.marketplacePackage, this.localWindowsEvidence)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
-            () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
+            () => this.state.status === "connecting" ? admit : undefined, portableHttp, startup?.signal));
 
       this.transport.onMessage((msg) => this.handleResponse(msg));
       this.transport.onClose((reason) => this.handleTransportClose(reason));
@@ -595,7 +601,7 @@ export class McpClient {
         existingToolNames,
       );
       if (!toolValidation.valid) {
-        await this.disconnect();
+        await this.disconnect(verifyCleanup);
         throw new Error(
           `[mcp-client] ${t("be_mcpClient.toolRegistrationValidationFailed", { layer: String(toolValidation.layer), reason: toolValidation.reason })}`,
         );
@@ -630,7 +636,7 @@ export class McpClient {
       // A cancelled asynchronous open can acquire its transport after
       // disconnect took ownership. Close again after acquisition has settled.
       if (abortedDuringOpen && opening) this.transport ??= opening;
-      await this.closeTransport(signal !== undefined);
+      await this.closeTransport(verifyCleanup);
       throw err;
     } finally {
       signal?.removeEventListener("abort", abort);
@@ -1830,6 +1836,7 @@ class StdioTransport implements McpTransport {
     private readonly assertWindowsLaunchAllowed?: () => void,
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
+    private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1918,6 +1925,10 @@ class StdioTransport implements McpTransport {
               generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
               ...(this.marketplacePackage ? { packageHash: this.marketplacePackage.digest, assertPackageCurrent: this.marketplacePackage.assertCurrent } : {}),
               command: resolveHostProgram(current.command, currentEnvironment), commandDefinition: command,
+              ...(this.localWindowsEvidence ? {
+                ...this.localWindowsEvidence,
+                generation: JSON.stringify([identity, this.localWindowsEvidence.generation]),
+              } : {}),
               args: current.args, cwd: this.config.cwd ?? this.config.sandboxRoot ?? cwd, environment: currentEnvironment,
               ...(this.windowsProject ? { project: this.windowsProject } : {}),
             };
@@ -2386,6 +2397,7 @@ class HttpTransport implements McpTransport {
      * `electron` cannot be imported by a module a test loads, and rather than read off `config` because the config describes the SERVER while this describes how this host reaches it. */
     private readonly networkFetch: typeof fetch,
     private readonly startAdmission: () => AveHomeAuthorityEffect | undefined,
+    private readonly portable: boolean,
     private readonly startSignal?: AbortSignal,
   ) {}
 
@@ -2439,12 +2451,13 @@ class HttpTransport implements McpTransport {
 
     // Build and validate request headers. `config.headers` comes from admin governance but we still strip CRLF-injection attempts; no trusted source should be immune from hardening. HIGH:
     // normalize all header names to lowercase to prevent case-collision between admin-supplied headers and apiKey injection (e.g. both `Authorization` and `authorization` co-existing in the same object).
-    const headers: Record<string, string> = {
+    const headers = Object.assign(Object.create(null) as Record<string, string>, {
       "content-type": "application/json",
       // Streamable HTTP servers may return either JSON or SSE.
       accept: "application/json, text/event-stream",
-    };
+    });
     for (const [k, v] of Object.entries(this.config.headers ?? {})) {
+      if (this.portable && isHostMcpHttpHeader(k)) continue;
       headers[k.toLowerCase()] = v;
     }
     if (this.config.apiKey) {
@@ -2477,8 +2490,7 @@ class HttpTransport implements McpTransport {
       headers,
       body,
       signal: controller.signal,
-      // Disable automatic redirect-following so a server cannot pivot to a private IP via a Location header after passing the open()-time
-      // SSRF check. `fetchPublicHttpResponse` re-validates every manual hop; the raw-fetch escape-hatch path surfaces 3xx as a TypeError.
+      // Raw fetch must refuse redirects. Guarded fetch handles redirects explicitly.
       redirect: "error",
     };
 
@@ -2495,6 +2507,8 @@ class HttpTransport implements McpTransport {
         response = await fetchPublicHttpResponse(this.config.url, {
           ...init,
           fetchImpl: this.dispatch,
+          // Portable headers and attached credentials are bound to the declared origin.
+          ...(this.portable ? { maxRedirects: 0 } : {}),
           ...(admit ? { authorizeTarget: () => runMcpAdmittedTurn(() => Promise.resolve(), admit) } : {}),
           // `fetchPublicHttpResponse` owns its own AbortController but honours an external `signal`. Keep the caller's signal so close() still cancels in-flight requests.
           signal: controller.signal,

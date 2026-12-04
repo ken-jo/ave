@@ -87,6 +87,7 @@ export const CHANNELS = {
     hasProvider: "ave:chat:has-provider",
     listCustomCommands: "ave:chat:list-custom-commands",
     send: "ave:chat:send",
+    sendRoutineRequest: "ave:chat:send-routine-request",
     guide: "ave:chat:guide",
     abort: "ave:chat:abort",
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.
@@ -930,6 +931,7 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.usage.range]: "none",
   // ── mutating gesture-gated (permission / policy / sandbox-install) ──
   [PERMISSIONS.setMode]: "required",
+  [PERMISSIONS.setConversationShellRoute]: "required",
   [PERMISSIONS.addRule]: "required",
   [PERMISSIONS.removeRule]: "required",
   [PERMISSIONS.removeScopedRule]: "required",

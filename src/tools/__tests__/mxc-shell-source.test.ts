@@ -60,7 +60,8 @@ describe("macOS container spawn directory contract", () => {
   it("checks the approved directory just before the supervisor starts and spends the permit at the workload's grant, for both callers", () => {
     const posixRunner = shellTools.slice(shellTools.indexOf("async function runPosixContainerShell("), shellTools.indexOf("export async function spawnWithSandbox("));
     const check = posixRunner.indexOf("if (launch.spendsPermitAtGrant) assertHostShellSpawnDirectoryCurrent(input.spawnAuthorization);");
-    const start = posixRunner.indexOf("launch.start(label, hostShellGrantAuthorizer(input.spawnAuthorization))");
+    const start = posixRunner.indexOf("launch.start(label, async grant =>");
+    expect(posixRunner.slice(check, start)).toContain("hostShellGrantAuthorizer(input.spawnAuthorization, input.plan)");
     expect(check).toBeGreaterThan(-1);
     expect(start).toBeGreaterThan(check);
     expect(posixRunner.slice(check, start)).not.toMatch(/\bawait\b/u);

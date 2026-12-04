@@ -1,4 +1,5 @@
 import { mxcReleaseGateWritableByOthers } from "../mxc-install-acl.js";
+import { ROW_13_OBSERVATION } from "../../__tests__/support/mxc-release-gate-observation.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -33,8 +34,8 @@ const EVIDENCE = {
 const PAYLOAD = { "app.asar": "a".repeat(64), "mxc/x64/wxc-exec.exe": "b".repeat(64) };
 const IDENTITY = { asarHeaderSha256: "e".repeat(64), sizes: { "app.asar": 10, "mxc/x64/wxc-exec.exe": 20 } };
 const BUILD = { appVersion: getAveAppVersion(), arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payloadIdentity: IDENTITY };
-const RECORD = { schema: 3, platform: "win32", ...BUILD, payload: PAYLOAD, observationsSha256: "c".repeat(64), evidence: EVIDENCE,
-  observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } };
+const RECORD = { schema: 4, platform: "win32", ...BUILD, payload: PAYLOAD, observationsSha256: "c".repeat(64), evidence: EVIDENCE,
+  observed: { inbound: { listening: true, hostConnected: false, accepted: 0 }, row13: ROW_13_OBSERVATION } };
 const measured = async () => IDENTITY;
 const text = (value: unknown) => JSON.stringify(value);
 const JUNCTION = 0xa0000003;
@@ -135,8 +136,14 @@ describe("release-gate record parsing", () => {
     ["no schema", text({ ...RECORD, schema: undefined }), "wrong-schema"],
     ["the unbound first schema", text({ ...RECORD, schema: 1 }), "wrong-schema"],
     ["the schema without a boot identity", text({ ...RECORD, schema: 2, payloadIdentity: undefined }), "wrong-schema"],
-    ["a later schema", text({ ...RECORD, schema: 4 }), "wrong-schema"],
-    ["a string schema", text({ ...RECORD, schema: "3" }), "wrong-schema"],
+    ["a later schema", text({ ...RECORD, schema: 5 }), "wrong-schema"],
+    ["a string schema", text({ ...RECORD, schema: "4" }), "wrong-schema"],
+    ["the previous record schema", text({ ...RECORD, schema: 3 }), "wrong-schema"],
+    ["missing Row 13 observation", text({ ...RECORD, observed: { ...RECORD.observed, row13: undefined } }), "malformed"],
+    ["wrong mapped identity", text({ ...RECORD, observed: { ...RECORD.observed, row13: { ...ROW_13_OBSERVATION,
+      control: { ...ROW_13_OBSERVATION.control, identity: "b".repeat(48) } } } }), "malformed"],
+    ["unverified Row 13 cleanup", text({ ...RECORD, observed: { ...RECORD.observed, row13: { ...ROW_13_OBSERVATION,
+      cleanupVerified: false } } }), "malformed"],
     ["another platform", text({ ...RECORD, platform: "darwin" }), "malformed"],
     ["an extra key", text({ ...RECORD, override: true }), "malformed"],
     ["an extra evidence key", text({ ...RECORD, evidence: { ...EVIDENCE, extra: true } }), "malformed"],
@@ -148,7 +155,7 @@ describe("release-gate record parsing", () => {
     ["no payload", text({ ...RECORD, payload: undefined }), "malformed"],
     ["no observations digest", text({ ...RECORD, observationsSha256: undefined }), "malformed"],
     ["no inbound observation", text({ ...RECORD, observed: undefined }), "malformed"],
-    ["an inbound observation with an extra field", text({ ...RECORD, observed: { inbound: { ...RECORD.observed.inbound, gated: true } } }), "malformed"],
+    ["an inbound observation with an extra field", text({ ...RECORD, observed: { ...RECORD.observed, inbound: { ...RECORD.observed.inbound, gated: true } } }), "malformed"],
     ["a payload digest that is not a digest", text({ ...RECORD, payload: { ...PAYLOAD, "app.asar": "relay" } }), "malformed"],
     ["no boot identity", text({ ...RECORD, payloadIdentity: undefined }), "malformed"],
     ["a boot identity naming other files", text({ ...RECORD, payloadIdentity: { ...IDENTITY, sizes: { "app.asar": 10 } } }), "malformed"],

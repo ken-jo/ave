@@ -10,18 +10,8 @@ import { isFullyQualifiedWindowsPath } from "../shared/windows-path-spelling.js"
 import { stripCommandPath } from "../shared/shell-effective-command.js";
 import { inspectShellExecution, type ShellCommandEvent, type ShellExecutionFacts } from "../shared/shell-execution.js";
 import { inspectEmbeddedShellPrograms } from "./shell-path-policy.js";
+import { SHELL_BUILTINS } from "../shared/shell-command-names.js";
 
-// The event builtin flag describes lookup context; only actual builtin names avoid PATH lookup.
-const SHELL_BUILTINS = new Set([
-  ":", ".", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd",
-  "command", "compgen", "complete", "compopt", "continue", "declare", "dirs",
-  "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc",
-  "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local",
-  "logout", "mapfile", "popd", "printf", "pushd", "pwd", "read", "readarray",
-  "readonly", "return", "set", "shift", "shopt", "source", "suspend", "test",
-  "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias",
-  "unset", "wait",
-]);
 const POSIX_RESERVED_WORDS = new Set([
   "!", "{", "}", "case", "do", "done", "elif", "else", "esac", "fi", "for",
   "if", "in", "then", "until", "while",

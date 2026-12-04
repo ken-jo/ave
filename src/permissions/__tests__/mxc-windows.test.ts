@@ -530,8 +530,8 @@ describe("powerShellMxcCommandLine", () => {
 });
 
 describe("MXC_BASH_UNAVAILABLE_MESSAGE", () => {
-  it("names the PowerShell tool and the explicit host route", () => {
+  it("directs an incompatible container request to the isolated shell", () => {
     expect(MXC_BASH_UNAVAILABLE_MESSAGE).toContain("PowerShell tool");
-    expect(MXC_BASH_UNAVAILABLE_MESSAGE).toContain('executionMode "host"');
+    expect(MXC_BASH_UNAVAILABLE_MESSAGE).not.toContain("executionMode");
   });
 });

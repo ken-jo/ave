@@ -257,7 +257,7 @@ describe("Studio drafts and package projections", () => {
         extraPath: "ai.agent-connector.ave/b.json", extraData: Buffer.alloc(5 * 1024 * 1024), error: "at most" },
       { name: "forbidden", path: "ai.agent-connector.ave/evil.svg", data: Buffer.from("<svg/>") , error: "Invalid Studio package path" },
       { name: "prototype", path: "mcp.json", data: Buffer.from('{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"__proto__":{}}}'),
-        error: "__proto__" },
+        error: "Invalid MCP server declaration" },
     ];
     for (const item of cases) {
       const name = `kit-${item.name}`;

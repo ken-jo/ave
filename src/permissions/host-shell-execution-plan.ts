@@ -1,3 +1,4 @@
+import type { ConversationShellRoute } from "../shared/conversation-shell-route.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { commandRouteOf } from "../shared/shell-execution-environment.js";
 // Path-string ACL grants cannot make one-shot filesystem leases reparse-safe; until handle-bound/no-follow grants exist, the plain-host Windows route requires per-invocation consent.
@@ -27,7 +28,9 @@ type HostShellSubstrate = "asrt" | "mxc" | "none";
 export type HostShellFallbackReason =
   | "none"
   | "disabled-by-setting"
+  | "disabled-for-conversation"
   | "platform-unsupported"
+  | "git-bash-host"
   | "requested-sandbox-unavailable"
   | "active-sandbox-not-shell-contained"
   // Boot got no answer from the home privacy helper: every unconfined shell is denied until a restart.
@@ -59,6 +62,7 @@ export interface HostShellExecutionPlan {
   // Honest capability of the child selected by this plan.
   readonly capability: SandboxCapability;
   readonly fallbackReason: HostShellFallbackReason;
+  readonly bashInterpreter?: Readonly<import("../lib/shell-resolver.js").ResolvedShellCommand>;
   // True whenever this plain shell needs per-invocation host authorization before spawn, including explicit host requests and the no-confinement floor.
   readonly requiresExplicitUserApproval: boolean;
   // Stable identity for audit/cache consumers; contains no command or raw path.
@@ -219,6 +223,8 @@ export function buildHostShellExecutionPlan(input: {
   // `acceptMeasuredContainerEgress` for this platform's own backend; absent or rejected means unmeasured: `unknown` raw IP.
   measuredContainerEgress?: EgressProtocolCoverage;
   executionMode?: HostShellExecutionRequest;
+  conversationRoute?: ConversationShellRoute;
+  bashInterpreter?: HostShellExecutionPlan["bashInterpreter"];
   // Boot could not establish Ave home privacy (any category but helper-unavailable, which `unconfinedShellDenied` blocks): every plain host shell
   // then needs a human ask for every command.
   unavailableSandboxRequiresAsk?: boolean;
@@ -261,8 +267,28 @@ export function buildHostShellExecutionPlan(input: {
   const askEveryCommand = input.unavailableSandboxRequiresAsk === true;
   const noConfinementAskSuffix = (input.homePrivacyVerified === true && !askEveryCommand ? EXACT_RULE_PASS_MARKER : "") + ASK_EVERY_COMMAND_SUFFIX;
 
+  if (input.platform === "win32" && requestedSandbox && shellSubstrate === "mxc" &&
+      hasShellContainment(input.activeCapability) && input.bashInterpreter?.windowsFlavor === "msys") {
+    const fallbackReason = "git-bash-host";
+    return Object.freeze({
+      version: HOST_SHELL_EXECUTION_PLAN_VERSION,
+      platform: input.platform,
+      requestedSandbox,
+      executionRequest,
+      mode: "plain" as const,
+      sandboxed: false,
+      substrate: "none" as const,
+      egressProtocolCoverage: egressProtocolCoverageFor("none"),
+      capability: noneCapability(input.platform, "The selected Bash interpreter cannot start in the Windows container."),
+      fallbackReason,
+      bashInterpreter: Object.freeze({ ...input.bashInterpreter }),
+      requiresExplicitUserApproval: true,
+      identity: `${HOST_SHELL_EXECUTION_PLAN_VERSION}:win32:${executionRequest}:${fallbackReason}${noConfinementAskSuffix}`,
+    });
+  }
+
+  const forcedAsk = askEveryCommand || (requestedSandbox && (shellSubstrate === "none" || !hasShellContainment(input.activeCapability)));
   if (executionRequest === "host") {
-    const forcedAsk = askEveryCommand || (requestedSandbox && (shellSubstrate === "none" || !hasShellContainment(input.activeCapability)));
     return Object.freeze({
       version: HOST_SHELL_EXECUTION_PLAN_VERSION,
       platform: input.platform,
@@ -276,6 +302,24 @@ export function buildHostShellExecutionPlan(input: {
       fallbackReason: "none" as const,
       requiresExplicitUserApproval: true,
       identity: HOST_SHELL_EXECUTION_PLAN_VERSION + ":" + input.platform + ":explicit-host" + (forcedAsk ? noConfinementAskSuffix : ""),
+    });
+  }
+
+  if (input.conversationRoute === "host" && (input.platform === "darwin" || input.platform === "linux")) {
+    const fallbackReason = "disabled-for-conversation";
+    return Object.freeze({
+      version: HOST_SHELL_EXECUTION_PLAN_VERSION,
+      platform: input.platform,
+      requestedSandbox,
+      executionRequest,
+      mode: "plain" as const,
+      sandboxed: false,
+      substrate: "none" as const,
+      egressProtocolCoverage: egressProtocolCoverageFor("none"),
+      capability: noneCapability(input.platform, "Isolation is disabled for this conversation."),
+      fallbackReason,
+      requiresExplicitUserApproval: forcedAsk,
+      identity: `${HOST_SHELL_EXECUTION_PLAN_VERSION}:${input.platform}:${fallbackReason}${forcedAsk ? noConfinementAskSuffix : ""}`,
     });
   }
 
@@ -361,6 +405,13 @@ export function isHomePrivacyHelperUnavailablePlan(plan: Pick<HostShellExecution
 // An unpinned native parser needs one-shot authority before startup. Existing
 // explicit-host and partial-sandbox gates remain independent of startup proof.
 // A plan marked for the unverifiable Ave home boundary (including shell scope off) needs the same one-shot authority.
+export function isOrdinaryHostShellPlan(plan: HostShellExecutionPlan | undefined): plan is HostShellExecutionPlan {
+  return plan?.mode === "plain" && !requiresUnsandboxedShellAsk(plan) &&
+    (plan.executionRequest === "host" ||
+      plan.fallbackReason === "disabled-by-setting" ||
+      plan.fallbackReason === "disabled-for-conversation");
+}
+
 export function requiresExplicitHostShellApproval(plan: HostShellExecutionPlan, toolName?: string): boolean {
   return (plan.mode === "plain" && toolName === "powershell" && !isPowerShellStartupPinned(plan.platform, plan)) || (plan.mode === "plain" &&
     (plan.executionRequest === "host" || plan.requestedSandbox === true) &&

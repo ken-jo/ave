@@ -13,15 +13,17 @@ export async function withOrdinaryFilesystem(operation) {
   }
 }
 
-async function walkOrdinaryTree(directory) {
+async function walkOrdinaryTree(directory, inspect) {
   const info = await lstat(directory);
   if (info.isSymbolicLink()) throw new Error("Packaged probe refuses redirected source files");
+  if (!info.isDirectory() && !info.isFile()) throw new Error("Packaged probe requires ordinary source files");
+  await inspect?.(directory, info.isDirectory());
   if (!info.isDirectory()) return;
-  for (const name of await readdir(directory)) await walkOrdinaryTree(path.join(directory, name));
+  for (const name of await readdir(directory)) await walkOrdinaryTree(path.join(directory, name), inspect);
 }
 
-export async function assertOrdinaryTree(directory) {
-  return withOrdinaryFilesystem(() => walkOrdinaryTree(directory));
+export async function assertOrdinaryTree(directory, inspect) {
+  return withOrdinaryFilesystem(() => walkOrdinaryTree(directory, inspect));
 }
 
 export async function copyPackagedTree(source, destination) {
