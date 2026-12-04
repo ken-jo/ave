@@ -48,7 +48,8 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const verified = verifiedShellExecution(identity.verifiedShellCommand, verifiedIdentity);
   if (identity.verifiedShellCommand !== undefined && verified === undefined) throw new Error("Verified shell command does not match this invocation");
   const executionCommand = verified?.command ?? identity.command;
-  const selected = resolveShell("bash");
+  const selected = verified?.bashExecutable === undefined ? resolveShell("bash")
+    : { cmd: verified.bashExecutable, shellArgs: (command: string) => ["--noprofile", "--norc", "-c", command] };
   const shell = Object.freeze({ ...selected });
   const wrapperBaseline = captureSandboxEnvironmentBaseline();
   const safe = shellEnvForChild(shell, identity.plan.mode === "plain" ? buildHostShellChildEnv() : buildSafeChildEnv());

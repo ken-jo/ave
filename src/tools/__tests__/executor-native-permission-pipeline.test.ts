@@ -500,15 +500,18 @@ describe("native invocation permission evidence", () => {
     expect(requests[0]).toMatchObject({ forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] });
   });
 
-  it("reuses a remembered explicit host command only on its sealed plan", async () => {
+  it("reuses a remembered explicit host command with an approver and denies it headlessly", async () => {
     manager.setMode("strict");
     const tool = new BashTool();
     const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "remembered host operation", isError: false });
     registry.register(tool);
     const input = { command: "mkdir output", executionMode: "host", justification: "Execute the approved fixture operation" };
     await recordShellGrant(tool, input);
-    const [result] = await run(executor(), tool.name, input, { headless: true });
+    const [result] = await run(executor(), tool.name, input);
     expect(result.is_error, result.content).not.toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+    const [headless] = await run(executor(), tool.name, input, { headless: true });
+    expect(headless).toMatchObject({ is_error: true, content: expect.stringContaining("no matching saved allow rule") });
     expect(execute).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(0);
   });

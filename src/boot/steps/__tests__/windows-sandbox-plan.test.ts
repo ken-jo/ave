@@ -55,11 +55,14 @@ it("carries shells in available containers with no consent input", () => {
     });
   });
 
-  it("neither: ASRT does not start and nothing is claimed", () => {
-    const plan = planWindowsSandbox({ shellRequested: true, workerRequested: true, mxc: UNAVAILABLE, windowsBuild: null, srtWinReady: false });
-    expect(plan.start).toBe("none");
-    expect(plan.substrate).toMatchObject({ shells: "none", extensions: "none", shellEgressIdentity: "shared" });
-  });
+  it.each([[true, false], [false, true], [true, true], [false, false]] as const)(
+    "starts neither backend with shell=%s worker=%s and neither backend usable",
+    (shellRequested, workerRequested) => {
+      const plan = planWindowsSandbox({ shellRequested, workerRequested, mxc: UNAVAILABLE, windowsBuild: null, srtWinReady: false });
+      expect(plan.start).toBe("none");
+      expect(plan.substrate).toMatchObject({ shells: "none", extensions: "none", shellEgressIdentity: "shared" });
+    },
+  );
 
   it("an available MXC carries no shells when the shell sandbox was not requested", () => {
     const workerOnly = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD, srtWinReady: false });

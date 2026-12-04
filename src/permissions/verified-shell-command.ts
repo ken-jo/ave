@@ -1,29 +1,52 @@
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isHostGitWorkspaceAvailable } from "../shared/host-git.js";
 import { resolveHostGit, supportsVerifiedHostGit } from "../shared/host-git-executable.js";
+import { runWorkspaceGitProbe } from "../shared/host-git-probe.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { resolveVerifiedExecutableAsync } from "../shared/verified-executable.js";
+import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
+import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import type { HostShellExecutionPlan } from "./host-shell-execution-plan.js";
 import { literalShellWord, parseShellFloorCommand } from "./rules/shell-exfiltration.js";
-import { parsePowerShellCommand, type ParsedPowerShellCommand } from "./rules/powershell-exfiltration.js";
+import { literalStandalonePowerShellArgv, parsePowerShellCommand, type ParsedPowerShellCommand } from "./rules/powershell-exfiltration.js";
 import type { ParsedShellCommand } from "./rules/shell-prefix-policy.js";
 import { bindVerifiedArgvProof } from "./rules/verified-argv-authority.js";
 import { gitReadOnlyEnvironment, isSupportedGitVersion, readOnlyGitArguments } from "./rules/git-readonly-argv.js";
 import { inspectGitRepositoryAsync } from "./rules/git-repository-inspection-client.js";
+import { inspectGitStatusIndex } from "./rules/git-status-inputs.js";
+import { localReadArguments, localUtilityCandidates, powerShellReadArguments, powerShellReadName, type VerifiedReadTarget } from "./rules/verified-local-read-argv.js";
+import { inspectVerifiedReadInputs, type VerifyReadPath } from "./rules/verified-read-inputs.js";
 import { proveVerifiedLauncherArgv } from "./rules/verified-launcher-argv.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { encodedPowerShellExecutionReason } from "./rules/powershell-encoded-command.js";
+import { matchesShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { VerifiedNativePlan } from "./rules/verified-native-plan.js";
 
 export interface VerifiedShellIdentity { readonly command: string; readonly dialect: "bash" | "powershell"; readonly cwd: string }
 declare const verifiedShellBrand: unique symbol;
 export interface VerifiedShellCommand { readonly [verifiedShellBrand]: true }
-interface VerifiedState { readonly identity: VerifiedShellIdentity; readonly parsed: ParsedShellCommand | ParsedPowerShellCommand; readonly plan: VerifiedNativePlan }
+interface VerifiedState {
+  readonly identity: VerifiedShellIdentity;
+  readonly parsed: ParsedShellCommand | ParsedPowerShellCommand;
+  readonly plan: VerifiedNativePlan;
+  readonly executionPlan?: HostShellExecutionPlan;
+}
+interface HostReadOptions { readonly canRead: VerifyReadPath }
+
 const issued = new WeakMap<VerifiedShellCommand, VerifiedState>();
 const gitVersions = new Map<string, Promise<boolean>>();
 const REPOSITORY_RESULT_REFUSAL = "Read-only Git output discarded: repository metadata changed during execution.";
+const VERIFIED_READ_REFUSAL = "Verified read refused: the inspected inputs changed.";
+const OWNED_READ_ENVIRONMENT = Object.freeze({ PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" });
+const STATIC_READ_PROOF = Object.freeze({ kind: "static-complete", changesState: false } as const);
+const GIT_METADATA_TARGET = Object.freeze([{ path: ".git", access: "metadata", depth: Infinity }] as const);
+const POWERSHELL_VALUE_PARAMETERS = new Set(["-LiteralPath", "-Pattern", "-PathType", "-TotalCount", "-Tail"]);
+
+function quoteBashWord(word: string): string { return `'${word.replaceAll("'", "'\\''")}'`; }
+function quotePowerShellWord(word: string): string { return `'${word.replaceAll("'", "''")}'`; }
 
 /** Any launch, exit, timeout, output-limit or parse failure is an unsupported version. */
 function probeGitVersion(executable: string, env: Record<string, string>): Promise<boolean> {
@@ -37,43 +60,129 @@ function probeGitVersion(executable: string, env: Record<string, string>): Promi
   }).catch(() => false);
 }
 
+async function statusHeadIsSupported(executable: string, cwd: string, args: readonly string[], env: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
+  const run = (arguments_: readonly string[]) => runWorkspaceGitProbe(executable, [...args, ...arguments_], cwd, env, signal);
+  const revision = await run(["rev-parse", "--verify", "--quiet", "HEAD"]);
+  if (revision.exitCode === 1) return !signal?.aborted;
+  if (revision.exitCode !== 0 || !/^[a-f0-9]{40}\n$/u.test(revision.stdout)) return false;
+  const tree = await run(["ls-tree", "--full-tree", "-r", "-z", revision.stdout.trim(), "--"]);
+  return tree.exitCode === 0 && (tree.stdout === "" || (tree.stdout.endsWith("\0") &&
+    tree.stdout.slice(0, -1).split("\0").every(entry => /^(?:100644|100755|120000) blob [a-f0-9]{40}\t[^\0]+$/u.test(entry))));
+}
+
 /** A cancelled preparation issues no plan; the caller observes the same signal. */
-async function proveNative(argv: readonly string[], cwd: string, signal: AbortSignal | undefined): Promise<VerifiedNativePlan | undefined> {
+async function proveNative(argv: readonly string[], cwd: string, signal: AbortSignal | undefined, hostRead?: HostReadOptions): Promise<VerifiedNativePlan | undefined> {
   if (encodedPowerShellExecutionReason(argv) !== null) return undefined;
-  const args = readOnlyGitArguments(argv);
-  if (args !== null) {
-    if (!supportsVerifiedHostGit() || !isHostGitWorkspaceAvailable(cwd)) return undefined;
-    const repository = await inspectGitRepositoryAsync(cwd);
-    if (signal?.aborted || repository === null) return undefined;
-    const executable = await resolveHostGit("verified");
-    if (signal?.aborted || executable === null) return undefined;
-    // Even revision-only plumbing reads an index. Select a protected absent path
-    // so shared-index readers cannot refresh a repository file timestamp.
-    const indexFile = join(dirname(executable), ".ave-readonly-index");
+  const legacyArgs = readOnlyGitArguments(argv);
+  const args = legacyArgs ?? (hostRead && readOnlyGitArguments(argv, true));
+  if (!args) {
+    const launcher = await proveVerifiedLauncherArgv(argv);
+    return signal?.aborted ? undefined : launcher ?? undefined;
+  }
+  if (!supportsVerifiedHostGit()) return undefined;
+  const metadata = hostRead && await inspectVerifiedReadInputs(cwd, GIT_METADATA_TARGET, hostRead.canRead, signal);
+  if (legacyArgs === null && !metadata || signal?.aborted || !isHostGitWorkspaceAvailable(cwd)) return undefined;
+  const repository = await inspectGitRepositoryAsync(cwd);
+  if (signal?.aborted || repository === null) return undefined;
+  const executable = await resolveHostGit("verified");
+  if (signal?.aborted || executable === null) return undefined;
+  const isStatus = argv[1] === "status";
+  if (isStatus && repository.statusSupported !== true || argv[1] === "remote" && repository.remoteListingSupported !== true) return undefined;
+  const index = isStatus ? await inspectGitStatusIndex(repository.gitDirectory) : undefined;
+  if (isStatus && !index) return undefined;
+  // Revision-only plumbing also loads an index. Supply a protected absent name
+  // so an index refresh cannot touch repository files.
+  const indexFile = index?.path ?? join(dirname(executable), ".ave-readonly-index");
+  if (!index) {
     try { await lstat(indexFile); return undefined; } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
     }
-    if (signal?.aborted) return undefined;
-    // A failed or unsupported probe is cached as a refusal for this executable.
-    let supported = gitVersions.get(executable);
-    if (supported === undefined) {
-      supported = probeGitVersion(executable, gitReadOnlyEnvironment({ LANG: "C", LC_ALL: "C" }, repository, indexFile));
-      gitVersions.set(executable, supported);
-    }
-    if (!(await supported) || signal?.aborted) return undefined;
-    const prepareEnvironment = (base: Readonly<Record<string, string>>): Record<string, string> => gitReadOnlyEnvironment(base, repository, indexFile);
-    return Object.freeze({
-      executable,
-      args: Object.freeze([`--git-dir=${repository.gitDirectory}`, `--work-tree=${repository.workTree}`, ...args]),
-      environment: Object.freeze(prepareEnvironment({})), prepareEnvironment,
-      available: () => isHostGitWorkspaceAvailable(repository.workTree),
-      resultRefusal: async () => (await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint === repository.stateFingerprint
-        ? undefined : REPOSITORY_RESULT_REFUSAL,
-      proof: Object.freeze({ kind: "static-complete", changesState: false }),
-    });
   }
-  const launcher = await proveVerifiedLauncherArgv(argv);
-  return signal?.aborted ? undefined : launcher ?? undefined;
+  if (signal?.aborted) return undefined;
+  let supported = gitVersions.get(executable);
+  if (supported === undefined) {
+    supported = probeGitVersion(executable, gitReadOnlyEnvironment(OWNED_READ_ENVIRONMENT, repository, indexFile));
+    gitVersions.set(executable, supported);
+  }
+  if (!(await supported) || signal?.aborted) return undefined;
+  const repositoryArgs = [`--git-dir=${repository.gitDirectory}`, `--work-tree=${repository.workTree}`];
+  const prepareEnvironment = (base: Readonly<Record<string, string>>): Record<string, string> =>
+    gitReadOnlyEnvironment(legacyArgs === null ? OWNED_READ_ENVIRONMENT : base, repository, indexFile);
+  const statusTargets: readonly VerifiedReadTarget[] = index === undefined ? [] : [
+    { path: ".", access: "content", depth: Infinity }, ...index.targets,
+  ];
+  const statusFiles = index && await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, signal, true);
+  if (index && (!statusFiles || !await statusHeadIsSupported(executable, cwd, repositoryArgs, prepareEnvironment({}), signal))) return undefined;
+  if (signal?.aborted) return undefined;
+  return Object.freeze({
+    executable,
+    args: Object.freeze([...repositoryArgs, ...args]),
+    environment: Object.freeze(prepareEnvironment({})), prepareEnvironment,
+    ...(metadata ? { hostRead: Object.freeze({ cwd: metadata.cwd, onlyForHostDecision: legacyArgs === null }) } : {}),
+    available: () => isHostGitWorkspaceAvailable(repository.workTree),
+    resultRefusal: async () => {
+      if ((await inspectGitRepositoryAsync(repository.workTree))?.stateFingerprint !== repository.stateFingerprint) return REPOSITORY_RESULT_REFUSAL;
+      if (index && ((await inspectGitStatusIndex(repository.gitDirectory))?.fingerprint !== index.fingerprint ||
+        (await inspectVerifiedReadInputs(cwd, statusTargets, hostRead?.canRead, undefined, true))?.fingerprint !== statusFiles?.fingerprint)) return VERIFIED_READ_REFUSAL;
+      return undefined;
+    },
+    proof: STATIC_READ_PROOF,
+  });
+}
+
+async function verifiedBashExecutable(): Promise<string | undefined> {
+  const executable = process.platform === "darwin" ? "/bin/bash" : process.platform === "linux" ? "/usr/bin/bash" : undefined;
+  if (!executable) return undefined;
+  return (await resolveVerifiedExecutableAsync([{ executable, installationRoots: [executable] }]))?.executable;
+}
+
+async function proveLocalRead(argv: readonly string[], identity: VerifiedShellIdentity, hostRead: HostReadOptions, signal?: AbortSignal): Promise<VerifiedNativePlan | undefined> {
+  const name = argv[0];
+  if (name === undefined) return undefined;
+  const powerShell = identity.dialect === "powershell";
+  const recipe = powerShell ? powerShellReadArguments(argv) : localReadArguments(argv);
+  if (!recipe) return undefined;
+  const utility = basename(name);
+  const candidates = powerShell ? [] : localUtilityCandidates(utility, process.platform)
+    .filter(candidate => name === utility || name === candidate)
+    .map(executable => ({ executable, installationRoots: [executable] }));
+  const installation = powerShell ? resolveTrustedPowerShellExecutable() : await resolveVerifiedExecutableAsync(candidates);
+  if (!installation || signal?.aborted) return undefined;
+  const bashExecutable = powerShell ? undefined : await verifiedBashExecutable();
+  if (!powerShell && !bashExecutable) return undefined;
+  const inputs = await inspectVerifiedReadInputs(identity.cwd, recipe.targets, hostRead.canRead, signal);
+  if (!inputs || signal?.aborted) return undefined;
+  let powerShellScript: string | undefined;
+  if (powerShell) {
+    const [cmdlet, ...args] = recipe.args;
+    if (cmdlet === undefined) return undefined;
+    const words = [quotePowerShellWord(cmdlet)];
+    for (let index = 0; index < args.length; index += 1) {
+      const key = args[index];
+      if (key === undefined) return undefined;
+      words.push(key);
+      if (POWERSHELL_VALUE_PARAMETERS.has(key)) {
+        const value = args[++index];
+        if (value === undefined) return undefined;
+        words.push(quotePowerShellWord(value));
+      }
+    }
+    powerShellScript = `& ${words.join(" ")}`;
+  }
+  const prepareEnvironment = (base: Readonly<Record<string, string>>) => powerShell
+    ? { ...OWNED_READ_ENVIRONMENT, ...(base.XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME: base.XDG_CONFIG_HOME }),
+      ...(base.PSModulePath === undefined ? {} : { PSModulePath: base.PSModulePath }) }
+    : { ...OWNED_READ_ENVIRONMENT };
+  return Object.freeze({
+    executable: installation.executable,
+    args: Object.freeze([...recipe.args]),
+    ...(powerShellScript === undefined ? {} : { powerShellScript }),
+    environment: OWNED_READ_ENVIRONMENT, prepareEnvironment,
+    hostRead: Object.freeze({ cwd: inputs.cwd, onlyForHostDecision: true, ...(bashExecutable ? { bashExecutable } : {}) }),
+    resultRefusal: async () => (await inspectVerifiedReadInputs(identity.cwd, recipe.targets, hostRead.canRead))?.fingerprint === inputs.fingerprint
+      ? undefined : VERIFIED_READ_REFUSAL,
+    proof: STATIC_READ_PROOF,
+  });
 }
 
 function literalArgv(argv: readonly (string | undefined)[]): argv is readonly string[] {
@@ -81,9 +190,13 @@ function literalArgv(argv: readonly (string | undefined)[]): argv is readonly st
 }
 
 /** Host tools bind one literal simple command; other callers retain default refusal. */
-export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentity, executionPlan?: HostShellExecutionPlan, signal?: AbortSignal): Promise<VerifiedShellCommand | undefined> {
-  if (identity.command.length > MAX_LITERAL_COMMAND_LENGTH
-    || !/^[\t ]*(?:git|bash)(?:[\t ]|$)/.test(identity.command)) return undefined;
+export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentity, executionPlan?: HostShellExecutionPlan, signal?: AbortSignal, hostRead?: HostReadOptions): Promise<VerifiedShellCommand | undefined> {
+  const candidate = identity.command.match(/^[\t ]*([^\s;|&<>()]+)/u)?.[1];
+  if (!candidate || identity.command.length > MAX_LITERAL_COMMAND_LENGTH) return undefined;
+  const legacy = candidate === "git" || candidate === "bash";
+  const local = hostRead && (identity.dialect === "powershell" ? powerShellReadName(candidate) !== undefined
+    : localUtilityCandidates(basename(candidate), process.platform).length > 0);
+  if (!legacy && !local) return undefined;
   if (identity.dialect === "powershell" && !isPowerShellStartupPinned(executionPlan?.platform, executionPlan)) return undefined;
   let plan: VerifiedNativePlan | undefined;
   let parsed: ParsedShellCommand | ParsedPowerShellCommand;
@@ -95,53 +208,81 @@ export async function prepareVerifiedShellCommand(identity: VerifiedShellIdentit
     if (command?.kind !== "command" || command.assignments.length !== 0 || command.redirects.length !== 0 || command.testForm !== undefined) return undefined;
     const argv = command.words.map(literalShellWord);
     if (!literalArgv(argv)) return undefined;
-    plan = await proveNative(argv, identity.cwd, signal);
+    const readOptions = command.source.raw.trim() === identity.command.trim() ? hostRead : undefined;
+    plan = legacy ? await proveNative(argv, identity.cwd, signal, readOptions)
+      : readOptions && await proveLocalRead(argv, identity, readOptions, signal);
     if (plan === undefined) return undefined;
-    bindVerifiedArgvProof(command, plan.proof);
+    if (legacy && plan.hostRead) {
+      const bashExecutable = await verifiedBashExecutable();
+      if (plan.hostRead.onlyForHostDecision && !bashExecutable) return undefined;
+      plan = Object.freeze({ ...plan, hostRead: bashExecutable ? Object.freeze({ ...plan.hostRead, bashExecutable }) : undefined });
+    }
+    if (!plan.hostRead?.onlyForHostDecision) bindVerifiedArgvProof(command, plan.proof);
+  } else if (local && hostRead) {
+    parsed = parsePowerShellCommand(identity.command);
+    const argv = literalStandalonePowerShellArgv(parsed);
+    if (!argv) return undefined;
+    plan = await proveLocalRead(argv, identity, hostRead, signal);
+    if (plan === undefined) return undefined;
   } else {
-    // The parser asks for argv proof synchronously. A first parse only records the
-    // literal argv it would prove; each is proven asynchronously, then the binding
-    // parse answers from those results. Unrecorded argv receives no proof.
+    // The parser asks for argv proof synchronously. Record literal argv on
+    // the first pass, then feed the asynchronous proof to the binding pass.
     const requested: string[][] = [];
-    parsePowerShellCommand(identity.command, (argv) => {
+    const initial = parsePowerShellCommand(identity.command, (argv) => {
       if (literalArgv(argv)) requested.push([...argv]);
       return undefined;
     });
+    const readOptions = literalStandalonePowerShellArgv(initial) !== undefined ? hostRead : undefined;
     const plans = new Map<string, VerifiedNativePlan | undefined>();
     for (const argv of requested) {
       const key = JSON.stringify(argv);
-      if (!plans.has(key)) plans.set(key, await proveNative(argv, identity.cwd, signal));
+      if (!plans.has(key)) plans.set(key, await proveNative(argv, identity.cwd, signal, readOptions));
       if (signal?.aborted) return undefined;
     }
     parsed = parsePowerShellCommand(identity.command, (argv) => {
       if (!literalArgv(argv)) return undefined;
       plan = plans.get(JSON.stringify(argv));
-      return plan?.proof;
+      return plan?.hostRead?.onlyForHostDecision ? undefined : plan?.proof;
     });
     if (parsed.analysisLimited || plan === undefined) return undefined;
   }
   const handle = Object.freeze({}) as VerifiedShellCommand;
-  issued.set(handle, { identity: Object.freeze({ ...identity, cwd: resolve(identity.cwd) }), parsed, plan });
+  issued.set(handle, { identity: Object.freeze({ ...identity, cwd: resolve(identity.cwd) }), parsed, plan, executionPlan });
   return handle;
 }
 
 function stateFor(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): VerifiedState | undefined {
   const state = handle === undefined ? undefined : issued.get(handle);
   return state?.identity.command === identity.command && state.identity.dialect === identity.dialect
-    && state.identity.cwd === resolve(identity.cwd) && (state.plan.available?.() ?? true) ? state : undefined;
+    && (state.identity.cwd === resolve(identity.cwd) || state.plan.hostRead?.cwd.realpath === resolve(identity.cwd))
+    && (state.plan.available?.() ?? true) &&
+    (!state.plan.hostRead || (state.executionPlan === undefined || isCurrentIssuedHostShellExecutionPlan(state.executionPlan)) &&
+      matchesShellWorkingDirectoryIdentity(state.identity.cwd, state.plan.hostRead.cwd)) ? state : undefined;
 }
-export function verifiedShellParsed(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): ParsedShellCommand | ParsedPowerShellCommand | undefined {
+
+export function hasVerifiedHostRead(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, executionPlan: HostShellExecutionPlan): boolean {
   const state = stateFor(handle, identity);
-  return state?.parsed;
+  return state?.executionPlan === executionPlan && state.plan.hostRead !== undefined;
 }
-export function verifiedShellExecution(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Readonly<{ command: string; executable: string }> | undefined {
+
+export function requiresVerifiedHostReadDecision(handle: VerifiedShellCommand | undefined): boolean {
+  return handle !== undefined && issued.get(handle)?.plan.hostRead?.onlyForHostDecision === true;
+}
+
+export function verifiedShellParsed(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): ParsedShellCommand | ParsedPowerShellCommand | undefined {
+  return stateFor(handle, identity)?.parsed;
+}
+
+export function verifiedShellExecution(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Readonly<{ command: string; executable: string; powerShellExecutable?: string; bashExecutable?: string }> | undefined {
   const state = stateFor(handle, identity);
   if (state === undefined) return undefined;
-  const quote = identity.dialect === "bash" ? (word: string): string => `'${word.replaceAll("'", "'\\''")}'`
-    : (word: string): string => `'${word.replaceAll("'", "''")}'`;
+  const quote = identity.dialect === "bash" ? quoteBashWord : quotePowerShellWord;
   return Object.freeze({ executable: state.plan.executable,
-    command: (identity.dialect === "powershell" ? "& " : "") + [state.plan.executable, ...state.plan.args].map(quote).join(" ") });
+    ...(state.plan.powerShellScript === undefined ? {} : { powerShellExecutable: state.plan.executable }),
+    ...(state.plan.hostRead?.bashExecutable === undefined ? {} : { bashExecutable: state.plan.hostRead.bashExecutable }),
+    command: state.plan.powerShellScript ?? ((identity.dialect === "powershell" ? "& " : "") + [state.plan.executable, ...state.plan.args].map(quote).join(" ")) });
 }
+
 export function verifiedShellEnvironment(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity, base: Readonly<Record<string, string>>): Record<string, string> {
   const state = stateFor(handle, identity);
   if (state === undefined) {
@@ -150,7 +291,6 @@ export function verifiedShellEnvironment(handle: VerifiedShellCommand | undefine
   }
   const filtered = state.plan.prepareEnvironment?.(base)
     ?? Object.fromEntries(Object.entries(base).filter(([key]) => !/^(?:LD_|DYLD_)/i.test(key)));
-  // Config authority comes only from the owned plan, including after wrapping.
   for (const key of Object.keys(state.plan.environment)) {
     for (const inherited of Object.keys(filtered)) if (inherited.toLowerCase() === key.toLowerCase()) delete filtered[inherited];
   }
@@ -166,11 +306,10 @@ export function verifiedShellRequiresResultCheck(handle: VerifiedShellCommand | 
   } catch { return true; }
 }
 
-/** Re-inspects the repository without blocking; any failure, including a rejected inspection, refuses the output. */
 export async function verifiedShellResultRefusal(handle: VerifiedShellCommand | undefined, identity: VerifiedShellIdentity): Promise<string | undefined> {
   if (handle === undefined) return undefined;
   try {
     const state = stateFor(handle, identity);
-    return state === undefined ? REPOSITORY_RESULT_REFUSAL : await state.plan.resultRefusal?.();
-  } catch { return REPOSITORY_RESULT_REFUSAL; }
+    return state === undefined ? issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL : await state.plan.resultRefusal?.();
+  } catch { return issued.get(handle)?.plan.hostRead ? VERIFIED_READ_REFUSAL : REPOSITORY_RESULT_REFUSAL; }
 }

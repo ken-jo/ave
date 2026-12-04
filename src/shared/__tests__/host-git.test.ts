@@ -228,6 +228,7 @@ describe("host git starts only where the hold is asked", () => {
     ["sandbox/wrap-bundled-command.ts", "spawnWindowsBundledProcess"],
     ["shared/host-git-probe.ts", "runGitProbeAsync"],
     ["shared/host-git-probe.ts", "runGitProbeSync"],
+    ["shared/host-git-probe.ts", "runWorkspaceGitProbe"],
     ["shared/host-git.ts", "spawnHostGitIfWorkspaceFree"],
     ["tools/shell-tools.ts", "_spawnPowerShellForTest"],
     ["tools/shell-tools.ts", "spawnWithSandbox"],
@@ -238,6 +239,7 @@ describe("host git starts only where the hold is asked", () => {
     ["shared/host-git-executable.ts", ["runGitProbeAsync", "runGitProbeSync"]],
     ["marketplace/git/marketplace-git.ts", ["GitRunner", "readCopiedCredentialConfig"]],
     ["memory/project-agents-md.ts", ["spawnHostGitIfWorkspaceFree"]],
+    ["permissions/verified-shell-command.ts", ["runWorkspaceGitProbe"]],
     ["work-board/workflow/host-git.ts", ["spawnHostGitIfWorkspaceFree"]],
   ]);
   const productSources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()

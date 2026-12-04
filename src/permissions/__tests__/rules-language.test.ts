@@ -288,7 +288,7 @@ describe("AST shell matcher", () => {
 
   it("runner prefixes stay visible to explicit deny and ask rules", () => {
     expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(npx prettier *)"] }))).toMatchObject({ decision: "deny", pattern: "Bash(npx prettier *)" });
-    expect(evaluateShellRules("npm exec prettier src", rules({ ask: ["Bash(npm exec *)"] }))).toMatchObject({ decision: "ask", pattern: "Bash(npm exec *)" });
+    expect(evaluateShellRules("npm exec prettier src", rules({ ask: ["Bash(npm exec *)"] }))).toMatchObject({ decision: "ask", askMatch: "Bash(npm exec *)", analysisComplete: true });
     expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(prettier *)"] })).decision).toBeNull();
   });
 
@@ -401,7 +401,7 @@ describe("AST shell matcher", () => {
   it("deny > ask > allow regardless of order or specificity", () => {
     const set = rules({ allow: ["Bash(git push *)"], ask: ["Bash(git *)"], deny: ["Bash(git push --force *)"] });
     expect(evaluateShellRules("git push --force origin", set)).toMatchObject({ decision: "deny", pattern: "Bash(git push --force *)" });
-    expect(evaluateShellRules("git push origin", set)).toMatchObject({ decision: "ask", pattern: "Bash(git *)" });
+    expect(evaluateShellRules("git push origin", set)).toMatchObject({ decision: "ask", askMatch: "Bash(git *)", analysisComplete: true });
   });
 
   it("deny/ask see inside $(), subshells, loops, functions and through wrappers", () => {
@@ -427,14 +427,14 @@ describe("AST shell matcher", () => {
     expect(evaluateShellRules("echo rm", set).decision).toBeNull();
   });
 
-  it("asks when a deny/ask rule cannot inspect the command", () => {
+  it("reports incomplete restriction analysis without an ask match", () => {
     const set = rules({ deny: ["Bash(rm *)"], allow: ["Bash(echo *)"] });
     for (const command of [
       "$CMD x",
       "echo 'unterminated",
       "case x in x) rm y;; esac",
     ]) {
-      expect(evaluateShellRules(command, set), command).toMatchObject({ decision: "ask", pattern: null });
+      expect(evaluateShellRules(command, set), command).toMatchObject({ decision: null, analysisComplete: false });
     }
     for (const command of ["bash -c 'rm x'", "sh -lc 'rm x'", "python3 -c 'import os'", "eval 'rm x'"]) {
       expect(evaluateShellRules(command, set).decision, command).toBeNull();
@@ -444,6 +444,15 @@ describe("AST shell matcher", () => {
     // deny > ask: a deny match on a visible command is not demoted by hidden code.
     expect(evaluateShellRules("eval rm x", set)).toMatchObject({ decision: "deny", pattern: "Bash(rm *)" });
     expect(evaluateShellRules("rm x; bash -c 'ls'", set)).toMatchObject({ decision: "deny", pattern: "Bash(rm *)" });
+  });
+
+  it("retains a visible ask match alongside an opaque command", () => {
+    const ask = ["Bash(printf *)"];
+    const command = 'printf visible; "$COMMAND"';
+    expect(evaluateShellRules(command, rules({ ask })))
+      .toMatchObject({ decision: "ask", askMatch: ask[0], analysisComplete: false });
+    expect(evaluateShellRules(command, rules({ ask, deny: ask })))
+      .toMatchObject({ decision: "deny", pattern: ask[0], analysisComplete: false });
   });
 
   it("keeps literal wrapper arguments under explicit visible restrictions", () => {
@@ -499,9 +508,9 @@ describe("security review: arithmetic evaluation of a variable is hidden code", 
     "local -i q=$y",
     "echo ${a[$x]}",
     "echo ${s:$o:2}",
-  ])("deny Bash(rm *) asks for %j", (command) => {
+  ])("reports incomplete analysis for %j", (command) => {
     const set = rules({ deny: ["Bash(rm *)"], allow: ["Bash(echo *)", "Bash(test *)", "Bash(let *)", "Bash(declare *)", "Bash(local *)"] });
-    expect(evaluateShellRules(command, set)).toMatchObject({ decision: "ask", pattern: null });
+    expect(evaluateShellRules(command, set)).toMatchObject({ decision: null, analysisComplete: false });
     expect(evaluateShellRules(command, rules({ allow: ["Bash(echo *)", "Bash(test *)"] })).decision).toBeNull();
   });
 
