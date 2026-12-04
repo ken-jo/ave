@@ -1152,6 +1152,10 @@ export class FolderTree implements SourceTree {
         const childSegments = [...segments, name];
         const childRelative = [...relative, name];
         const logicalPath = (studio ? shown(childRelative) : childRelative.join("/")).normalize("NFC");
+        if (packageWalk?.include && !packageWalk.include(childRelative)) {
+          index?.add(logicalPath, "excluded");
+          continue;
+        }
         let entry: FolderStat | null;
         try {
           entry = observed?.get(name) ?? await this.lstat(childSegments);
@@ -1164,10 +1168,6 @@ export class FolderTree implements SourceTree {
         }
         if (!entry) throw this.changed(childSegments, `${shown(childRelative)} disappeared during the read`);
         listing?.entries.push({ name, stat: entry });
-        if (packageWalk?.include && !packageWalk.include(childRelative)) {
-          index?.add(logicalPath, "excluded");
-          continue;
-        }
         let at = childSegments;
         const metadataSlot = packageWalk?.metadata.get([...base.segments, ...childRelative].join("/"));
         if ((packageWalk || studio) && ++entries > limits.maxFiles * 16 + POLICY_FILES.length + 2) {

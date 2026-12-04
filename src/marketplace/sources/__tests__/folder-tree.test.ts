@@ -16,6 +16,20 @@ async function treeOf(volume: FakeVolume, path: string, networkConsented = false
 const text = (files: Array<{ path: string; data: Buffer }>) => Object.fromEntries(files.map((file) => [file.path, file.data.toString("utf8")]));
 
 describe("Extension build capture", () => {
+  it("skips repository metadata before stat at every depth", async () => {
+    const volume = new FakeVolume("linux")
+      .file("/build/plugin.json", "{}")
+      .file("/build/.git/config", "metadata").fail("/build/.git", "EACCES")
+      .file("/build/dist/.GIT", "metadata").fail("/build/dist/.GIT", "EACCES")
+      .file("/build/dist/.bin/start", "payload");
+    const tree = await treeOf(volume, "/build");
+    expect(text(await tree.readExtensionBuildFiles(""))).toEqual({
+      "plugin.json": "{}", "dist/.bin/start": "payload",
+    });
+    expect(volume.paths("lstat")).not.toContain("/build/.git");
+    expect(volume.paths("lstat")).not.toContain("/build/dist/.GIT");
+  });
+
   it("follows an ordinary Windows junction into the build and reads the backing files once", async () => {
     const volume = new FakeVolume("win32", { drives: { "C:": "\\Device\\HarddiskVolume3" } })
       .file("C:\\build\\plugin.json", "{}")
