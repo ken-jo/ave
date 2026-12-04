@@ -64,12 +64,14 @@ import {
 } from "./http-server.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { errorMessage } from "../shared/error-message.js";
+import { createLogger } from "../lib/logger.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { requirePositiveInteger } from "../shared/safe-integer.js";
 import type { Locale } from "../i18n/locale.js";
 import { MAX_PLAN_NOTE_LENGTH } from "../shared/work-board-types.js";
 import { loadTailnetWebMessages, tailnetWebLocale, TAILNET_WORK_REVIEW_SCRIPT, TAILNET_WORK_REVIEW_STYLE } from "./tailnet-web-work-reviews.js";
 
+const log = createLogger("tailnet-surface");
 const LOOPBACK_HOST = "127.0.0.1";
 const DEFAULT_SSE_MAX_LIFETIME_MS = 5 * 60_000;
 const DEFAULT_MAX_CONNECTIONS = 16;
@@ -1492,8 +1494,8 @@ function authorizeTailnetWebRequest(
 async function recordAuthenticatedAccess(options: TailnetSurfaceServerOptions, share: TailnetPairedShareAuthorization): Promise<void> {
   try {
     await options.pairing?.recordAuthenticatedAccess?.(share.actorId, share.pairedShare.pairingId, requestOwnerGuard(options));
-  } catch {
-    // The authenticated request has already been checked. A display-metadata write cannot change its outcome.
+  } catch (error) {
+    if (!(error instanceof TailnetOwnerIdentityError)) log.warn("tailnet-last-seen-write-failed");
   }
 }
 

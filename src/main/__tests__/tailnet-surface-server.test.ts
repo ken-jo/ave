@@ -1663,6 +1663,20 @@ async function deviceStatusFor(input: {
 }
 
 describe("own-device admission", () => {
+  it("still reports an active pairing when recording last seen fails", async () => {
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "active" }]);
+    store.recordAuthenticatedAccess.mockRejectedValue(new Error("store write failed"));
+    const deviceStatus = await deviceStatusFor({
+      namespace: memoryNamespace(),
+      runtime: fakeRuntime(store),
+      probeLogin: OWNER_LOGIN,
+    });
+
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "active", ownDevice: false });
+    expect(store.recordAuthenticatedAccess).toHaveBeenCalledWith(OWN_ACTOR, PENDING_ID);
+    expect(store.activatePairing).not.toHaveBeenCalled();
+  });
+
   it("admits a same-account device with no approval click while it is on", async () => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
