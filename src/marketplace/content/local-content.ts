@@ -461,6 +461,8 @@ export class LocalContent {
   private watchDirectory(source: LocalSource, path: string, paths: Set<string>, identity?: string): void {
     if (this.closed || this.revoking.has(source.id)) return;
     const key = identity === undefined ? path : `root\0${identity}`;
+    // A watch that fails during capture must not be reopened by the same source scan.
+    if (paths.has(key)) return;
     paths.add(key);
     const entry: DirectoryWatch = this.watchers.get(key) ?? { sources: new Set(), retryAvailable: true };
     entry.sources.add(source.id);
