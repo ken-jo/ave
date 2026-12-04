@@ -1,8 +1,8 @@
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { rm, stat } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
@@ -12,6 +12,8 @@ import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normaliz
 import { isValidSessionId } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
+import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { errorMessage } from "../shared/error-message.js";
 import { writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
@@ -57,6 +59,9 @@ import {
   type TurnInflightPartial,
 } from "./session-turn-journal.js";
 
+import { isSuggestionsSession } from "../shared/suggestions-session.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+
 const log = createLogger("memory");
 function isScheduleRunRecord(row: unknown): row is ScheduleRunRecord {
   return isRecord(row) && row.kind === "schedule-run";
@@ -67,7 +72,6 @@ export const transcriptWriteStates
  = new Map<string, { ids: string[]; size: number; mtimeMs: number }>();
 // A process-local open journal marks a live turn; never recover its sidecar as an orphan.
 export const liveTurnJournals = new Map<string, number>();
-// Auxiliary managers can share the same host-owned session directory.
 const unpublishedCapturesByDirectory = new Map<string, Map<string, Set<string>>>();
 
 export interface FileSnapshot {
@@ -814,6 +818,14 @@ export class SessionRepository {
   private readonly projectRootGenerations = new Map<string, number>();
   // Retain terminal state and binding together so late writes cannot regress or reclassify detached wire tasks.
   protected readonly detachedWireTerminalTombstones = new Map<string, DetachedWireTerminalTombstone>();
+  private readonly deletingSessions = new Set<string>();
+  private isSessionDeletionPending?: (sessionId: string) => boolean;
+  private readonly sessionDirectoryIdentity: string;
+  private sessionDeleting: ((
+    sessionId: string,
+    removeArtifacts: () => Promise<void>,
+    confirmedScheduleIds?: ReadonlySet<string>,
+  ) => Promise<void>) | undefined;
   private paneSessions: Map<string, Set<string>> | null = null;
   protected get checkpointsDir(): string {
     return join(this.sessionsDir, ".checkpoints");
@@ -828,9 +840,9 @@ export class SessionRepository {
     this.searchIndex = new SessionSearchIndex(this.aveDir);
     mkdirSync(this.sessionsDir, { recursive: true });
     this.restrictSessionsDirWrites();
-    const captureOwnerKey = realpathSync(this.sessionsDir);
-    this.unpublishedOutputCaptures = unpublishedCapturesByDirectory.get(captureOwnerKey) ?? new Map();
-    unpublishedCapturesByDirectory.set(captureOwnerKey, this.unpublishedOutputCaptures);
+    this.sessionDirectoryIdentity = realpathSync(this.sessionsDir);
+    this.unpublishedOutputCaptures = unpublishedCapturesByDirectory.get(this.sessionDirectoryIdentity) ?? new Map();
+    unpublishedCapturesByDirectory.set(this.sessionDirectoryIdentity, this.unpublishedOutputCaptures);
   }
 
   protected projectRootGeneration(key: string): number {
@@ -925,7 +937,7 @@ export class SessionRepository {
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
     await withFileLock(targetPath, async () => {
       this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
-    });
+    }, { createTarget: false });
     // Whole-history save supersedes orphan recovery state; retain sidecars for locally running turns.
     if (!this.isTurnJournalLive(sessionId)) {
       removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
@@ -956,6 +968,7 @@ export class SessionRepository {
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
   protected writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[]): void {
+    this.assertSessionWritable(sessionId);
     const prepared = this.prepareSessionMessagesForDisk(sessionId, messages);
     let bytes: Buffer | undefined;
     try {
@@ -994,6 +1007,7 @@ export class SessionRepository {
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
     return withFileLock(targetPath, async () => {
+      this.assertSessionWritable(sessionId);
       const onDisk = await stat(targetPath).catch((err: unknown) => {
         if (isMissingPathError(err)) return null;
         throw err;
@@ -1019,7 +1033,7 @@ export class SessionRepository {
       }
       this.writeSessionTranscriptLocked(sessionId, targetPath, messages);
       return "rewritten";
-    });
+    }, { createTarget: false });
   }
 
   // Persist the in-flight marker before the first provider call so any later crash remains recoverable.
@@ -1546,6 +1560,7 @@ export class SessionRepository {
       ? this.projectRootGeneration(guardedProjectKey)
       : undefined;
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
+      this.assertSessionWritable(sessionId);
       const sessionTombstones = this.detachedProjectRootsBySession.get(sessionId);
       const rootIsDetached = Boolean(
         guardedProjectKey && this.detachedProjectRoots.has(guardedProjectKey),
@@ -1714,6 +1729,7 @@ export class SessionRepository {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`touchSessionTranscript: invalid sessionId "${sessionId}"`);
     }
+    this.assertSessionWritable(sessionId);
     const path = join(this.sessionsDir, `${sessionId}.jsonl`);
     try {
       writeFileSync(path, "", { encoding: "utf-8", flag: "wx" });
@@ -2058,48 +2074,122 @@ export class SessionRepository {
     return { ...metadata, summaryPreamble: truncated };
   }
 
-  // Delete session artifacts but retain the stable metadata lock target for waiting operations.
-  async deleteSession(sessionId: string): Promise<void> {
+  isSessionDeletionActive(sessionId: string): boolean {
+    return this.deletingSessions.has(sessionId);
+  }
+
+  async tryTrackSessionDeletion<T>(sessionId: string, remove: () => Promise<T>): Promise<T | undefined> {
+    if (this.isSessionDeletionActive(sessionId)) return undefined;
+    this.deletingSessions.add(sessionId);
+    try {
+      return await remove();
+    } finally {
+      this.deletingSessions.delete(sessionId);
+    }
+  }
+
+  protected assertSessionWritable(sessionId: string): void {
+    if (this.wasSessionDeleted(sessionId) || (!isSuggestionsSession(sessionId)
+      && this.isSessionDeletionPending?.(sessionId) && !this.hasSessionTranscript(sessionId))) {
+      throw new Error("Conversation was deleted");
+    }
+  }
+
+  wasSessionDeleted(sessionId: string): boolean {
+    return isValidSessionId(sessionId) && !isSuggestionsSession(sessionId)
+      && statPathIfPresent(this.deletionMarkerPath(sessionId)) !== null && !this.hasSessionTranscript(sessionId);
+  }
+
+  setSessionDeletingHandler(handler: NonNullable<SessionRepository["sessionDeleting"]>, isPending?: (sessionId: string) => boolean): void {
+    this.sessionDeleting = handler;
+    this.isSessionDeletionPending = isPending;
+  }
+
+  pruneSessionDeletionMarkers(referencedIds: ReadonlySet<string>, sessionId?: string): void {
+    const candidates = sessionId === undefined ? readdirSync(this.sessionsDir)
+      .filter((name) => name.startsWith(".") && name.endsWith(".deleted"))
+      .map((name) => name.slice(1, -".deleted".length)) : [sessionId];
+    for (const id of candidates) {
+      if (!isValidSessionId(id) || referencedIds.has(id)) continue;
+      try {
+        unlinkIfPresent(this.deletionMarkerPath(id));
+      } catch (error) {
+        log.warn("Conversation deletion marker could not be pruned for %s: %s", id, errorMessage(error));
+      }
+    }
+  }
+
+  async deleteSession(sessionId: string, confirmedScheduleIds?: ReadonlySet<string>): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       log.warn({ sessionId }, "unsafe caller-provided sessionId rejected in deleteSession");
       return;
     }
+    const removeArtifacts = () => withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`),
+      () => this.removeMarkedSessionArtifacts(sessionId), { createTarget: false });
+    if (this.sessionDeleting) await this.sessionDeleting(sessionId, removeArtifacts, confirmedScheduleIds);
+    else await removeArtifacts();
+  }
+
+  async recoverSessionDeletion(sessionId: string): Promise<boolean> {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid conversation ID");
+    return withFileLock(join(this.sessionsDir, `${sessionId}.jsonl`), async () => {
+      if (this.hasSessionTranscript(sessionId)) {
+        if (!isSuggestionsSession(sessionId)) unlinkIfPresent(this.deletionMarkerPath(sessionId));
+        return false;
+      }
+      await this.removeMarkedSessionArtifacts(sessionId);
+      return true;
+    }, { createTarget: false });
+  }
+
+  private deletionMarkerPath(sessionId: string): string {
+    return join(this.sessionsDir, `.${sessionId}.deleted`);
+  }
+
+  private async removeMarkedSessionArtifacts(sessionId: string): Promise<void> {
+    // The fixed Suggestions conversation is recreated by the host after clearing it.
+    const markDeleted = !isSuggestionsSession(sessionId);
+    const marker = this.deletionMarkerPath(sessionId);
+    const hadTranscript = this.hasSessionTranscript(sessionId);
+    const alreadyMarked = markDeleted && statPathIfPresent(marker) !== null;
+    if (markDeleted) {
+      // Stage the marker before unlinking. It blocks writes once the transcript is gone.
+      openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" }).writeExistingJsonSync(basename(marker), true);
+    }
+    try {
+      await this.deleteSessionArtifacts(sessionId);
+      if (markDeleted) syncExistingFileSync(marker);
+    } catch (error) {
+      if (markDeleted && ((!alreadyMarked && !hadTranscript) || this.hasSessionTranscript(sessionId))) unlinkIfPresent(marker);
+      throw error;
+    }
+  }
+
+  // Retain the stable metadata lock target for waiting operations.
+  protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
-      this.detachedProjectRootsBySession.delete(sessionId);
       await deleteCodeCheckpoints(sessionId);
-      this.detachedWireTerminalTombstones.delete(sessionId);
-      const jsonlPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-      unlinkIfPresent(jsonlPath);
-      transcriptWriteStates.delete(jsonlPath);
-      const metaPath = join(this.sessionsDir, `${sessionId}.meta.json`);
-      unlinkIfPresent(metaPath);
-      this.notePaneSession(sessionId, null);
-      const sessionDir = join(this.sessionsDir, sessionId);
-      try {
-        rmSync(sessionDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove session dir ${sessionDir}: ${(err as Error).message}`);
+      for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
+        const remove = () => rm(dir, { recursive: true, force: true });
+        if (process.platform === "win32") await retryOnTransientFsLock(remove, { attempts: 3 });
+        else await remove();
       }
-      const checkpointSnapshotDir = join(this.checkpointsDir, sessionId);
-      try {
-        rmSync(checkpointSnapshotDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove checkpoint snapshot dir ${checkpointSnapshotDir}: ${(err as Error).message}`);
-      }
-      const diffCacheDir = join(this.aveDir, "diff-cache", sessionId);
-      try {
-        rmSync(diffCacheDir, { recursive: true, force: true });
-      } catch (err) {
-        log.warn(`deleteSession: failed to remove diff cache dir ${diffCacheDir}: ${(err as Error).message}`);
-      }
-      if (this.searchIndex.open()) {
-        try {
-          this.searchIndex.deleteSession(sessionId);
-        } finally {
-          this.searchIndex.close();
-        }
-      }
+      this.deleteSessionSearchSource(sessionId, () => {
+        unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
+        // Recovery uses the transcript as the commit point for artifact removal.
+        const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
+        unlinkIfPresent(transcript);
+        transcriptWriteStates.delete(transcript);
+        this.detachedProjectRootsBySession.delete(sessionId);
+        this.detachedWireTerminalTombstones.delete(sessionId);
+        this.notePaneSession(sessionId, null);
+      });
     });
+  }
+
+  protected deleteSessionSearchSource(sessionId: string, remove: () => void): void {
+    remove();
+    this.deleteSessionFromSearchIndex(sessionId);
   }
 
   private toolResultArtifactsDir(sessionId: string): string {

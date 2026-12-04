@@ -469,6 +469,21 @@ describe("SchedulePanel — a schedule connected to a chat", () => {
     expect(within(popover).getByRole("button", { name: "삭제" })).toBeTruthy();
   });
 
+  it.each([
+    ["finalizing", "schedulePanel.chatDeletionFinalizing"],
+    ["failed", "schedulePanel.chatDeletionFailed"],
+  ] as const)("shows the %s chat deletion state on a disconnected schedule", async (chatDeletionStatus, message) => {
+    const api = makeApi({ routines: [routine({ chatDeletionStatus })], occurrences: [{ routineId: "build", at: at(4, 14), status: "orphaned" }], chats });
+    const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);
+    fireEvent.click(await view.findByTestId("schedule-chip"));
+    const popover = await view.findByTestId("schedule-item-popover");
+    expect(within(popover).getByText(t(message))).toBeTruthy();
+    expect((within(popover).getByTestId("schedule-chat-link") as HTMLSelectElement).selectedOptions[0]?.textContent)
+      .toBe(t("schedulePanel.chatLinkMissing"));
+    expect(within(popover).queryByRole("button", { name: t("schedulePanel.openChat") })).toBeNull();
+    expect((within(popover).getByRole("button", { name: "지금 실행" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("says when a fire was skipped because its chat was busy", async () => {
     const api = makeApi({ routines: [routine({ targetSessionId: CHAT, lastSkippedReason: "chat-busy", lastFiredAt: at(4, 9) })], occurrences, chats });
     const view = render(<SchedulePanel api={api} project={project} now={() => NOW} />);

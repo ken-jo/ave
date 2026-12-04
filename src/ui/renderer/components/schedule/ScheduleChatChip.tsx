@@ -218,6 +218,9 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                       : describeSchedule(routine)}
                     {" · "}{t("schedulePanel.chipConnected")}
                   </p>
+                  {routine.chatDeletionStatus === "failed" && (
+                    <p className="text-xs text-warning" role="status">{t("schedulePanel.chatDeletionFailed")}</p>
+                  )}
                   {routine.prePrompt ? <p className="line-clamp-2 text-xs text-foreground">{routine.prePrompt}</p> : null}
                 </div>
                 <ScheduleLastResult routine={routine} last={runs[0]} runningAt={runningAt}
@@ -238,7 +241,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                 <DropdownMenuItem onSelect={() => onOpenRoutine(routine.id)}>
                   <CalendarDays className="mr-2 h-4 w-4" aria-hidden />{t("schedulePanel.chipOpenInSchedule")}
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}>
+                <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}>
                   <Play className="mr-2 h-4 w-4" aria-hidden />
                   <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
                 </DropdownMenuItem>
@@ -320,7 +323,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
       )}
       {failure && (
         <div className="flex gap-2">
-          <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || runningAt)} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
+          <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={onRun}>{t("schedulePanel.chipRunNow")}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => onDismiss(failure.firedAt)}>{t("schedulePanel.dismissFailure")}</DropdownMenuItem>
         </div>
       )}

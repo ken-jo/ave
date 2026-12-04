@@ -89,7 +89,7 @@ vi.mock("../services.js", () => ({
       pythonRuntime: { kind: "python-runtime-stub" },
       bashAstValidator: {},
       settingsService,
-      memoryManager: {},
+      memoryManager: { sessions: { setSessionDeletingHandler: vi.fn() } },
       // The capture gateway reviewer is late-bound after the active loop exists.
       memoryCaptureService: { setMemoryReviewer: vi.fn() },
       memorySaveNotices: {},

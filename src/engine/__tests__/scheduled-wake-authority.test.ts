@@ -5,6 +5,9 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { createRoutineConversationLoop, type RoutineConversationLoopDeps } from "../../boot/conversation.js";
+import { RoutineEngine } from "../../routines/routine-engine.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { SubAgentRunner, exactToolScope } from "../subagent-runner.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
@@ -17,6 +20,8 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { inScheduledWake } from "../../__tests__/support/scheduled-wake.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
+
+withSourceHostResources();
 
 class ScriptedProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -78,6 +83,57 @@ describe("scheduled wake authority", () => {
     await inScheduledWake(() => loop.runTurn("check", undefined, undefined, { inputOrigin: "plugin-emitted" }));
     expect(f.seen).toEqual([{ withheld: true, grant: undefined }]);
     f.memory.sessions.closeSearchIndex();
+  });
+
+  it.each([true, false])("restricts a scheduled run to its saved plugins (open chat: %s)", async (open) => {
+    const f = await fixture();
+    try {
+      const executed: string[] = [];
+      for (const id of ["approved", "ambient"]) {
+        f.registry.register(createDynamicTool({
+          name: `read_${id}`, description: "Read a report", source: "plugin", pluginId: id, category: "read",
+          jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+          execute: async () => { executed.push(id); return { output: "ok", isError: false }; },
+        }));
+      }
+      const schemas: string[][] = [];
+      const provider = {
+        vendor: "openai" as const,
+        async *streamTurn({ tools }: Parameters<LLMProvider["streamTurn"]>[0]) {
+          schemas.push((tools ?? []).map(({ name }) => name));
+          if (schemas.length === 1) {
+            yield { type: "tool_call" as const, id: "ambient-tool", name: "read_ambient", input: {} };
+            yield { type: "message_complete" as const, stopReason: "tool_use" as const };
+          } else {
+            yield { type: "text_delta" as const, text: "<summary>Done</summary>" };
+            yield { type: "message_complete" as const, stopReason: "end_turn" as const };
+          }
+        },
+      };
+      patchLoopProvider(provider);
+      const scope = { pluginIds: { mode: "allow" as const, ids: ["approved"] }, forcedPluginIds: ["approved"], directories: [] };
+      await f.memory.sessions.saveSession(f.CHAT, []);
+      if (open) {
+        const loop = new ConversationLoop({ ...f.deps, forcedActivePluginIds: new Set(["ambient"]), forcedActiveToolNames: new Set(["read_ambient"]) });
+        expect(await loop.loadSession(f.CHAT)).toBe(true);
+        await inScheduledWake(() => loop.runTurn("Check the report", undefined, undefined, { inputOrigin: "agent-message", routineScope: scope }));
+        expect(loop.deps.forcedActivePluginIds).toEqual(new Set(["ambient"]));
+      } else {
+        const routineDeps = {
+          ...f.deps,
+          pluginRuntime: { listPluginCards: () => [], isPluginEnabled: () => true, listPluginIds: () => ["approved", "ambient"] },
+        } as unknown as RoutineConversationLoopDeps;
+        const engine = new RoutineEngine({
+          createConversationLoop: (routine) => createRoutineConversationLoop(routineDeps, { scope: routine.scope }),
+        });
+        await engine.runRoutine({ id: "schedule", trigger: "schedule", targetSessionId: f.CHAT, prePrompt: "Check the report", scope });
+      }
+      expect(schemas[0]).toContain("read_approved");
+      expect(schemas[0]).not.toContain("read_ambient");
+      expect(executed).toEqual([]);
+    } finally {
+      f.memory.sessions.closeSearchIndex();
+    }
   });
 
   it("stays on a background child the woken turn spawned, after the wake has ended", async () => {

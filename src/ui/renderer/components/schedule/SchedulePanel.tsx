@@ -571,6 +571,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                   <span className="block truncate text-muted-foreground">
                     {e.routine.execution === "template-run" ? t("workflowSchedule.template")
                       : e.routine.execution === "notification-only" ? t("schedulePanel.runsAsNotification")
+                      : e.routine.chatDeletionStatus ? t(e.routine.chatDeletionStatus === "failed" ? "schedulePanel.chatDeletionFailed" : "schedulePanel.chatDeletionFinalizing")
                       : e.routine.targetSessionId ? t("schedulePanel.connectedTo", { chat: chatTitle(chats, e.routine.targetSessionId) })
                         : t("schedulePanel.runsInNewChat")}
                   </span>

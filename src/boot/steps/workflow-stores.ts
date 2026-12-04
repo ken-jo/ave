@@ -127,7 +127,7 @@ export async function setupWorkflowStores(
     get findLoopBySessionId() { return ctx.findLoopBySessionId; },
     get sideChatConversationLoop() { return ctx.sideChatConversationLoop; },
     get paneChatLoops() { return ctx.paneChatLoops; },
-    loadMainChatMetadata: (sessionId) => mainChatStore.sessions.hasSessionMetadataFile(sessionId) || mainChatStore.sessions.hasSessionTranscript(sessionId)
+    loadMainChatMetadata: (sessionId) => mainChatStore.sessions.hasSessionTranscript(sessionId)
       ? mainChatStore.sessions.loadSessionMetadata(sessionId) ?? {}
       : undefined,
   });

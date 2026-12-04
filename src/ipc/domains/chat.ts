@@ -1,5 +1,6 @@
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
+import { runRoutinePanelRequest } from "../../shared/routine-panel-request.js";
 import { routineTurnFailure } from "../../routines/routine-turn-outcome.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
@@ -35,7 +36,7 @@ import { parseStagedEnvelope, isMissingStagedEnvelopeErrorMessage } from "../../
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
-import type { SessionListQuery } from "../../shared/session-lookup.js";
+import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
@@ -719,7 +720,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
   // counts, with or without a window; an ask follows the approval gate's usual surface rules); a busy tile is skipped, never queued. The
   // routine wiring's policy context carries the withheld session authority into runStreamedTurn, and ConversationLoop.runTurn keeps it
   // for the turn (resolveTurnExtensionPolicy inherits it).
-  setRoutineChatWaker(async (sessionId, { input, displayText }) => {
+  setRoutineChatWaker(async (sessionId, { input, displayText, scope }) => {
     // The main conversation is a group too (registered before this waker), so this also finds a windowless main loop.
     const holder = groupHolding(sessionId);
     if (!holder) return { status: "not-open" };
@@ -732,7 +733,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         input,
         completion.sink,
         // Scheduled text is host-authored, not the user's keyboard; the row carries the scheduled-prompt marker.
-        { inputOrigin: "agent-message", displayText, hostSubmitted: true },
+        { inputOrigin: "agent-message", displayText, hostSubmitted: true, routineScope: scope },
       );
     });
     if (!running) return { status: "busy" };
@@ -1105,6 +1106,22 @@ export function registerChatHandlers(deps: IpcDeps): void {
       }
       throw error;
     }
+  });
+
+  ipcMain.handle(CHANNELS.chat.sendRoutineRequest, async (e, input: unknown, userActivation: unknown, chatGroupId?: unknown) => {
+    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.sendRoutineRequest); return UNAUTHORIZED_FRAME; }
+    if (typeof input !== "string" || !input.trim() || input.length > 1000 || userActivation !== true) {
+      return { ok: false, error: "invalid-content" };
+    }
+    const group = groupOf(e, chatGroupId, CHANNELS.chat.sendRoutineRequest);
+    return runRoutinePanelRequest(() => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, {
+      kind: "message.send",
+      payload: {
+        input: t("routinePanel.naturalRoutinePrompt", { input }),
+        inputOrigin: "user-keyboard",
+        userActivation: true,
+      },
+    }));
   });
 
   // Guide input queues for the next assistant-round boundary without interrupting the turn.
@@ -1712,51 +1729,73 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.sessionDelete); return UNAUTHORIZED_FRAME; }
-    const sessionId = (payload as { sessionId?: unknown } | null)?.sessionId;
-    if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
-    // Confirm in main so callers cannot bypass a renderer-only dialog.
+  ipcMain.handle(CHANNELS.chat.sessionDelete, async (e, payload: unknown): Promise<ChatSessionDeleteResult | ChatSessionBulkDeleteResult> => {
+    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.chat.sessionDelete); return { ok: false, error: UNAUTHORIZED_FRAME.error }; }
+    const request = payload as { sessionId?: unknown; sessionIds?: unknown } | null;
+    const bulk = Array.isArray(request?.sessionIds);
+    const requestedIds: unknown[] = Array.isArray(request?.sessionIds) ? [...request.sessionIds] : [request?.sessionId];
+    const [firstId] = requestedIds;
+    if (!isValidSessionId(firstId) || !requestedIds.every(isValidSessionId)) return { ok: false, error: "invalid-session" };
+    const sessionIds = new Set(requestedIds);
+    const linked = new Map([...sessionIds].map((id) => [id, deps.routinesStore?.listChatScheduleIds(id) ?? []]));
+    const linkedCount = new Set([...linked.values()].flat()).size;
+    // The choice comes from main's confirmation. Only the schedules covered by that confirmation can be removed.
     const win = mainWindowForContents(e.sender) ?? getMainWindow();
     const confirmOptions = {
       type: "warning" as const,
-      buttons: [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
+      buttons: linkedCount > 0
+        ? [t("mainDialog.cancelButton"), t("mainDialog.deleteChatKeepSchedules"), t("mainDialog.deleteChatAndSchedules")]
+        : [t("mainDialog.cancelButton"), t("mainDialog.deleteConversationConfirm")],
       defaultId: 0,
       cancelId: 0,
-      message: t("mainDialog.deleteConversationMessage"),
-      detail: t("mainDialog.deleteConversationDetail"),
+      message: bulk ? t("mainDialog.deleteConversationsMessage", { count: sessionIds.size }) : t("mainDialog.deleteConversationMessage"),
+      detail: linkedCount > 0
+        ? t("mainDialog.deleteChatSchedulesDetail", { count: linkedCount })
+        : t("mainDialog.deleteConversationDetail"),
     };
     const confirmation = win
       ? await showNativeMessage(win, confirmOptions)
       : await showNativeMessage(confirmOptions);
-    if (confirmation?.response !== 1) return { ok: false, canceled: true };
+    const deleteSchedules = linkedCount > 0 && confirmation?.response === 2;
+    if (confirmation?.response !== 1 && !deleteSchedules) return { ok: false, canceled: true };
 
-    // Guard deletion only against the loop holding that conversation; unrelated sessions need no turn lease.
-    const deleteConversation = async (wasLoaded: boolean) => {
+    // Guard each deletion against the loop holding that conversation. Unrelated sessions need no turn lease.
+    const deleteConversation = async (sessionId: string, wasLoaded: boolean) => {
       try {
         await endShellSession(sessionId, { forDeletion: true });
       } catch (error) {
         if (error instanceof ShellSessionCleanupError) return { ok: false as const, error: error.code };
         throw error;
       }
-      await memoryManager.sessions.deleteSession(sessionId);
-      // Schedules connected to it become 대화 없음: they never run until the user relinks, unlinks or deletes them. The chat is already
-      // deleted, so a failure here is not a delete failure; a fire still finds the chat gone and marks the item then.
-      try {
-        await deps.routinesStore?.markOrphaned(sessionId);
-      } catch (err) {
-        log.warn("chat delete: marking connected schedules 대화 없음 failed (%s): %s", sessionId, (err as Error).message);
-      }
+      await memoryManager.sessions.deleteSession(sessionId, deleteSchedules ? new Set(linked.get(sessionId)) : undefined);
       // Its "This session" rules, approvals and network hosts end with it.
       const { endSessionScopedPermissions } = await import("../../permissions/session-scope-end.js");
       endSessionScopedPermissions(sessionId, conversationLoop.permissionManager);
       if (isSuggestionsSession(sessionId)) ensureSuggestionsSession(memoryManager);
       return { ok: true as const, wasLoaded };
     };
-    const holder = groupHolding(sessionId);
-    if (!holder) return await deleteConversation(false);
-    const mutation = holder.turns.trackSessionMutation(() => deleteConversation(true));
-    return (await mutation) ?? { ok: false, error: STREAMING_ACTIVE };
+    const deleteOne = async (sessionId: string) => {
+      const holder = groupHolding(sessionId);
+      const loop = holder?.loop ?? conversationLoop;
+      if (loop.deps.sessionHeldElsewhere?.(sessionId, holder === undefined)) return { ok: false as const, error: STREAMING_ACTIVE };
+      const remove = () => memoryManager.sessions.tryTrackSessionDeletion(sessionId, () => deleteConversation(sessionId, holder !== undefined));
+      const mutation = holder ? holder.turns.trackSessionMutation(remove) : remove();
+      return (await mutation) ?? { ok: false as const, error: STREAMING_ACTIVE };
+    };
+    const deleteWithResult = async (sessionId: string): Promise<ChatSessionDeleteResult> => {
+      try {
+        return await deleteOne(sessionId);
+      } catch (err) {
+        log.warn("Conversation delete failed: %s", errorMessage(err));
+        return { ok: false, error: "session-delete-failed" };
+      }
+    };
+    if (!bulk) return await deleteWithResult(firstId);
+    const results: Array<{ sessionId: string } & ChatSessionDeleteResult> = [];
+    for (const sessionId of sessionIds) {
+      results.push({ sessionId, ...await deleteWithResult(sessionId) });
+    }
+    return { ok: true, results };
   });
 
   // Import is internal and always creates a fresh DLP-safe session id.

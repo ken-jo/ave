@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { Sidebar } from "../Sidebar.js";
 import { CoveredConversationApprovalDock } from "../permissions/ApprovalDock.js";
@@ -1100,6 +1100,57 @@ describe("Sidebar conversation row actions", () => {
       ]),
     );
     restore();
+  });
+
+  it("sends selected chats together for deletion", async () => {
+    const onDeleteMany = vi.fn(async (ids: string[]) => ({
+      ok: true as const,
+      results: ids.map((sessionId) => ({ sessionId, ok: true as const, wasLoaded: false })),
+    }));
+    const view = renderSidebar({
+      conversationActions: { ...asActions(rowState()), onDeleteMany },
+    });
+    try {
+      fireEvent.click(view.getByTestId("sidebar-session-menu-sess-1"));
+      expect(view.showNativeContextMenu.mock.calls[0]?.[0].commands).toContain("conversation.select-for-delete");
+      view.emitNativeContextCommand("conversation.select-for-delete");
+      const secondChat = view.getByTestId("sidebar-row-session-sess-2");
+      fireEvent.click(await within(secondChat).findByRole("checkbox"));
+      fireEvent.click(view.getByRole("button", { name: "선택한 대화 삭제 (2)" }));
+      expect(onDeleteMany).toHaveBeenCalledExactlyOnceWith(["sess-1", "sess-2"]);
+      await waitFor(() => expect(view.queryAllByRole("checkbox")).toHaveLength(0));
+    } finally {
+      view.restore();
+    }
+  });
+
+  it("names the busy conversation in a partial delete and keeps it selected", async () => {
+    const onDeleteMany = vi.fn(async () => ({
+      ok: true as const,
+      results: [
+        { sessionId: "sess-1", ok: true as const, wasLoaded: false },
+        { sessionId: "sess-2", ok: false as const, error: "streaming-active" },
+      ],
+    }));
+    const view = renderSidebar({ conversationActions: { ...asActions(rowState()), onDeleteMany } });
+    try {
+      fireEvent.click(view.getByTestId("sidebar-session-menu-sess-1"));
+      view.emitNativeContextCommand("conversation.select-for-delete");
+      const firstChat = view.getByTestId("sidebar-row-session-sess-1");
+      const secondChat = view.getByTestId("sidebar-row-session-sess-2");
+      const secondCheckbox = await within(secondChat).findByRole("checkbox");
+      fireEvent.click(secondCheckbox);
+      fireEvent.click(view.getByRole("button", { name: "선택한 대화 삭제 (2)" }));
+      const alert = await view.findByRole("alert");
+      expect(alert).toHaveTextContent(/이 대화에서 작업이 진행 중입니다/);
+      expect(within(alert).getByText("사이드 패널 개선")).toBeVisible();
+      expect(within(alert).queryByText("전체 동기화로 상태 파악")).toBeNull();
+      expect(within(firstChat).getByRole("checkbox")).not.toBeChecked();
+      expect(secondCheckbox).toBeChecked();
+      expect(view.getByRole("button", { name: "선택한 대화 삭제 (1)" })).toBeEnabled();
+    } finally {
+      view.restore();
+    }
   });
 
   it("offers unarchive and mark-read once the row is in those states", () => {
