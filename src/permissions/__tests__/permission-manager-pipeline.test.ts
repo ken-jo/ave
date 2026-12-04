@@ -1,3 +1,4 @@
+import { ok } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -93,8 +94,9 @@ describe("permission manager pipeline integration", () => {
       const command = "sort -r";
       const environment = Object.freeze({ PATH: trusted });
       const proof = resolveGitBashExecutable({ command, cwd: first, projectRoot, environment });
-      expect(proof?.executable).toMatchObject({ path: join(trusted, "sort.exe"), identity: expect.stringMatching(/^file:/) });
-      await manager.addRulePersist({ pattern, action: "allow", gitBashExecutable: proof!.executable }, { kind: "project", projectCwd: first });
+      ok(proof, "Expected a shell executable proof");
+      expect(proof.executable).toMatchObject({ path: join(trusted, "sort.exe"), identity: expect.stringMatching(/^file:/) });
+      await manager.addRulePersist({ pattern, action: "allow", gitBashExecutable: proof.executable }, { kind: "project", projectCwd: first });
       await manager.ensureProjectRulesLoaded(second);
       const check = (cwd: string, environmentSnapshot: Readonly<Record<string, string>>) =>
         manager.checkDetailed("bash", "builtin", "shell", undefined, {
@@ -111,14 +113,14 @@ describe("permission manager pipeline integration", () => {
       const binding = buildHostShellExecutionPermitBinding({
         plan, toolName: "bash", toolUseId: "shell-use", rawInput: { command }, executionCwd: second, extraAllowedDirectories: [],
       });
-      expect(binding).toBeDefined();
+      ok(binding, "Expected a shell execution permit binding");
       const permit = mintHostShellExecutionPermit({
-        plan, answer: undefined, allowRuleDecision: decision, permissionManager: manager, binding: binding!,
+        plan, answer: undefined, allowRuleDecision: decision, permissionManager: manager, binding,
       });
       expect(permit).toBeDefined();
       renameSync(join(trusted, "sort.exe"), join(trusted, "previous.exe"));
       writeFileSync(join(trusted, "sort.exe"), "fixture");
-      expect(consumeHostShellExecutionPermitForSpawn({ ...binding!, permit, shellEnvironment: environment })).toBeUndefined();
+      expect(consumeHostShellExecutionPermitForSpawn({ ...binding, permit, shellEnvironment: environment })).toBeUndefined();
       expect(check(second, environment).decision).toBe("ask");
     },
   );

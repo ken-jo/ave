@@ -79,17 +79,22 @@ function resolveProgram(program: string, lookup: GitBashLookup): ShellExecutable
   const { environment, cwd, projectRoot } = lookup;
   const pathEntries = Object.entries(environment).filter(([key]) => key.toUpperCase() === "PATH");
   const msysPath = /^\/([a-z])\/(.+)$/i.exec(program);
-  const absoluteProgram = msysPath ? msysPath[1] + ":/" + msysPath[2]
+  const absoluteProgram = msysPath ? `${msysPath[1]}:/${msysPath[2]}`
     : /^[a-z]:\//i.test(program) ? program : undefined;
-  const searchPath = pathEntries.length === 1 ? pathEntries[0]?.[1] : undefined;
-  if (absoluteProgram === undefined && (!BARE_PROGRAM.test(program) || searchPath === undefined)) return undefined;
-  if (absoluteProgram !== undefined && !isSafeAbsolutePath(absoluteProgram)) return undefined;
-  const paths = absoluteProgram === undefined ? searchPath!.split(";") : [win32.dirname(absoluteProgram)];
+  let paths: string[];
+  if (absoluteProgram === undefined) {
+    const searchPath = pathEntries.length === 1 ? pathEntries[0]?.[1] : undefined;
+    if (!BARE_PROGRAM.test(program) || searchPath === undefined) return undefined;
+    paths = searchPath.split(";");
+  } else {
+    if (!isSafeAbsolutePath(absoluteProgram)) return undefined;
+    paths = [win32.dirname(absoluteProgram)];
+  }
   if (paths.length === 0 || paths.length > MAX_PATH_ENTRIES || paths.some(path => !isSafeAbsolutePath(path))) return undefined;
 
   const name = absoluteProgram === undefined ? program : win32.basename(absoluteProgram);
   const hasExeSuffix = /\.exe$/i.test(name);
-  const groups = paths.map(dir => hasExeSuffix ? [win32.join(dir, name)] : [win32.join(dir, name), win32.join(dir, name + ".exe")]);
+  const groups = paths.map(dir => hasExeSuffix ? [win32.join(dir, name)] : [win32.join(dir, name), win32.join(dir, `${name}.exe`)]);
   for (const group of groups) {
     const candidates = group.map(path => {
       if (!isSafeAbsolutePath(path)) throw new Error("Unverifiable executable path");
@@ -101,14 +106,14 @@ function resolveProgram(program: string, lookup: GitBashLookup): ShellExecutable
       return { path, route };
     });
     const existing = candidates.filter(({ route }) => localFs.lstat(route.verdict) !== undefined);
-    if (existing.length === 0) continue;
-    const candidate = existing[0]!;
+    const candidate = existing[0];
+    if (candidate === undefined) continue;
     if (existing.length !== 1 || !/\.exe$/i.test(candidate.path)) return undefined;
     const row = admitWindowsLookupPaths([candidate.path], "preview").get(candidate.path);
     if (row?.kind !== "file" || win32.relative(candidate.path, row.target) !== ""
         || [projectRoot, cwd].some(root => contains(root, row.target))) return undefined;
     const identity = row.identity !== null && BigInt(row.identity.fileId) !== 0n
-      ? "file:" + BigInt(row.identity.volumeSerial) + ":" + BigInt(row.identity.fileId)
+      ? `file:${BigInt(row.identity.volumeSerial)}:${BigInt(row.identity.fileId)}`
       : hashExecutable(candidate.route.verdict);
     return identity === undefined ? undefined : Object.freeze({ path: row.target, identity });
   }
@@ -116,9 +121,9 @@ function resolveProgram(program: string, lookup: GitBashLookup): ShellExecutable
 }
 
 function isSafeAbsolutePath(path: string): boolean {
-  const drivePath = /^[a-z]:[\\/](.*)$/i.exec(path);
-  if (drivePath === null) return false;
-  const components = drivePath[1]!.replace(/[\\/]$/, "");
+  const drivePath = /^[a-z]:[\\/](.*)$/i.exec(path)?.[1];
+  if (drivePath === undefined) return false;
+  const components = drivePath.replace(/[\\/]$/, "");
   return components === "" || components.split(/[\\/]/u).every(isPlainWindowsPathComponent);
 }
 
@@ -144,6 +149,6 @@ function hashExecutable(verdict: ReturnType<typeof admitLocalRoute>["verdict"]):
     }
     const after = fstatSync(fd, { bigint: true });
     return before.size === BigInt(total) && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs
-      ? "sha256:" + hash.digest("hex") : undefined;
+      ? `sha256:${hash.digest("hex")}` : undefined;
   } finally { closeSync(fd); }
 }
