@@ -116,7 +116,6 @@ vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unk
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
   assertMxcExtensionSupervisorArtifacts: () => {},
-  assertMxcSupervisorPayloadStatic: () => {},
   assertMxcExtensionSupervisorPreflight: (...args: unknown[]) => state.resolveSupervisor(...args),
 }));
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));

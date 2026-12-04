@@ -26,7 +26,6 @@ import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-ex
 import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition } from "./windows-extension-trust.js";
 import { captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-launch-identity.js";
 
-export { captureWindowsLaunchPath } from "./windows-launch-identity.js";
 
 export type TrustedHostCause =
   | { readonly kind: "verified-mxc-limitation"; readonly code: MxcHostLimitation["code"]; readonly scope: ProtectedNameScope }
@@ -233,7 +232,7 @@ function packagedBootstrapDefinition(archivePath: string, entry: string): NonNul
   return { archive, member, digest };
 }
 
-export type TrustedWindowsExtensionProcess<T> =
+type TrustedWindowsExtensionProcess<T> =
   | { readonly route: "mxc"; readonly process: T }
   | { readonly route: "ordinary-windows"; readonly process: WindowsExtensionJob };
 

@@ -26,7 +26,7 @@ const SHELL_PARAMETER_NAMES = new Set([
   "_", "HISTCMD", "OPTIND", "EPOCHSECONDS", "EPOCHREALTIME",
 ]);
 
-export class LauncherEnvironmentError extends Error {
+class LauncherEnvironmentError extends Error {
   readonly code = "launcher-environment-refused";
 
   constructor(name: string, reason: string) {

@@ -455,9 +455,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     const instance = client({ command: process.execPath, sandboxRoot, cwd });
     const fake = containedServer(LEGACY_HANDSHAKE);
     const valid = mode === "configured" || mode === "omitted";
-    const { captureWindowsLaunchPath } = await vi.importActual<typeof import("../../permissions/windows-extension-launch.js")>(
-      "../../permissions/windows-extension-launch.js",
-    );
+    const { captureWindowsLaunchPath } = await import("../../permissions/windows-launch-identity.js");
     state.selected = false;
     state.startTrusted.mockImplementation(({ cwd: exact }: { cwd: string }) => {
       captureWindowsLaunchPath(exact, "dir");

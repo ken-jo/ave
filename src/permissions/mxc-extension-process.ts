@@ -397,7 +397,7 @@ interface StaticPayloadVerifiers {
 
 const STATIC_PAYLOAD_VERIFIERS: StaticPayloadVerifiers = { verifyMxcSdk, verifyMxcSupervisorRuntime };
 
-export function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
+function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
   const env = composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
   assertMxcSupervisorRuntimeSupported();
   const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();

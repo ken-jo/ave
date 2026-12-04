@@ -10,16 +10,6 @@ function obligationIdentity(entry: AdmittedObligation): string {
   return canonicalStringify([entry.kind, entry.target, entry.identity, entry.anchor, entry.anchorTarget, entry.chain]);
 }
 
-/** Staging has already been retired. Re-observe every persistent name in the sealed scope. */
-export function protectedNameScopeIsCurrent(scope: ProtectedNameScope): boolean {
-  const proofs = scope.flatMap(entry => entry.identities);
-  const admitted = admitWindowsLookupPaths(proofs.map(proof => proof.path), "mxc-launch");
-  return proofs.every(({ path, fingerprint }) => {
-    const observed = admitted.get(path);
-    return observed !== undefined && obligationIdentity(observed) === fingerprint;
-  });
-}
-
 /**
  * Refuse an emitted deny that a holder could move out from under its name by renaming a writable ancestor. Both the
  * emitted ranks and their admitted targets are checked. A direct child of a write root keeps its deny whether the name
