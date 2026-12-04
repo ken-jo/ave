@@ -843,19 +843,17 @@ describe("spawnConfinedChild's Windows stdio relay", () => {
     const child = relayChild();
     spawnMock.mockReturnValueOnce(child);
     const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, `relay-${state}`));
-    const gates = {
-      assertStillValid: (phase?: "create") => { if (phase === "create") attempt.assertCreate("account"); },
-      assertRelayCreate: () => attempt.assertCreate("account"),
-    };
-    const spawned = await spawnRelayed(gates);
-    attempt.live();
-    const outputEnded = new Promise<undefined>(resolve => spawned.stdout!.once("end", () => resolve(undefined)));
-    spawned.stdout!.resume();
+    const controller = new AbortController();
+    const spawned = await spawnRelayed({ windowsAttempt: attempt, windowsStartSignal: controller.signal });
+    if (!spawned.stdout) throw new Error("Missing account relay output");
+    const outputEnded = new Promise<undefined>(resolve => spawned.stdout?.once("end", () => resolve(undefined)));
+    spawned.stdout.resume();
     const heldAnnouncement = new PassThrough();
     const peer = await startFakeRelayPeer(heldAnnouncement);
     try {
-      attempt.closing();
-      if (state === "retired") attempt.settle("verified");
+      if (state === "retired") child.emit("close", 0, null);
+      else controller.abort();
+      await Promise.resolve();
       heldAnnouncement.pipe(child.stdout, { end: false });
 
       expect(await Promise.race([peer.request, outputEnded])).toBeUndefined();
@@ -863,7 +861,7 @@ describe("spawnConfinedChild's Windows stdio relay", () => {
       expect(child.kill).toHaveBeenCalledOnce();
     } finally {
       peer.close();
-      attempt.settle("verified");
+      child.emit("close", 0, null);
     }
   });
 

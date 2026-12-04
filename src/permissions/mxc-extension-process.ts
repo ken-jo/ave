@@ -17,7 +17,7 @@ import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } fr
 import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, WindowsExtensionDefinitionChangedError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
@@ -157,6 +157,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
                 throw new MxcProcessContractError("Extension admission check must be synchronous");
               }
             } catch (cause) {
+              if (cause instanceof WindowsExtensionDefinitionChangedError) throw cause;
               throw new MxcProcessContractError("Extension admission revalidation failed", { cause });
             }
             if (this.stopping || this.failure) throw new MxcProcessContractError("Extension start was cancelled");

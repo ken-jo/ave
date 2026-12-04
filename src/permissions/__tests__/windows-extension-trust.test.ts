@@ -18,14 +18,13 @@ function approvalFixture(ask: ExtensionStartAsker["ask"]) {
   let store: unknown;
   const write = vi.fn((value: unknown) => { store = value; });
   const controller = new AbortController();
-  const isCurrent = vi.fn(() => true);
   const identity = sealWindowsExtensionDefinition(definition, key);
   const trust = new WindowsExtensionTrust({ read: () => store, write });
   const start = {
     key: "mcp-stdio:fixture", identity, kind: "mcp-stdio", label: "fixture", cause: "no-backend",
     trustedWindows: { source: "configuration", command: "test.exe", argv: ["[redacted]"], cwd: "D:\\project", reason: "mxc-base-container-unavailable" },
   } as const;
-  return { input: { start, session: { sessionId: "fixture", attended: true, abortSignal: controller.signal }, trust, isCurrent }, controller, write };
+  return { input: { start, session: { sessionId: "fixture", attended: true, abortSignal: controller.signal }, trust }, controller, write };
 }
 
 afterEach(() => {
@@ -109,7 +108,7 @@ describe("one-use Windows launch authority", () => {
     expect(ask).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["no", "stale", "cancelled", "expired"] as const)("issues no authority after %s", async disposition => {
+  it.each(["no", "revoked", "cancelled", "expired"] as const)("issues no authority after %s", async disposition => {
     let answer: (value: Awaited<ReturnType<ExtensionStartAsker["ask"]>>) => void = () => { throw new Error("missing card"); };
     let rowKey = "";
     const { input, controller, write } = approvalFixture(rows => {
@@ -119,7 +118,7 @@ describe("one-use Windows launch authority", () => {
     vi.useFakeTimers();
     const pending = authorizeTrustedWindowsStart(input);
     expect(await authorizeTrustedWindowsStart(input)).toBeUndefined();
-    if (disposition === "stale") input.isCurrent.mockReturnValue(false);
+    if (disposition === "revoked") input.trust.revokeAll();
     if (disposition === "cancelled") controller.abort();
     if (disposition === "expired") vi.advanceTimersByTime(EXTENSION_START_GRANT_TTL_MS);
     answer(new Map([[rowKey, disposition === "no" ? "no" : "trust-definition"]]));

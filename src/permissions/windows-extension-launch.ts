@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
 import { readFileSync } from "node:fs";
-import { createLogger } from "../lib/logger.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
@@ -10,20 +9,17 @@ import { explicitMcpScriptArgument } from "../mcp/portable-launcher.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isCredentialKey, maskSensitiveData, scrubDiagnosticSecrets } from "../shared/dlp.js";
-import { errorMessage } from "../shared/error-message.js";
-import { openLocalityDecision, withLocalityDecision } from "../shared/local-path-io.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
-import { isMxcHostLimitation, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError, type MxcHostLimitation, type MxcProtectedNameProof, type ProtectedNameScope } from "./mxc-extension-errors.js";
+import { isMxcHostLimitation, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessContractError, MxcWritableDenyAncestorError, WindowsExtensionDefinitionChangedError, type MxcHostLimitation, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
-import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
-import { getHostWxcExecIdentity, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { getExtensionBackendPlan, getSandboxGeneration, getSandboxGenerationForMcpHandoff, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
-import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
+import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
+import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
@@ -37,43 +33,6 @@ export type TrustedHostCause =
   | { readonly kind: "verified-mxc-limitation"; readonly code: MxcHostLimitation["code"]; readonly scope: ProtectedNameScope }
   | { readonly kind: "unsupported-isolation-backend"; readonly code: WindowsPlatformIncompatibilityCode };
 
-type WindowsExtensionRefusal = "live-deny" | "isolation-required" | "ineligible-host-start" | "backend-unverified";
-
-export type WindowsExtensionAdmission<Definition> =
-  | { readonly route: "ordinary-windows"; readonly cause: TrustedHostCause; readonly definition: Definition }
-  | { readonly route: "deny"; readonly cause: WindowsExtensionRefusal };
-
-type BackendAdmission =
-  | { readonly kind: "unsupported"; readonly cause: Extract<TrustedHostCause, { kind: "unsupported-isolation-backend" }>; readonly current: boolean; readonly helperHealthy: boolean }
-  | { readonly kind: "mxc-limitation"; readonly cause: Extract<TrustedHostCause, { kind: "verified-mxc-limitation" }>; readonly current: boolean; readonly helperHealthy: boolean };
-
-export interface WindowsExtensionAdmissionInput<Definition> {
-  readonly definition: Definition;
-  readonly ownerPresent: boolean;
-  readonly origin: "local-desktop" | "headless" | "scheduled" | "remote" | "unattended";
-  readonly isolation: "required" | "optional";
-  readonly component: "plugin-child" | "mcp-stdio" | "plugin-hook" | "worker" | "process-kind";
-  readonly confinedAncestor: boolean;
-  readonly liveDeny: boolean;
-  readonly backend: BackendAdmission;
-}
-
-/** H → F in docs/architecture/permission-decision-tree.md. A typed F limitation has no legacy U2 exit. */
-export function admitWindowsExtensionStart<Definition>(
-  input: WindowsExtensionAdmissionInput<Definition>,
-): WindowsExtensionAdmission<Definition> {
-  const { backend } = input;
-  if (input.liveDeny) return { route: "deny", cause: "live-deny" };
-  if (input.isolation === "required" || input.confinedAncestor) return { route: "deny", cause: "isolation-required" };
-  if (!backend.current || !backend.helperHealthy) return { route: "deny", cause: "backend-unverified" };
-  // Eligibility and the reason code are part of the exact trust decision.
-  // See docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch and docs/design/windows-extensions-mxc.md.
-  if (!input.ownerPresent || input.origin !== "local-desktop" || input.component === "worker" || input.component === "process-kind") {
-    return { route: "deny", cause: "ineligible-host-start" };
-  }
-  return { route: "ordinary-windows", cause: backend.cause, definition: input.definition };
-}
-
 interface WindowsExtensionDesktop {
   readonly secrets: () => Promise<SecretStore>;
   readonly surface: (sessionId: string) => object | undefined;
@@ -81,7 +40,6 @@ interface WindowsExtensionDesktop {
 }
 
 let desktop: WindowsExtensionDesktop | undefined;
-const log = createLogger("windows-extension-launch");
 const trust = new WindowsExtensionTrust();
 export function revokeWindowsExtensionTrust(): void {
   trust.revokeAll();
@@ -134,7 +92,8 @@ function displayArguments(args: readonly string[], display: (value: string) => s
     }
     const option = /^((?:--?|\/)[\w.-]+)([=:])?/u.exec(argument);
     if (!option || (!option[2] && option[0] !== argument)) return display(argument);
-    const key = option[1]!;
+    const key = option[1];
+    if (!key) return display(argument);
     if (!isCredentialKey(key) && !/authorization|passphrase/iu.test(key)) return display(argument);
     redactNext = option[2] === undefined;
     return redactNext ? display(key) : `${key}=[redacted]`;
@@ -146,28 +105,69 @@ export interface WindowsExtensionProject {
   readonly root: string;
 }
 
-interface WindowsExtensionStart {
-  readonly kind: ExactLaunchDefinition["kind"];
-  readonly componentId: string;
-  readonly attempt: WindowsExtensionAttempt;
-  readonly waitingKey?: string;
+export interface WindowsExtensionDefinition {
   readonly source: string;
   readonly generation: string;
   readonly project?: WindowsExtensionProject;
   readonly command: string;
+  readonly commandDefinition?: string;
   readonly args: readonly string[];
   readonly scripts?: readonly string[];
   readonly bootstrapArchive?: string;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
+  readonly packageHash?: string;
+  readonly assertPackageCurrent?: () => void;
+}
+
+interface WindowsExtensionRequest {
+  readonly kind: ExactLaunchDefinition["kind"];
+  readonly componentId: string;
+  readonly attempt: WindowsExtensionAttempt;
+  readonly waitingKey?: string;
   readonly hookInvocation?: { readonly sessionId: string; readonly environmentConfiguration: Readonly<Record<string, string>> };
   readonly isolation?: "optional" | "required";
   readonly confinedAncestor?: boolean;
   readonly signal?: AbortSignal;
   readonly assertDenyRules?: () => void;
   readonly assertCurrent: () => void;
-  readonly assertPackageCurrent?: () => void;
-  readonly limitation?: MxcHostLimitation;
+}
+
+export type WindowsExtensionInvocation = Pick<WindowsExtensionDefinition, "command" | "args" | "cwd" | "environment">;
+
+export interface WindowsExtensionMxcAdmission {
+  readonly allowProtectedNameLimitation?: true;
+  readonly allowExternalImageLimitation?: true;
+  readonly assertDefinitionCurrent?: (prepared: WindowsExtensionInvocation) => void;
+}
+
+interface ManagedExtensionAdapter<T> {
+  readonly readDefinition: () => WindowsExtensionDefinition;
+  readonly mxc: (admission: WindowsExtensionMxcAdmission) => Promise<T>;
+}
+
+export type WindowsExtensionManagedStart = <P>(adapter: ManagedExtensionAdapter<P>) => Promise<TrustedWindowsExtensionProcess<P>>;
+
+interface WindowsExtensionAdapter<T> {
+  readonly mxcSelected: () => boolean;
+  readonly ordinary: (deferred: boolean) => Promise<T>;
+  readonly retryMxc?: boolean;
+  readonly managed: (start: WindowsExtensionManagedStart) => Promise<T>;
+}
+
+type TrustedHostEvidence = Readonly<{
+  definition: ExactLaunchDefinition;
+  surface: object;
+  policyEpoch: string;
+  definitionSeal: string;
+}>;
+
+function freezeDefinition<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezeDefinition(child);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function currentWindowsOwner(path: string, ineligible = refusal): string {
@@ -196,7 +196,7 @@ class McpEntryScriptUnidentifiedError extends MxcProcessContractError {
 }
 
 /** A direct image has no script operands to seal. A code runner requires a resolved script. */
-function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string, assertPathsAllowed: (paths: readonly string[]) => void): ExactLaunchDefinition["scripts"] {
+function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string, assertPathsAllowed?: (paths: readonly string[]) => void): ExactLaunchDefinition["scripts"] {
   const executable = win32.basename(command).toLowerCase();
   const image = programName(executable);
   let script: string | undefined;
@@ -216,7 +216,7 @@ function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd
   }
   if (!script || script.startsWith("-")) throw new McpEntryScriptUnidentifiedError();
   const path = win32.resolve(cwd, script);
-  assertPathsAllowed([path]);
+  assertPathsAllowed?.([path]);
   const entry = admitWindowsLookupPaths([path], "mxc-launch").get(path);
   if (entry?.kind !== "file") throw new McpEntryScriptUnidentifiedError();
   return [captureWindowsLaunchFile(path, true)];
@@ -237,240 +237,191 @@ export type TrustedWindowsExtensionProcess<T> =
   | { readonly route: "mxc"; readonly process: T }
   | { readonly route: "ordinary-windows"; readonly process: WindowsExtensionJob };
 
-type WindowsHostEligibilityInput = Pick<WindowsExtensionStart, "kind" | "hookInvocation" | "isolation" | "confinedAncestor">;
+function originalLimitation(limitation: MxcHostLimitation): MxcProcessContractError {
+  return limitation instanceof MxcExternalImageLimitationError ? new MxcImagePathUnverifiedError()
+    : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+}
 
-function trustedWindowsEligibility(input: WindowsHostEligibilityInput, hasLimitation: boolean) {
-  const session = trustedWindowsDesktopOwner.getStore();
-  const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
-  if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) return undefined;
+function trustedWindowsEligibility(input: WindowsExtensionRequest | undefined) {
   const services = desktop;
+  if (!input || process.platform !== "win32" || !services || input.isolation === "required" || input.confinedAncestor
+    || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1" || getAveHomePrivacyFailure() !== undefined) return undefined;
+  const session = trustedWindowsDesktopOwner.getStore();
   const policy = turnExtensionPolicyContext.getStore();
-  const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
-  if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
-    || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
-    || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) return undefined;
-  return { session, hookInvocation, services, policy, isolationAllowsHost };
+  if (input.kind === "plugin-hook" && (!input.hookInvocation || input.hookInvocation.sessionId !== session?.sessionId)) return undefined;
+  if (policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority || policy?.unattendedStage || policy?.floor
+    || (session ? sessionAuthorityWithheld(session.sessionId) : (policy !== undefined || input.waitingKey === undefined))) return undefined;
+  const surface = session && services.surface(session.sessionId);
+  if (session && !surface) return undefined;
+  return { session, surface, services, policy };
 }
 
-export function windowsExtensionCanClassifyProtectedName(input: WindowsHostEligibilityInput): boolean {
-  const eligibility = trustedWindowsEligibility(input, true);
-  if (eligibility === undefined || getAveHomePrivacyFailure() !== undefined) return false;
-  const { session, services, policy } = eligibility;
-  return session ? services.surface(session.sessionId) !== undefined : policy === undefined;
+export async function startWindowsExtension<T>(
+  input: WindowsExtensionRequest | undefined,
+  adapter: WindowsExtensionAdapter<T>,
+): Promise<T> {
+  const eligible = trustedWindowsEligibility(input);
+  const retry = getTrustedWindowsRetry(input?.waitingKey);
+  const mxcSelected = () => adapter.mxcSelected() || (retry !== undefined && adapter.retryMxc === true && windowsExtensionContainerReady());
+  const platformCandidate = Boolean(eligible && !mxcSelected() && windowsExtensionPlatformCandidate());
+  if (retry && !mxcSelected() && !isWindowsExtensionAccountConfinementActive()
+    && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")) throw refusal();
+  if (!mxcSelected() && !platformCandidate) return adapter.ordinary(retry !== undefined);
+  return adapter.managed(async <P>(managed: ManagedExtensionAdapter<P>) => {
+    for (;;) {
+      const classification = eligible && windowsExtensionBackendAllowsHost(true);
+      let limitation: MxcHostLimitation | undefined;
+      if (mxcSelected() || (platformCandidate && windowsExtensionContainerReady())) {
+        try {
+          return { route: "mxc", process: await managed.mxc(classification ? {
+            allowProtectedNameLimitation: true,
+            ...(eligible.session && input?.kind !== "plugin-child" ? { allowExternalImageLimitation: true } : {}),
+          } : {}) };
+        } catch (error) {
+          if (!isMxcHostLimitation(error)) throw error;
+          if (!classification || !windowsExtensionBackendAllowsHost(true)) throw originalLimitation(error);
+          limitation = error;
+        }
+      }
+      if (!input || !eligible) throw refusal();
+      try {
+        return await startTrustedWindowsExtension(input, eligible, managed, limitation);
+      } catch (error) {
+        if (!(error instanceof WindowsExtensionDefinitionChangedError)) throw error;
+        input.signal?.throwIfAborted();
+        eligible.session?.signal?.throwIfAborted();
+        eligible.policy?.abortSignal?.throwIfAborted();
+        input.assertCurrent();
+        input.attempt.restart();
+        if (eligible.session && eligible.services.surface(eligible.session.sessionId) !== eligible.surface) throw error;
+        // The abandoned definition has no authorization. A new attempt runs the ordinary preflight again.
+      }
+    }
+  });
 }
 
-export function windowsExtensionCanClassifyExternalImage(input: WindowsHostEligibilityInput): boolean {
-  return trustedWindowsDesktopOwner.getStore() !== undefined && windowsExtensionCanClassifyProtectedName(input);
-}
-
-export function windowsStdioCanClassifyProtectedName(): boolean {
-  return windowsExtensionCanClassifyProtectedName({ kind: "mcp-stdio" });
-}
-
-export function assertTrustedWindowsStdioEligible(limitation: MxcHostLimitation): void {
-  if (limitation instanceof MxcExternalImageLimitationError) {
-    if (!windowsExtensionCanClassifyExternalImage({ kind: "mcp-stdio" })) throw new MxcImagePathUnverifiedError();
-  } else if (!windowsStdioCanClassifyProtectedName()) {
-    throw new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
-  }
-}
-
-/** Ordinary Windows launch at F and WLIVE in docs/architecture/permission-decision-tree.md.
- * See docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch and docs/design/windows-extensions-mxc.md. */
-export async function startTrustedWindowsExtension<T>(
-  input: WindowsExtensionStart,
-  startMxc: (retainProtectedNameProof: (proof: MxcProtectedNameProof) => void) => Promise<T>,
+async function startTrustedWindowsExtension<T>(
+  input: WindowsExtensionRequest,
+  { session, surface, services, policy }: NonNullable<ReturnType<typeof trustedWindowsEligibility>>,
+  adapter: ManagedExtensionAdapter<T>,
+  limitation: MxcHostLimitation | undefined,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
   const { attempt } = input;
-  const limitation = input.limitation;
-  const hasLimitation = limitation !== undefined;
-  const ineligible = () => limitation === undefined ? refusal() : limitation instanceof MxcExternalImageLimitationError
-    ? new MxcImagePathUnverifiedError() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
-  if (limitation instanceof MxcExternalImageLimitationError && !windowsExtensionCanClassifyExternalImage(input)) {
-    throw ineligible();
-  }
-  const eligibility = trustedWindowsEligibility(input, hasLimitation);
-  if (eligibility === undefined) throw ineligible();
-  const { session, hookInvocation, services, policy, isolationAllowsHost } = eligibility;
-  const startKey = `${input.kind}:${input.componentId}`;
+  const ineligible = () => limitation ? originalLimitation(limitation) : refusal();
+  if (limitation instanceof MxcExternalImageLimitationError && !session) throw ineligible();
+
   const signal = AbortSignal.any([input.signal, session?.signal, policy?.abortSignal].filter((value): value is AbortSignal => value !== undefined));
   signal.throwIfAborted();
-  const scripts = input.scripts ?? [];
-  const bootstrap = input.bootstrapArchive;
-  const [bootstrapEntry, ...otherScripts] = scripts;
-  if (bootstrap !== undefined && (input.kind !== "plugin-child" || bootstrapEntry === undefined || bootstrapEntry !== input.args[0])) throw refusal();
+  input.assertCurrent();
   const assertPathsAllowed = (paths: readonly string[]) => {
     const denies = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
     if (paths.some(path => denies(canonicalizePathForMatch(path)) !== undefined)) throw refusal();
   };
-  const configuredDenies = () => {
-    input.assertDenyRules?.();
-    assertPathsAllowed([input.command, input.cwd, ...scripts, ...(bootstrap === undefined ? [] : [bootstrap]),
-      ...(input.limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
-  };
-  configuredDenies();
-  input.assertCurrent();
+  const launch = adapter.readDefinition();
+  const startKey = input.kind === "plugin-hook" ? JSON.stringify([input.kind, launch.source, input.componentId]) : `${input.kind}:${input.componentId}`;
+  const { scripts = [], bootstrapArchive } = launch;
+  input.assertDenyRules?.();
+  assertPathsAllowed([launch.command, launch.cwd, ...scripts, ...(bootstrapArchive ? [bootstrapArchive] : []),
+    ...(limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
   const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
   try {
-    const plan = getExtensionBackendPlan();
-    const accountDisabled = plan?.selectedBackend === "none" && plan.readiness === "off";
-    let cause: TrustedHostCause;
-    let probeCurrent: (retiring: boolean) => boolean;
-    attempt.enterHost({
-      policyEpoch: () => services.policyEpoch(),
-      backendPlan: getExtensionBackendPlan,
-      sandboxGeneration: getSandboxGeneration,
-      capabilityGeneration: getSandboxGenerationForMcpHandoff,
-      backendLossEpoch: getWindowsContainerBackendLossEpoch,
-      ...(limitation === undefined ? {} : {
-        limitationBackendLossEpoch: limitation.backendLossEpoch,
-      }),
-      probeCurrent: retiring => probeCurrent(retiring),
-    });
+    attempt.enterHost();
     attempt.assertPrepare("host", input.kind === "mcp-stdio");
     resolveWindowsJobLauncher();
-    const proveUnsupported = async () => {
-      const helperIdentity = getHostWxcExecIdentity();
+    let cause: TrustedHostCause;
+    if (limitation) {
+      assertMxcExtensionSupervisorArtifacts();
+      cause = { kind: "verified-mxc-limitation", code: limitation.code, scope: limitation.scope };
+    } else {
       const { account, container } = WINDOWS_BACKEND_EVIDENCE;
-      const [mxc, accountEvidence] = await Promise.all([
-        container.refresh(), accountDisabled ? undefined : account.refresh(),
-      ]);
+      const plan = getExtensionBackendPlan();
+      const accountDisabled = plan?.selectedBackend === "none" && plan.readiness === "off";
+      const [mxc, accountEvidence] = await Promise.all([container.refresh(), accountDisabled ? undefined : account.refresh()]);
       if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
         || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
-      return { code: mxc.platformIncompatibility, isCurrent: (retiring: boolean) => getHostWxcExecIdentity() === helperIdentity
-        && container.isCurrent(mxc, retiring)
-        && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence, retiring))) };
-    };
-    if (input.limitation !== undefined) {
-      cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };
-      probeCurrent = () => {
-        assertMxcExtensionSupervisorArtifacts();
-        return true;
-      };
-    } else {
-      const proof = await proveUnsupported();
-      cause = { kind: "unsupported-isolation-backend", code: proof.code };
-      probeCurrent = proof.isCurrent;
+      cause = { kind: "unsupported-isolation-backend", code: mxc.platformIncompatibility };
     }
+    signal.throwIfAborted();
     const retry = getTrustedWindowsRetry(input.waitingKey);
-    if (retry && (retry.generation !== input.generation || canonicalStringify(retry.cause) !== canonicalStringify(cause))) throw refusal();
-    const ordinaryCurrent = () => isolationAllowsHost() && windowsExtensionBackendAllowsHost(hasLimitation)
-      && attempt.isHostCurrent();
-    if (!ordinaryCurrent()) throw refusal();
-    if (getAveHomePrivacyFailure() !== undefined) throw ineligible();
-    if (signal.aborted) throw refusal();
-    if (!session) {
-      if (policy !== undefined || input.waitingKey === undefined) throw ineligible();
+    if (retry && (retry.generation !== launch.generation || canonicalStringify(retry.cause) !== canonicalStringify(cause))) throw refusal();
+    if (!session || !surface) {
+      if (!input.waitingKey) throw ineligible();
       throw new TrustedWindowsDesktopRequiredError(
-        { key: input.waitingKey, identity: startKey }, { cause, generation: input.generation },
+        { key: input.waitingKey, identity: startKey }, { cause, generation: launch.generation },
         () => {
           if (windowsExtensionContainerReady() || isWindowsExtensionAccountConfinementActive()) return "confined";
           return cause.kind === "unsupported-isolation-backend" && windowsExtensionPlatformCandidate()
-            && isolationAllowsHost() && getAveHomePrivacyFailure() === undefined ? "no-backend" : "refused";
+            && getAveHomePrivacyFailure() === undefined ? "no-backend" : "refused";
         },
       );
     }
-    const surface = services.surface(session.sessionId);
-    if (!surface) throw ineligible();
-    const owner = currentWindowsOwner(input.cwd, ineligible);
     const key = windowsExtensionFingerprintKey(await services.secrets());
-    const launchEnvironment = Object.freeze({ ...input.environment });
-    const environmentFingerprint = fingerprintWindowsExtensionEnvironment(hookInvocation?.environmentConfiguration ?? launchEnvironment, key);
-    const argv = Object.freeze([...input.args]);
-    const definition = (): ExactLaunchDefinition => {
-      const image = captureWindowsLaunchFile(input.command);
-      const cwd = captureWindowsLaunchPath(input.cwd, "dir");
-      const reviewedScripts = input.kind === "mcp-stdio"
-        ? reviewedWindowsMcpScripts(image.path, argv, cwd.path, assertPathsAllowed)
-        : (bootstrap === undefined ? scripts : otherScripts).map(path => captureWindowsLaunchFile(path, true));
+    await prepareWindowsExtensionTrustStorage();
+    input.assertCurrent();
+    const projectDefinition = (value: WindowsExtensionDefinition, admitPaths?: (paths: readonly string[]) => void): ExactLaunchDefinition => {
+      value.assertPackageCurrent?.();
+      const image = captureWindowsLaunchFile(value.command);
+      const cwd = captureWindowsLaunchPath(value.cwd, "dir");
+      const scriptPaths = value.scripts ?? [];
+      const archive = value.bootstrapArchive;
+      const entry = scriptPaths[0];
+      if (archive && (input.kind !== "plugin-child" || !entry || entry !== value.args[0])) throw refusal();
       return {
-        kind: input.kind, componentId: input.componentId, source: input.source, generation: input.generation, owner,
-        project: input.project === undefined ? { kind: "user" }
-          : { kind: "project", id: input.project.id, root: captureWindowsLaunchPath(input.project.root, "dir") },
-        image, scripts: reviewedScripts, argv,
-        ...(bootstrap === undefined || bootstrapEntry === undefined ? {} : { packagedBootstrap: packagedBootstrapDefinition(bootstrap, bootstrapEntry) }),
-        cwd, route: "ordinary-windows", cause,
-        environmentFingerprint,
+        kind: input.kind, componentId: input.componentId, source: value.source, generation: value.generation,
+        owner: currentWindowsOwner(cwd.path, ineligible), command: value.commandDefinition ?? value.command,
+        packageHash: value.packageHash ?? null,
+        project: value.project === undefined ? { kind: "user" }
+          : { kind: "project", id: value.project.id, root: captureWindowsLaunchPath(value.project.root, "dir") },
+        image, scripts: input.kind === "mcp-stdio"
+          ? reviewedWindowsMcpScripts(image.path, value.args, cwd.path, admitPaths)
+          : (archive ? scriptPaths.slice(1) : scriptPaths).map(path => captureWindowsLaunchFile(path, true)),
+        argv: [...value.args],
+        ...(archive && entry ? { packagedBootstrap: packagedBootstrapDefinition(archive, entry) } : {}),
+        cwd, route: "ordinary-windows", cause: structuredClone(cause),
+        environmentFingerprint: fingerprintWindowsExtensionEnvironment(input.hookInvocation?.environmentConfiguration ?? value.environment, key),
       };
     };
-    const exact = definition();
-    if (limitation instanceof MxcExternalImageLimitationError && exact.image.path !== limitation.image) {
-      throw ineligible();
-    }
-    const approvedInvocation = canonicalStringify({
-      image: exact.image, argv: exact.argv, cwd: exact.cwd, environment: launchEnvironment,
+    const launchEnvironment = Object.freeze({ ...launch.environment });
+    const definition = freezeDefinition(projectDefinition(launch, assertPathsAllowed));
+    if (limitation instanceof MxcExternalImageLimitationError && definition.image.path !== limitation.image) throw ineligible();
+    const evidence: TrustedHostEvidence = Object.freeze({
+      definition, surface, policyEpoch: services.policyEpoch(), definitionSeal: sealWindowsExtensionDefinition(definition, key),
     });
-    const identity = sealWindowsExtensionDefinition(exact, key);
-    const liveDefinition = () => {
-      configuredDenies();
-      if (!attempt.isHostAuthorityCurrent() || desktop !== services || services.surface(session.sessionId) !== surface
-        || currentWindowsOwner(exact.cwd.path) !== owner || sessionAuthorityWithheld(session.sessionId)
-        || (hookInvocation !== undefined && trustedWindowsDesktopOwner.getStore() !== session)
-        || getMxcExtensionReleaseGateState()?.state === "unavailable") return false;
-      input.assertCurrent();
-      input.assertPackageCurrent?.();
-      assertManagedChildProcessAdmissionOpen(startKey);
-      if (getAveHomePrivacyFailure() !== undefined
-        || (cause.kind === "verified-mxc-limitation" && !protectedNameScopeIsCurrent(cause.scope))) return false;
-      return sealWindowsExtensionDefinition(definition(), key) === identity && !signal.aborted;
-    };
-    const containerReady = windowsExtensionContainerReady;
-    const live = () => liveDefinition() && (ordinaryCurrent() || containerReady());
-    const admission = admitWindowsExtensionStart({
-      definition: exact, ownerPresent: true, origin: "local-desktop",
-      isolation: isolationAllowsHost() ? "optional" : "required", component: input.kind,
-      confinedAncestor: input.confinedAncestor === true || getExtensionBackendPlan()?.reason === "ancestor-already-admitted",
-      liveDeny: false, backend: cause.kind === "verified-mxc-limitation"
-        ? { kind: "mxc-limitation", cause, current: ordinaryCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined }
-        : { kind: "unsupported", cause, current: ordinaryCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined },
-    });
-    if (admission.route !== "ordinary-windows") throw refusal();
     const display = (value: string) => maskSensitiveData(value).masked.slice(0, 500);
-    await prepareWindowsExtensionTrustStorage();
     const permit = await authorizeTrustedWindowsStart({
-      start: { key: startKey, identity, kind: input.kind, label: display(input.componentId), cause: "no-backend",
-        trustedWindows: { source: display(input.source), cwd: display(exact.cwd.path),
-          command: cause.code === "image-path-unverified" ? maskSensitiveData(exact.image.path).masked : display(exact.image.path),
-          argv: displayArguments(argv, value => maskSensitiveData(scrubDiagnosticSecrets(value)).masked), reason: cause.code } },
-      session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
+      start: { key: startKey, identity: evidence.definitionSeal, kind: input.kind, label: display(input.componentId), cause: "no-backend",
+        trustedWindows: { source: display(definition.source), cwd: display(definition.cwd.path),
+          command: cause.code === "image-path-unverified" ? maskSensitiveData(definition.image.path).masked : display(definition.image.path),
+          argv: displayArguments(definition.argv, value => maskSensitiveData(scrubDiagnosticSecrets(value)).masked), reason: cause.code } },
+      session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust,
     });
     if (!permit) throw refusal();
-    let protectedNameProof: MxcProtectedNameProof | undefined;
-    try {
-      if (cause.kind === "unsupported-isolation-backend" && !containerReady()) {
-        const proof = await proveUnsupported();
-        if (proof.code !== cause.code) throw refusal();
-        probeCurrent = proof.isCurrent;
+    const assertDefinitionCurrent = (prepared?: WindowsExtensionInvocation) => {
+      signal.throwIfAborted();
+      input.assertCurrent();
+      if (!permit.isCurrent()) throw refusal();
+      const current = adapter.readDefinition();
+      const matches = (value: WindowsExtensionDefinition) => sealWindowsExtensionDefinition(projectDefinition(value), key) === evidence.definitionSeal;
+      if (services.surface(session.sessionId) !== evidence.surface || !matches(current)
+        || (prepared && (!matches({ ...current, ...prepared }) || canonicalStringify(prepared.environment) !== canonicalStringify(launchEnvironment)))) {
+        throw new WindowsExtensionDefinitionChangedError();
       }
-      if (input.limitation !== undefined || containerReady()) {
-        if (!permit.isCurrent()) throw refusal();
-        try {
-          const confined = await startMxc(proof => { protectedNameProof = proof; });
-          return { route: "mxc", process: confined };
-        } catch (error) {
-          if (!isMxcHostLimitation(error)
-            || limitation === undefined || error.code !== limitation.code || error.backendLossEpoch !== limitation.backendLossEpoch
-            || (error instanceof MxcExternalImageLimitationError
-              && (!(limitation instanceof MxcExternalImageLimitationError) || error.image !== limitation.image))
-            || canonicalStringify(error.scope) !== canonicalStringify(limitation.scope)
-            || protectedNameProof === undefined) throw error;
-        }
+    };
+    try {
+      if (!limitation && windowsExtensionContainerReady()) {
+        return { route: "mxc", process: await adapter.mxc({ assertDefinitionCurrent }) };
       }
       const launched = await startWindowsExtensionJob({
-        signal,
+        signal, attempt,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
-        image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
+        image: definition.image.path, cwd: definition.cwd.path, args: definition.argv, environment: launchEnvironment,
         beforeCreate: async () => {
-          if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
           if (attempt.needsHandoff("host")) await attempt.handoff("host");
         },
         assertCreate: () => {
-          const proof = protectedNameProof;
-          attempt.assertCreate("host", proof && (() => withLocalityDecision(() => {
-            if (canonicalStringify(proof.invocation) !== approvedInvocation) throw refusal();
-            proof.assertCurrent();
-          }, openLocalityDecision())));
-          if (!ordinaryCurrent() || !permit.spend()) throw refusal();
+          assertDefinitionCurrent();
+          assertManagedChildProcessAdmissionOpen(startKey);
+          if (!permit.spend()) throw refusal();
         },
       });
       logPermissionEvent("windows_extension_launch", {
@@ -480,17 +431,12 @@ export async function startTrustedWindowsExtension<T>(
       return { route: "ordinary-windows", process: launched };
     } finally {
       permit.discard();
-      if (protectedNameProof) void protectedNameProof.release().catch((error: unknown) =>
-        log.warn("Protected-name preflight staging release failed: %s", errorMessage(error)));
     }
   } catch (error) {
-    attempt.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
     logPermissionEvent("windows_extension_launch", {
       componentKind: input.kind, component: auditComponent, isolation: "unconfined",
       disposition: signal.aborted ? "cancelled" : "refused",
     });
     throw error;
-  } finally {
-    attempt.abandon();
   }
 }

@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 const mockConnect = vi.fn().mockResolvedValue(undefined);
 const mockDisconnect = vi.fn().mockResolvedValue(undefined);
 let startOnHost = false;
-import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../../permissions/windows-extension-lifecycle.js";
 const mockGetState = vi.fn().mockReturnValue({
   id: "test-server",
   status: "connected" as const,
@@ -19,31 +19,27 @@ const mockUnregisterByMcp = vi.fn();
 
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
-    private attempt?: WindowsExtensionAttempt;
+    private reportExit?: (outcome: "verified") => void;
     constructor(private readonly config: McpServerConfig, ...args: unknown[]) {
       this.retire = (args[9] as { retire?: () => Promise<void> } | undefined)?.retire;
     }
     private readonly retire?: () => Promise<void>;
     async connect() {
       if (this.retire) {
-        const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, this.config.id));
-        this.attempt = attempt;
+        const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, this.config.id), { retire: this.retire });
         const route = startOnHost ? "host" : "mxc";
-        if (startOnHost) attempt.enterHost({
-          policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
-          capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true,
-        });
+        if (startOnHost) attempt.enterHost();
         try {
           if (attempt.needsHandoff(route)) await attempt.handoff(route);
-          attempt.assertCreate(route);
-          attempt.live(this.retire);
+          const exit = new Promise<"verified">(resolve => { this.reportExit = resolve; });
+          attempt.commitCreate({ route, create: () => {}, bindExit: () => exit });
         } finally { attempt.abandon(); }
       }
       await mockConnect();
     }
     async disconnect(waitForExit?: boolean) {
       await mockDisconnect(waitForExit);
-      this.attempt?.settle("verified");
+      this.reportExit?.("verified");
     }
     getState = mockGetState;
     setPublicationTargets() {}

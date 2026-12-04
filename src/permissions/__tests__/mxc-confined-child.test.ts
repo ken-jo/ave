@@ -22,8 +22,7 @@ import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension } from "../windows-extension-launch.js";
-import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
+import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner } from "../windows-extension-launch.js";
 import { setExtensionStartAsker } from "../extension-start-consent.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
@@ -504,96 +503,6 @@ describe("native confined holder admission", () => {
     });
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
-  });
-
-  it("rechecks the live footprint of an MXC co-holder at helper readiness", async () => {
-    const deny = "D:\\work\\.ave\\commands";
-    state.missing.add(deny);
-    const protectedPolicy = () => state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
-      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
-      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
-    }), assertStillValid: state.validate });
-    protectedPolicy();
-    const registerProof = vi.fn<NonNullable<MxcConfinedChildSpec["onProtectedNamePreflight"]>>();
-    await expect(spawnMxcConfinedChild({
-      ...spec(), allowProtectedNameLimitation: true, egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
-      onProtectedNamePreflight: registerProof,
-    })).rejects.toBeInstanceOf(MxcProtectedNameLimitationError);
-    const { assertCurrent } = registerProof.mock.calls[0]![0];
-    const root = "D:\\work\\co-holder";
-    admitWrites(root);
-    const coHolder = await spawnMxcConfinedChild({
-      ...spec(), cwd: root, home: `${root}\\home`, temp: `${root}\\temp`, allowWrite: [root],
-      holder: Object.freeze({ incarnation: "co-holder" }),
-      filesystemOwnership: { readRoots: [], writeRoots: [root], hostStorageRoots: [] },
-    });
-    try {
-      protectedPolicy();
-      const create = vi.fn();
-      expect(() => { assertCurrent(); create(); }).toThrow(/another live holder's writable root/u);
-      expect(create).not.toHaveBeenCalled();
-    } finally {
-      await coHolder.release();
-    }
-    protectedPolicy();
-    expect(assertCurrent).not.toThrow();
-  });
-
-  it("sends no create instruction when MXC registers a co-holder at helper readiness", async () => {
-    const candidate: MxcConfinedChildSpec = {
-      ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
-      allowProtectedNameLimitation: true,
-    };
-    const deny = "D:\\work\\.ave\\commands";
-    state.missing.add(deny);
-    const protectedPolicy = () => state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
-      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
-      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
-    }), assertStillValid: state.validate });
-    protectedPolicy();
-    const limitation: unknown = await spawnMxcConfinedChild(candidate).catch((error: unknown) => error);
-    if (!(limitation instanceof MxcProtectedNameLimitationError)) throw limitation;
-    const create = vi.fn();
-    const release = vi.fn(async () => {});
-    const root = "D:\\work\\co-holder";
-    state.startHostJob.mockImplementationOnce(async (gate: { beforeCreate(): Promise<void>; assertCreate(): void }) => {
-      await gate.beforeCreate();
-      admitWrites(root);
-      const coHolder = await spawnMxcConfinedChild({
-        ...spec(), cwd: root, home: `${root}\\home`, temp: `${root}\\temp`, allowWrite: [root],
-        holder: Object.freeze({ incarnation: "co-holder" }),
-        filesystemOwnership: { readRoots: [], writeRoots: [root], hostStorageRoots: [] },
-      });
-      try {
-        protectedPolicy();
-        gate.assertCreate();
-        create();
-        throw new Error("Reached fixture create");
-      } finally {
-        await coHolder.release();
-      }
-    });
-    const surface = {};
-    configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture policy",
-    });
-    const attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", "sample", "entry"));
-    const start = () => startTrustedWindowsExtension({
-      kind: "plugin-child", componentId: "sample", generation: "fixture", source: candidate.cwd, attempt,
-      command: candidate.command, cwd: candidate.cwd, args: candidate.args,
-      environment: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\local" }, assertCurrent: () => {}, limitation,
-    }, async retain => {
-      protectedPolicy();
-      return spawnMxcConfinedChild({
-        ...candidate,
-        onProtectedNamePreflight: proof => retain({ ...proof, release }),
-      });
-    });
-    await expect(runWithWindowsExtensionDesktopOwner("local", undefined, start)).rejects.toThrow(/another live holder's writable root/u);
-    expect(state.startHostJob).toHaveBeenCalledOnce();
-    expect(state.spawn).toHaveBeenCalledOnce();
-    expect(create).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledOnce();
   });
 
   it("reports the ordinary ranked deny-ancestor refusal when process isolation is required", async () => {

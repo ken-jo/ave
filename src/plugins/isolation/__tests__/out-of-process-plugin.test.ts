@@ -1234,8 +1234,7 @@ describe("native floor pierces", () => {
 describe.skipIf(process.platform !== "win32")("container backend selection changed after routing", () => {
   it.each([undefined, "local/linked-entry"] as const)("uses the canonical entry child lifecycle key for principal %s", async principal => {
     const waiting = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal ?? MANIFEST.id, "entry"));
-    waiting.enterHost({ policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
-      capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true });
+    waiting.enterHost();
     const roots = spawnableRoots();
     try {
       const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, ...(principal ? { principal } : {}),
@@ -2824,6 +2823,8 @@ describe("on Windows a confined child holds a grant on its own directories for e
         spec.assertStillValid("create", "windows-srt");
         const announce = setImmediate(() => child.stdout.write("not an announcement\n"));
         own("malformed announce immediate", () => clearImmediate(announce));
+        const attempt = (spec as import("../../../permissions/confined-child.js").ConfinedChildSpec).windowsAttempt;
+        attempt?.createChild("account", () => child as unknown as import("node:child_process").ChildProcess);
         return { child, confinement: "windows-srt" };
       });
       const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, principal,
@@ -2832,15 +2833,14 @@ describe("on Windows a confined child holds a grant on its own directories for e
       expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
       const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
       try {
-        successor.enterHost({ policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
-          capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true });
-        expect(() => successor.assertCreate("host")).toThrow("Trusted Windows extension start was refused");
+        successor.enterHost();
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
         child.emit("exit", null, "SIGTERM");
-        expect(() => successor.assertCreate("host")).toThrow("Trusted Windows extension start was refused");
+        expect(() => successor.assertPrepare("host")).toThrow("Trusted Windows extension start was refused");
         child.emit("close", null, "SIGTERM");
-        expect(() => successor.assertCreate("host")).not.toThrow();
+        await Promise.resolve();
+        expect(() => successor.assertPrepare("host")).not.toThrow();
       } finally {
-        successor.settle("not-created");
         successor.abandon();
       }
     }, { own });

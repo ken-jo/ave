@@ -37,9 +37,10 @@ vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
   const actual = await original<typeof import("../../permissions/windows-extension-launch.js")>();
   return {
     ...actual,
-    windowsExtensionPlatformCandidate: () =>
-      state.startTrusted.getMockImplementation() !== undefined || actual.windowsExtensionPlatformCandidate(),
-    startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
+    startWindowsExtension: (input: Parameters<typeof actual.startWindowsExtension>[0], adapter: Parameters<typeof actual.startWindowsExtension>[1]) =>
+      input && state.startTrusted.getMockImplementation()
+        ? adapter.managed(managed => state.startTrusted({ ...input, ...managed.readDefinition() }, managed.mxc))
+        : actual.startWindowsExtension(input, adapter),
   };
 });
 const askExtensionStart = vi.hoisted(() => vi.fn(async () => "denied" as const));
@@ -200,10 +201,13 @@ it.each(["cancellation", "timeout"] as const)("sends no account relay target req
   const readingInput = deferred<void>();
   state.legacySpawn.mockImplementationOnce((input: Parameters<typeof spawnWindowsBundledProcess>[0]) => {
     input.assertStillValid?.("create");
-    input.onChildAcquired?.(child as unknown as ChildProcess);
+    const attempt = input.windowsAttempt;
+    attempt?.createChild("account", () => child as unknown as ChildProcess, true);
     const relay = relayStdioOverLoopback({
       stdout: wrapperOutput, exited: exited.promise, request: { command: input.command, args: input.args, env: {} },
-      timeoutMs: 5_000, assertCreate: input.assertRelayCreate, onFailure: () => relayFailed.resolve(undefined),
+      timeoutMs: 5_000,
+      ...(attempt ? { writeRequest: (write: () => void) => attempt.writeRelay(write, input.windowsStartSignal) } : {}),
+      onFailure: () => relayFailed.resolve(undefined),
     });
     const end = relay.stdin.end.bind(relay.stdin);
     vi.spyOn(relay.stdin, "end").mockImplementation(() => {

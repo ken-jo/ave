@@ -1,5 +1,4 @@
 import type { ObligationSource } from "./admitted-obligation.js";
-import type { ExactLaunchDefinition, WindowsLaunchPathIdentity } from "./windows-extension-trust.js";
 import { t } from "../i18n/index.js";
 import { boundedPathDisplay } from "./bounded-path-display.js";
 
@@ -42,19 +41,11 @@ export class MxcProtectedNameLimitationError extends MxcWritableDenyAncestorErro
   }
 }
 
-/** The second preflight hands staging ownership to the host launcher until its final synchronous gate. */
-export interface MxcProtectedNamePreflight {
-  readonly invocation: {
-    readonly image: ExactLaunchDefinition["image"];
-    readonly argv: readonly string[];
-    readonly cwd: WindowsLaunchPathIdentity;
-    readonly environment: Readonly<Record<string, string>>;
-  };
-  assertCurrent(): void;
-}
-
-export interface MxcProtectedNameProof extends MxcProtectedNamePreflight {
-  release(): Promise<void>;
+export class WindowsExtensionDefinitionChangedError extends MxcProcessContractError {
+  constructor(options?: ErrorOptions) {
+    super("Windows extension launch definition changed before creation", options);
+    this.name = "WindowsExtensionDefinitionChangedError";
+  }
 }
 
 export class MxcProcessCleanupError extends Error {

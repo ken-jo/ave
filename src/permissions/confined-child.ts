@@ -1,3 +1,5 @@
+import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
+import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 // Per-command deny arrays replace the shared boot floor, even when empty; this primitive always restates it so children cannot regain secret reads. Callers provide allow paths only.
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
 import { assertSrtWinSpawnIntegrity, srtWinSpawnEnvironment } from "./srt-win-integrity.js";
@@ -21,7 +23,6 @@ import {
   appOwnedSandboxTempRoot,
   appOwnedTerminalHandoffRoot,
   runWithSandboxWritePreflight,
-  runWithSandboxWritePreflightSync,
   userDenyInsidePierceNotices,
   wrapWorkerCommand,
   type SandboxTempPrincipal,
@@ -29,7 +30,6 @@ import {
 } from "./asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
-import { captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-launch-identity.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
@@ -59,7 +59,6 @@ import {
   MxcProcessContractError,
   MxcWritableDenyAncestorError,
   WorkerTransportUnsupportedError,
-  type MxcProtectedNamePreflight,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
 import { getWindowsContainerBackendLossEpoch, onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
@@ -84,7 +83,6 @@ import {
 import { buildLauncherEnvironment, prepareSandboxTargetLaunch, type SandboxTargetLaunch } from "./launcher-environment.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
-import { canonicalStringify } from "../shared/canonical-json.js";
 import { mainDir } from "../main/main-paths.js";
 import {
   assertRelayRequest,
@@ -168,7 +166,9 @@ export interface ConfinedChildSpec {
   // Use returned relay streams rather than child pipes to preserve stdin, env, cwd and runtime symlink flags. Require piped stdin/stdout and exclude direct shell/env options; other platforms/unwrapped paths keep the original command.
   readonly windowsStdio?: "relay";
   // The authenticated request is the target create boundary, after the wrapper has started.
-  readonly assertRelayCreate?: () => void;
+  readonly assertRelayAdmission?: () => void;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
+  readonly windowsStartSignal?: AbortSignal;
   // The child's working directory; on the relay, the program's too. srt-win refuses one the sandbox account cannot read, and a Windows sandboxed spawn without one is refused.
   readonly cwd?: string;
   /** Host-issued container shell admission carried only by the transitional account hook route. */
@@ -212,9 +212,10 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly allowProtectedNameLimitation?: boolean;
   readonly allowExternalImageLimitation?: boolean;
   /** Retain a synchronous re-proof for the host create gate while the adapter owns staging. */
-  readonly onProtectedNamePreflight?: (proof: MxcProtectedNamePreflight) => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
+  readonly assertDefinitionCurrent?: (prepared: WindowsExtensionInvocation) => void;
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
   readonly workerTransport?: PluginWorkerControl;
   readonly signal?: AbortSignal;
@@ -647,50 +648,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const externalImage = isExternalImage();
   if (protectedNameLimitation !== undefined || externalImage) {
     // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
-    const assertRequestPreflight = (filesystem: typeof prepared) =>
-      admitWindowsRequest("http://127.0.0.1:65535", spec.signal, filesystem, true);
-    const proved = assertRequestPreflight(prepared);
+    admitWindowsRequest("http://127.0.0.1:65535", spec.signal, prepared, true);
     if (externalImage && protectedNameLimitation !== undefined) {
       throw new MxcWritableDenyAncestorError(protectedNameLimitation.denied, protectedNameLimitation.grant);
     }
-    const limitation = protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
-    if (spec.onProtectedNamePreflight) {
-      const requestInvocation = ({ request, admissionInput }: typeof proved) => canonicalStringify({
-        command: request.command, cwd: request.workingDirectory, environment: request.environment,
-        executableIdentity: admissionInput.executableIdentity,
-      });
-      const admittedInvocation = requestInvocation(proved);
-      // Bind the host inputs separately from the MXC request's sandbox-owned environment overrides.
-      spec.onProtectedNamePreflight({
-        invocation: {
-          image: captureWindowsLaunchFile(spec.command),
-          argv: [...spec.args],
-          cwd: captureWindowsLaunchPath(proved.cwd, "dir"),
-          environment: Object.fromEntries(Object.entries(spec.baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-        },
-        assertCurrent: () => {
-          assertRoleAdmission();
-          assertMxcReleaseGateEvidence();
-          assertIssuedContainerHomeInPlace(spec.home);
-          assertHomeOutsideState();
-          assertCwd();
-          assertHolderIdentity();
-          runWithSandboxWritePreflightSync(spec.signal, () => createAveHomeBoundarySnapshot().run(() => {
-            prepared.assertWindowsPolicy?.();
-            if (prepared.grants.watched !== undefined) assertMxcWatchedRowsCurrent(prepared.grants.watched);
-            const current = composeFilesystem(false);
-            if (requestInvocation(assertRequestPreflight(current)) !== admittedInvocation) {
-              throw new MxcProcessContractError("Container invocation changed before creation");
-            }
-            if (isExternalImage() !== externalImage
-              || canonicalStringify(current.protectedNameLimitation?.scope ?? null) !== canonicalStringify(protectedNameLimitation?.scope ?? null)) {
-              throw new MxcProcessContractError("Container launch limitation changed before creation");
-            }
-          }));
-        },
-      });
-    }
-    throw limitation;
+    throw protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
   }
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
@@ -889,7 +851,18 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
               assertPreparation("create");
               assertNesting();
               assertHomeOutsideState();
-              consumeMxcExtensionAdmission(admission, currentIdentity());
+              const create = () => consumeMxcExtensionAdmission(admission, currentIdentity());
+              const attempt = spec.windowsAttempt;
+              if (attempt) {
+                attempt.commitCreate({
+                  route: "mxc", create,
+                  authorize: () => spec.assertDefinitionCurrent?.({
+                    command: spec.command, args: spec.args, cwd: spec.cwd,
+                    environment: Object.fromEntries(Object.entries(spec.baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+                  }),
+                  bindExit: () => lifetime.termination.then(verified => verified ? "verified" : "unconfirmed"),
+                });
+              } else create();
             };
             if (watchedClaim === undefined) withLocalityDecision(assertBeforeSpawn);
             else watchedClaim.start(assertBeforeSpawn);
@@ -1021,7 +994,8 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
       }
       child = await spawnGatedManagedProcess(program, args, options, { label: spec.label, onSpawn: noteSpawn, assertStillValid });
     } else {
-      child = spawn(program, args, options);
+      const create = () => spawn(program, args, options);
+      child = spec.windowsAttempt?.createChild(confinement === "windows-srt" ? "account" : "legacy", create, relayRequest !== undefined) ?? create();
       noteSpawn(child);
       trackManagedChildProcess(child, { label: spec.label, killProcessGroup: egress !== undefined && process.platform !== "win32" });
     }
@@ -1036,12 +1010,16 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
     child.once("exit", (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
     child.once("error", (error) => resolve(error.message));
   });
+  const attempt = spec.windowsAttempt;
   const relayed = relayStdioOverLoopback({
     stdout: child.stdout!,
     exited,
     request: relayRequest,
     timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS,
-    assertCreate: spec.assertRelayCreate,
+    ...(attempt ? { writeRequest: (write: () => void) => attempt.writeRelay(() => {
+      spec.assertRelayAdmission?.();
+      write();
+    }, spec.windowsStartSignal) } : {}),
     onFailure: (error) => {
       log.warn(`[${spec.label}] stdio relay not connected, ending the process: ${error.message}`);
       child.kill();

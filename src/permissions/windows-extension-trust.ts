@@ -23,6 +23,8 @@ export interface ExactLaunchDefinition {
   readonly componentId: string;
   readonly source: string;
   readonly generation: string;
+  readonly command?: string;
+  readonly packageHash?: string | null;
   readonly image: WindowsLaunchFileIdentity;
   readonly scripts: readonly WindowsLaunchFileIdentity[];
   readonly packagedBootstrap?: { readonly archive: WindowsLaunchPathIdentity; readonly member: string; readonly digest: string };

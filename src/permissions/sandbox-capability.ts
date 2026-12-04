@@ -93,7 +93,6 @@ export function isDisposableSubstrateCapability(
 // Active capability cache. Set by setActiveSandboxCapability when the ASRT sandbox path is initialized at boot. Defaults to `undefined` (the SOT then reports `kind: "none"`).
 let _activeCapability: SandboxCapability | undefined;
 let _sandboxGeneration = 0;
-let _mcpMembershipGeneration = 0;
 let _shellSandboxRequestedAtBoot = false;
 let _pluginWorkerConfinementRequestedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
@@ -129,11 +128,6 @@ function notifySandboxStatusChanged(): void {
 
 // Monotonic identity for capability and wrapped-worker membership changes.
 export function getSandboxGeneration(): string {
-  return String(_sandboxGeneration + _mcpMembershipGeneration);
-}
-
-/** Windows host MCP handoff can retire a wrapped server while authorizing its successor. */
-export function getSandboxGenerationForMcpHandoff(): string {
   return String(_sandboxGeneration);
 }
 
@@ -586,7 +580,7 @@ export function markMcpServerWrapped(serverId: string): McpWrappedOwner {
   const owners = _wrappedMcpServerOwners.get(serverId);
   if (owners === undefined) {
     _wrappedMcpServerOwners.set(serverId, new Set([owner]));
-    _mcpMembershipGeneration += 1;
+    _sandboxGeneration += 1;
   } else {
     owners.add(owner);
   }
@@ -599,7 +593,7 @@ export function unmarkMcpServerWrapped(serverId: string, owner: McpWrappedOwner)
   if (owners === undefined || !owners.delete(owner)) return;
   if (owners.size === 0) {
     _wrappedMcpServerOwners.delete(serverId);
-    _mcpMembershipGeneration += 1;
+    _sandboxGeneration += 1;
   }
 }
 
@@ -610,7 +604,7 @@ export function isMcpServerWrapped(serverId: string): boolean {
 
 // Drop every wrapped-MCP-server marker. Called by resetAsrtSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
 export function clearWrappedMcpServers(): void {
-  if (_wrappedMcpServerOwners.size > 0) _mcpMembershipGeneration += 1;
+  if (_wrappedMcpServerOwners.size > 0) _sandboxGeneration += 1;
   _wrappedMcpServerOwners.clear();
 }
 

@@ -196,15 +196,12 @@ export async function authorizeTrustedWindowsStart(input: {
   readonly start: PendingExtensionStart & { readonly trustedWindows: TrustedWindowsExtensionDisclosure };
   readonly session: ExtensionStartSession;
   readonly trust: WindowsExtensionTrust;
-  /** The caller checks live deny rules, owner/session, origin, exact identity and current admission in order. */
-  readonly isCurrent: () => boolean;
-  readonly isTrustCurrent?: () => boolean;
 }): Promise<TrustedWindowsStartAuthorization | undefined> {
   const { start, session, trust } = input;
   const runOnce = start.trustedWindows.reason === "image-path-unverified";
   const currentRevision = () => runOnce ? undefined : trust.revision(start.identity);
   const trustEpoch = trust.epoch;
-  const current = () => trust.epoch === trustEpoch && input.isCurrent() && session.abortSignal?.aborted !== true;
+  const current = () => trust.epoch === trustEpoch && session.abortSignal?.aborted !== true;
   if (!session.attended || !current()) return undefined;
   const now = Date.now();
   if ((trustedWindowsAttempts.get(start.key)?.deadline ?? 0) > now) return undefined;
@@ -224,8 +221,8 @@ export async function authorizeTrustedWindowsStart(input: {
       if (answers === undefined || typeof answers === "string" || !active()) return undefined;
       const answer = answers.get(attempt.key);
       if (answer !== "yes" && (runOnce || answer !== "trust-definition")) return undefined;
-      if (answer === "trust-definition" && input.isTrustCurrent?.() !== false) {
-        revision = trust.remember(start.identity, () => active() && input.isTrustCurrent?.() !== false);
+      if (answer === "trust-definition") {
+        revision = trust.remember(start.identity, active);
       }
     }
     const permit = mintAuthority(attempt, session.abortSignal, deadline);

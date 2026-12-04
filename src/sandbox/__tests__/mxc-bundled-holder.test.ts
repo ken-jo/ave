@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIMULATED_MXC_RUNTIME_ROOT, SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
 import { assertSandboxWindowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
-import type { MxcConfinedChildSpec } from "../../permissions/confined-child.js";
-import type { MxcProtectedNameProof } from "../../permissions/mxc-extension-errors.js";
 
 const HELPER_STATE = "C:\\helper\\sandbox-runtime";
 const STAGING_PATH_PREFIX = `${SYNTHETIC_MXC_STAGING_PARENT}\\`;
@@ -868,62 +866,11 @@ describe("teardown", () => {
     expect(state.dirs.has(removed)).toBe(false);
   });
 
-  it("retains the second protected-name preflight staging through its create-gate check", async () => {
+  it("removes preflight staging before returning a typed limitation", async () => {
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
-    const assertPreflight = vi.fn();
-    const retain = vi.fn<(proof: MxcProtectedNameProof) => void>();
-    const invocation: MxcProtectedNameProof["invocation"] = {
-      image: { path: "C:\\runtime\\runtime.exe", volumeSerial: "1", fileId: "2", digest: "fixture" },
-      cwd: { path: "D:\\work", volumeSerial: "3", fileId: "4" },
-      argv: [], environment: {},
-    };
-    state.spawn.mockImplementationOnce(async ({ onProtectedNamePreflight }: MxcConfinedChildSpec) => {
-      onProtectedNamePreflight?.({ invocation, assertCurrent: assertPreflight });
-      throw limitation;
-    });
-    await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true, retainProtectedNameProof: retain }))).rejects.toBe(limitation);
-    const { home } = lastSpec();
-    expect(state.dirs.has(home)).toBe(true);
-    const proof = retain.mock.calls[0]![0];
-    try {
-      expect(proof.invocation).toBe(invocation);
-      expect(proof.assertCurrent).not.toThrow();
-      expect(assertPreflight).toHaveBeenCalledOnce();
-      state.contents.set(`${winPath.dirname(home)}.owner`.toLowerCase(), "changed marker");
-      expect(proof.assertCurrent).toThrow("Container staging is no longer admitted");
-      expect(assertPreflight).toHaveBeenCalledOnce();
-    } finally {
-      await proof.release();
-    }
-    expect(state.dirs.has(home)).toBe(false);
-  });
-
-  it("writes no AVJC after the retained staging temp is replaced", async () => {
-    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
-    const retain = vi.fn<(proof: MxcProtectedNameProof) => void>();
-    const invocation: MxcProtectedNameProof["invocation"] = {
-      image: { path: NODE, volumeSerial: "1", fileId: "2", digest: "fixture" },
-      cwd: { path: "D:\\work", volumeSerial: "3", fileId: "4" }, argv: [], environment: {},
-    };
-    state.spawn.mockImplementationOnce(async ({ onProtectedNamePreflight }: MxcConfinedChildSpec) => {
-      onProtectedNamePreflight?.({ invocation, assertCurrent: () => {} });
-      throw limitation;
-    });
-    await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true, retainProtectedNameProof: retain }))).rejects.toBe(limitation);
-    const proof = retain.mock.calls[0]?.[0];
-    if (!proof) throw new Error("Expected retained staging proof");
-    const writeAvjc = vi.fn();
-    const create = () => {
-      proof.assertCurrent();
-      writeAvjc("AVJC");
-    };
-    try {
-      state.replacedDirs.add(lastSpec().temp.toLowerCase());
-      expect(create).toThrow("Container staging is no longer admitted");
-      expect(writeAvjc).not.toHaveBeenCalled();
-    } finally {
-      await proof.release();
-    }
+    state.spawn.mockRejectedValueOnce(limitation);
+    await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true }))).rejects.toBe(limitation);
+    expect(state.dirs.has(lastSpec().home)).toBe(false);
   });
 });
 

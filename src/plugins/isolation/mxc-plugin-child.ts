@@ -1,3 +1,5 @@
+import type { WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import type { WindowsExtensionMxcAdmission } from "../../permissions/windows-extension-launch.js";
 import { homedir } from "node:os";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { statSync } from "node:fs";
@@ -10,7 +12,7 @@ import { mxcStagingParent } from "../../permissions/mxc-runtime-root.js";
 import { atOrUnder, posixExecutableReadRoot } from "../../permissions/mxc-posix.js";
 import { registerMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { isWindowsPathAtOrUnder } from "../../permissions/mxc-windows.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
 import { PluginChildTerminationUnverifiedError, terminationUnverified, type ChildLink } from "./plugin-child-transport.js";
 import type { DelegatedWorkerConfinement } from "./host-api-dispatcher.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
@@ -18,7 +20,6 @@ import { capturePluginStderr } from "./plugin-stderr.js";
 import { pacePluginChildInput } from "./plugin-child-credit.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { windowsExtensionCanClassifyProtectedName } from "../../permissions/windows-extension-launch.js";
 
 const log = createLogger("mxc-plugin-child");
 
@@ -33,7 +34,6 @@ export interface MxcPluginChildLaunch {
   readonly filesystemOwnership: MxcExtensionFilesystemOwnership;
   readonly signal: AbortSignal;
   assertCurrent(phase?: "create"): void;
-  assertPreflightCurrent?(): void;
   /** Release the planner's own state (staging tree, ownership capture) only after verified termination. */
   release(): void | Promise<void>;
 }
@@ -203,7 +203,7 @@ export async function spawnMxcPluginChild(
   intent: MxcPluginChildIntent,
   /** Attached before the post-spawn recheck, so even a child terminated inside this call is reported. */
   onTerminating?: () => void,
-  retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void,
+  admission?: WindowsExtensionMxcAdmission & { readonly attempt: WindowsExtensionAttempt },
 ): Promise<MxcPluginChild> {
   const admitStart = bindAveHomeAuthority();
   const assertEntryAdmission = () => {
@@ -212,7 +212,6 @@ export async function spawnMxcPluginChild(
     return assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home: launch.home, temp: launch.temp });
   };
   let admitted: MxcConfinedChildSpawn;
-  let recheck: Omit<MxcProtectedNameProof, "release"> | undefined;
   try {
     const staging = assertEntryAdmission();
     const args = Object.freeze([...intent.args]);
@@ -245,27 +244,16 @@ export async function spawnMxcPluginChild(
       // Checked on a snapshot of the exact request admission later consumes, so this is the request that runs. A macOS
       // launch is composed from these very command, arguments and directory, so there is no request to compare.
       ...(process.platform === "win32" ? {
-        allowProtectedNameLimitation: intent.processEnv === undefined
-          && windowsExtensionCanClassifyProtectedName({ kind: "plugin-child" }),
-        ...(retainProtectedNameProof ? { onProtectedNamePreflight: (proof: Omit<MxcProtectedNameProof, "release">) => { recheck = proof; } } : {}),
+        ...(admission ? { windowsAttempt: admission.attempt } : {}),
+        ...(admission?.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+        ...(admission?.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
         assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
       } : {}),
     });
   } catch (error) {
     // Unverified startup cleanup keeps the planner's state: the process may still exist.
     if (error instanceof MxcProcessCleanupError) throw new PluginChildTerminationUnverifiedError(intent.pluginId, { cause: error });
-    const proof = recheck;
-    if (error instanceof MxcProtectedNameLimitationError && proof && retainProtectedNameProof) {
-      retainProtectedNameProof({
-        ...proof,
-        assertCurrent: () => {
-          launch.assertPreflightCurrent?.();
-          assertEntryAdmission();
-          proof.assertCurrent();
-        },
-        release: async () => { await launch.release(); },
-      });
-    } else await launch.release();
+    await launch.release();
     throw error;
   }
   const child = attachMxcPluginChild(admitted.process, {

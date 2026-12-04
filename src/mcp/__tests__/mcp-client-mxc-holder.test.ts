@@ -13,7 +13,6 @@ import { t } from "../../i18n/runtime.js";
 import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import type { WindowsExtensionAttempt, WindowsExtensionKey } from "../../permissions/windows-extension-lifecycle.js";
-import { userServerFingerprint } from "../user-server-trust.js";
 
 const state = vi.hoisted(() => ({
   selected: true,
@@ -40,10 +39,14 @@ vi.mock("../../permissions/windows-extension-lifecycle.js", async original => {
   return { ...actual, openWindowsExtensionAttempt: (...args: Parameters<typeof actual.openWindowsExtensionAttempt>) => {
     const attempt = actual.openWindowsExtensionAttempt(...args);
     if (!state.lifecycleGate) return attempt;
-    return { ...attempt, assertCreate: (route: Parameters<WindowsExtensionAttempt["assertCreate"]>[0]) => {
-      attempt.assertCreate(route);
-      state.lifecycleGate?.(args[0], route);
-    } };
+    const gate = (route: string) => state.lifecycleGate?.(args[0], route);
+    return {
+      ...attempt,
+      commitCreate: <T>(crossing: Parameters<WindowsExtensionAttempt["commitCreate"]>[0]) =>
+        attempt.commitCreate({ ...crossing, create: () => { gate(crossing.route); return crossing.create() as T; } }),
+      createChild: (route: "account" | "legacy", create: () => import("node:child_process").ChildProcess, relay?: boolean) =>
+        attempt.createChild(route, () => { gate(route); return create(); }, relay),
+    };
   } };
 });
 vi.mock("../../main/managed-child-processes.js", async (original) => {
@@ -59,11 +62,16 @@ vi.mock("../../main/windows-job-launcher.js", async (original) => ({
   resolveWindowsJobLauncher: () => "ave-job.exe",
 }));
 
-vi.mock("../../permissions/windows-extension-launch.js", async original => ({
-  ...await original<typeof import("../../permissions/windows-extension-launch.js")>(),
-  windowsExtensionPlatformCandidate: () => state.startTrusted.getMockImplementation() !== undefined,
-  startTrustedWindowsExtension: async (...args: unknown[]) => state.startTrusted(...args),
-}));
+vi.mock("../../permissions/windows-extension-launch.js", async original => {
+  const actual = await original<typeof import("../../permissions/windows-extension-launch.js")>();
+  return {
+    ...actual,
+    startWindowsExtension: (input: Parameters<typeof actual.startWindowsExtension>[0], adapter: Parameters<typeof actual.startWindowsExtension>[1]) =>
+      input && !adapter.mxcSelected() && state.startTrusted.getMockImplementation()
+        ? adapter.managed(managed => state.startTrusted({ ...input, ...managed.readDefinition() }, managed.mxc))
+        : actual.startWindowsExtension(input, adapter),
+  };
+});
 
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
   ...await original<typeof import("../../sandbox/wrap-bundled-command.js")>(),
@@ -134,8 +142,7 @@ const LEGACY_HANDSHAKE: Record<string, Handler> = {
 };
 
 function enterMockHost(attempt: WindowsExtensionAttempt): void {
-  attempt.enterHost({ policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
-    capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true });
+  attempt.enterHost();
 }
 
 function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>) {
@@ -170,7 +177,7 @@ afterEach(() => {
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
   it.each(["host", "mxc", "account", "legacy"] as const)("crosses the %s lifecycle gate before target creation", async route => {
-    const id = "lifecycle-gate-" + route;
+    const id = `lifecycle-gate-${route}`;
     const create = vi.fn((): never => { throw new Error("Fixture reached target creation"); });
     const gate = vi.fn(() => { throw new Error("Fixture stopped at the lifecycle gate"); });
     state.lifecycleGate = gate;
@@ -179,18 +186,16 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     state.gateActive = route === "account";
     if (route === "host") state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
       enterMockHost(attempt);
-      attempt.assertCreate("host");
-      create();
+      attempt.commitCreate({ route: "host", create });
     });
-    const startConfined = async ({ beforeCreate, refreshStillValid, assertStillValid }: {
-      beforeCreate?: () => Promise<void>; refreshStillValid?: () => Promise<void>; assertStillValid(phase?: "create"): void;
+    const startConfined = async ({ beforeCreate, refreshStillValid, assertStillValid, windowsAttempt }: {
+      beforeCreate?: () => Promise<void>; refreshStillValid?: () => Promise<void>; assertStillValid?(phase?: "create"): void; windowsAttempt: WindowsExtensionAttempt;
     }) => {
       expect(beforeCreate).toBeUndefined();
       expect(refreshStillValid).toBeUndefined();
-      assertStillValid();
+      assertStillValid?.();
       expect(gate).not.toHaveBeenCalled();
-      assertStillValid("create");
-      create();
+      windowsAttempt.commitCreate({ route, create });
     };
     state.holderSpawn.mockImplementation(startConfined);
     state.legacySpawn.mockImplementation(startConfined);
@@ -214,8 +219,8 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     const handshake = deferred<void>();
     stdin.once("data", () => handshake.resolve());
     state.selected = false;
-    state.legacySpawn.mockImplementation(({ assertStillValid }: { assertStillValid(phase: "create"): void }) => {
-      assertStillValid("create");
+    state.legacySpawn.mockImplementation(({ windowsAttempt }: { windowsAttempt: WindowsExtensionAttempt }) => {
+      windowsAttempt.createChild("account", () => child as unknown as import("node:child_process").ChildProcess, true);
       return { child, stdin, stdout, releaseHold: vi.fn() };
     });
     const connection = client(config);
@@ -240,65 +245,19 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       const create = vi.fn(() => { throw new Error("Fixture reached host create"); });
       state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
         enterMockHost(attempt);
-        attempt.assertCreate("host");
-        return create();
+        return attempt.commitCreate({ route: "host", create });
       });
       await expect(successor.connect()).rejects.toThrow("Trusted Windows extension start was refused");
       expect(create).not.toHaveBeenCalled();
 
       finishClose();
+      await Promise.resolve();
       await expect(successor.connect()).rejects.toThrow("Fixture reached host create");
       expect(create).toHaveBeenCalledOnce();
     } finally {
       if (!stdout.writableEnded) finishClose();
       await connecting;
       await successor.disconnect();
-    }
-  });
-
-  it("does not start a staged server when policy is withdrawn during the approval card", async () => {
-    const { McpManager } = await import("../mcp-manager.js");
-    const { McpGovernance } = await import("../mcp-governance.js");
-    const root = mkdtempSync(join(tmpdir(), "mcp-staged-policy-"));
-    const policyPath = join(root, "policy.json");
-    const policy = buildPolicy([]);
-    writeFileSync(policyPath, JSON.stringify(policy));
-    const governance = new McpGovernance(policyPath);
-    const config = { id: "staged-policy", transport: "stdio", command: process.execPath } as const;
-    const manager = new McpManager(governance, new ToolRegistry(), unusedNetworkFetch, join(root, "servers.json"),
-      undefined, undefined, {
-        getSecret: async () => userServerFingerprint(config), setSecret: async () => {}, deleteSecret: async () => {},
-      });
-    const shown = deferred<void>();
-    const answer = deferred<void>();
-    const startNative = vi.fn();
-    state.selected = false;
-    state.startTrusted.mockImplementation(async (input: { assertCurrent(): void; assertDenyRules(): void }) => {
-      input.assertDenyRules();
-      input.assertCurrent();
-      shown.resolve();
-      await answer.promise;
-      input.assertDenyRules();
-      input.assertCurrent();
-      startNative();
-      throw new Error("Fixture reached native start");
-    });
-    const connecting = manager.connectServer(config).catch(error => error);
-    try {
-      await Promise.race([shown.promise, connecting]);
-      expect(state.startTrusted).toHaveBeenCalledOnce();
-      writeFileSync(policyPath, JSON.stringify({
-        ...policy, globalRules: { ...policy.globalRules, allowUserApprovedServers: false },
-      }));
-      expect(governance.reloadPolicy()).toEqual([]);
-      answer.resolve();
-      const error = await connecting;
-      expect(startNative).not.toHaveBeenCalled();
-      expect(String(error)).toContain("policy");
-    } finally {
-      answer.resolve();
-      await connecting;
-      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -355,7 +314,9 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     const { process: pipes } = incumbent.holder;
     state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
       enterMockHost(attempt);
-      attempt.assertCreate("host");
+      attempt.commitCreate({ route: "host", create: () => {},
+        bindExit: () => pipes.completion.then(() => outcome),
+      });
       return { route: "ordinary-windows", process: {
       ...pipes, pid: pipes.id, exit: pipes.completion.then(() => ({ kind: outcome, code: 0 })),
       stop: async () => {
@@ -365,10 +326,10 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       },
     } };
     });
-    state.holderSpawn.mockImplementation(async ({ beforeCreate, assertStillValid }) => {
+    state.holderSpawn.mockImplementation(async ({ beforeCreate, windowsAttempt }) => {
       events.push("admitted");
       await beforeCreate?.();
-      assertStillValid("create");
+      windowsAttempt.commitCreate({ route: "mxc", create: () => {} });
       events.push("created");
       return replacement.holder;
     });
@@ -417,7 +378,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       return { route: "ordinary-windows",
       process: await startWindowsExtensionJob({
         image: process.execPath, cwd, args: [], environment: {},
-        signal: new AbortController().signal, assertCreate: () => attempt.assertCreate("host"),
+        signal: new AbortController().signal, attempt, assertCreate: () => {},
       }) };
     });
     await expect(mcp.connect()).rejects.toBeInstanceOf(MxcProcessCleanupError);
@@ -609,11 +570,13 @@ describe("contained MCP stdio server", () => {
     const id = "fs-startup-cleanup";
     const mcp = client({ id, command: process.execPath });
     const next = containedServer(LEGACY_HANDSHAKE);
-    state.holderSpawn.mockImplementationOnce(async (spec: { assertStillValid(phase: "create"): void }) => {
-      spec.assertStillValid("create");
+    state.holderSpawn.mockImplementationOnce(async (spec: { windowsAttempt: WindowsExtensionAttempt }) => {
+      spec.windowsAttempt.commitCreate({
+        route: "mxc", create: () => {}, bindExit: async () => "unconfirmed",
+      });
       throw new MxcProcessCleanupError("Startup cleanup unverified");
     }).mockImplementationOnce(async (spec: { assertStillValid(phase: "create"): void }) => {
-      spec.assertStillValid("create");
+      spec.assertStillValid?.("create");
       return next.holder;
     });
 

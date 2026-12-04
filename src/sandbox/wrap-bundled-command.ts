@@ -1,3 +1,5 @@
+import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
+import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
 import {
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyEntries,
@@ -37,7 +39,7 @@ import {
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
-import { isMxcHostLimitation, MxcProcessCleanupError, MxcProcessContractError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { posixExecutableReadRoot } from "../permissions/mxc-posix.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
 import { isWindowsPathAtOrUnder } from "../permissions/mxc-windows.js";
@@ -241,12 +243,11 @@ export async function spawnWindowsBundledProcess(input: {
   readonly egressOwner: WorkerEgressOwner;
   /** Recheck caller-owned admission at the queued grant and the actual spawn boundaries. */
   readonly assertStillValid?: (phase?: "create") => void;
-  /** Check the lifecycle owner immediately before sending the target create request. */
-  readonly assertRelayCreate?: () => void;
+  readonly assertRelayAdmission?: () => void;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
+  readonly windowsStartSignal?: AbortSignal;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
-  /** Report direct-child close even if the relay adapter subsequently rejects the launch. */
-  readonly onChildAcquired?: (child: ChildProcess) => void;
   readonly userHookShellPlan?: HostShellExecutionPlan;
   /** The owner also runs ASRT's per-command cleanup with the hold. */
   readonly ownsCommandSandbox?: boolean;
@@ -270,7 +271,6 @@ export async function spawnWindowsBundledProcess(input: {
   };
   const acquire = (running: ChildProcess): void => {
     child = running;
-    input.onChildAcquired?.(running);
     exit = observeManagedWindowsRelayExit(running, resources);
   };
   try {
@@ -292,7 +292,9 @@ export async function spawnWindowsBundledProcess(input: {
       extraEnv: { ...sandboxHome.env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsStdio: "relay",
-      assertRelayCreate: input.assertRelayCreate,
+      ...(input.assertRelayAdmission ? { assertRelayAdmission: input.assertRelayAdmission } : {}),
+      ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
+      ...(input.windowsStartSignal ? { windowsStartSignal: input.windowsStartSignal } : {}),
       // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
       cwd: input.cwd ?? sandboxHome.path,
       ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),
@@ -899,9 +901,10 @@ export interface MxcBundledHolderInput {
   readonly assertStillValid?: (phase?: "create") => void;
   readonly allowProtectedNameLimitation?: MxcConfinedChildSpec["allowProtectedNameLimitation"];
   readonly allowExternalImageLimitation?: boolean;
-  readonly retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
+  readonly assertDefinitionCurrent?: (prepared: WindowsExtensionInvocation) => void;
   /** A worker's declared control mode; required for the worker role. */
   readonly workerTransport?: MxcConfinedChildSpec["workerTransport"];
   /** The live holder this one descends from: row 2 refuses the start once it is gone and ends this holder with it. */
@@ -1003,7 +1006,6 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     }
   };
   let spawned: Awaited<ReturnType<typeof spawnMxcConfinedChild>>;
-  let recheck: Omit<MxcProtectedNameProof, "release"> | undefined;
   try {
     assertCwdInGrants();
     spawned = await spawnMxcConfinedChild({
@@ -1024,9 +1026,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
+      ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
+      ...(input.assertDefinitionCurrent ? { assertDefinitionCurrent: input.assertDefinitionCurrent } : {}),
       ...(input.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
       ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
-      ...(input.retainProtectedNameProof ? { onProtectedNamePreflight: (proof: Omit<MxcProtectedNameProof, "release">) => { recheck = proof; } } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
@@ -1034,19 +1037,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     });
   } catch (error) {
     // An unverified startup cleanup keeps the staging tree with the rest of the holder's resources.
-    const proof = recheck;
-    if (isMxcHostLimitation(error) && proof && input.retainProtectedNameProof) {
-      input.retainProtectedNameProof({
-        ...proof,
-        assertCurrent: () => {
-          if (admitAdapter().executable !== executable) throw new MxcProcessContractError("Container executable resolution changed before creation");
-          assertHolderStagingCurrent(staging);
-          assertCwdInGrants();
-          proof.assertCurrent();
-        },
-        release: () => removeHolderStaging(staging.root),
-      });
-    } else if (!(error instanceof MxcProcessCleanupError)) await removeHolderStaging(staging.root);
+    if (!(error instanceof MxcProcessCleanupError)) await removeHolderStaging(staging.root);
     throw error;
   }
   let releasing: Promise<void> | undefined;
