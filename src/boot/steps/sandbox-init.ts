@@ -10,6 +10,8 @@ import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRec
 import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import type { BootContext } from "../context.js";
+import type { SessionRepository } from "../../memory/session-repository.js";
+import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
 import {
   mxcShellCapability,
@@ -66,6 +68,19 @@ export function __resetBootMxcReleaseGateForTest(): void {
   unregisterBootReleaseGate = undefined;
 }
 
+export async function recoverBackgroundShellTranscripts(
+  sessions: readonly SessionRepository[], host?: MxcRuntimeHost, options?: { onlyVerifiedExits?: boolean },
+): Promise<void> {
+  const { sweepMxcBackgroundShells } = await import("../../permissions/mxc-background-shell-marker.js");
+  try {
+    await sweepMxcBackgroundShells(host, async (handle, recovery) => {
+      for (const repository of sessions) await repository.recoverBackgroundShell(handle, recovery);
+    }, options);
+  } catch (error) {
+    log.warn({ err: error }, "Background shell recovery could not be completed");
+  }
+}
+
 export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
   startupSignal?.throwIfAborted();
   const { settingsService, buildWorkerEgressAllowlists } = ctx;
@@ -98,6 +113,14 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     log.warn(message);
     logPermissionEvent("ave_home_privacy_refused", { sessionId: permissionLogId("extensions") }, "warn");
   });
+
+  if (process.platform === "darwin" || process.platform === "linux") {
+    const monitor = ctx.host.desktop?.powerMonitor;
+    if (monitor) {
+      const { backgroundShellManager } = await import("../../tools/shell-tools.js");
+      monitor.on("resume", backgroundShellManager.reconcileContainedShells);
+    }
+  }
 
   // On macOS/Linux, failed explicit activation aborts; failed settings activation warns and continues without isolation.
   // Windows failures always warn and continue; its runtime provides filesystem and network confinement without process isolation.

@@ -22,6 +22,9 @@ export interface ToolOutputCapture {
   readonly captureId: string;
   /** Session owner releases an output which will not enter durable history. */
   abandon?(): void;
+  /** Transfer the producer from turn-scoped cleanup to its continuing shell task. */
+  retainForShellTask?(): void;
+  read?(info: ToolOutputArtifactInfo): string | null;
   /** False asks the caller to pause both streams until waitForDrain settles. */
   append(chunk: Uint8Array): boolean;
   waitForDrain(): Promise<void>;

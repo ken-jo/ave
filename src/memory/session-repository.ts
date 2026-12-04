@@ -10,6 +10,7 @@ import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId } from "../shared/session-id.js";
+import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -514,6 +515,31 @@ function isToolResultRecord(value: unknown): value is Record<string, unknown> & 
   );
 }
 
+function recoverBackgroundShellRow(line: string, shellId: string, recovery: BackgroundShellRecovery): string {
+  if (!line.includes(shellId)) return line;
+  let row: unknown;
+  let result: unknown;
+  let contentSuffix: string;
+  try {
+    row = JSON.parse(line);
+    if (!isToolResultRecord(row) || row.toolName !== "bash") return line;
+    const suffixIndex = row.content.indexOf("\n");
+    const end = suffixIndex === -1 ? row.content.length : suffixIndex;
+    result = JSON.parse(row.content.slice(0, end));
+    contentSuffix = row.content.slice(end);
+  } catch {
+    return line;
+  }
+  if (!isRecord(result) || result.backgrounded !== true || result.shellId !== shellId ||
+    (result.status !== "running" && !(result.status === "interrupted" && result.reason === "host-exit" &&
+      result.recovery === "exit-unverified" && recovery === "exit-confirmed"))) return line;
+  const content = JSON.stringify({
+    backgrounded: true, shellId, status: "interrupted", reason: "host-exit", recovery,
+    disposition: "interrupted (app exited)",
+  }) + contentSuffix;
+  return JSON.stringify({ ...row, content });
+}
+
 function normalizeTruncatedInfo(value: unknown): ToolResultTruncatedInfo | null {
   if (!isRecord(value)) return null;
   const { originalLines, originalTokens, originalBytes, trimmedAt } = value;
@@ -917,6 +943,27 @@ export class SessionRepository {
       removeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId));
     }
     this.indexSessionForSearch(sessionId, messages);
+  }
+
+  /** Reconcile only saved result rows. No command output is recovered from the launcher. */
+  async recoverBackgroundShell({ sessionId, shellId }: BackgroundShellHandle, recovery: BackgroundShellRecovery): Promise<void> {
+    if (!isValidSessionId(sessionId)) throw new TypeError("Invalid background shell session");
+    const checkpoints = join(this.checkpointsDir, sessionId);
+    const paths = [
+      join(this.sessionsDir, `${sessionId}.jsonl`),
+      ...readdirIfPresent(checkpoints).filter((name) => /^\d+\.jsonl$/u.test(name)).map((name) => join(checkpoints, name)),
+    ];
+    for (const path of paths) {
+      if (!statPathIfPresent(path)) continue;
+      await withFileLock(path, async () => {
+        const raw = readUtf8FileIfPresent(path);
+        if (raw === null) return;
+        const updated = raw.split("\n").map((line) => recoverBackgroundShellRow(line, shellId, recovery)).join("\n");
+        if (updated === raw) return;
+        writeUtf8FileAtomicSync(path, updated);
+        transcriptWriteStates.delete(path);
+      });
+    }
   }
 
   // Rewrite through temp, fsync, and rename so crashes retain a complete prior transcript.
@@ -1358,6 +1405,7 @@ export class SessionRepository {
     return {
       captureId: capture.captureId,
       abandon: () => { pending.delete(capture.captureId); },
+      read: (info) => info.captureId === capture.captureId ? this.toolOutputArtifacts.read(sessionId, toolUseId, info) : null,
       append: (chunk) => capture.append(chunk),
       waitForDrain: () => capture.waitForDrain(),
       finish: async (interrupted) => {

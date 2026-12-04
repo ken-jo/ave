@@ -83,7 +83,7 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
   it("grants a verified workload through the caller's final check while the staged cwd still matches", async () => {
     const authorize = vi.fn((grant: () => boolean) => Promise.resolve(grant()));
     const { header, key, control, hostFrames, finish } = launchShell({ authorize, cwdIdentity: ownCwdIdentity() });
-    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified" }, key, "supervisor"));
     await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
     control.push(encodeMxcFrame({ ...header, sequence: 1, type: "shell-ready", id: 7 }, key, "supervisor"));
     const exit = encodeMxcFrame({ ...header, sequence: 2, type: "exit", exitCode: 197, timedOut: false }, key, "supervisor");
@@ -97,7 +97,7 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
     ["the staged cwd no longer matches", (grant: () => boolean) => Promise.resolve(grant()), () => ({ ...ownCwdIdentity(), ino: "1" })],
   ] as const)("withholds the grant and stops the run when %s, reporting nothing ran", async (_case, authorize, identity) => {
     const { header, key, control, hostFrames, finish } = launchShell({ authorize, cwdIdentity: identity() });
-    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified" }, key, "supervisor"));
     await vi.waitFor(() => expect(hostFrames()).toContain("stop"));
     expect(hostFrames()).not.toContain("spawn-authorized");
     const stopped = encodeMxcFrame({ ...header, sequence: 1, type: "stopped", spawnPendingAtCancellation: false }, key, "supervisor");
@@ -110,7 +110,7 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
       return Promise.reject(new Error("late failure after the grant"));
     };
     const { header, key, control, hostFrames, finish } = launchShell({ authorize, cwdIdentity: ownCwdIdentity() });
-    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified" }, key, "supervisor"));
     await vi.waitFor(() => expect(hostFrames()).toContain("spawn-authorized"));
     // The run may have started; whatever stops it is an ordinary stop, not a grant that was never given.
     const stopped = encodeMxcFrame({ ...header, sequence: 1, type: "stopped", spawnPendingAtCancellation: false }, key, "supervisor");
@@ -121,14 +121,14 @@ describe.runIf(process.platform !== "win32")("macOS shell grant before user code
 
   it("reports channel loss after the grant and before ready", async () => {
     const { header, key, control, hostFrames, finish } = launchShell({ cwdIdentity: ownCwdIdentity() });
-    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified" }, key, "supervisor"));
     await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
     expect(await finish()).toMatchObject({ code: null, startFailed: true, rejected: false, grantSent: true });
   });
 
   it("reports a contract stop receipt after the grant and before ready", async () => {
     const { header, key, control, hostFrames, finish } = launchShell({ cwdIdentity: ownCwdIdentity() });
-    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified", id: 7 }, key, "supervisor"));
+    control.push(encodeMxcFrame({ ...header, type: "shell-cwd-verified" }, key, "supervisor"));
     await vi.waitFor(() => expect(hostFrames()).toEqual(["shell-start", "spawn-authorized"]));
     const failure = { type: "error", code: "contract", message: "Control channel failed" } as const;
     const stopped = encodeMxcFrame({ ...header, sequence: 1, ...failure }, key, "supervisor");

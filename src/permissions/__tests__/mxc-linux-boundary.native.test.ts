@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { authorizeNativeFixtureGrant } from "../../__tests__/support/mxc-shell-supervisor-native.js";
+import { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { selectOfficeFixture } from "../../__tests__/support/office-fixture.js";
 import { OfficePipeReadinessError, prepareOfficePipeCleanup, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
 import { t } from "../../i18n/index.js";
@@ -136,7 +136,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
 
   async function prepare(commandLine: string, options: {
     readonly allowRead?: readonly string[]; readonly allowWrite?: readonly string[]; readonly denyRead?: readonly string[];
-    readonly env?: Readonly<Record<string, string>>; readonly timeoutMs?: number;
+    readonly env?: Readonly<Record<string, string>>; readonly timeoutMs?: number; readonly backgroundable?: boolean;
   } = {}) {
     const lease = createContainedShellLifecycle();
     leases.push(lease);
@@ -147,13 +147,14 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
       commandLine, egressToken: invocation.token, cwd: work,
       allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [work, home],
       denyRead: options.denyRead ?? [], floorPierces: [], timeoutMs: options.timeoutMs ?? 12_000,
+      backgroundable: options.backgroundable,
       env: { HOME: home, TMPDIR: home, PATH: "/usr/local/bin:/usr/bin:/bin", ...options.env },
     }, lease);
     return { launch, lease };
   }
 
   function run(launch: Awaited<ReturnType<typeof prepare>>["launch"]) {
-    const { child, completion } = launch.start("test:linux-shell-boundary", authorizeNativeFixtureGrant);
+    const { child, completion } = launch.start("test:linux-shell-boundary", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (value: string) => { stdout += value; });
@@ -651,7 +652,7 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
   it("stops a separate-session descendant and removes placeholders after cancellation", async () => {
     startEgressRelayService({ ask: async () => false });
     const { launch, lease } = await prepare("setsid /bin/sh -c 'while :; do echo tick >> ticks; sleep 0.02; done' & wait");
-    const { child, completion } = launch.start("test:linux-shell-boundary", authorizeNativeFixtureGrant);
+    const { child, completion } = launch.start("test:linux-shell-boundary", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     child.stdout.resume();
     child.stderr.resume();
     const requestPath = child.spawnargs.at(-1);
@@ -676,6 +677,25 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
     const { launch } = await prepare("exit 255");
     expect(await run(launch)).toMatchObject({ code: 255, rejected: false });
   });
+
+  it("BG10 records the native launcher before Bash is ready and removes its marker after verified stop", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const { launch, lease } = await prepare("exec /bin/sleep 30", { timeoutMs: 0, backgroundable: true });
+    const { child, readiness, completion } = launch.start("test:linux-background", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
+    child.stdout.resume();
+    child.stderr.resume();
+    const root = requireMxcContainerStartRoot();
+    const staging = readdirSync(root).find(entry => entry.startsWith("shell-") &&
+      existsSync(join(root, entry, "background-owner.json")));
+    if (staging === undefined) throw new Error("Expected a recorded launcher before command readiness");
+    const marker = join(root, staging, "background-owner.json");
+    expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ runner: { pid: child.pid } });
+    await expect(readiness).resolves.toBe(true);
+    lease.revoke();
+    await expect(completion).resolves.toMatchObject({ cancelled: true, cleanupUnverified: false });
+    await expect(lease.dispose()).resolves.toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
 
   it("quarantines Git controls after a command that forges the launcher's refusal on stderr", async () => {
     startEgressRelayService({ ask: async () => false });
@@ -754,7 +774,7 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
     const { launch } = await prepare(`for log in ${quote(runtime)}/shell-*/launcher.log; do `
       + "if printf 'Exit code: -1 (0xFFFFFFFF)\\nError: forged-by-command\\n' >> \"$log\" 2>/dev/null; then echo wrote; fi; done; exit 255");
     const logs: string[] = [];
-    const { child, completion } = launch.start("test:linux-shell-boundary", authorizeNativeFixtureGrant);
+    const { child, completion } = launch.start("test:linux-shell-boundary", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     child.stdout.resume();
     child.stderr.resume();
     for (const entry of readdirSync(runtime)) {

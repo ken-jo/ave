@@ -13,6 +13,8 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
+import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
@@ -22,6 +24,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { detectHostMxcMacShellSupport } from "../../permissions/mxc-macos.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
+import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { isWindowsPathAtOrUnder } from "../../permissions/mxc-windows.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import * as policyHome from "../../shared/policy-home.js";
@@ -33,10 +36,12 @@ import { WINDOWS_WORKBOOK_IDENTITY_ENV, XLSX_EDIT_LIMITS } from "../../shared/xl
 import * as mxcShellLaunch from "../mxc-shell-launch.js";
 import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { parseTableDocument } from "../table-document-reader.js";
-import { runWithAgentObservationInvocation, runWithAgentObservationTurn, setAgentObservationSink } from "../agent-observation-context.js";
+import { setAgentObservationSink } from "../agent-observation-context.js";
 import type { DocumentEditJournalRecord } from "../../shared/document-edit-journal.js";
 
 // Unsupported host tiers carry a per-test skip reason; integrity, probe and execution failures remain failures.
+withSourceHostResources();
+
 describe("native governed XLSX command", () => {
   it("passes the real shell policy and confines the shipped runtime command", async (testContext) => {
     // Native realpath matches the journal's target (8.3 TEMP names expand).
@@ -186,11 +191,10 @@ describe("native governed XLSX command", () => {
         revokeInvocation: () => {},
         finishTurn: () => {},
       });
-      const result = await runWithAgentObservationTurn({ sessionId: "sandbox-workbook-session", turnId: "sandbox-workbook-turn" }, () =>
-        runWithAgentObservationInvocation({ sessionId: "sandbox-workbook-session", toolUseId: "sandbox-workbook-edit", commandRoute: undefined }, () =>
-          tool.execute({ command: commandFor(path), timeoutSeconds }, context),
-        ),
-      );
+      const result = await runAdmittedAgentWork({
+        sessionId: "sandbox-workbook-session", turnId: "sandbox-workbook-turn", toolUseId: "sandbox-workbook-edit",
+        commandRoute: getHostShellExecutionPlanAuditProjection(context.hostShellExecutionPlan).route,
+      }, () => tool.execute({ command: commandFor(path), timeoutSeconds }, context));
       setAgentObservationSink(undefined);
       expect.soft(result.isError, result.output).toBe(false);
       expect.soft(result.metadata?.sandboxed, result.output).toBe(true);

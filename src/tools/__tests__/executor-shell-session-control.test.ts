@@ -13,6 +13,10 @@ import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { backgroundShellManager, createBashKillTool } from "../shell-tools.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+
+withSourceHostResources();
 
 describe("ToolExecutor background shell session control", () => {
   let dir: string;
@@ -104,6 +108,27 @@ describe("ToolExecutor background shell session control", () => {
     expect(result.is_error).toBe(true);
     expect(child.kill).not.toHaveBeenCalled();
     expect(backgroundShellManager.read("owner", shellId)?.status).toBe("running");
+  });
+
+  it("BG5 lets the owning session stop a contained command without a start approval", async () => {
+    permissions.setMode("strict");
+    const outcome = deferred<{ status: "killed"; cleanupUnverified: boolean; exitCode: null }>();
+    const stop = vi.fn(() => outcome.resolve({ status: "killed", cleanupUnverified: false, exitCode: null }));
+    shellId = backgroundShellManager.registerContained({
+      sessionId: "owner", command: "contained command", cwd: dir, startedAt: new Date().toISOString(),
+      stop, completion: outcome.promise, initialOutput: "", outputStart: 0,
+    });
+    try {
+      expect((await kill("another-session")).is_error).toBe(true);
+      expect(stop).not.toHaveBeenCalled();
+      const result = await kill("owner");
+      expect(result.is_error).toBeFalsy();
+      expect(JSON.parse(String(result.content))).toMatchObject({ shellId, status: "killed" });
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      outcome.resolve({ status: "killed", cleanupUnverified: false, exitCode: null });
+      await backgroundShellManager.stopSessionContainedShells("owner");
+    }
   });
 
   it.each(["command", "cmd", "script", "shellCommand"])(

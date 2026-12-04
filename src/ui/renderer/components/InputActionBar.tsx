@@ -39,7 +39,7 @@ import { errorMessage } from "../../../shared/error-message.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
-import { ShellTaskCommands, useShellTasks } from "./ShellTasksPanel.js";
+import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
@@ -1079,8 +1079,9 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
 
 export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
   const { t } = useTranslation();
-  const { open, handleOpenChange, list, actionError, working, handleAction } = useShellTasks(props);
+  const { open, handleOpenChange, list, actionError, working, handleAction, refresh, loadOutput } = useShellTasks(props);
   const tasks = list && list.status !== "failed" ? list.tasks : null;
+  const backgroundCount = tasks?.filter((task) => task.status === "running" && task.backgrounded).length ?? 0;
   let status = t("shellTasks.listLoading");
   if (list?.status === "failed") status = t("shellTasks.listFailed");
   if (tasks) {
@@ -1089,15 +1090,22 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
     if (list?.status === "stale") status = `${status} ${t("shellTasks.listStale")}`;
   }
   return (
+    <>
+    {props.api.shellTasks && backgroundCount > 0 && <Button variant="ghost" size="sm"
+      aria-expanded={open} onClick={() => handleOpenChange(!open)}>{t("shellTasks.runningCount", { count: backgroundCount })}</Button>}
     <ShortcutsButton open={open} onOpenChange={handleOpenChange}>
       <div className="mt-1 min-w-0 border-t border-border pt-1">
         <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
         <ComposerCommandDisclosure status={status}>
-          {tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} />}
+          {props.api.shellTasks
+            ? <ShellTasksScope api={props.api.shellTasks} sessionId={props.sessionId} open={open}
+                tasks={tasks ?? []} working={working} handleAction={handleAction} refresh={refresh} loadOutput={loadOutput} />
+            : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} loadOutput={loadOutput} />}
         </ComposerCommandDisclosure>
         {actionError && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
       </div>
     </ShortcutsButton>
+    </>
   );
 }
 

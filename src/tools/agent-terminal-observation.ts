@@ -12,7 +12,7 @@ export type AgentTerminalObservationInput = {
   outputHeld?: true;
 } & ({ kind: "shell"; readonly route: CommandRoute } | { kind: "terminal"; readonly route: undefined });
 
-export interface ObservedCommandExit extends Pick<TerminalObservedCommand, "exitCode" | "timedOut" | "signal"> {
+export interface ObservedCommandExit extends Pick<TerminalObservedCommand, "exitCode" | "timedOut" | "signal" | "cleanupUnverified"> {
   status?: Exclude<TerminalObservedCommand["status"], "running" | "not-run">;
 }
 
@@ -27,6 +27,7 @@ export interface AgentTerminalObservationLease {
   /** Settles against the issued route captured when this lease opened. */
   finish(outcome: ObservedCommandOutcome): void;
   setNextCwd?(cwd: string): void;
+  markBackground?(shellId: string, holdsHostGit?: boolean): void;
   bindEgress(token: string, attribution?: TerminalObservationDecision["attribution"]): void;
   /** After the command finished: publish held output if the result was validated, otherwise discard it. Only for `outputHeld` leases. */
   releaseHeldOutput(validated: boolean): void;

@@ -8,10 +8,14 @@ import { EXTENSION_START_CONSENT_REQUIRED_CODE } from "../extension-start-consen
 import { ensureAveHomePrivate, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest, setAveHomePrivacyRefusalReporter } from "../../shared/ave-home.js";
 import { useTempDirs, useTempPaths } from "../../__tests__/test-helpers.js";
 import * as policyHome from "../../shared/policy-home.js";
+import * as hostScriptRuntime from "../../main/host-script-runtime.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive, resetAsrtSandbox, wrapWorkerCommand, wrapTerminalCommand, grantWindowsWorkerFilesystemAccess } from "../asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
 import { readAsrtWindowsStatus } from "../asrt-windows-support.js";
+
+withSourceHostResources();
 
 const runtime = vi.hoisted(() => ({ initialize: vi.fn(), wrap: vi.fn() }));
 
@@ -43,8 +47,14 @@ const home = useTempPaths("ave-home-confinement-", ".ave");
 const policyFixture = useTempDirs("confinement-stamp-floor-");
 
 beforeEach(() => {
-  const profile = ORIGINAL_PLATFORM === "win32" ? join(policyFixture(), "alice") : "C:\\Users\\alice";
+  const root = policyFixture();
+  const profile = ORIGINAL_PLATFORM === "win32" ? join(root, "alice") : "C:\\Users\\alice";
   if (ORIGINAL_PLATFORM === "win32") mkdirSync(profile);
+  // Source resources register native helpers. Keep the script deny target in scratch
+  // so a checkout under the account home never becomes a stamp target.
+  const scripts = join(root, "skill-scripts");
+  mkdirSync(scripts);
+  vi.spyOn(hostScriptRuntime, "hostScriptWriteDenyPaths").mockReturnValue([scripts]);
   vi.stubEnv("HOME", profile);
   vi.stubEnv("USERPROFILE", profile);
   vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([profile]);

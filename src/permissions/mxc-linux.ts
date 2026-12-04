@@ -76,7 +76,12 @@ export function writeLinuxShellEnvironment(child: ChildProcess, bytes: Buffer): 
   if (!(pipe instanceof Writable)) throw new Error("Linux container launcher has no environment socket");
   // A launcher that exits early closes the reading end; its own outcome reports that.
   pipe.on("error", () => {});
-  pipe.end(bytes);
+  pipe.end(Buffer.concat([Buffer.from(`grant ${bytes.length}\n`), bytes, Buffer.from(".")]));
+}
+
+/** Refuses the environment grant by closing its socket without sending a frame. */
+export function closeLinuxShellEnvironment(child: ChildProcess): void {
+  child.stdio.at(LINUX_SHELL_ENVIRONMENT_FD)?.destroy();
 }
 
 /** Descriptors 3 to 8 of a launcher spawn: the ready pipe at {@link LINUX_SHELL_READY_FD}, nothing else. */
@@ -334,19 +339,20 @@ export function buildBubblewrapShellRequest(input: {
   const port = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
   if (!Number.isInteger(port) || port > 65535) throw new Error("Container proxy must be an IPv4 loopback listener");
   const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore(input);
-  // The environment arrives on its descriptor, a socket Ave writes and closes, which the shell reads whole and closes
-  // before the command. It is read into the positional parameters, never a named variable the environment could
-  // hold; the trailing `.` proves the read finished and keeps trailing newlines. The script is loaded once in a
-  // subshell first: bash started as `sh` ends the shell on a failed assignment even under `command`, and only a
-  // subshell lets the bootstrap report it. The script is only exports, so the second load does the same. The ready
-  // byte follows the load.
+  // EOF only closes the release channel. The host must send the byte count, environment and terminator.
+  // The final dot preserves trailing newlines through command substitution. Check the frame before evaluating
+  // any exports. A subshell catches failed assignments even when the POSIX shell treats them as fatal.
   const fd = LINUX_SHELL_ENVIRONMENT_FD;
   const ready = LINUX_SHELL_READY_FD;
   const failed = LINUX_SHELL_ENVIRONMENT_FAILED_CODE;
-  const bootstrap = `set -- "$(/bin/cat <&${fd} && printf .)" && exec ${fd}<&- || exit ${failed}\n`
-    + `case $1 in *.) ;; *) exit ${failed} ;; esac\n`
-    + `(command eval "\${1%.}") || exit ${failed}\n`
-    + `command eval "\${1%.}" || exit ${failed}\n`
+  const bootstrap = `frame=$(/bin/cat <&${fd}) && exec ${fd}<&- || exit ${failed}\n`
+    + 'set -- "$frame"\nunset frame\n'
+    + `case $1 in *"\n"*.) ;; *) exit ${failed} ;; esac\n`
+    + `set -- "\${1%%\n*}" "\${1#*\n}"\n`
+    + `set -- "$1" "\${2%.}"\n`
+    + `(LC_ALL=C; export LC_ALL; [ -n "$2" ] && [ "grant \${#2}" = "$1" ]) || exit ${failed}\n`
+    + `(command eval "$2") || exit ${failed}\n`
+    + `command eval "$2" || exit ${failed}\n`
     + "set --\n"
     + `printf '\\n' >&${ready} && exec ${ready}>&- || exit ${failed}\n`
     + `export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1\n${input.commandLine}`;

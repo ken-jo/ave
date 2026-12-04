@@ -1,3 +1,4 @@
+import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Side chat owns independent loops and streams; never mutate the main conversation.
 import { ipcMain } from "electron";
@@ -46,10 +47,10 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     return held && owner?.id === held.windowId && held.loop.getSessionId() === expectedSessionId && !held.loop.isSessionTransitioning()
       ? expectedSessionId : null;
   };
-  ipcMain.handle(CHANNELS.sidechat.listShellTasks, (e, expectedSessionId: unknown) => {
+  ipcMain.handle(CHANNELS.sidechat.listShellTasks, (e, expectedSessionId: unknown, outputFor: unknown) => {
     if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.listShellTasks); return []; }
     const sessionId = shellTaskSession(e.sender, expectedSessionId);
-    return sessionId === null ? [] : listShellTasks(sessionId);
+    return sessionId === null ? [] : listShellTasks(sessionId, shellTaskOutputTarget(outputFor));
   });
   ipcMain.handle(CHANNELS.sidechat.controlShellTask, (e, expectedSessionId: unknown, action: unknown, shellId?: unknown) => {
     if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.controlShellTask); return UNAUTHORIZED_FRAME; }

@@ -33,6 +33,11 @@ describe("TOOL_TIMEOUT_POLICY — single source of truth invariants", () => {
     expect(resolveShellTimeoutMs(3_000_000)).toBe(MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs);
     expect(resolveShellTimeoutMs(120)).toBe(120_000);
   });
+  it("keeps headless background deadlines ordered and contained stop waiting bounded", () => {
+    expect(TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundDefaultMs).toBe(1_800_000);
+    expect(TOOL_TIMEOUT_POLICY.containedHeadlessBackgroundMaxMs).toBe(7_200_000);
+    expect(TOOL_TIMEOUT_POLICY.containedBackgroundStopWaitMs).toBeLessThan(TOOL_TIMEOUT_POLICY.globalCeilingMs);
+  });
   it("no shell max exists — a timed-out call must be able to retry with a larger budget", () => {
     expect("shellMaxMs" in TOOL_TIMEOUT_POLICY).toBe(false);
   });

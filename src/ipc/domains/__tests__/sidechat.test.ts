@@ -926,11 +926,17 @@ describe("pane chats are their own conversations", () => {
     await sendFrom({ input: "rail" });
     await sendFrom({ input: "pane", surface: PANE_A });
     const paneSessionId = pane(PANE_A)!.getSessionId();
+    const listHandler = handlers.get(CHANNELS.sidechat.listShellTasks);
+    if (!listHandler) throw new Error("Missing side chat shell task handler");
     const list = vi.spyOn(shellTasks, "listShellTasks").mockReturnValue([]);
     const control = vi.spyOn(shellTasks, "controlShellTask").mockReturnValue({ ok: true, shellId: "owned-shell" });
     try {
-      expect(handlers.get(CHANNELS.sidechat.listShellTasks)!(ev("file:///index.html"), RAIL_SESSION)).toEqual([]);
-      expect(list).toHaveBeenCalledWith(RAIL_SESSION);
+      expect(listHandler(ev("file:///index.html"), RAIL_SESSION)).toEqual([]);
+      expect(list).toHaveBeenLastCalledWith(RAIL_SESSION, null);
+      expect(listHandler(ev("file:///index.html"), RAIL_SESSION, "owned-shell")).toEqual([]);
+      expect(list).toHaveBeenLastCalledWith(RAIL_SESSION, "owned-shell");
+      expect(listHandler(ev("file:///index.html", 2), paneSessionId, "owned-shell")).toEqual([]);
+      expect(list).toHaveBeenCalledTimes(2);
       expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html"), paneSessionId, "background")).toEqual({ ok: true, shellId: "owned-shell" });
       expect(control).toHaveBeenCalledWith(paneSessionId, "background", undefined);
       expect(handlers.get(CHANNELS.sidechat.controlShellTask)!(ev("file:///index.html", 2), paneSessionId, "background")).toEqual({ ok: false, error: "session-changed" });

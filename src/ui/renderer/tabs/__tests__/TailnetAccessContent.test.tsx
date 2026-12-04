@@ -226,13 +226,15 @@ describe("TailnetAccessContent", () => {
     const { api } = makeApi();
     render(<TailnetAccessContent api={api} />);
     await screen.findByTestId("tailnet-setup-status-url");
-    vi.mocked(api.tailnetObserver.snapshot).mockResolvedValue({
-      ok: true, snapshot: { ...configuredObserver(), verifiedWebOrigin: null },
-    });
+    const probe = deferred<Awaited<ReturnType<typeof api.tailnetObserver.snapshot>>>();
+    vi.mocked(api.tailnetObserver.snapshot).mockReturnValueOnce(probe.promise);
     fireEvent.click(screen.getByTestId("tailnet-access-create-invitation"));
 
     const invite = await screen.findByTestId("tailnet-access-issued-invitation");
-    expect(api.tailnetObserver.snapshot).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(api.tailnetObserver.snapshot).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      probe.resolve({ ok: true, snapshot: { ...configuredObserver(), verifiedWebOrigin: null } });
+    });
     expect(within(invite).queryByRole("img")).toBeNull();
     expect(within(invite).getByTestId("tailnet-access-invitation-code")).toBeVisible();
   });

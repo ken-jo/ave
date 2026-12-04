@@ -20,6 +20,7 @@ import { unavailableSecretEncryption } from "../../../__tests__/support/host-run
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SECURITY_FEATURE_KEYS } from "../../../shared/security-settings.js";
 import * as backgroundFeatures from "../../../permissions/windows-background-features.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
@@ -62,6 +63,8 @@ vi.mock("../../../shared/ave-home.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../shared/ave-home.js")>(),
   isAveHomePrivacyVerifiedAtBoot: () => true,
 }));
+
+withSourceHostResources();
 
 let userDataPath: string;
 let stopSettingsListener: (() => void) | undefined;
@@ -231,6 +234,20 @@ describe("shell sandbox checkbox write", () => {
       expect(reread.get("features")?.pluginWorkerConfinement).toBe(workers);
     },
   );
+
+  it("defaults isolated command local ports off and persists a desktop-approved change", async () => {
+    const f = await setup();
+    expect(f.settingsService.get("features")?.isolatedCommandLocalPorts).toBe(false);
+    const patch = { features: { isolatedCommandLocalPorts: true } };
+    expect(await f.invoke(PERMISSIONS.updateSecuritySettings, { patch, intent: USER_INTENT }))
+      .toMatchObject({ ok: false, error: "user-keyboard-required" });
+    expect(f.settingsService.get("features")?.isolatedCommandLocalPorts).toBe(false);
+    expect(await f.updateSecurity(patch)).toMatchObject(patch);
+    const reread = new SettingsService({ userDataPath, encryption: unavailableSecretEncryption });
+    expect(reread.get("features")?.isolatedCommandLocalPorts).toBe(true);
+    expect(await f.updateSecurity({ features: { isolatedCommandLocalPorts: false } }))
+      .toMatchObject({ features: { isolatedCommandLocalPorts: false } });
+  });
 
   it.each(SECURITY_FEATURE_KEYS)("refuses protected feature %s through generic settings updates", async (key) => {
     const f = await setup();

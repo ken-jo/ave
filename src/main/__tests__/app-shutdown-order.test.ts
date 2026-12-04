@@ -55,6 +55,7 @@ const waitForAllBrokerCleanup = vi.fn(async () => {
   return brokerCleanupReports;
 });
 const stopAllHeldShells = vi.fn(async (_signal: AbortSignal) => {});
+const stopAllContainedBackground = vi.fn(async (_signal: AbortSignal) => {});
 
 vi.mock("electron", () => ({ app: { exit: vi.fn() }, ipcMain: { handle: vi.fn() } }));
 vi.mock("../../lib/logger.js", () => ({
@@ -94,6 +95,7 @@ vi.mock("../../tools/shell-tools.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../tools/shell-tools.js")>(),
   backgroundShellManager: {
     stopAllHeldShells: (signal: AbortSignal) => stopAllHeldShells(signal),
+    stopAllContainedBackground: (signal: AbortSignal) => stopAllContainedBackground(signal),
     disposeAllBrokerShells: (signal?: AbortSignal) => disposeAllBrokerShells(signal),
     waitForAllBrokerCleanup: () => waitForAllBrokerCleanup(),
   },
@@ -148,6 +150,7 @@ async function configuredShutdown() {
 function makeServices() {
   return {
     shutdown: vi.fn(async () => { calls.push("servicesShutdown"); }),
+    finalizeBackgroundShellsForExit: vi.fn(async () => { calls.push("persistBackgroundDispositions"); }),
     approvalGate: { disposeAll: vi.fn(() => { calls.push("cancelApprovals"); }) },
     askUserQuestionGate: { disposeAll: vi.fn(() => { calls.push("cancelQuestions"); }) },
     pluginRuntime: {
@@ -424,6 +427,29 @@ describe("OS sandbox release at quit", () => {
     expect(calls.indexOf("stopPluginRuntime")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
     expect(calls.indexOf("releaseOsSandbox")).toBeLessThan(calls.indexOf("closeHost"));
     expect(calls.at(-1)).toBe("closeFileLogSink");
+  });
+
+  it("writes background dispositions after the transcript writers and native stop settle", async () => {
+    const services = makeServices();
+    const nativeStop = deferred<void>();
+    stopAllContainedBackground.mockImplementationOnce(async () => {
+      await nativeStop.promise;
+      calls.push("nativeStopSettled");
+    });
+    getServices.mockReturnValue(services);
+    vi.resetModules();
+    const shutdown = await configuredShutdown();
+    const stopping = shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
+    try {
+      await vi.waitFor(() => expect(services.shutdown).toHaveBeenCalledOnce());
+      expect(services.finalizeBackgroundShellsForExit).not.toHaveBeenCalled();
+    } finally {
+      nativeStop.resolve(undefined);
+      expect(await stopping).toBe("completed");
+    }
+    expect(services.finalizeBackgroundShellsForExit).toHaveBeenCalledOnce();
+    expect(calls.indexOf("servicesShutdown")).toBeLessThan(calls.indexOf("persistBackgroundDispositions"));
+    expect(calls.indexOf("nativeStopSettled")).toBeLessThan(calls.indexOf("persistBackgroundDispositions"));
   });
 
   it("reports a failed reset as a failed shutdown rather than a clean one", async () => {

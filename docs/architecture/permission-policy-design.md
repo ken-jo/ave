@@ -1751,6 +1751,13 @@ host routes, final policy validation and native spawn share the same serial
 queue. The sandbox and container routes run their own synchronous identity and
 hold checks immediately before spawn.
 
+On macOS and Linux, a background Bash block uses the same issued selection and
+start approval as a foreground block. Moving an eligible running block to the
+background transfers its lifetime without spawning again. Subsequent policy or
+route changes apply to future commands. The invocation proxy evaluates each
+connection under current egress policy, with approval delivery scoped to the
+owning conversation. A one-use launch permit remains foreground-only.
+
 A sandbox requested but unavailable carries `fallbackReason: "requested-sandbox-unavailable"`
 and `sandboxed: false` in its host execution plan. The card, model environment
 and tool result disclose the missing isolation. Explicit environment activation

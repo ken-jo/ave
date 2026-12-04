@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "../i18n/index.js";
+import { isAppShutdownStarted } from "../main/app-state.js";
 import { getHostResources } from "../main/host-resources.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
   getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
 } from "../permissions/asrt-sandbox.js";
+import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
+import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
 import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
@@ -21,6 +24,7 @@ import { buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, rest
 import { startMxcLinuxShell } from "../sandbox/linux-container-shell.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { getPolicyHome } from "../shared/policy-home.js";
+import type { BackgroundShellHandle } from "../shared/shell-tasks.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { containerShellEnvironment, shellPolicyModel, type PrepareMxcShellLaunchInput } from "./mxc-shell-launch.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
@@ -32,6 +36,8 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
   readonly floorPierces: readonly string[];
   /** An identity already bound to this cwd, such as the approved directory of a permit; the staged one must equal it. */
   readonly cwdIdentity?: ShellWorkingDirectoryIdentity;
+  readonly backgroundable?: boolean;
+  readonly backgroundHandle?: BackgroundShellHandle;
 }
 
 export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
@@ -39,10 +45,16 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   if (capability?.platform !== "darwin" && capability?.platform !== "linux") throw new Error("POSIX container shell route is unavailable");
   const linux = capability.platform === "linux";
   const runtimeRoot = requireMxcContainerStartRoot();
+  let requestHandedOff = false;
+  let verifiedExit = false;
   const egress = openShellEgressAdmission({
     token: input.egressToken, lifecycle,
     isRouteCurrent: () => detectMxcShellCapability() === capability,
     assertPlatform: () => { requireMxcContainerStartRoot(); },
+    proxyPortRetention: linux ? undefined : () => {
+      if (!requestHandedOff) return undefined;
+      return verifiedExit ? "quarantine" : "until-quit";
+    },
   });
   const { assertAdmission } = egress;
   assertAdmission();
@@ -102,9 +114,18 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     ? { grants: held.grants, ...buildBubblewrapShellRequest({
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
-    : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url }), environment: undefined };
+    : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
+      allowLocalPorts: seatbeltLocalPortsEnabled() }), environment: undefined };
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
-  lifecycle.defer(() => rm(staging, { recursive: true }));
+  let marked = false;
+  lifecycle.defer(() => {
+    if (!marked) return rm(staging, { recursive: true });
+    if (verifiedExit) return finishMxcBackgroundShell(staging, isAppShutdownStarted());
+  });
+  const recordOwner = (pid: number, executable: string): void => {
+    recordMxcBackgroundShell(staging, pid, executable, input.backgroundHandle);
+    marked = true;
+  };
   // macOS stages the cwd identity its supervisor and workload compare again; Linux stages the request alone, as before.
   const shellStart = cwdIdentity === undefined ? undefined : await stageMxcShellRequest(join(staging, "request.json"), request, cwdIdentity);
   const staged = shellStart ?? await writeMxcShellRequest(join(staging, "request.json"), request);
@@ -124,10 +145,16 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
     proxyPort: listener.port,
     narrowedWriteRoots: mandatory.narrowedWriteRoots,
+    holdsHostGit: cleanupGit !== undefined && writeRoots.length > 0,
+    retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
+    checkBackend() {
+      assertAdmission();
+      programs?.validate();
+    },
     /** macOS spends a host permit at the workload's grant (`authorize`); Linux has no grant, so its caller spends it before start. */
     spendsPermitAtGrant: !linux,
-    /** `authorize` is the caller's final check before user code runs; this route's own admission is checked inside it. */
-    start(label: string, authorize: MxcShellRunAuthorizer) {
+    /** macOS releases the workload by grant; Linux releases it by writing its staged environment. */
+    start(label: string, authorize: MxcShellRunAuthorizer, authorizeEnvironmentRelease: () => boolean) {
       if (egress.active) throw new Error("Container shell launch already started");
       assertAdmission();
       egress.activate();
@@ -137,8 +164,21 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
         programs.validate();
         held.validate();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);
+        let environmentReleaseFailure: { error: unknown } | undefined;
+        const authorizeEnvironment = (pid: number): boolean => {
+          try {
+            if (input.backgroundable) recordOwner(pid, programs.launcher);
+            return authorizeEnvironmentRelease();
+          } catch (error) {
+            environmentReleaseFailure = { error };
+            return false;
+          }
+        };
         let launch: ReturnType<typeof startMxcLinuxShell>;
-        try { launch = startMxcLinuxShell(programs, { ...staged, ...stagedEnvironment }, input.timeoutMs, lifecycle.signal, revoke, label); } catch (error) {
+        try {
+          launch = startMxcLinuxShell(programs, { ...staged, ...stagedEnvironment },
+            input.timeoutMs, lifecycle.signal, revoke, label, authorizeEnvironment);
+        } catch (error) {
           releaseGit?.();
           throw error;
         }
@@ -164,21 +204,37 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
           const recovered = takeMxcLinuxPlaceholderRecoveryNotice();
           if (recovered !== undefined || violation !== undefined) cleanupNotice = [violation, recovered, cleanupNotice].filter(Boolean).join("\n");
           if ("error" in outcome) throw outcome.error;
-          if (markerError !== undefined) throw markerError;
-          return { ...outcome.exit, ...(cleanupNotice === undefined ? {} : { cleanupNotice }) };
+          verifiedExit = !outcome.exit.cleanupUnverified;
+          if (environmentReleaseFailure === undefined && markerError !== undefined) throw markerError;
+          // Keep the native exit receipt when the owner check refused the environment after spawn.
+          const failure = environmentReleaseFailure === undefined || markerError === undefined ? environmentReleaseFailure
+            : { error: new AggregateError([environmentReleaseFailure.error, markerError], "Linux shell launch failed") };
+          return { ...outcome.exit, ...(cleanupNotice === undefined ? {} : { cleanupNotice }),
+            ...(failure === undefined ? {} : { environmentReleaseFailure: failure }) };
         });
         lifecycle.jobStarted(completion);
-        return { child: launch.child, completion };
+        return { child: launch.child, completion, readiness: launch.readiness };
       }
       if (shellStart === undefined) throw new Error("macOS container shell request has no staged cwd identity");
       // A failed admission throws out of the final check, which withholds the grant.
       const launch = startMxcShellSupervisor(shellStart, input.timeoutMs, lifecycle.signal, revoke, label, undefined,
-        (grant) => authorize(() => {
-          assertAdmission();
-          return grant();
-        }));
-      lifecycle.jobStarted(launch.completion);
-      return launch;
+        async (grant) => {
+          if (input.backgroundable) {
+            const pid = launch.child.pid;
+            if (pid === undefined) return false;
+            recordOwner(pid, process.execPath);
+          }
+          return authorize(() => {
+            assertAdmission();
+            return grant();
+          });
+        }, () => { requestHandedOff = true; });
+      const completion = launch.completion.then((exit) => {
+        verifiedExit = !exit.cleanupUnverified;
+        return exit;
+      });
+      lifecycle.jobStarted(completion);
+      return { ...launch, completion };
     },
   };
 }

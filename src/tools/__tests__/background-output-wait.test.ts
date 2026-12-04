@@ -1,8 +1,11 @@
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, getManagedChildProcessCount } from "../../main/managed-child-processes.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { TOOL_RESULT_WIRE_PREVIEW_CHARS } from "../../shared/bounded-tool-output.js";
+import type { ToolOutputArtifactInfo } from "../../shared/tool-output-artifact.js";
 import type { ToolExecutionContext } from "../base.js";
 import { backgroundShellManager as manager, createBashKillTool, createBashOutputTool, endShellSession, listShellTasks, MAX_OUTPUT_CHARS } from "../shell-tools.js";
 import { t } from "../../i18n/index.js";
@@ -168,13 +171,72 @@ describe("background output bounded waiting", () => {
     expect(manager.read("owner", f.shellId)?.output).toBe("private");
     expect(vi.getTimerCount()).toBe(0);
   });
-  it("retains the output cap and waits for completion when further bytes are dropped", async () => {
+  it("BG12 reports skipped output and keeps returning new output after the tail fills", async () => {
     const f = register(); f.stdout.emit("data", Buffer.from("x".repeat(MAX_OUTPUT_CHARS + 1)));
-    expect(manager.read("owner", f.shellId)?.output.length).toBe(MAX_OUTPUT_CHARS);
-    const pending = read(f.shellId, 1000); f.stdout.emit("data", Buffer.from("dropped"));
-    expect(vi.getTimerCount()).toBe(1); f.child.emit("close", 0);
-    expect(JSON.parse((await pending).output)).toMatchObject({ output: "", truncated: true, status: "exited" });
+    const initial = manager.read("owner", f.shellId);
+    expect(initial?.output.length).toBe(MAX_OUTPUT_CHARS);
+    expect(initial?.skipped).toBe(1);
+    const pending = read(f.shellId, 1000); f.stdout.emit("data", Buffer.from("new output"));
+    expect(JSON.parse((await pending).output)).toMatchObject({ output: "new output", truncated: true, status: "running" });
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it("charges uncertain exits to both capacity limits until a stop retry confirms exit", async () => {
+    const retryStop = vi.fn(async () => false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const ids = Array.from({ length: 12 }, (_, index) => manager.registerContained({
+      sessionId: `owner-${Math.floor(index / 4)}`, command: "work", cwd: process.cwd(), startedAt: "t",
+      initialOutput: "", outputStart: 0, stop: vi.fn(), retryStop,
+      completion: Promise.resolve({ status: "failed", exitCode: null, cleanupUnverified: true }),
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const [id] = ids;
+    if (!id) throw new Error("Missing first shell");
+    expect(manager.list("owner-0")[0]).toMatchObject({ status: "failed", canStop: true });
+    expect(manager.capacityRefusal("owner-0", false)).toContain(id);
+    expect(manager.capacityRefusal("new-owner", true)).toContain(id);
+    await manager.kill("owner-0", id)?.final;
+    expect(manager.capacityRefusal("new-owner", true)).toContain(id);
+    await manager.kill("owner-0", id)?.final;
+    expect(retryStop).toHaveBeenCalledTimes(2);
+    expect(manager.capacityRefusal("owner-0", false)).toBeUndefined();
+    expect(manager.capacityRefusal("new-owner", true)).toBeUndefined();
+    expect(manager.list("owner-0")[0]).toMatchObject({ status: "failed", canStop: false });
+    expect(await manager.stopSessionContainedShells("owner-0")).toBe(false);
+    expect(manager.list("owner-0").some((entry) => entry.shellId === id)).toBe(false);
+  });
+
+  it.each([false, true])("pages and releases the owned spill with tail first set to %s", async (tailFirst) => {
+    const text = `${"x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1)}😀 tail`;
+    const capturedBytes = Buffer.byteLength(text);
+    const completion = {
+      version: 1, captureId: randomUUID(), status: "complete", capturedBytes, observedBytes: capturedBytes,
+      capturedChars: text.length, sha256: "a".repeat(64),
+    } satisfies ToolOutputArtifactInfo;
+    const captureRead = vi.fn(() => text);
+    const abandon = vi.fn();
+    const id = manager.registerContained({
+      sessionId: "owner", command: "work", cwd: process.cwd(), startedAt: "t",
+      initialOutput: "tail", outputStart: 1, stop: vi.fn(),
+      completion: Promise.resolve({ status: "exited", exitCode: 0, cleanupUnverified: false,
+        metadata: { outputArtifact: completion } }),
+      outputCapture: () => ({ captureId: completion.captureId, read: captureRead, abandon, append: () => true,
+        waitForDrain: async () => {}, finish: async () => completion }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.readSpill("other", id, 0).isError).toBe(true);
+    expect(captureRead).not.toHaveBeenCalled();
+    expect(manager.read("owner", id)).toMatchObject({ status: "exited", output: "tail", spillAvailable: true });
+    const tailOffset = TOOL_RESULT_WIRE_PREVIEW_CHARS - 1;
+    expect(manager.readSpill("owner", id, tailOffset + 1).isError).toBe(true);
+    if (tailFirst) expect(JSON.parse(manager.readSpill("owner", id, tailOffset).output).text).toBe("😀 tail");
+    expect(abandon).not.toHaveBeenCalled();
+    const first = JSON.parse(manager.readSpill("owner", id, 0).output);
+    expect(first.text).toBe("x".repeat(TOOL_RESULT_WIRE_PREVIEW_CHARS - 1));
+    if (!tailFirst) {
+      expect(abandon).not.toHaveBeenCalled();
+      expect(JSON.parse(manager.readSpill("owner", id, first.nextOffset).output).text).toBe("😀 tail");
+    }
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(manager.read("owner", id)).toBeUndefined();
   });
   it.each([-1, 0.5, 30001, Infinity, NaN, "100", null])("rejects invalid wait %s during execution", async (waitMs) => {
     const f = register(); expect((await read(f.shellId, waitMs)).isError).toBe(true);
@@ -242,12 +304,12 @@ describe("background completion waiting", () => {
     const f = register();
     const pending = read(f.shellId, 1000, undefined, "owner", "completion");
     f.stdout.emit("data", Buffer.from("x".repeat(MAX_OUTPUT_CHARS + 1)));
-    f.stderr.emit("data", Buffer.from("dropped"));
+    f.stderr.emit("data", Buffer.from("retained"));
     await vi.advanceTimersByTimeAsync(999);
     expect(vi.getTimerCount()).toBe(1);
     f.child.emit("close", 0);
     expect(JSON.parse((await pending).output)).toMatchObject({
-      status: "exited", output: "x".repeat(MAX_OUTPUT_CHARS), truncated: true,
+      status: "exited", output: `${"x".repeat(MAX_OUTPUT_CHARS - 8)}retained`, truncated: true, skipped: 9,
     });
     expect(manager.read("owner", f.shellId)?.output).toBe("");
     expect(vi.getTimerCount()).toBe(0);
@@ -404,5 +466,77 @@ describe("background cwd pin outcome", () => {
     expect((await settled(f.shellId)).body).toMatchObject({ status: "failed", output: "", completion: t("shellExecution.cwdPinLost") });
     other();
     expect(manager.read("owner", f.shellId)).toBeUndefined();
+  });
+});
+
+describe("contained background shell ownership", () => {
+  function contained(sessionId: string, checkBackend?: () => void) {
+    let complete!: (exit: { status: "killed" | "failed" | "exited"; exitCode: number | null; cleanupUnverified: boolean }) => void;
+    const completion = new Promise<Parameters<typeof complete>[0]>((resolve) => { complete = resolve; });
+    const stop = vi.fn();
+    const shellId = manager.registerContained({
+      sessionId, command: "work", cwd: process.cwd(), startedAt: new Date().toISOString(),
+      completion, stop, initialOutput: "", outputStart: 0, checkBackend,
+    });
+    return { shellId, stop, complete };
+  }
+
+  it("BG1 BG2 BG3 uses the existing handle and trusts only the contained exit verdict", async () => {
+    const run = contained("owner");
+    const other = contained("other");
+    expect(manager.kill("other", run.shellId)).toBeUndefined();
+    expect(listShellTasks("owner").map((task) => task.shellId)).toEqual([run.shellId]);
+    expect(manager.stop("owner", run.shellId)).toBe(true);
+    const pending = manager.kill("owner", run.shellId);
+    if (!pending) throw new Error("Expected an owned shell to stop");
+    expect(pending.status).toBe("running");
+    expect(run.stop).toHaveBeenCalledOnce();
+    expect(other.stop).not.toHaveBeenCalled();
+    run.complete({ status: "killed", exitCode: null, cleanupUnverified: true });
+    await expect(pending.final).resolves.toMatchObject({ status: "failed", isError: true });
+    await expect(endShellSession("owner", { forDeletion: true })).rejects.toMatchObject({ code: "shell-cleanup-unproven" });
+    other.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
+  });
+
+  it("BG5 reads an owned handle and appends output without changing process ownership", async () => {
+    const run = contained("owner");
+    manager.appendOutput("other", run.shellId, "foreign");
+    const pending = read(run.shellId, 1000);
+    manager.appendOutput("owner", run.shellId, "owned");
+    expect(JSON.parse((await pending).output)).toMatchObject({ status: "running", output: "owned" });
+    expect(run.stop).not.toHaveBeenCalled();
+    run.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
+  });
+
+  it("BG4 reports owned ids at four tasks per conversation and twelve contained tasks globally", async () => {
+    const active = Array.from({ length: 12 }, (_, index) => contained(`owner-${Math.floor(index / 4)}`));
+    const localRefusal = manager.capacityRefusal("owner-0", true);
+    const globalRefusal = manager.capacityRefusal("owner-3", true);
+    for (const run of active.slice(0, 4)) expect(localRefusal).toContain(run.shellId);
+    for (const run of active) expect(globalRefusal).toContain(run.shellId);
+    expect(manager.capacityRefusal("owner-3", false)).toBeUndefined();
+    for (const run of active) run.complete({ status: "exited", exitCode: 0, cleanupUnverified: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.capacityRefusal("owner-0", true)).toBeUndefined();
+  });
+
+  it("BG6 BG7 BG10 keeps admitted tasks through reconciliation and awaits backend loss and quit", async () => {
+    const checkBackend = vi.fn();
+    const lost = contained("owner", checkBackend);
+    const healthy = contained("other");
+    manager.reconcileContainedShells();
+    expect(lost.stop).not.toHaveBeenCalled();
+    checkBackend.mockImplementation(() => { throw new Error("Backend lost"); });
+    manager.reconcileContainedShells();
+    expect(lost.stop).toHaveBeenCalledOnce();
+    expect(healthy.stop).not.toHaveBeenCalled();
+    lost.complete({ status: "killed", exitCode: null, cleanupUnverified: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listShellTasks("owner")[0]).toMatchObject({ status: "killed", endedBy: "backend-lost" });
+    const quit = manager.stopAllContainedBackground(new AbortController().signal);
+    expect(healthy.stop).toHaveBeenCalledOnce();
+    healthy.complete({ status: "killed", exitCode: null, cleanupUnverified: false });
+    await quit;
+    expect(listShellTasks("other")[0]).toMatchObject({ status: "killed", endedBy: "app-quit" });
   });
 });

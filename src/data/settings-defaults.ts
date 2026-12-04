@@ -179,5 +179,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
     // Shell egress asks: a sandboxed shell's connection to a host no grant covers asks the person (denied when
     // nobody can answer). Off denies such connections outright. On with the proxy-egress ask (design B, PR 4).
     shellEgressAsk: true,
+    isolatedCommandLocalPorts: false,
   },
 };

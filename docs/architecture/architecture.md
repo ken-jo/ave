@@ -473,7 +473,11 @@ block beyond the initial tool wait or turn, but cannot admit another command.
 Completion follows the actual process or authenticated block exit, not the
 tool's foreground-to-background handoff. Replacing an isolated terminal,
 ending its owning conversation or shutting down releases the corresponding leases
-and buffers. There is no persisted terminal observation history.
+and buffers. There is no persisted terminal observation history. At boot, an
+orphaned background shell's native marker links its cleanup outcome to the
+saved shell handle. Recovery updates that tool result to interrupted when the
+owning app has exited. It records whether native exit was confirmed and keeps
+the marker when exit remains unverified.
 Releasing a panel revokes delivery and its queued snapshots; bounded same-session
 command history remains available on reopening until eviction or conversation
 deletion. User-input revocation leaves an `interrupted` entry containing only
@@ -2126,6 +2130,33 @@ improvement.
 
 ### Host terminals and conversation shells
 
+A background Bash command remains one command block on its issued route. A
+POSIX contained block has its own native job and keeps its prepared HOME and
+invocation proxy after the tool returns. The shell task registry owns its
+read cursor and cooperative stop. The rolling tail reports skipped characters
+and, when retained, the output spill can be paged by the owning conversation.
+The desktop can stop individual tasks or every stoppable task in scope.
+Conversation close and app shutdown wait for the native exit and cleanup.
+
+The desktop-only local ports switch defaults off. When enabled, new isolated
+macOS commands can open ports reachable from this device’s network. Direct
+connections from the command to local addresses are refused. The invocation
+proxy always refuses loopback and unspecified destinations. Other destinations
+follow Ave’s network rules.
+The command’s relay and proxy listen before its profile is built, and the
+Tailnet listener keeps its socket open while serving. After a macOS command
+ends, its proxy stops forwarding and keeps both available loopback binds
+refusing connections for 30 minutes after verified exit, or until Ave quits
+when exit is unconfirmed. The socket limit refuses new launches when there
+is no room to retain their binds. Restarting Ave releases the held ports,
+so a surviving block may reach a listener later assigned one of those ports.
+Linux keeps
+its private network namespace and a running writable command can hold host Git
+operations until post-exit cleanup. A Linux recovery marker binds a launcher
+to its process identity. An unconfirmed exit retains the staging marker.
+On macOS the supervisor handles owner loss, and a remaining marker is
+reported when boot cannot establish the workload's disposition.
+
 PTY termination uses `killPty` in `src/main/terminal/pty-kill.ts`: Windows omits signals, including forced cleanup; POSIX retains the requested signal. Windows termination is single-shot per native agent, including while enumeration is pending. The request guard remains set even after failure because native handles may already have been released. Windows tab close skips the POSIX three-second signal escalation and retains session ownership until exit.
 
 The `node-pty@1.1.0` patch in `patches/node-pty@1.1.0.patch` reads console members before native teardown and sweeps only the returned list. Lookup failure, agent exit without a result, or timeout yields an empty list rather than a cached shell PID. Remove the patch when an upstream release fixes [node-pty#952](https://github.com/microsoft/node-pty/issues/952), including the ordering and failure behavior. Any integrity manifest covering these dependency files must be regenerated when adopting or removing the patch.
@@ -3517,10 +3548,11 @@ A carved deny exempts only admitted descendants and metadata for exact
 chain folders. Protected names, linked targets, access-time patterns and
 ancestor create and unlink pins preserve the write floor after start,
 including names created during the command. Shells ship with an empty
-Unix-socket allowlist. The profile's only outbound allow is the proxy
-port and the proxy resolves names. DNS from inside the container is not
-measured, so its published coverage is `unknown`, never a constant `blocked`.
-Egress retains shared identity for approval scopes.
+Unix-socket allowlist. With local ports on or off, the profile allows outbound
+IP connections only to the invocation proxy port, and the proxy resolves names.
+The local ports setting adds IP bind and inbound access. The boot canary
+measures the default profile. DNS from inside the container is unmeasured, so its
+published coverage is `unknown`.
 
 Raw-IP coverage is measured, not assumed. After the availability checks pass,
 the same canary start runs a prober inside the container. The shared verdict

@@ -4,7 +4,9 @@ import { chmodSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
+import { refuseInvocationListenerConnections, scheduleInvocationListenerRelease } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js";
 import { createLogger } from "../lib/logger.js";
+import { errorMessage } from "../shared/error-message.js";
 import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
 
 // Where the listener forwards, and as whom. Read once per forwarded request.
@@ -20,7 +22,7 @@ export interface InvocationProxyListener {
   readonly port: number;
   // The proxy URL to hand to the confinement layer (no userinfo).
   readonly url: string;
-  // Stop accepting, drop every open connection and unbind. Idempotent.
+  // Stop forwarding and drop every open connection. Unbind unless the port must be retained. Idempotent.
   close(): Promise<void>;
 }
 
@@ -56,6 +58,8 @@ export interface OpenInvocationProxyListenerOptions {
   // The upstream for the next request, or undefined when the proxy is gone (the request is then refused with 502 rather than sent anywhere else).
   readonly upstream: () => InvocationProxyUpstream | undefined;
   readonly admission?: InvocationProxyAdmission;
+  // A profile may still authorize this TCP port when the invocation ends.
+  readonly retainPort?: () => "quarantine" | "until-quit" | undefined;
   // Called for each destination refused here, with the reason. Never throws into the listener.
   readonly onRefused?: (destination: string, reason: string) => void;
   // Upper bound on the CONNECT response head read back from the upstream.
@@ -141,6 +145,18 @@ export const INVOCATION_PROXY_REFUSED_STATUS = 403;
 
 const DEFAULT_MAX_UPSTREAM_HEAD_BYTES = 16 * 1024;
 const MAX_LISTENER_BIND_ATTEMPTS = 16;
+// Count live binds too: each launch must have room to keep both sockets if its exit is uncertain.
+export const MAX_RETAINABLE_PROXY_SOCKETS = 512;
+let retainableProxySockets = 0;
+
+export class InvocationProxySocketLimitError extends Error {
+  readonly code = "invocation-proxy-socket-limit";
+
+  constructor() {
+    super("Contained shell proxy socket limit reached. Wait for quarantined ports to expire or restart Ave.");
+    this.name = "InvocationProxySocketLimitError";
+  }
+}
 
 const log = createLogger("egress-invocation-listener");
 // The bind failures that mean this host has no such address (or no IPv6 sockets at all), as opposed to someone else having the port.
@@ -174,6 +190,11 @@ async function openListener(
       excludedStart < 1 || excludedEnd > 65535 || excludedStart > excludedEnd) {
     throw new Error("invalid shared proxy port range");
   }
+  let socketSlots = options.socketPath === undefined && options.retainPort !== undefined ? 2 : 0;
+  if (socketSlots > 0 && retainableProxySockets + socketSlots > MAX_RETAINABLE_PROXY_SOCKETS) {
+    throw new InvocationProxySocketLimitError();
+  }
+  retainableProxySockets += socketSlots;
   const sockets = new Set<Duplex>();
   const forwards = new Set<http.ClientRequest>();
   let accepting = false;
@@ -324,6 +345,17 @@ async function openListener(
     });
   });
   let binding: Promise<void> | undefined;
+  let port: number | undefined;
+  const release = async (): Promise<void> => {
+    try {
+      if (server.listening) await unbind();
+      if (options.socketPath !== undefined) rmSync(options.socketPath, { force: true });
+    } finally {
+      if (hold.listening) await unbind(hold);
+    }
+    retainableProxySockets -= socketSlots;
+    socketSlots = 0;
+  };
   let closing: Promise<void> | undefined;
   // Unlike `closing`, never cleared: a failed close must not let a bind in progress finish.
   let closeRequested = false;
@@ -334,11 +366,18 @@ async function openListener(
     closing ??= (async () => {
       // A bind still in progress finishes first, so its port is closed rather than left behind.
       await binding?.catch(() => {});
-      try {
-        if (server.listening) await unbind();
-        if (options.socketPath !== undefined) rmSync(options.socketPath, { force: true });
-      } finally {
-        if (hold.listening) await unbind(hold);
+      const retention = port === undefined ? undefined : options.retainPort?.();
+      if (retention === undefined) return release();
+      // Shed the HTTP callbacks and their invocation authority. The bound sockets only drop connections.
+      server.removeAllListeners("request");
+      server.removeAllListeners("connect");
+      refuseInvocationListenerConnections(server);
+      server.unref();
+      hold.unref();
+      if (retention === "quarantine") {
+        scheduleInvocationListenerRelease(() => {
+          void release().catch((error: unknown) => log.error(`Could not release quarantined invocation proxy sockets: ${errorMessage(error)}`));
+        });
       }
     })().catch((error: unknown) => {
       // The port may still be bound: a later close tries again.
@@ -349,7 +388,6 @@ async function openListener(
   };
   options.admission?.adopt(close);
   options.admission?.signal.addEventListener("abort", revoke, { once: true });
-  let port: number | undefined;
   try {
     if (options.socketPath !== undefined) {
       const socketPath = options.socketPath;
@@ -419,6 +457,10 @@ async function openListener(
         if (!ipv6HoldNoticeLogged) {
           ipv6HoldNoticeLogged = true;
           log.warn(`This host has no IPv6 loopback address (${failure}): contained egress endpoints hold their IPv4 port only`);
+        }
+        if (socketSlots > 0) {
+          socketSlots--;
+          retainableProxySockets--;
         }
         port = held;
       } else if (failure === "EADDRINUSE") {

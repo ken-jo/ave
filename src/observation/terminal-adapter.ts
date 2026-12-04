@@ -12,7 +12,7 @@ import type { AgentTerminalEgressDecision, AgentTerminalObservationInput, AgentT
 import { createMaskedProgressRelay } from "../tools/tool-output-progress.js";
 import type { ObservationDaemon, ObservationAdapter } from "./daemon.js";
 
-function redact(text: string, limit: number): string {
+export function redactTerminalText(text: string, limit: number): string {
   return maskSensitiveData(scrubDiagnosticSecretsStrict(text), { pii: isPiiRedactionEnabled() }).masked.slice(0, limit);
 }
 
@@ -77,6 +77,14 @@ function createOutputFramer(deliver: (text: string) => void) {
   return { write, end: () => flush(), dispose: () => { line = ""; state = "text"; carriageReturn = false; } };
 }
 
+export function redactTerminalOutput(text: string): string {
+  let framed = "";
+  const framer = createOutputFramer((line) => { framed += line; });
+  framer.write(text);
+  framer.end();
+  return redactTerminalText(framed, Number.MAX_SAFE_INTEGER);
+}
+
 /** One source on the existing daemon; command history is local, redacted and bounded. */
 export class TerminalObservationAdapter implements ObservationAdapter {
   readonly source = "terminal" as const;
@@ -125,15 +133,15 @@ export class TerminalObservationAdapter implements ObservationAdapter {
     }
     const { route } = input;
     const command: TerminalObservedCommand = {
-      id: randomUUID(), toolUseId: redact(identity.toolUseId, 256), turnId: redact(identity.turnId, 256),
-      kind: input.kind, command: redact(input.command, TERMINAL_OBSERVATION_LIMITS.maxCommandChars),
-      cwd: redact(input.cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars),
-      ...(input.tabId ? { tabId: redact(input.tabId, 256) } : {}),
-      ...(input.terminalSessionId ? { terminalSessionId: redact(input.terminalSessionId, 256) } : {}),
+      id: randomUUID(), toolUseId: redactTerminalText(identity.toolUseId, 256), turnId: redactTerminalText(identity.turnId, 256),
+      kind: input.kind, command: redactTerminalText(input.command, TERMINAL_OBSERVATION_LIMITS.maxCommandChars),
+      cwd: redactTerminalText(input.cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars),
+      ...(input.tabId ? { tabId: redactTerminalText(input.tabId, 256) } : {}),
+      ...(input.terminalSessionId ? { terminalSessionId: redactTerminalText(input.terminalSessionId, 256) } : {}),
       startedAt: Date.now(), finishedAt: null, durationMs: 0, status: "running", exitCode: null,
       outputTail: "", outputTruncated: false,
       ...(route === undefined ? {} : { route }),
-      sandbox: { mode: input.sandbox.mode, detail: redact(input.sandbox.detail, 256) },
+      sandbox: { mode: input.sandbox.mode, detail: redactTerminalText(input.sandbox.detail, 256) },
       outputAvailability: input.outputAvailability ?? "streaming", decisions: [],
     };
     if (route !== undefined && route.kind !== "disposable" && command.command === input.command && command.cwd === input.cwd) {
@@ -157,7 +165,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       command.outputTruncated = target.truncated;
       this.changed(identity.sessionId);
     };
-    const relay = createMaskedProgressRelay(append, (text) => redact(text, Number.MAX_SAFE_INTEGER),
+    const relay = createMaskedProgressRelay(append, (text) => redactTerminalText(text, Number.MAX_SAFE_INTEGER),
       { maxHeldChars: TERMINAL_OBSERVATION_LIMITS.maxPendingChars / 2 });
     const framer = createOutputFramer((text) => relay.write(text));
     const unbind = (): void => {
@@ -177,6 +185,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
         command.status = "not-run";
       } else {
         if (outcome.timedOut === true) command.timedOut = true;
+        if (outcome.cleanupUnverified === true) command.cleanupUnverified = true;
         if (outcome.signal !== undefined) command.signal = outcome.signal;
         command.status = outcome.status ?? (exitCode === 0 ? "completed" : "failed");
       }
@@ -200,10 +209,16 @@ export class TerminalObservationAdapter implements ObservationAdapter {
         framer.write(text);
       },
       finish,
+      markBackground: (shellId, holdsHostGit) => {
+        if (!active() || held || command.kind !== "shell" || command.backgroundShellId !== undefined) return;
+        command.backgroundShellId = shellId;
+        if (holdsHostGit) command.holdsHostGit = true;
+        this.changed(identity.sessionId);
+      },
       setNextCwd: (cwd) => {
         if (this.disposed || this.sessions.get(identity.sessionId) !== session || session.commands.get(command.id) !== owner
           || command.status !== "completed" || command.exitCode !== 0) return;
-        command.nextCwd = redact(cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars);
+        command.nextCwd = redactTerminalText(cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars);
         this.changed(identity.sessionId);
       },
       bindEgress: (token, attribution = "command") => {
@@ -246,9 +261,9 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       throw new Error("Invalid observed terminal egress decision.");
     }
     const command = binding.owner.command;
-    command.decisions.push({ kind: "egress", host: redact(decision.host, 256), port: decision.port,
+    command.decisions.push({ kind: "egress", host: redactTerminalText(decision.host, 256), port: decision.port,
       decision: decision.decision, basis: decision.basis, scope: decision.scope,
-      reason: decision.reason === null ? null : redact(decision.reason, 512), attribution: binding.attribution, ts: Date.now() });
+      reason: decision.reason === null ? null : redactTerminalText(decision.reason, 512), attribution: binding.attribution, ts: Date.now() });
     command.decisions.splice(0, Math.max(0, command.decisions.length - TERMINAL_OBSERVATION_LIMITS.maxDecisions));
     this.changed(binding.sessionId);
   }
