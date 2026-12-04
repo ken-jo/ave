@@ -193,7 +193,9 @@ describe("local content publication", () => {
     await writeManifest("entry.mjs");
     await writeFile(join(root, "entry.mjs"), [
       'import { readFileSync } from "node:fs";',
-      'process.stdout.write(readFileSync(process.argv[2], "utf8"));',
+      'import { join } from "node:path";',
+      'const [, , root, relativePath] = process.argv;',
+      'process.stdout.write(readFileSync(join(root, relativePath), "utf8"));',
     ].join("\n"));
     await writeFile(join(root, "next.mjs"), "export {};");
     const skill = "---\nname: review\ndescription: Review builds\n---\nReview changes";
@@ -212,13 +214,17 @@ describe("local content publication", () => {
       if (!admitted) throw new Error("Local extension was not admitted");
       await admitted.capture.verify();
       const packageRoot = admitted.capture.pluginRoot;
-      const readLivePrompt = () => execFileSync(process.execPath, [join(packageRoot, "entry.mjs"), livePrompt], { encoding: "utf8" });
-      expect(readLivePrompt()).toBe(`${prompt}Check changes`);
+      const readWorkerInput = (inputRoot: string, relativePath: string) => execFileSync(
+        process.execPath, [join(packageRoot, "entry.mjs"), inputRoot, relativePath], { encoding: "utf8" },
+      );
+      expect(readWorkerInput(packageRoot, "review/SKILL.md")).toBe(skill);
+      expect(readWorkerInput(root, "check.md")).toBe(`${prompt}Check changes`);
       expect((await content.reload())[0]?.extensionBuilds).toEqual([{ ...first, active: true }]);
       expect(confirm).toHaveBeenCalledOnce();
 
       await writeFile(livePrompt, `${prompt}Check the new changes`);
-      expect(readLivePrompt()).toBe(`${prompt}Check the new changes`);
+      expect(readWorkerInput(root, "check.md")).toBe(`${prompt}Check the new changes`);
+      expect(readWorkerInput(packageRoot, "check.md")).toBe(`${prompt}Check changes`);
       const changedPrompt = (await content.reload())[0]?.extensionBuilds?.[0];
       if (!changedPrompt) throw new Error("Updated prompt review is missing");
       expect(changedPrompt.active).toBe(false);
