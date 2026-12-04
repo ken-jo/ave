@@ -66,6 +66,12 @@ describe("extension request readiness", () => {
     expect(probe).toHaveBeenCalledOnce();
   });
 
+  it("settles lost container start evidence without admitting a backend", async () => {
+    const probe = async () => ({ ...EVIDENCE, uiEnabledRuntimeStarted: false });
+    const result = await settleWindowsExtensionReadiness({ probe, ...provisionedAccount, admittedAncestorBackend: () => undefined });
+    expect(result).toMatchObject({ selectedBackend: "none", readiness: "unavailable", reason: "runtime-start-failed" });
+  });
+
   it.each([
     [undefined, "unavailable"],
     ["mxc", "rejected"],

@@ -7,6 +7,7 @@ import { WindowsSessionRepository as SessionRepository } from '../../../memory/s
 import { deferred } from '../../../__tests__/support/deferred.js';
 import { MXC_RELEASE_GATE_EVIDENCE } from '../../../__tests__/support/mxc-supervisor.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
+import { withSourceHostResources } from '../../../__tests__/support/source-host-resources.js';
 import { createTmpDirTracker } from '../../../__tests__/support/tmp-dir-teardown.js';
 import { registerMxcReleaseGateEvidence } from '../../../permissions/mxc-extension-admission.js';
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from '../../../permissions/windows-background-features.js';
@@ -63,6 +64,8 @@ const switches = async () => (await refreshWindowsBackgroundAdmission()).areSwit
 const runtime = async (preference?: boolean) => assertLocalEmbeddingRuntime(preference, await refreshLocalInferenceAdmission());
 const ACCOUNT_ROUTE = { mxc: { state: 'unavailable', reason: 'container-unavailable' }, shells: 'approved-host' } as const;
 const CONTAINER_ROUTE = { mxc: { state: 'available' }, shells: 'mxc' } as const;
+
+withSourceHostResources();
 
 beforeEach(() => {
   setProcessPlatform('win32');
@@ -243,6 +246,7 @@ describe('Windows local inference release gate', () => {
   ] as const)('refuses the host route with %s', async (_name, configure) => {
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     configure();
+    expect(await switches()).toBe(false);
     await expect(runtime()).rejects.toEqual(expect.objectContaining({ code: 'local-runtime-unavailable' }));
   });
 

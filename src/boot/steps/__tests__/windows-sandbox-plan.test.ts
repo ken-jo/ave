@@ -16,15 +16,22 @@ const UNAVAILABLE = { state: "unavailable", reason: "container-unavailable" } as
 const BUILD = "10.0.26300.9711";
 const noAccount = { srtWinReady: false };
 
-it.each([[true, false], [false, true]])("starts the relay with no backend when shell=%s and worker=%s", (shellRequested, workerRequested) => {
+it.each([[true, false], [false, true], [true, true]] as const)("starts the relay with no backend when shell=%s and worker=%s", (shellRequested, workerRequested) => {
   const plan = planWindowsSandbox({ shellRequested, workerRequested, mxc: UNAVAILABLE, windowsBuild: BUILD, ...noAccount });
   expect(plan.start).toBe("proxy-only");
-  expect(plan.substrate.extensions).toBe("none");
-  expect(plan.substrate.shells).toBe(shellRequested ? "approved-host" : "none");
+  expect(plan.substrate).toMatchObject({
+    extensions: "none", shells: shellRequested ? "approved-host" : "none", shellEgressIdentity: "shared",
+  });
   expect(windowsProxyOnlyCapability(plan.substrate).confines).toEqual({ filesystem: false, process: false, network: false });
 });
 
 describe("Windows relay and shell selection", () => {
+  it("leaves the relay off when both scopes are off and no container is available", () => {
+    const plan = planWindowsSandbox({ shellRequested: false, workerRequested: false, mxc: UNAVAILABLE, windowsBuild: null });
+    expect(plan.start).toBe("none");
+    expect(plan.substrate).toMatchObject({ shells: "none", extensions: "none", shellEgressIdentity: "shared" });
+  });
+
   it("carries shells in available containers with no consent input", () => {
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: AVAILABLE, windowsBuild: BUILD });
     expect(substrate).toMatchObject({ shells: "mxc", shellEgressIdentity: "kernel-channel" });
