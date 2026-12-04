@@ -1130,6 +1130,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         receiptScope: { child: "", physicalPath: cwd }, isCurrent: () => true, refreshPolicy: async () => {},
       },
       content: { kind: "agent-plugin",
+        mcpSubjects: { waiting: "mcp.json#waiting" },
         files: [{ path: "hook.cjs", data: Buffer.from(program) }, { path: "prompts/review.md", data: Buffer.from(text) },
           { path: "support.json", data: Buffer.from('"staged"') }],
         components: { skills: [], prompts: [], agents: [], routineTemplates: [],
