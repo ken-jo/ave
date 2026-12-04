@@ -26,8 +26,7 @@ owns state transitions. The following table defines the legacy start guard:
 | `off` | `none` | Existing opt-out behavior and privacy checks. |
 | `checking` | `none` | A per-holder candidate, or boot's bounded container start check (see below). Refuse until it settles. |
 | `ready` | `mxc` | Refuse legacy transport; only the explicit native entry may proceed. |
-| `fallback` | `srt-win` | Retain existing pinned account-backed admission and release. |
-| `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline with no ready fallback settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). |
+| `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). |
 | `rejected` | `none` | Refuse; an admitted-ancestor or cancelled selection cannot become an unconfined start. |
 
 The native entry always requires `ready` plus `mxc`. A checking record
@@ -48,19 +47,16 @@ them; an MXC parent keeps admitting children after the shell probe settles.
 | Field | Meaning |
 | --- | --- |
 | `requestedBackend` | `mxc` when extension confinement was requested, otherwise `none`. |
-| `selectedBackend` | `mxc`, pinned `srt-win`, or `none`; one backend per holder and its descendants. |
-| `readiness` | `off`, `checking`, `ready`, `fallback`, `unavailable`, or `rejected`. A ready plan is not a running-process marker. |
-| `reason` | Stable reason for checking, native verification failure, deadline, incompatibility, fallback, or rejection. Fallback retains the actual readiness failure. |
-| `fallbackVersion` | `0.0.80` only when that already-ready fallback was selected, otherwise null. |
+| `selectedBackend` | `mxc` or `none`; one backend per holder and its descendants. |
+| `readiness` | `off`, `checking`, `ready`, `unavailable`, or `rejected`. A ready plan is not a running-process marker. |
+| `reason` | Stable reason for checking, native verification failure, deadline, incompatibility, or rejection. |
 | `uiPolicy` | `ui-enabled`; untrusted windows remain possible. Clipboard and input injection stay disabled in the request. |
 | `egressIdentity` | `kernel-channel` for the selected MXC endpoint-scoped route; `shared` otherwise. |
 | `proxyOwnerVerified` | False: endpoint scoping does not authenticate the proxy process owner. |
 | `hostLoopback` / `inboundProtection` / `dnsProtection` | Bidirectional loopback request, host firewall for inbound, host resolver for DNS. |
 | `ancestorAccess` / `ancestorNameExposure` | Query/enumerate-only; ancestor names and metadata may be exposed, including profile siblings. Enumeration also cascades by name into nested directories under an ungranted sibling: the Windows x64 peer measured `descendantEnumeration: "visible"` at `356920e11` (backend-policy handoff, "Native evidence"), with TEMP redirected to a D: staging tree; a real-profile run belongs to the native release gate. |
 
-The UI, loopback and ancestor fields describe the requested MXC policy. They
-apply to a selected MXC request, not to the account fallback or an unconfined
-process. The owner accepts their residual exposures in design decisions D2/D3;
+The UI, loopback and ancestor fields describe the requested MXC policy. They apply to a selected MXC request. The owner accepts their residual exposures in design decisions D2/D3;
 missing endpoint isolation or unsupported query policy remains a readiness
 failure, not an accepted exposure.
 
@@ -123,15 +119,7 @@ start that produced it and is never borrowed, cached or carried to a later start
 The install-wide record is not start evidence, and every start reads the same one.
 A launcher-only shell result supplies none of this extension evidence.
 
-On deadline or settled host unavailability, fallback requires version `0.0.80`,
-ready in the current boot/session, and no admitted holder or ancestor. The
-resolver takes the admitted ancestor's backend, not a boolean: an available MXC
-request becomes `ready` only at the root or beneath an MXC ancestor, and any
-other admitted ancestor rejects it with `ancestor-already-admitted`. The
-resolver never initializes or waits for a fallback after the deadline. Failure
-of an admitted holder does not call selection again. Internal contract errors
-propagate; externally reported capability unavailability can select the
-already-ready fallback. Cancellation rejects without fallback.
+An expired deadline or settled substrate failure with no admitted ancestor uses the applicable per-start admission policy. An MXC-admitted tree continues to require a certified holder at every process start. Failure of an admitted holder ends the attempt. Internal contract errors propagate and cancellation rejects.
 
 Current delivery status: the release-gate record reaches an install inside the
 package, bound to the containment payload it was measured on. The payload
@@ -424,8 +412,7 @@ nothing; boot logs the cause and keeps `native-validation-required`. With a
 registered record, boot holds the extension plan `checking` and waits, at most
 `mxcExtensionReadinessMs`, for the container start probe, whichever the shell
 setting. A failure of the container substrate itself (unverified session or base
-container start) becomes the extension reason, so each start asks or takes a
-ready fallback; a PowerShell-only failure keeps the route ready, and launcher or
+container start) becomes the extension reason, so each eligible start asks. A PowerShell-only failure keeps the route ready, and launcher or
 identity failures are refused again at admission. Past the deadline the reason
 is `readiness-deadline`, a per-start ask. No record exists until the
 packaged probe's six release-gate rows pass natively on the candidate. A host whose container
@@ -443,11 +430,9 @@ allows extension starts and local inference without OS isolation, subject to
 the existing home privacy checks and the local inference preference. Chat
 and Settings > Permissions show the warning while the switch is active.
 Packaged releases ignore the switch. An invalid registered record refuses
-starts. The account route for an already provisioned user hook remains
-available during the transition to certified holders, subject to that hook's
-shell admission and the account runtime still being active.
+starts.
 `assertExtensionStartAllowed()` rejects checking/rejected starts before legacy
-adapters can create an unconfined or account-backed process. A selected MXC
+adapters can create an unauthorized host process. A selected MXC
 plan rejects a legacy adapter by its declared holder role, never a plugin ID:
 the worker adapter declares `{ holder: "worker" }` and is refused with
 `worker-transport-unsupported` (D1); every other legacy holder (plugin child,
@@ -558,8 +543,7 @@ below such a mask remains hard. No host DACL is augmented.
 
 Capability publication validates the serialized plan's complete field set,
 closed states/reasons and fixed D2/D3 posture. Readiness, requested/selected
-backend, selected-only fallback version and both outer egress identities must
-agree. Withdrawing a backend clears its fallback version; an expired deadline
+backend and both outer egress identities must agree. An expired deadline
 keeps its `readiness-deadline` reason when the runtime is absent.
 
 Threat model for path substitution: the attacker is a confined co-holder, not
@@ -798,9 +782,7 @@ nesting and the lifetime registry stay row 2's.
   plan is `mxc`/`ready` on Windows (`isMxcExtensionBackendSelected`). Plugin
   hooks and MCP servers follow that plan. A user hook follows its admitted
   host-shell plan (D4): it uses the container route only when that plan's shell
-  substrate is a container and the extension plan is selected. Without an
-  install record, a user hook admitted under a container shell plan may use
-  the guarded account route while the provisioned account runtime is active.
+  substrate is a container and the extension plan is selected. A Windows user hook admitted under a container shell plan requires the certified MXC holder route. A user hook admitted on the approved host route runs under that shell approval.
   A Windows user hook that requires confinement and has neither admitted
   route is refused before launch. A user hook admitted through the
   no-confinement floor runs on the host under that admission.
@@ -886,12 +868,6 @@ nesting and the lifetime registry stay row 2's.
     or any native call, with `MxcHolderEnvironmentRefusedError`
     (`holder-environment-refused`). The refusal names the keys only, never
     their values. The request validator remains the last line of defense.
-  - Deliberate divergence from srt-win: the srt-win relay
-    (`windowsRelayLaunch` in `confined-child.ts`) keeps a configured
-    `NODE_OPTIONS` and prepends its preserve-symlinks flags. The container
-    route instead refuses any configured `NODE_OPTIONS`. A server that depends
-    on one starts on srt-win and is refused under a selected container plan;
-    the Permissions disclosure for a selected container plan says so.
 - **Readiness.** A holder start is admitted on its own ready-frame evidence
   (fields 1-5). The install's release-gate record (fields 8-13) ships in the
   package as `mxc-release-gate/<arch>.json` and is registered at boot through
@@ -933,9 +909,7 @@ acceptance remain required too; no source-only test establishes them.
 
 ## Slice 3 Stage 2 — production holder activation and relay-only cutover
 
-Apply this addendum after Slice 2 merges and the packaged holder gate
-certifies a build-bound record. Until then, use the Slice 3 Stage 1 admission
-and startup rules above.
+The cutover requires a packaged holder gate that certifies a build-bound record before integration.
 
 Owner ruling OQ-2, “relay always,” starts the network relay whenever Windows
 shell or worker confinement is requested, including on hosts without
@@ -946,8 +920,7 @@ surface.
 
 > On a Windows PC without containers, Ave starts its network relay and reports
 > that OS containment is unavailable. The relay itself provides no OS
-> containment. Agent shell commands, user hooks and terminal commands run on
-> the host after approval for one invocation or for the session. When
+> containment. Eligible shell commands, user hooks and commands in an existing bound host terminal follow the shell approval floor. Windows isolated agent terminals remain unavailable. When
 > containers are unavailable for extensions, each eligible extension start
 > requires approval to run without OS isolation. If nobody can approve, it
 > stays unstarted. Eligible packaged installs can run local inference and

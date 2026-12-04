@@ -36,7 +36,7 @@ const backgroundState = vi.hoisted(() => ({
   release: false, noBackend: false, homeLost: false,
   accountInventory: vi.fn(async (): Promise<object> => ({})),
   containerInventory: vi.fn(async (): Promise<object> => ({})),
-  substrate: { shells: "none", accountBackendAbsent: true,
+  substrate: { shells: "none",
     mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true } },
   plan: { selectedBackend: "none", readiness: "unavailable", reason: "container-unavailable" },
 }));

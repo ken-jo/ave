@@ -131,7 +131,6 @@ describe("local-api dispatch — gesture-gated mutating channels are blocked", (
       PERMISSIONS.addRule,
       PERMISSIONS.removeRule,
       PERMISSIONS.policySet,
-      PERMISSIONS.sandboxWindowsInstall,
     ];
     for (const channel of gated) {
       for (const origin of ["local-api", "cli"] as const) {

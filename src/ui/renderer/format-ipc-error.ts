@@ -145,7 +145,6 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "legacy-marketplace-lists-main-owned": "formatIpcError.managed",
   "model-list-cache-main-owned": "formatIpcError.modelListCacheMainOwned",
   "missing-durable-confirm": "formatIpcError.missingDurableConfirm",
-  // Windows-only IPC (sandboxWindowsInstall) refused on a non-win32 platform.
   "not-applicable": "formatIpcError.notApplicable",
 
   // ── Payload / validation ──

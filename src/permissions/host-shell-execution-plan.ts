@@ -28,7 +28,6 @@ export type HostShellFallbackReason =
   | "none"
   | "disabled-by-setting"
   | "platform-unsupported"
-  | "windows-partial-shell-acl-unsafe"
   | "requested-sandbox-unavailable"
   | "active-sandbox-not-shell-contained"
   // Boot got no answer from the home privacy helper: every unconfined shell is denied until a restart.

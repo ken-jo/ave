@@ -56,7 +56,7 @@ export function SandboxStatusBadge({
   const reasonText = containerUnavailable ? t("sandboxStatus.shellUnavailable")
     : plan?.fallbackReason === "platform-unsupported" ? t("sandboxStatus.unsupported")
     : plan?.fallbackReason === "disabled-by-setting" ? t("sandboxStatus.disabled")
-    : plan?.fallbackReason === "windows-partial-shell-acl-unsafe" || plan?.fallbackReason === "active-sandbox-not-shell-contained"
+    : plan?.fallbackReason === "active-sandbox-not-shell-contained"
       ? t("sandboxStatus.shellUnavailable")
       : t("sandboxStatus.unavailable");
   const shellDetail = statusQueryFailed ? t("sandboxStatus.queryFailed")

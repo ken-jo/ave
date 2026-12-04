@@ -519,8 +519,6 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:permissions:recently-denied-rerun",
         "ave:permissions:reviewer-dispatch",
         "ave:permissions:sandbox-capability",
-        "ave:permissions:sandbox-windows-install",
-        "ave:permissions:sandbox-windows-status",
         "ave:permissions:update-security-settings",
         "ave:permissions:upstream-proxy-get",
         "ave:permissions:upstream-proxy-set",

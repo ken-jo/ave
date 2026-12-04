@@ -113,7 +113,6 @@ export type SandboxStartFailureCause =
 export type ShellSandboxUnavailableCause =
   | SandboxStartFailureCause
   | "platform-unsupported"
-  | "windows-shell-not-contained"
   | "shell-not-contained";
 
 /** Report requested versus effective shell confinement; setting changes take effect only after restart.
@@ -155,7 +154,6 @@ export interface ShellSandboxStatusInput {
     | "none"
     | "disabled-by-setting"
     | "platform-unsupported"
-    | "windows-partial-shell-acl-unsafe"
     | "requested-sandbox-unavailable"
     | "active-sandbox-not-shell-contained"
     | "home-privacy-helper-unavailable";
@@ -184,9 +182,6 @@ export function describeShellSandboxStatus(input: ShellSandboxStatusInput): Shel
       throw new Error(`describeShellSandboxStatus: boot ${input.boot.action} (${input.boot.reason}) recorded no cause`);
     }
     return { ...base, state: "unavailable", causes: [...input.boot.causes] };
-  }
-  if (input.shellPlanFallback === "windows-partial-shell-acl-unsafe") {
-    return { ...base, state: "unavailable", causes: ["windows-shell-not-contained"] };
   }
   if (input.shellPlanFallback === "home-privacy-helper-unavailable") {
     return { ...base, state: "unavailable", causes: ["ave-home-privacy-failed"] };

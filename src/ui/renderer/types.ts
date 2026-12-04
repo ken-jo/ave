@@ -82,8 +82,6 @@ import type {
 } from "../../shared/llm-model-list.js";
 import type {
   SandboxCapabilityInfo,
-  SandboxWindowsStatusInfo,
-  SandboxWindowsInstallResult,
 } from "../../shared/sandbox-capability-info.js";
 import type { ListedEgressGrant, RevocableEgressGrant } from "../../shared/egress-grant-scopes.js";
 
@@ -1521,8 +1519,6 @@ export type AvePermissionApi = {
   sandboxCapability: () => Promise<SandboxCapabilityInfo>;
   /** Hint event: the sandbox status snapshot changed in main (for example the Windows MXC check settled). Re-read `sandboxCapability`. */
   onSandboxCapabilityChanged: (cb: () => void) => () => void;
-  /** Read-only: Windows srt-win install readiness (group + WFP + verbatim instructions). */
-  sandboxWindowsStatus: () => Promise<SandboxWindowsStatusInfo>;
   /**
    * Read-only: the connections the sandbox proxy refused in the last 24 h,
    * newest first, each with the tool call, terminal tab or plugin process
@@ -1555,16 +1551,6 @@ export type AvePermissionApi = {
   /** MUTATING: revoke one shell egress grant. */
   windowsExtensionTrustRevoke: () => Promise<{ ok: boolean; error?: string } | IpcErrorResult>;
   egressGrantRevoke: (grant: RevocableEgressGrant) => Promise<{ ok: boolean; error?: string; message?: string; durabilitySyncFailed?: true } | IpcErrorResult>;
-  /**
-   * MUTATING: trigger the one-time Windows srt-win install (one self-elevating
-   * UAC prompt). The ONLY user-consented privilege-escalation entry point —
-   * call ONLY from an explicit "Install now" click. Resolves to the install's
-   * `outcome` (ready, already-ready, installed-unverified, cancelled,
-   * timed-out, failed) or to an IPC refusal; the caller shows every one.
-   * Call it directly from the click, with no await before it: the click's
-   * user activation lapses after ~5 s, and main reads status itself.
-   */
-  sandboxWindowsInstall: () => Promise<SandboxWindowsInstallResult | IpcErrorResult>;
   /** The pending home content review, or null when this boot evaluated nothing. */
   homeTrustReview: () => Promise<import("../../shared/ave-home-trust.js").AveHomeTrustReviewView | null | IpcErrorResult>;
   homeTrustApprove: (snapshotId: string, keys?: readonly string[]) => Promise<{ ok: true; approved: number } | IpcErrorResult>;

@@ -31,11 +31,6 @@ let nativeApprovalEvent: ReturnType<typeof hostFrameEvent> | null = null;
 const recordApprovalMock = vi.hoisted(() => vi.fn(async () => undefined));
 
 const resolveProxyMock = vi.hoisted(() => vi.fn(async (_url: string) => "DIRECT"));
-const readWindowsStatusMock = vi.hoisted(() => vi.fn());
-vi.mock("../../../permissions/asrt-windows-support.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../permissions/asrt-windows-support.js")>();
-  return { ...actual, readAsrtWindowsStatus: readWindowsStatusMock };
-});
 vi.mock("electron", () => ({
   ipcMain: {
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {
@@ -265,7 +260,6 @@ beforeEach(() => {
   migrateAveHomeConfiguration(aveHome(), ensureAveHomePrivate(aveHome()));
   handlers.clear();
   recordApprovalMock.mockClear();
-  readWindowsStatusMock.mockReset();
   savePolicyMock.mockReset();
 });
 
@@ -305,20 +299,6 @@ describe("policy patch validation and failure kinds", () => {
 });
 
 describe("permissions IPC handlers", () => {
-  it("returns a typed Windows helper diagnostic unchanged and propagates internal status errors", async () => {
-    await setup();
-    const diagnostic = {
-      applicable: true, userState: null, wfpState: null, ready: false,
-      helperError: "srt-win-not-found", instructions: "",
-    };
-    readWindowsStatusMock.mockResolvedValueOnce(diagnostic);
-    await expect(invoke(PERMISSIONS.sandboxWindowsStatus)).resolves.toEqual(diagnostic);
-
-    const error = new Error("status invariant failed");
-    readWindowsStatusMock.mockRejectedValueOnce(error);
-    await expect(invoke(PERMISSIONS.sandboxWindowsStatus)).rejects.toBe(error);
-  });
-
   it("setMode persists internal durable mode changes with a log event but no approval prompt", async () => {
     useOwnedAveHome();
     const { deps, permissionManager, events } = await setup({ approvalChoice: "allow-once" });
