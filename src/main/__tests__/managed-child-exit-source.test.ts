@@ -245,7 +245,9 @@ const engine = readRepoFile("src/observation/libreoffice-process.ts");
 
 const hookStop = section(hook, "const stopHookChild =", "const hookInvocation =");
 const hookRefresh = section(hook, "let refreshError: unknown", "const startHook =");
-const windowsHook = section(hook, "return await new Promise<ScriptHookInvocationResult>", "function stopPreparedHolder");
+const windowsHook = section(hook, "return await new Promise<ScriptHookInvocationResult>", "async function observeHookRelease");
+const hookReleaseObserver = section(hook, "async function observeHookRelease", "async function stopPreparedHolder");
+const preparedHolderRelease = section(hook, "async function stopPreparedHolder", "type HookResultForensics");
 const posixHook = section(hook, "async function runPosixHook", "async function runContainedHook");
 const windowsGrant = section(grant, "export async function spawnWindowsBundledProcess", "export function hostRuntimeReads");
 const managedExit = section(managed, "async function waitForManagedProcessGroupExit", "export function observeManagedProcessGroup");
@@ -257,8 +259,12 @@ function hookStopsAfterAuthorityRefresh(source: string): boolean {
     "settlePreparedResources();", 'return deny("Hook execution cancelled");',
     "if (admittedPlan && !isHookShellPlanCurrent(admittedPlan))", preparedHolderStop,
     "settlePreparedResources();", "if (refreshError !== undefined) throw refreshError;", "assertHookStillAdmitted();",
-    "} catch (error) {", preparedHolderStop, "settlePreparedResources();", "return deny(")
-    && appearsInOrder(hook, "function stopPreparedHolder(", "return holder.release().catch(");
+    "} catch (error) {", preparedHolderStop, "settlePreparedResources();", "return deny(");
+}
+
+function hookReleaseObservationIsBounded(source: string): boolean {
+  return appearsInOrder(source, 'return await Promise.race([release.then(() => "released" as const)', 'new Promise<"pending">',
+    'timer = setTimeout(() => resolvePending("pending"), containerHolderStopMs());', "finally { clearTimeout(timer); }");
 }
 
 function directHookStopsAndSettles(source: string): boolean {
@@ -282,13 +288,18 @@ function directHookStopsAndSettles(source: string): boolean {
 }
 
 function containedHookAwaitsRelease(source: string): boolean {
-  return appearsInOrder(source, "const stop = (): void => { void holder.release().catch",
-    "timedOut = true; stop();", "cancelled = true; stop();", 'input.abortSignal?.addEventListener("abort", onAbort',
+  return appearsInOrder(source, "const releaseOnce = () => releasing ??= holder.release();",
+    "const stop = (): void => { void releaseOnce().catch", "timedOut = true; stop();",
+    'cancelled = true; stop(); settleCancelled("cancelled");', 'input.abortSignal?.addEventListener("abort", onAbort',
     "if (input.abortSignal?.aborted) onAbort()", "writeError = error as Error;\n    stop();",
     "input.timeoutMs + containerHolderStopMs()", "settleTimer = setTimeout(",
-    "await Promise.race([owned.completion, unsettled])", 'if (result === "unsettled")', 'stop();',
+    "await Promise.race([owned.completion, unsettled, cancellation])", 'if (result === "cancelled")',
+    "await observeHookRelease(releaseOnce()).catch(() => {});", 'return deny("Hook execution cancelled");',
+    'if (result === "unsettled")', 'stop();',
     'return deny(t("be_scriptHookRunner.containedSettleDeadline"', "await Promise.race([stdoutEnded,",
-    "await holder.release();", 'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
+    'if (await observeHookRelease(releaseOnce()) === "pending")',
+    'return deny(t("be_scriptHookRunner.containedSettleDeadline"',
+    'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
 }
 
 function relayWatchesExitAndStopsOnFailure(source: string): boolean {
@@ -351,14 +362,19 @@ const WINDOWS_RELEASE_PATHS = [
     relayWatchesExitAndStopsOnFailure, "child.kill();"],
   ["Windows hook authority refresh", hookRefresh, hookStopsAfterAuthorityRefresh,
     preparedHolderStop],
+  ["prepared Windows hook release", preparedHolderRelease,
+    (source: string) => appearsInOrder(source, "await observeHookRelease(holder.release())", '=== "pending"', "} catch (error) {"),
+    "await observeHookRelease(holder.release())"],
+  ["hook release observation deadline", hookReleaseObserver, hookReleaseObservationIsBounded,
+    'timer = setTimeout(() => resolvePending("pending"), containerHolderStopMs());'],
   ["Windows hook stop delegation", hookStop,
     (source: string) => appearsInOrder(source, "const stop = () => forceKillManagedChildProcess(child, reason);",
       "return attempt ? attempt.stop(stop) : stop();"), "attempt.stop(stop)"],
   ["direct Windows hook settlement", windowsHook, directHookStopsAndSettles, "void Promise.resolve().then(() => finish(code, signal));"],
   ["contained Windows hook settlement", section(hook, "async function runContainedHook", "function normalizeRunnable"),
-    containedHookAwaitsRelease, "await holder.release();"],
+    containedHookAwaitsRelease, 'if (await observeHookRelease(releaseOnce()) === "pending")'],
   ["contained Windows hook completion", section(hook, "async function runContainedHook", "function normalizeRunnable"),
-    containedHookAwaitsRelease, "await Promise.race([owned.completion, unsettled])"],
+    containedHookAwaitsRelease, "await Promise.race([owned.completion, unsettled, cancellation])"],
   ["Windows grant teardown", windowsGrant, grantStopsBeforeCleanup, "if (child !== undefined) terminateChildBestEffort(child);"],
 ] as const;
 

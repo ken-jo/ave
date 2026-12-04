@@ -912,8 +912,8 @@ async function runContainedHook(input: {
   let timedOut = false;
   let cancelled = false;
   let releasing: Promise<void> | undefined;
-  const release = () => releasing ??= holder.release();
-  const stop = (): void => { void release().catch(() => {}); };
+  const releaseOnce = () => releasing ??= holder.release();
+  const stop = (): void => { void releaseOnce().catch(() => {}); };
   const timer = setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs);
   let settleCancelled!: (result: "cancelled") => void;
   const cancellation = new Promise<"cancelled">((resolveCancelled) => { settleCancelled = resolveCancelled; });
@@ -942,7 +942,7 @@ async function runContainedHook(input: {
   try {
     const result = await Promise.race([owned.completion, unsettled, cancellation]);
     if (result === "cancelled") {
-      await observeHookRelease(release()).catch(() => {});
+      await observeHookRelease(releaseOnce()).catch(() => {});
       return deny("Hook execution cancelled");
     }
     if (result === "unsettled") {
@@ -961,7 +961,7 @@ async function runContainedHook(input: {
   }
   await Promise.race([stdoutEnded, new Promise<void>((resolveLate) => setTimeout(resolveLate, 1_000).unref())]);
   try {
-    if (await observeHookRelease(release()) === "pending") {
+    if (await observeHookRelease(releaseOnce()) === "pending") {
       return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: containerHolderStopMs(), code: "hook-settle-deadline" }),
         { rawStdout: stdout.text(), timedOut });
     }
