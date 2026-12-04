@@ -89,10 +89,7 @@ function commitsHostInjectedMessages(stopReason: TurnStopReason | undefined,
 async function flushTranscript(self: LoopContext, reason: string): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   try {
-    await self.deps.memoryManager.sessions.saveSession(
-      self.sessionId,
-      self.history.getMessages(),
-    );
+    await self.deps.memoryManager.sessions.saveSession(self.sessionId, self.history.getMessages());
   } catch (err) {
     log.warn(`transcript flush failed (${reason}): %s`, err);
   }

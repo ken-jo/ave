@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactEle
 import { AlarmClock, AlertCircle, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
-import { Popover, PopoverContent, PopoverTrigger } from "../../../../components/ui/popover.js";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "../../../../components/ui/popover.js";
 import type { AveApi } from "../../types.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type {
@@ -45,7 +45,7 @@ const SCHEDULE_UNDO_MS = 6_000;
 const NARROW_ENTER = 760;
 const NARROW_EXIT = 820;
 
-type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "running";
+type EntryStatus = "scheduled" | "paused" | "missed" | "orphaned" | "done" | "failed" | "skipped" | "running";
 
 interface ScheduleEntry {
   key: string;
@@ -102,6 +102,7 @@ function statusClass(status: EntryStatus): string {
   switch (status) {
     case "done": return "border-foreground bg-foreground text-background";
     case "failed": return "border-destructive bg-destructive/(--opacity-subtle) text-destructive";
+    case "skipped": return "border-warning bg-background text-warning";
     case "running": return "border-2 border-primary bg-background text-foreground";
     case "paused": return "border-dashed border-muted-foreground bg-muted text-muted-foreground";
     case "missed": return "border-dotted border-warning bg-background text-warning";
@@ -113,7 +114,7 @@ function statusClass(status: EntryStatus): string {
 function StatusIcon({ status }: { status: EntryStatus }) {
   if (status === "running") return <Loader size={12} />;
   if (status === "paused") return <Pause className="h-3 w-3 shrink-0" aria-hidden="true" />;
-  if (status === "failed" || status === "missed" || status === "orphaned") return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
+  if (status === "failed" || status === "skipped" || status === "missed" || status === "orphaned") return <AlertCircle className="h-3 w-3 shrink-0" aria-hidden="true" />;
   return <Repeat2 className="h-3 w-3 shrink-0" aria-hidden="true" />;
 }
 
@@ -137,6 +138,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const [mode, setMode] = useState<ScheduleViewMode>("week");
   const [anchor, setAnchor] = useState(() => now());
   const [selected, setSelected] = useState<string | null>(null);
+  const [focusedDetail, setFocusedDetail] = useState<string | null>(null);
   // Edits in progress per item, kept here so a popover re-anchored to another chip (its occurrence fired) keeps them.
   const [drafts, setDrafts] = useState<Record<string, ScheduleItemDraft>>({});
   const dropDraft = useCallback((routineId: string) => setDrafts((prev) => {
@@ -169,7 +171,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  const { records, invalid, occurrences, runs, loaded, running, refresh } = useScheduleData(api, projectRoot, range);
+  const { records, invalid, occurrences, runs, loaded, running, refresh } = useScheduleData(api, projectRoot, range, true, true);
   const chats = useProjectChats(api, projectRoot, records);
 
   // The delete commits when its undo window closes, and when the panel goes away: the user already chose it.
@@ -254,12 +256,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     const selector = `[data-testid="schedule-chip"][data-routine-id="${CSS.escape(focusRoutineId)}"]`;
     const chipEl = container.querySelector<HTMLElement>(selector);
     const target = chipEl ?? container.querySelector<HTMLElement>(`[data-routine-id="${CSS.escape(focusRoutineId)}"]`);
+    setFocusedDetail(!target && byId.has(focusRoutineId) ? focusRoutineId : null);
     target?.scrollIntoView?.({ block: "nearest" });
     target?.focus();
     const key = chipEl?.getAttribute("data-selection-key");
     if (key) setSelected(key);
     onFocusConsumed?.();
-  }, [focusRoutineId, loaded, container, onFocusConsumed]);
+  }, [focusRoutineId, loaded, container, onFocusConsumed, byId]);
 
   const shutdownRecords = records.filter((r) => r.trigger === "shutdown" && visible(r.id));
   const visibleCount = records.filter((r) => visible(r.id)).length;
@@ -327,34 +330,35 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     );
   };
 
-  const popoverFor = (entry: ScheduleEntry): ReactNode => {
-    if (entry.routine.execution === "template-run") return templateScheduleRow(entry.routine);
-    const routineRuns = runs.filter((r) => r.routineId === entry.routine.id).sort((a, b) => b.firedAt.localeCompare(a.firedAt));
-    const nextAt = occurrences.find((o) => o.routineId === entry.routine.id && o.status !== "missed")?.at;
+  const popoverFor = (routine: RoutineRecord, history = runs): ReactNode => {
+    if (routine.execution === "template-run") return templateScheduleRow(routine);
+    const routineRuns = history.filter((r) => r.routineId === routine.id).sort((a, b) => b.firedAt.localeCompare(a.firedAt));
+    const nextAt = occurrences.find((o) => o.routineId === routine.id && o.status !== "missed")?.at;
     return (
       <ScheduleItemPopover
-        key={entry.routine.id}
-        routine={entry.routine}
+        key={routine.id}
+        routine={routine}
         nextAt={nextAt}
         recentRuns={routineRuns}
-        running={running.has(entry.routine.id)}
-        missed={occurrences.some((o) => o.routineId === entry.routine.id && o.status === "missed")}
-        {...templateNoteFor(entry.routine, installedTemplateSources)}
-        draft={drafts[entry.routine.id] ?? {}}
-        onDraftChange={(draft) => setDrafts((prev) => ({ ...prev, [entry.routine.id]: draft }))}
-        onClose={() => { setSelected(null); dropDraft(entry.routine.id); }}
+        running={running.has(routine.id)}
+        missed={occurrences.some((o) => o.routineId === routine.id && o.status === "missed")}
+        {...templateNoteFor(routine, installedTemplateSources)}
+        draft={drafts[routine.id] ?? {}}
+        onDraftChange={(draft) => setDrafts((prev) => ({ ...prev, [routine.id]: draft }))}
+        onClose={() => { setFocusedDetail(null); setSelected(null); dropDraft(routine.id); }}
         onSave={async (patch: RoutineEditPatch) => {
-          const result = await api.updateRoutine(entry.routine.id, patch);
+          const result = await api.updateRoutine(routine.id, patch);
           if (!result.ok) return formatIpcError(result.error, undefined);
-          dropDraft(entry.routine.id);
+          dropDraft(routine.id);
           setSelected(null);
+          setFocusedDetail(null);
           void refresh();
           return null;
         }}
-        onPause={() => void runAction(() => api.pauseRoutine(entry.routine.id))}
-        onResume={() => void runAction(() => api.resumeRoutine(entry.routine.id))}
-        onRunNow={() => void runAction(() => api.triggerRoutineNow(entry.routine.id))}
-        onDelete={() => startDelete(entry.routine.id)}
+        onPause={() => void runAction(() => api.pauseRoutine(routine.id))}
+        onResume={() => void runAction(() => api.resumeRoutine(routine.id))}
+        onRunNow={() => void runAction(() => api.triggerRoutineNow(routine.id))}
+        onDelete={() => startDelete(routine.id)}
         {...(onOpenSession ? { onOpenSession } : {})}
         chats={chats}
       />
@@ -373,7 +377,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
         {/* React events bubble through the portal to the day column, whose click adds an item at that slot. */}
         <PopoverContent className="w-[min(360px,calc(100vw-32px))]" align="start" collisionPadding={16} onClick={(e) => e.stopPropagation()}>
-          {popoverFor(entry)}
+          {popoverFor(entry.routine)}
         </PopoverContent>
       </Popover>
     );
@@ -624,6 +628,8 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const attention = records.filter((r) => r.needsAttention && visible(r.id));
   const templateRoutines = records.filter(routine => routine.execution === "template-run" && visible(routine.id));
 
+  const focusedRoutine = focusedDetail && visible(focusedDetail) ? byId.get(focusedDetail) : undefined;
+
   return (
     <div ref={setContainer} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="schedule-panel" data-narrow={narrow ? "1" : "0"}>
       <div className="flex flex-wrap items-center gap-2 border-b pb-2">
@@ -642,7 +648,16 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={t("schedulePanel.previous")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, -1, narrow))}>
             <ChevronLeft className="h-4 w-4" />
           </Button>
-          <span className="min-w-0 truncate px-1 text-sm font-semibold" data-testid="schedule-range-label">{rangeLabel(mode, range.days, anchor)}</span>
+          <Popover open={focusedRoutine !== undefined} onOpenChange={(open) => { if (!open) setFocusedDetail(null); }}>
+            <PopoverAnchor asChild>
+              <span className="min-w-0 truncate px-1 text-sm font-semibold" data-testid="schedule-range-label">{rangeLabel(mode, range.days, anchor)}</span>
+            </PopoverAnchor>
+            {focusedRoutine && (
+              <PopoverContent className="w-[min(360px,calc(100vw-32px))]" align="start" collisionPadding={16}>
+                {popoverFor(focusedRoutine, focusedRoutine.runs ?? [])}
+              </PopoverContent>
+            )}
+          </Popover>
           <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={t("schedulePanel.next")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, 1, narrow))}>
             <ChevronRight className="h-4 w-4" />
           </Button>
