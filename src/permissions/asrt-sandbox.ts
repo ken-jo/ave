@@ -79,6 +79,7 @@ import {
   stopEgressRelayService,
   subscribeEgressRelayViolations,
 } from "./egress-relay/relay.js";
+import { isSeatbeltWorkloadAbsent } from "./holder-label-sweep.js";
 import { bindHostProxyLoopback, isSeatbeltListenerPortProtected } from "./seatbelt-local-ports.js";
 import { asrtInvocationListenersSupported, noteAsrtUnixSocketPolicy } from "./egress-identity.js";
 import {
@@ -325,7 +326,7 @@ async function openEgressListener(
 ): Promise<void> {
   if (!asrtInvocationListenersSupported()) return;
   try {
-    const listener = await SandboxManager.openInvocationListener(commandId, bindMacRuntimeProxy);
+    const listener = await SandboxManager.openInvocationListener(commandId, bindMacRuntimeProxy, isSeatbeltWorkloadAbsent);
     if (process.platform === "darwin" && listener.port !== undefined) {
       if (!isSeatbeltListenerPortProtected(listener.port)) {
         SandboxManager.closeInvocationListener(commandId);

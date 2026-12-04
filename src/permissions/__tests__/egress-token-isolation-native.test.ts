@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { SandboxManager, type SandboxAskContext } from "@anthropic-ai/sandbox-runtime";
@@ -19,6 +20,8 @@ import {
   wrapToolCommand,
   wrapWorkerCommand,
 } from "../asrt-sandbox.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { bindHostProxyLoopback, holdSeatbeltLocalPortPolicy } from "../seatbelt-local-ports.js";
 import { openEgressInvocation, type EgressInvocationOwner } from "../egress-invocations.js";
 import { sandboxCasesRequired, sandboxCasesRun } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -356,6 +359,7 @@ describe.runIf((process.platform === "darwin" || process.platform === "linux") &
 });
 
 describe.runIf(process.platform === "darwin")("ended invocation listener quarantine (macOS, native)", () => {
+  withSourceHostResources();
   // Whether a fresh server can bind `port` on loopback right now.
   async function bindable(port: number): Promise<boolean> {
     const { createServer } = await import("node:net");
@@ -371,32 +375,77 @@ describe.runIf(process.platform === "darwin")("ended invocation listener quarant
   it("keeps a released invocation's port while its noted process group lives, then releases it", async (context) => {
     await requireNativeCase(context);
     const egress = openEgressInvocation(SHELL.owner);
-    const group = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    let group: ReturnType<typeof spawn> | undefined;
     try {
       await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: false }, async () => false);
       setListenerQuarantineForTesting(100);
-      await wrapToolCommand("true", { commandId: egress.token, filesystem: { allowWrite: [], allowRead: [] } });
+      const { argv: [file, ...args], env } = await wrapToolCommand("printf ready; exec /bin/sleep 30", {
+        commandId: egress.token, filesystem: { allowWrite: [], allowRead: [] },
+      });
+      if (file === undefined) throw new Error("Missing executable");
+      const workloadGroup = spawn(file, args, { detached: true, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "ignore"] });
+      group = workloadGroup;
+      if (!workloadGroup.stdout || workloadGroup.pid === undefined) throw new Error("Missing workload process");
+      const [ready] = await Promise.race([once(workloadGroup.stdout, "data"), once(workloadGroup, "exit")]);
+      expect(String(ready)).toBe("ready");
       const { port } = await SandboxManager.openInvocationListener(egress.token);
-      expect(port).toBeTypeOf("number");
-      egress.noteProcessGroup(group.pid!);
+      if (port === undefined) throw new Error("Missing invocation port");
+      egress.noteProcessGroup(workloadGroup.pid);
       egress.release();
       await new Promise((resolve) => setTimeout(resolve, 600));
       // Past the (shortened) quarantine, but the group still runs: kept.
-      expect(await bindable(port!)).toBe(false);
-      process.kill(-group.pid!, "SIGKILL");
-      await new Promise((resolve) => group.once("exit", resolve));
+      expect(await bindable(port)).toBe(false);
+      process.kill(-workloadGroup.pid, "SIGKILL");
+      await once(workloadGroup, "exit");
       const deadline = Date.now() + 3_000;
       let released = false;
       while (!released && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        released = await bindable(port!);
+        released = await bindable(port);
       }
       expect(released).toBe(true);
       cleanupAsrtSandboxAfterCommand();
     } finally {
       setListenerQuarantineForTesting(undefined);
-      if (group.exitCode === null && group.signalCode === null) process.kill(-group.pid!, "SIGKILL");
+      if (group?.pid !== undefined && group.exitCode === null && group.signalCode === null) process.kill(-group.pid, "SIGKILL");
       egress.release();
+    }
+  }, 60_000);
+
+  it("recycles the protected pool through sequential invocation churn while a tombstone is held", async (context) => {
+    await requireNativeCase(context);
+    const policy = holdSeatbeltLocalPortPolicy(31_995, []);
+    const group = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    const pinned = openEgressInvocation(SHELL.owner);
+    try {
+      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: false }, async () => false);
+      setListenerQuarantineForTesting(12);
+      const { port: pinnedPort } = await SandboxManager.openInvocationListener(pinned.token,
+        (server, isAvailable) => bindHostProxyLoopback(server, undefined, isAvailable));
+      if (pinnedPort === undefined || group.pid === undefined) throw new Error("Missing pinned invocation");
+      pinned.noteProcessGroup(group.pid);
+      pinned.release();
+      const usedPorts = new Set<number>();
+      let reused = false;
+      for (let index = 0; index < 270; index++) {
+        const invocation = openEgressInvocation(SHELL.owner);
+        const { port } = await SandboxManager.openInvocationListener(invocation.token,
+          (server, isAvailable) => bindHostProxyLoopback(server, undefined, isAvailable))
+          .finally(() => invocation.release());
+        if (port === undefined) throw new Error("Missing invocation port");
+        expect(policy.reservedPorts).toContain(port);
+        expect(port).not.toBe(pinnedPort);
+        if (usedPorts.has(port)) reused = true;
+        usedPorts.add(port);
+        await vi.waitFor(async () => expect(await bindable(port)).toBe(true), { interval: 5 });
+      }
+      expect(reused).toBe(true);
+      expect(await bindable(pinnedPort)).toBe(false);
+    } finally {
+      policy.release();
+      pinned.release();
+      setListenerQuarantineForTesting(undefined);
+      if (group.pid !== undefined && group.exitCode === null && group.signalCode === null) process.kill(-group.pid, "SIGKILL");
     }
   }, 60_000);
 

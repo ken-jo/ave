@@ -3291,7 +3291,10 @@ without a restart and no tunnel outlives the setting that routed it.
 Sandboxed processes see only Ave's per-invocation proxy in their
 environment, never the upstream or its credentials. An ended
 invocation's macOS port stays bound, refusing connections, for 30 minutes,
-longer while its process group still runs, and its number is never reused. A wrap with `network.allowLocalBinding` is
+longer while its process group still runs. After quarantine, the allocator
+can reuse the port if no wrap was issued, or if a native check proves the
+launched workload's inherited profile label is gone. Uncertain exit keeps
+the port excluded. A wrap with `network.allowLocalBinding` is
 refused, and Ave never sets it. The macOS profile also denies process-info on other processes and
 the `kern.procargs` sysctls, and each non-PTY wrap starts in its own session
 (node-pty already starts one), so a sandboxed process cannot read another
