@@ -214,7 +214,7 @@ describe("the shared extension-start approval card", () => {
 
   it("marks clipped Windows launch arguments and reveals each full value", () => {
     const prefix = "a".repeat(500);
-    const argv = [prefix + "first", "short", prefix + "second"];
+    const argv = [`${prefix}first`, "short", `${prefix}second`];
     renderApproval(request([{
       ...ROWS[1],
       trustedWindows: { source: "fixture", command: "server.exe", cwd: "D:\\Work", reason: "mxc-base-container-unavailable", argv },

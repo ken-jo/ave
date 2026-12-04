@@ -481,11 +481,14 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     "checks the real start frame at the 64 KiB boundary (oversized: %s)", oversized => {
       withPackagedSupervisor(parent => {
         const request = createMxcExtensionRequest();
-        request.network!.runtimeConfig!.networkProxy = "http://127.0.0.1:65535";
-        request.environment!.FRAME_PADDING = "";
+        const network = request.network?.runtimeConfig;
+        const environment = request.environment;
+        if (!network || !environment) throw new Error("Expected a network and environment fixture");
+        network.networkProxy = "http://127.0.0.1:65535";
+        environment.FRAME_PADDING = "";
         const frame = encodeMxcFrame({ version: 1, generation: "0".repeat(64), sequence: 0, type: "start", request },
           Buffer.alloc(32), "host", "windows-extension");
-        request.environment!.FRAME_PADDING = "x".repeat(MXC_FRAME_MAX_BYTES - frame.readUInt32BE(0) + Number(oversized));
+        environment.FRAME_PADDING = "x".repeat(MXC_FRAME_MAX_BYTES - frame.readUInt32BE(0) + Number(oversized));
         const preflight = () => assertMxcExtensionSupervisorPreflight(request, parent, [], passingPayloadVerifiers());
         if (oversized) expect(preflight).toThrow(new MxcProcessContractError("Supervisor frame exceeds limit"));
         else expect(preflight).not.toThrow();
@@ -516,7 +519,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
 
   it.runIf(process.platform === "win32")("rejects an unsupported supervisor architecture in preflight", () => {
     withPackagedSupervisor(parent => {
-      const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
+      const arch = Object.getOwnPropertyDescriptor(process, "arch");
+      if (!arch) throw new Error("Expected the process architecture descriptor");
       Object.defineProperty(process, "arch", { ...arch, value: "ia32" });
       try {
         expect(() => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], passingPayloadVerifiers()))
@@ -938,7 +942,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     let blocked!: (error?: Error | null) => void;
     const input = new Writable({ write(_chunk, _encoding, callback) { blocked = callback; } });
     Object.defineProperty(f.fixture.native, "standardInput", { get: () => input });
-    const kill = f.fixture.native.kill.getMockImplementation()!;
+    const kill = f.fixture.native.kill.getMockImplementation();
+    if (!kill) throw new Error("Expected the native kill fixture");
     f.fixture.native.kill.mockImplementation(() => { blocked?.(Object.assign(new Error("closed"), { code: "EPIPE" })); kill(); });
     const owned = await f.launch();
     owned.stdin.write(Buffer.alloc(32768));
@@ -1233,7 +1238,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     let pinnedIdentity: { id: number; processHandle: string } | undefined;
     const close = vi.fn(() => { pinClosed = true; });
     f.runtime.pinProcess = vi.fn(() => ({ value: "161803", close }));
-    const wait = f.fixture.native.wait.getMockImplementation()!;
+    const wait = f.fixture.native.wait.getMockImplementation();
+    if (!wait) throw new Error("Expected the native wait fixture");
     f.fixture.native.wait.mockImplementation(() => wait().then((result) => { nativeTerminated = true; return result; }));
     let release: (() => Promise<void>) | undefined;
     const send = MxcExtensionChannel.prototype.send;

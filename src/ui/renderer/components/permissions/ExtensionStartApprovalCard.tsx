@@ -103,8 +103,8 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                           <p className="whitespace-pre-wrap break-all font-mono">
                             {revealHiddenCharacters(trusted.command, { lineBreaks: true })}
                             {trusted.argv.map(value => value.length > ARGUMENT_PREVIEW_LENGTH
-                              ? " " + formatArgument(value.slice(0, ARGUMENT_PREVIEW_LENGTH)) + "…"
-                              : " " + formatArgument(value)).join("")}
+                              ? ` ${formatArgument(value.slice(0, ARGUMENT_PREVIEW_LENGTH))}…`
+                              : ` ${formatArgument(value)}`).join("")}
                           </p>
                           {trusted.argv.map((value, index) => value.length > ARGUMENT_PREVIEW_LENGTH && (
                             // biome-ignore lint/suspicious/noArrayIndexKey: The sealed argv positions identify arguments, including repeated values.

@@ -136,7 +136,9 @@ describe("an MCP server start that nothing confines", () => {
       expect(setPublicationTargets.mock.contexts.at(-1)).toBe(mockConnect.mock.contexts[2]);
       const retiredAt = mockDisconnect.mock.contexts.indexOf(original);
       expect(retiredAt).toBeGreaterThanOrEqual(0);
-      expect(mockDisconnect.mock.invocationCallOrder[retiredAt]).toBeGreaterThan(setPublicationTargets.mock.invocationCallOrder.at(-1)!);
+      const publishedAt = setPublicationTargets.mock.invocationCallOrder.at(-1);
+      if (publishedAt === undefined) throw new Error("Expected MCP tool publication");
+      expect(mockDisconnect.mock.invocationCallOrder[retiredAt]).toBeGreaterThan(publishedAt);
       expect(listPendingExtensionStarts()).toEqual([]);
     },
   );
