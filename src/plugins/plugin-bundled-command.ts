@@ -9,6 +9,8 @@ export function isBundledPathLikeToken(token: string): boolean {
   return token.startsWith(".") || token.startsWith("~") || token.includes("/") || token.includes("\\");
 }
 
+export class BundledPathRefusalError extends Error {}
+
 /** Anchor commands only to sealed receipt-verified generations; the artifact identity already pins their covered bytes. */
 export function anchorBundledCommand(
   payloadRoot: string,
@@ -34,21 +36,21 @@ export function anchorBundledCommand(
       continue;
     }
     if (token.startsWith("~") || isAbsolute(token) || /^[A-Za-z]:[\\/]/.test(token)) {
-      throw new Error(`${label} command path must be relative to its bundled descriptor`);
+      throw new BundledPathRefusalError(`${label} command path must be relative to its bundled descriptor`);
     }
     const candidate = resolve(descriptorDirectory, token);
-    if (!isResolvedPathWithin(rootReal, candidate)) throw new Error(`${label} command path escapes the retained plugin generation`);
+    if (!isResolvedPathWithin(rootReal, candidate)) throw new BundledPathRefusalError(`${label} command path escapes the retained plugin generation`);
     let candidateReal: string | undefined;
     try { candidateReal = realpathSync(candidate); } catch { candidateReal = undefined; }
     if (!candidateReal || !isResolvedPathWithin(rootReal, candidateReal)) {
-      throw new Error(`${label} command path is not a retained package file`);
+      throw new BundledPathRefusalError(`${label} command path is not a retained package file`);
     }
     const rel = relative(rootReal, candidateReal).split("\\").join("/");
     let descriptor: number | undefined;
     try {
-      descriptor = openSync(candidateReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(candidateReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       if (!fstatSync(descriptor).isFile()) {
-        throw new Error(`${label} command path is not a regular file`);
+        throw new BundledPathRefusalError(`${label} command path is not a regular file`);
       }
       const sha256 = sha256Hex(readFileSync(descriptor));
       identities.push(`${index}\0${rel}\0${sha256}`);

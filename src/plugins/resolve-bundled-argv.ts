@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync, statSync, type Stats } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { anchorBundledCommand, isBundledPathLikeToken } from "./plugin-bundled-command.js";
+import { anchorBundledCommand, BundledPathRefusalError, isBundledPathLikeToken } from "./plugin-bundled-command.js";
 import { isResolvedPathWithin, resolvePluginDataRoot } from "./plugin-storage-containment.js";
 
 export interface BundledArgvInput {
@@ -92,7 +92,7 @@ export function refusePluginDataSymlinks(root: string, suffix: string, label: st
       throw error;
     }
     if (entry.isSymbolicLink()) {
-      throw new Error(
+      throw new BundledPathRefusalError(
         // Node's lstat reports every Windows reparse point (junctions, OneDrive placeholders, dedup files) as a link.
         `${label} passes through a symlink or reparse point inside PLUGIN_DATA ('${segment}'); a data path may not use one, `
           + "because the plugin can repoint it after this check",
@@ -167,7 +167,8 @@ function classifyBundledArgv(input: Pick<BundledArgvInput, "argv" | "label" | "p
   const rootIndexes: number[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]!;
-    if (typeof token !== "string" || CONTROL.test(token)) throw new Error(`${label} token ${index} has control characters`);
+    if (typeof token !== "string") throw new Error(`${label} token ${index} is not a string`);
+    if (CONTROL.test(token)) throw new BundledPathRefusalError(`${label} token ${index} has control characters`);
     if (input.policy === "process" && index > 0) {
       const classified = classifyProcessValue(token, `${label} argument ${index - 1}`, "argument");
       symbolic.push(token);
@@ -196,7 +197,7 @@ function classifyBundledArgv(input: Pick<BundledArgvInput, "argv" | "label" | "p
       dataIndexes.push(index);
       continue;
     }
-    if (token.includes("${") || isBundledPathLikeToken(token)) throw new Error(`${label} token ${index} is an undeclared path or placeholder`);
+    if (token.includes("${") || isBundledPathLikeToken(token)) throw new BundledPathRefusalError(`${label} token ${index} is an undeclared path or placeholder`);
     symbolic.push(token);
   }
 

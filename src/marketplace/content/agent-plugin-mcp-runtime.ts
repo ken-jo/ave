@@ -1,3 +1,4 @@
+import { mcpDiagnosticSubject, type AgentPluginMcpDiagnostic } from "../../shared/agent-plugin-mcp-diagnostic.js";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -37,6 +38,7 @@ interface ActivePackage {
   activationId: string;
   credentialDeclarations: Readonly<Record<string, string>>;
   projections: readonly PreparedPluginMcpProjection[];
+  diagnostics: readonly AgentPluginMcpDiagnostic[];
 }
 
 /** Retired activations reject new leases and disconnect only after existing calls drain. */
@@ -59,6 +61,7 @@ function credentialDeclarations(item: InstalledAgentPluginRuntime): Record<strin
 export interface AgentPluginMcpRuntimeOptions {
   trust?: PluginMcpTrustStore;
   local?: true;
+  onConnectionChanged?: () => void;
   dataDirForPackage?: (name: string) => Promise<string>;
 }
 
@@ -109,6 +112,18 @@ export class AgentPluginMcpRuntime {
   degraded(name: string) {
     const active = this.active.get(name);
     return active ? this.manager.getBundledGenerationDegraded(this.ownerPrefix + name, active.activationId) : [];
+  }
+
+  diagnostics(name: string, generationId: string): readonly AgentPluginMcpDiagnostic[] {
+    const active = this.active.get(name);
+    if (!active || active.generationId !== generationId) return [];
+    const ordinals = new Map(active.projections.map(({ owner }, index) => [owner.localId, index + 1]));
+    return [...active.diagnostics, ...this.degraded(name).map(({ localId, code }): AgentPluginMcpDiagnostic => {
+      const ordinal = ordinals.get(localId);
+      if (ordinal === undefined) throw new Error("MCP connection status has no active projection");
+      return { packageName: name, subject: mcpDiagnosticSubject(localId, ordinal), stage: "connection",
+        reason: code, severity: "warning" };
+    })];
   }
 
   /** Approval digests are null when legacy approvals cannot be matched to running bytes. */
@@ -201,7 +216,8 @@ export class AgentPluginMcpRuntime {
     };
     try {
       for (const serverName of new Set([...Object.keys(previous?.credentialDeclarations ?? {}), ...serverNames])) {
-        restores.push(await this.manager.stageBundledCredentialDrop({ kind: this.options.local ? "local-agent-plugin" : "agent-plugin", name }, serverName, next[serverName]));
+        const declaration = Object.hasOwn(next, serverName) ? next[serverName] : undefined;
+        restores.push(await this.manager.stageBundledCredentialDrop({ kind: this.options.local ? "local-agent-plugin" : "agent-plugin", name }, serverName, declaration));
       }
     } catch (error) {
       try { await restore(); }
@@ -212,8 +228,8 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publication resolves first; retired resolves after the predecessor drains and disconnects. */
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined, options?: { deferConnections?: boolean; signal?: AbortSignal }): Promise<{ retired: Promise<void> }> {
-    const { deferConnections, signal } = options ?? {};
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined, options?: { deferConnections?: boolean; signal?: AbortSignal; reconnectServer?: string }): Promise<{ retired: Promise<void> }> {
+    const { deferConnections, signal, reconnectServer } = options ?? {};
     const pluginId = `${this.ownerPrefix}${item.name}`;
     const previous = this.active.get(item.name);
     const nextCredentials = credentialDeclarations(item);
@@ -256,7 +272,7 @@ export class AgentPluginMcpRuntime {
       return { retired: Promise.resolve() };
     }
     const activationId = force && sameGeneration ? previous.activationId : randomUUID();
-    const projections = resolveRuntimeMcp(item.content.components.mcpServers, {
+    const { projections, diagnostics } = resolveRuntimeMcp(item.content.components.mcpServers, {
       packageName: item.name,
       localExecution: item.localExecution,
       version: item.version,
@@ -266,6 +282,12 @@ export class AgentPluginMcpRuntime {
       generationId: item.generationId,
       approvalDigests: agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).mcpServers,
     });
+    if (!deferConnections) {
+      for (const diagnostic of diagnostics) log.warn(diagnostic, "Agent plugin MCP preparation refused");
+    }
+    if (reconnectServer !== undefined && !projections.some(({ owner }) => owner.localId === reconnectServer)) {
+      throw new Error("MCP server preparation was refused");
+    }
     const trust = await this.trustStore();
     // Bind legacy approvals to the exact running generation bytes.
     for (const projection of projections) trust.recordDigest(projection);
@@ -275,9 +297,20 @@ export class AgentPluginMcpRuntime {
       ? await this.stageChangedCredentials(item.name, previous, nextCredentials, serverIds)
       : undefined;
     const replacing = previous !== undefined && previous.activationId !== activationId;
-    if (!this.activations.has(activationId)) {
-      this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [], projections });
+    const leases = this.activations.get(activationId) ?? { name: item.name, leases: 0, retired: false, drained: [], projections };
+    this.activations.set(activationId, leases);
+    const status: AgentPluginMcpDiagnostic[] = [...diagnostics];
+    if (deferConnections) {
+      status.push(...projections.map(({ owner }, index): AgentPluginMcpDiagnostic => ({
+        packageName: item.name, subject: mcpDiagnosticSubject(owner.localId, index + 1), stage: "connection",
+        reason: "start-pending", severity: "warning",
+      })));
     }
+    const selectActivation = () => {
+      leases.projections = projections;
+      this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir,
+        activationId, credentialDeclarations: nextCredentials, projections, diagnostics: status });
+    };
     try {
       for (const projection of newApprovals) trust.approve(projection);
       // Carry approval only for identical active-generation server bytes.
@@ -286,6 +319,7 @@ export class AgentPluginMcpRuntime {
       const prepared = await this.manager.prepareBundledGeneration(
         { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, {
           isGenerationCurrent: () => this.active.get(item.name)?.activationId === activationId,
+          onPendingStartChanged: this.options.onConnectionChanged,
           ...(item.localExecution ? {
             signal, retryLocalStart: (projection, turnSignal, assertTakeoverCurrent) =>
               this.retryLocalStart(item.name, projection, turnSignal, assertTakeoverCurrent),
@@ -305,7 +339,7 @@ export class AgentPluginMcpRuntime {
               this.manager.publishBundledGeneration(prepared);
               const retiring = replacing ? this.activations.get(previous.activationId) : undefined;
               if (retiring) retiring.retired = true;
-              this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });
+              selectActivation();
             },
           });
         } else {
@@ -340,11 +374,12 @@ export class AgentPluginMcpRuntime {
       void this.serialize(async () => {
         if (this.active.get(item.name)?.activationId === activationId) {
           await this.publishOne(item, [], true, undefined, false);
+          this.options.onConnectionChanged?.();
         }
-      }).catch((error: unknown) => log.warn({ err: errorMessage(error) }, "Selected agent plugin MCP servers are waiting for reconnect"));
+      }).catch(() => log.warn("Selected agent plugin MCP servers are waiting for reconnect"));
     }
     if (!commit) {
-      this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });
+      selectActivation();
     }
     return { retired: replacing ? this.retire(item.name, previous.activationId) : Promise.resolve() };
   }
@@ -412,9 +447,9 @@ export class AgentPluginMcpRuntime {
     });
   }
 
-  async reconnect(item: InstalledAgentPluginRuntime): Promise<void> {
+  async reconnect(item: InstalledAgentPluginRuntime, server?: string): Promise<void> {
     await this.serialize(async () => {
-      this.reportRetirement(item.name, (await this.publishOne(item, [], true)).retired);
+      this.reportRetirement(item.name, (await this.publishOne(item, [], true, undefined, true, { reconnectServer: server })).retired);
     });
   }
 
