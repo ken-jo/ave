@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { homedir, tmpdir } from "node:os";
 import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { MAX_HOOK_STDOUT_BYTES, type ScriptHookStdin } from "../script-hook-types.js";
@@ -32,11 +33,12 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
       if (!admissionOpen) throw new Error("hook admission closed");
       return real.assertManagedChildProcessAdmissionOpen(label);
     },
-    spawnManaged: (...args: Parameters<typeof real.spawnManaged>) => {
+    spawnManaged: vi.fn((...args: Parameters<typeof real.spawnManaged>) => {
+      if (process.platform === "win32" && sandboxActive) throw new Error("Unexpected plain hook launch");
       if (HOST_PLATFORM !== "win32" || process.platform === "win32") return real.spawnManaged(...args);
       const [command, argv, options, track, onSpawn] = args;
       return real.spawnManaged(command, argv, { ...options, detached: false }, { ...track, killProcessGroup: false }, onSpawn);
-    },
+    }),
     observeManagedProcessGroup: (...args: Parameters<typeof real.observeManagedProcessGroup>) => {
       if (HOST_PLATFORM !== "win32") return real.observeManagedProcessGroup(...args);
       // A Windows host has no POSIX groups: the simulated group is its leader, gone once it has exited.
@@ -64,38 +66,22 @@ vi.mock("../../permissions/asrt-sandbox.js", async (original) => {
       dir: join(SANDBOX_TEMP_ROOT, real.sandboxTempPrincipalDirName(principal)), root: SANDBOX_TEMP_ROOT }) };
 });
 
-// Relay streams must carry hook input and verdicts even when the child pipes are hidden.
-interface WindowsSpawnCall {
-  label: string; command: string; args: readonly string[]; baseEnv: NodeJS.ProcessEnv;
-  cwd?: string; allowRead: readonly string[]; allowWrite: readonly string[];
-}
-const windowsSpawns: WindowsSpawnCall[] = [];
-const releaseHoldMock = vi.fn();
-let failWindowsSpawn: Error | undefined;
+const spawnHolder = vi.fn<typeof spawnMxcBundledHolder>();
+const spawnAccountRelay = vi.fn(() => { throw new Error("Unexpected account relay launch"); });
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
   const real = await original<typeof import("../../sandbox/wrap-bundled-command.js")>();
-  const { spawn } = await import("node:child_process");
-  const { PassThrough } = await import("node:stream");
-  return { ...real, spawnWindowsBundledProcess: async (call: WindowsSpawnCall) => {
-    windowsSpawns.push(call);
-    if (failWindowsSpawn !== undefined) throw failWindowsSpawn;
-    const command = call.command === "node" ? process.execPath : call.command;
-    const child = spawn(command, [...call.args], { cwd: call.cwd, env: { ...process.env, ...call.baseEnv, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["pipe", "pipe", "pipe"] });
-    const stdin = new PassThrough();
-    const stdout = new PassThrough();
-    stdin.pipe(child.stdin);
-    child.stdout.pipe(stdout);
-    Object.defineProperty(child, "stdin", { value: null });
-    Object.defineProperty(child, "stdout", { value: null });
-    const { createManagedRelayResources, observeManagedWindowsRelayExit } = await import("../../main/managed-child-processes.js");
-    return { child, stdin, stdout, exit: observeManagedWindowsRelayExit(child, createManagedRelayResources()), releaseHold: releaseHoldMock };
-  } };
+  return {
+    ...real,
+    isMxcExtensionBackendSelected: () => process.platform === "win32" && sandboxActive,
+    spawnMxcBundledHolder: (input: Parameters<typeof real.spawnMxcBundledHolder>[0]) => spawnHolder(input),
+    spawnWindowsBundledProcess: () => spawnAccountRelay(),
+  };
 });
 
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { runOneHookScript } from "../script-hook-runner.js";
-import { abandonManagedLaunch, createManagedResources, observeManagedProcessGroup, releaseManagedResources } from "../../main/managed-child-processes.js";
-import { wrapManagedBundledCommand } from "../../sandbox/wrap-bundled-command.js";
+import { abandonManagedLaunch, createManagedResources, observeManagedProcessGroup, releaseManagedResources, spawnManaged } from "../../main/managed-child-processes.js";
+import { type spawnMxcBundledHolder, wrapManagedBundledCommand } from "../../sandbox/wrap-bundled-command.js";
 import { appOwnedSandboxPrivateRoots, cleanupAsrtSandboxAfterCommand, type SandboxTempPrincipal } from "../../permissions/asrt-sandbox.js";
 import { t } from "../../i18n/index.js";
 import {
@@ -107,7 +93,7 @@ const generationRoot = join(root, "generation");
 const dataDir = join(root, "data");
 mkdirSync(generationRoot); mkdirSync(dataDir);
 const script = join(generationRoot, "hook.cjs");
-const fixtureNode = process.env.AVE_TEST_NODE_EXEC_PATH ?? "node";
+const fixtureNode = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
 const payload: ScriptHookStdin = { hookType: "pre", event: "pre", toolName: "read_file", source: "builtin",
   category: "read", input: {}, sessionId: "runner", trustOrigin: "user-keyboard" };
 const runnable = () => ({ id: "hook", hookType: "pre" as const, source: "config" as const,
@@ -126,7 +112,18 @@ function activateShellSandbox(): void {
     confines: { filesystem: true, process: true, network: true } });
 }
 
-afterEach(() => { vi.mocked(cleanupAsrtSandboxAfterCommand).mockReset(); __resetSandboxRequestedAtBootForTest(); __resetActiveSandboxCapabilityForTest(); sandboxActive = false; admissionOpen = true; wrap.mockReset(); vi.restoreAllMocks(); windowsSpawns.length = 0; releaseHoldMock.mockReset(); failWindowsSpawn = undefined; });
+afterEach(() => {
+  vi.mocked(cleanupAsrtSandboxAfterCommand).mockReset();
+  __resetSandboxRequestedAtBootForTest();
+  __resetActiveSandboxCapabilityForTest();
+  sandboxActive = false;
+  admissionOpen = true;
+  wrap.mockReset();
+  vi.restoreAllMocks();
+  spawnHolder.mockReset();
+  spawnAccountRelay.mockClear();
+  vi.mocked(spawnManaged).mockClear();
+});
 afterAll(async () => { await cleanupTmpDir(root); });
 
 describe("bundled hook runner", () => {
@@ -349,32 +346,54 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     expect(reach.filesystem.allowRead).toContain(dataDir);
   });
 
-  it("runs a Windows sandboxed hook through the relay with its own grant, and reads only the relayed streams", async () => {
-    writeFileSync(script, `let input = ''; process.stdin.on('data', (part) => input += part);
-process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow',reason:JSON.parse(input).event + ' via relay'})));`);
+  it("runs a Windows sandboxed hook through its holder with only its own grant and streams", async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const release = vi.fn(async () => {});
+    let input = "";
+    stdin.setEncoding("utf8").on("data", (part: string) => { input += part; });
+    const completion = new Promise<{ exitCode: number; timedOut: boolean }>(resolve => {
+      stdin.once("end", () => {
+        stdout.end(JSON.stringify({ action: "allow", reason: "holder verdict" }));
+        stderr.end();
+        resolve({ exitCode: 0, timedOut: false });
+      });
+    });
+    spawnHolder.mockResolvedValue({
+      process: {
+        id: 1, stdin, stdout, stderr, completion, dispose: vi.fn(async () => {}),
+        diagnostics: { nodeVersion: process.version, nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "fixture" },
+        startEvidence: undefined, fenceInput: vi.fn(),
+      },
+      confinement: "windows-mxc", release, quarantined: false,
+    });
     sandboxActive = true;
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const result = await runOneHookScript(runnable(), payload);
-    expect(result).toMatchObject({ decision: "allow", reason: "pre via relay", exitCode: 0 });
-    expect(windowsSpawns).toHaveLength(1);
-    const call = windowsSpawns[0]!;
-    expect(call.label).toBe("hook:hook-plugin");
-    expect(call.allowRead).toEqual([generationRoot]);
-    expect(call.allowWrite).toEqual([dataDir]);
-    expect(call.cwd).toBe(generationRoot);
-    expect(call.baseEnv.PLUGIN_ROOT).toBe(generationRoot);
-    expect(call.baseEnv.PLUGIN_DATA).toBe(dataDir);
-    // The POSIX wrap is not used, and what the spawn held is released.
+    expect(result).toMatchObject({ decision: "allow", reason: "holder verdict", exitCode: 0 });
+    expect(spawnHolder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      label: "hook:hook-plugin", cwd: generationRoot,
+      allowRead: [generationRoot], allowWrite: [dataDir], ownedReadRoots: [generationRoot], workspaceRoots: [],
+      holderEnv: expect.objectContaining({ PLUGIN_ROOT: generationRoot, PLUGIN_DATA: dataDir }),
+    }));
+    expect(JSON.parse(input)).toMatchObject({ event: "pre" });
     expect(wrap).not.toHaveBeenCalled();
-    expect(releaseHoldMock).toHaveBeenCalled();
+    expect(spawnManaged).not.toHaveBeenCalled();
+    expect(spawnAccountRelay).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
   });
 
-  it("denies a Windows sandboxed hook whose relayed spawn fails, before anything runs", async () => {
+  it("denies a Windows sandboxed hook whose holder refuses the grant without starting another way", async () => {
     sandboxActive = true;
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    failWindowsSpawn = new Error("grant refused");
+    spawnHolder.mockRejectedValue(new Error("grant refused"));
     const result = await runOneHookScript(runnable(), payload);
     expect(result).toMatchObject({ decision: "deny", reason: "sandbox unavailable: grant refused" });
+    expect(spawnHolder).toHaveBeenCalledOnce();
+    expect(wrap).not.toHaveBeenCalled();
+    expect(spawnManaged).not.toHaveBeenCalled();
+    expect(spawnAccountRelay).not.toHaveBeenCalled();
   });
 
   it("keeps timeout and captured output ceilings for bundled hooks", async () => {
