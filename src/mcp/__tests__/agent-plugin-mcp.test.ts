@@ -280,20 +280,27 @@ it("keeps Windows environment equality separate from POSIX and refuses backend-o
 
 it("rechecks native Windows path-kind evidence for the selected working directory", () => {
   const item = fixture("npx", ["example-server@1.2.3"]);
-  const packageRoot = realpathSync(item.generationRoot);
+  const packageRootKey = pathFacts.windowsPathKey(realpathSync(item.generationRoot));
   const platform = process.platform;
   const pin = pathFacts.pinWindowsPaths;
   try {
     setProcessPlatform("win32");
     const [projection] = resolveRuntimeMcp(item.staticServers, item.activation).projections;
     expect(projection?.assertLaunchCurrent).toBeTypeOf("function");
-    expect(() => projection?.assertLaunchCurrent?.()).not.toThrow();
-    const refused = vi.spyOn(pathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
-      pin(paths, options).map(row => row.canonical === packageRoot ? { ...row, reparseTag: 0xa0000003 } : row));
+    let reparseTag: number | undefined;
+    const pinMock = vi.spyOn(pathFacts, "pinWindowsPaths").mockImplementation((paths, options) =>
+      pin(paths, options).map(row => {
+        // Native facts retain the extended DOS prefix, while simulated facts echo the operand.
+        const canonical = row.canonical && platform !== "win32" ? `\\\\?\\${row.canonical}` : row.canonical;
+        return canonical !== null && pathFacts.windowsPathKey(canonical) === packageRootKey
+          ? { ...row, canonical, reparseTag: reparseTag ?? row.reparseTag } : row;
+      }));
     try {
+      expect(() => projection?.assertLaunchCurrent?.()).not.toThrow();
+      reparseTag = 0xa0000003;
       expect(() => projection?.assertLaunchCurrent?.()).toThrow(/no stable local identity/u);
     } finally {
-      refused.mockRestore();
+      pinMock.mockRestore();
     }
   } finally {
     setProcessPlatform(platform);

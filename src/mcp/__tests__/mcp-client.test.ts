@@ -37,7 +37,9 @@ vi.mock("node:dns", () => ({
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown
 >();
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async original => ({
+  // The Windows path-facts helper uses the real synchronous execution API.
+  ...await original<typeof import("node:child_process")>(),
   spawn: (cmd: string, args?: readonly string[], opts?: unknown) =>
     spawnMock(cmd, args, opts),
   // Reached through sandbox-process-home's owner start-time probe; failing it leaves HOMEs unmarked.
