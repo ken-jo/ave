@@ -3,6 +3,20 @@ import { createMxcExtensionRequest } from "../../__tests__/support/mxc-superviso
 import { assertMxcExtensionRequest } from "../mxc-extension-request.js";
 import { MxcProcessContractError } from "../mxc-extension-errors.js";
 
+const STAGING_PARENT = "D:\\mxc-runtime\\staging";
+const STAGING_ROOT = STAGING_PARENT + "\\0123456789abcdef0123456789abcdef";
+const STAGING_HOME = STAGING_ROOT + "\\home";
+const DATA_PARENT = "C:\\profile\\mcp-data";
+
+function requestWithEnumeration(path: string) {
+  const request = createMxcExtensionRequest();
+  request.filesystem!.readwritePaths!.push(STAGING_ROOT);
+  request.filesystem!.readonlyPaths!.push(DATA_PARENT + "\\own");
+  Object.assign(request.environment!, { HOME: STAGING_HOME, LOCALAPPDATA: STAGING_HOME, TEMP: STAGING_ROOT + "\\temp" });
+  request.containment = { type: "processcontainer", config: { filesystem: { enumeratePaths: [path] } } };
+  return request;
+}
+
 describe("sealed extension request boundary", () => {
   it("accepts the fixed UI-enabled, endpoint-scoped request without widening paths", () => {
     const request = createMxcExtensionRequest(), before = JSON.stringify(request);
@@ -27,11 +41,26 @@ describe("sealed extension request boundary", () => {
     expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);
   });
 
-  it.each(["C:\\", "C:\\profile\\mcp-data", "C:\\profile\\mcp-data\\own"])("rejects enumeration of %s", (path) => {
-    const request = createMxcExtensionRequest();
-    request.filesystem!.readonlyPaths!.push("C:\\profile\\mcp-data\\own");
-    if (request.containment?.type !== "processcontainer") throw new Error("Expected a process container fixture");
-    request.containment.config!.filesystem!.enumeratePaths = [path];
+  it.each([STAGING_ROOT, STAGING_HOME, STAGING_HOME + "\\Packages"])("accepts enumeration within the staging grant at %s", (path) => {
+    expect(() => assertMxcExtensionRequest(requestWithEnumeration(path))).not.toThrow();
+  });
+
+  it.each([
+    STAGING_PARENT, "D:\\mxc-runtime", "D:\\", DATA_PARENT, DATA_PARENT + "\\own", "E:\\other",
+    STAGING_ROOT + "-sibling\\home", STAGING_HOME + "\\..\\..", STAGING_HOME + "\\.. \\.. ",
+  ])("rejects enumeration of %s", (path) => {
+    expect(() => assertMxcExtensionRequest(requestWithEnumeration(path))).toThrow(MxcProcessContractError);
+  });
+
+  it("rejects enumeration above a separate grant inside staging", () => {
+    const request = requestWithEnumeration(STAGING_HOME);
+    request.filesystem!.readonlyPaths!.push(STAGING_HOME + "\\separate");
+    expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);
+  });
+
+  it("rejects enumeration when only a broader write grant is present", () => {
+    const request = requestWithEnumeration(STAGING_HOME);
+    request.filesystem!.readwritePaths = [STAGING_PARENT];
     expect(() => assertMxcExtensionRequest(request)).toThrow(MxcProcessContractError);
   });
 

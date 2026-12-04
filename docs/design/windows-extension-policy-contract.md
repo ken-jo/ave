@@ -96,7 +96,10 @@ the ready frame; an expiry here is a refusal of this start and is never written
 into the boot plan.
 
 What the start reports today, per field. Field 5 is the SDK probe's enumeration
-capability. The extension request requires an explicit empty `enumeratePaths` list.
+capability. The extension request's explicit `enumeratePaths` list contains only
+the holder's staging HOME when there is a staging write grant. Windows uses
+that HOME as `LOCALAPPDATA` for creating `Packages\<moniker>\AC\Temp`.
+Requests without a staging grant carry an empty list.
 The supervisor still requires the capability before native creation, so a ready
 frame always reports it true. Field 2 is the SDK probe's tier; the supervisor refuses a non-BaseContainer tier
 before native creation, so a ready frame always reports it true. Fields 1 and 3 are implied by the frame existing:
@@ -523,9 +526,10 @@ below the shared private HOME, temp or handoff roots. Holder adapters (rows 3 an
 place them in the dedicated staging tree, `<staging parent>\<opaque-id>`. On
 Windows the parent is `<runtime root>\staging` under the account's local
 application data (see [Runtime root](#runtime-root)). Each holder gets an exact
-grant for its own staging tree. Requests carry zero ancestor enumeration grants,
-including for the staging parent and the ancestors of plugin data and payload
-roots. Requested grants cannot declare their own ownership. Admission
+grant for its own staging tree. Enumeration is confined to that tree. The
+validator refuses volume roots, the shared staging parent, and ancestors of
+separate grants, including the parent of marketplace MCP data.
+Requested grants cannot declare their own ownership. Admission
 rejects grants at or above plugin, cache and private HOME/temp namespace roots,
 another holder's roots,
 write access to a read-only generation, and read or write grants intersecting

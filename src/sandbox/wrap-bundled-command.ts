@@ -655,7 +655,7 @@ const liveStaging = new Set<string>();
 const probedStagingParents = new Set<string>();
 
 /**
- * `<staging parent>\<opaque-id>\{home,temp}`: its enumerate grant reveals only opaque IDs (contract doc). The parent is
+ * `<staging parent>\<opaque-id>\{home,temp}`: enumeration stays inside this holder's tree. The parent is
  * the platform's (`mxcStagingParent`), under the runtime root outside the Ave home, which every Ave home and running
  * instance of this account shares. A sibling `<id>.owner` therefore records this process before the directory exists,
  * so a crash never leaves an unmarked tree. The marker sits in the staging parent, which no holder is granted.
