@@ -1777,6 +1777,61 @@ describe("co-holder nesting and executable identity", () => {
     await expect(sweepWatchedRows({ commandId: "next-command" })).resolves.toBe(`[fixture] holder quarantine ${kind === "failure" ? "failed" : "receipt"}`);
   });
 
+  it("bounds hook startup cancellation while the registry still owns native cleanup", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const stopping = deferred<void>();
+    const nativeStop = deferred<void>();
+    const releaseStaging = vi.fn(async () => {});
+    const dispose = vi.fn(() => { stopping.resolve(); return nativeStop.promise; });
+    const stdin = new PassThrough();
+    const write = vi.spyOn(stdin, "write");
+    let nativeStarted = false;
+    const freshSpec = () => ({ ...spec(), replacementScope: "hook:startup", releaseStaging });
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      options.beforeSpawn();
+      const child = { id: 47, stdin, stdout: new PassThrough(), stderr: new PassThrough(),
+        completion: new Promise(() => {}), startEvidence: started(request), dispose };
+      options.onOwned(child);
+      nativeStarted = true;
+      return child;
+    });
+    const startup = spawnMxcConfinedChild({
+      ...freshSpec(), signal: controller.signal,
+      assertStillValid: () => { if (nativeStarted) controller.abort(); },
+    });
+    let settled = false;
+    const denial = startup.then((holder) => holder.process.stdin.write("hook input"), (error: unknown) => error)
+      .finally(() => { settled = true; });
+    try {
+      await stopping.promise;
+      const budget = TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs;
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      const refusal = await denial;
+      expect(refusal).toMatchObject({
+        message: "Extension holder cleanup remains owned by shutdown",
+        cause: { errors: [expect.objectContaining({ message: "Extension start was cancelled" }),
+          expect.objectContaining({ message: "Extension startup cleanup deadline exceeded" })] },
+      });
+      expect(write).not.toHaveBeenCalled();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(releaseStaging).not.toHaveBeenCalled();
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(state.spawn).toHaveBeenCalledOnce();
+      nativeStop.resolve();
+      await drainMxcHolderLifetimes();
+      expect(releaseStaging).toHaveBeenCalledOnce();
+      const replacement = await spawnMxcConfinedChild(freshSpec());
+      await replacement.release();
+    } finally {
+      nativeStop.resolve();
+      await denial;
+    }
+  });
+
   it.runIf(process.platform === "win32")("blocks a fresh hook incarnation until native stop, watched sweep and staging settle", async () => {
     const children = ["D:\\work\\.ave\\commands", "D:\\work\\.ave\\hooks"];
     state.missing.add("D:\\work\\.ave");

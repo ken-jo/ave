@@ -4,6 +4,8 @@ import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
 import { assertSrtWinSpawnIntegrity, srtWinSpawnEnvironment } from "./srt-win-integrity.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
+import { raceWithTimeout } from "../shared/abortable-deadline.js";
+import { containerHolderStopMs } from "../shared/tool-timeout-policy.js";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { existsSync } from "node:fs";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
@@ -945,11 +947,20 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     settleStartup();
     return result;
   } catch (error) {
-    // A refusal at the readiness deadline leaves the cancelled start in flight: it settles before its handle is released.
-    await starting?.then(undefined, () => {});
-    settleStartup();
-    // Cleanup failure retains the closure, native owner and endpoint in the shutdown registry.
-    try { await lifetime.release(); } catch (cause) {
+    // The registry waits for late startup to adopt any native owner before it can finish release.
+    if (starting === undefined) settleStartup();
+    else void starting.then(settleStartup, settleStartup);
+    try {
+      if (spec.replacementScope === undefined) {
+        await startupSettled;
+        await lifetime.release();
+      } else {
+        // A hook observes teardown for one policy budget. Pending cleanup retains its staging
+        // and replacement scope through the same registry release.
+        await raceWithTimeout(lifetime.release(), containerHolderStopMs(),
+          () => new Error("Extension startup cleanup deadline exceeded"));
+      }
+    } catch (cause) {
       throw new MxcProcessCleanupError("Extension holder cleanup remains owned by shutdown", { cause: new AggregateError([error, cause]) });
     }
     throw error;
