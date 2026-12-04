@@ -360,34 +360,14 @@ through the existing session-permission lifetime boundary. Browser
 observations stay only in memory; they are not persisted with ordinary browser
 bookmarks or history.
 
-The terminal adapter admits shell-tool runs and individual commands in the
-conversation-owned isolated PTY only from the host's authorized model-turn invocation
-context. Tool arguments, renderer metadata, internal terminal identity and shell markers
-cannot create that authority. Terminal admission binds the approved command,
-verified directory, session incarnation and exact authenticated command block
-immediately before the host presses Enter. Startup, prompts and user commands
-are never observed, including commands a user types into an isolated PTY. Any
-accepted user input revokes that command's capture and egress binding before
-the bytes reach the shell; pending output is discarded. A mismatched command
-or directory is a contract error, not a reason to observe another block.
-User output must never enter an agent block, so admission has two further
-conditions. First, the operating system must show the shell alone on its
-terminal before Enter: no child, and no other process with that terminal as
-its own, such as an orphaned background job whose parent exited. On macOS the
-last check before Enter also refuses any other process holding the terminal
-device open, such as one that left the session with `setsid`. The sandboxed
-Linux shell is checked through its sandbox process tree and terminal session.
-That tree check already refuses an orphan, because the sandbox's init must have
-exactly one child. As a second check, the last check before Enter refuses any
-other sandbox process that holds the shell's terminal open, matched by device
-identity through `/proc/<pid>/fd`. The exempt processes are the shell's own,
-identified by their place in the verified chain: the launcher chain from the
-spawned process, the outer launcher's bridges, the pty relay and the shell.
-Exemption is by pid, so after the scan each exempt pid must still name the
-process the snapshot found (same start time, parent and program); a reused or
-vanished pid refuses. Any other process with an unreadable descriptor table
-also refuses.
-Otherwise `terminal_run` refuses with `shell-busy` and nothing is typed.
+Command blocks are admitted through the host's authorized model-turn invocation
+context. The shell invocation owns the execution plan and publishes the route,
+working directory, exit state and bounded output. Terminal pane commands use
+the host's control lease and disclose only the approved command's output for
+that pane chat turn. The operating system must show the shell alone on its
+terminal before Enter. On macOS the final check also refuses another process
+holding the terminal device open.
+
 Every write that reaches the terminal from its view counts as user input.
 The one exemption is a write that is exactly one emulator reply to a query
 the terminal's own programs sent in their output: device attributes, status,
@@ -398,22 +378,13 @@ sends each reply separately). At most 16 queries are outstanding. A reply shape
 alone proves nothing, because the user can type or paste one, and the line
 editor runs any keys inside it; a late, unsolicited or batched reply therefore
 counts as user input.
-Second, once the user has typed into an isolated terminal incarnation, a
-process they started may have left the terminal while keeping its egress
-credentials, or may later reopen the terminal by path; no process-table
-reading can rule that out. Later agent commands in that incarnation are
-admitted with `outputAvailability: "withheld-user-input"`. Their entries keep
-the command, directory, exit state and duration. They capture no output and
-bind no egress. The panel states why.
-
 Terminal events use the same envelope with `source: "terminal"`. A `snapshot`
 replaces the session's bounded `commands` list; `status` carries
 `observation-error` or `resync-required`. Each command includes its host-issued
 identity, turn/tool identity, command line, directory, start time, duration,
 running/completed/failed/cancelled/interrupted/not-run state, known exit code or `null`,
 bounded output tail and truncation flag, chosen sandbox mode and egress
-decisions. Terminal commands also carry an internal terminal identity and session incarnation;
-for isolated PTYs this identity is not a workspace tab binding.
+decisions.
 The invocation issues one shell selection from its admitted native or disposable
 route. The approval card, command block and tool row use the same label for
 that selection. The observation lease binds the selection at creation and requires an
@@ -468,12 +439,10 @@ truncation flag, even when the supplied suffix fits the local tail.
 session, 4,096 output characters and 16 decisions per command, with at most
 8,192 pending output characters and an 80 ms delivery coalescing interval.
 Completed history is evicted before active work; exhausted active capacity
-fails explicitly. A lease may follow its already admitted child or terminal
-block beyond the initial tool wait or turn, but cannot admit another command.
-Completion follows the actual process or authenticated block exit, not the
-tool's foreground-to-background handoff. Replacing an isolated terminal,
-ending its owning conversation or shutting down releases the corresponding leases
-and buffers. There is no persisted terminal observation history. At boot, an
+fails explicitly. A lease follows its admitted process beyond a
+foreground-to-background handoff. Completion follows process exit. Ending the
+conversation or shutting down releases the corresponding leases and buffers.
+Terminal observation stays in memory. At boot, an
 orphaned background shell's native marker links its cleanup outcome to the
 saved shell handle. Recovery updates that tool result to interrupted when the
 owning app has exited. It records whether native exit was confirmed and keeps
@@ -1792,9 +1761,8 @@ touch input, which the window routes through its one touch sequence
 even when sent through the page's own protocol session; so each press runs
 alone in its window, a started press always ends, and a press counts only when
 its own page reports it and no other page of the window took a touch. A conversation
-that is not a pane's uses the active browser for browser tools. Terminal
-read/run authority instead belongs to the invoking conversation's isolated PTY;
-a terminal-bound pane turn cannot type into its host shell in this delivery. The pane chat claims its session's approval cards,
+that is not a pane's uses the active browser for browser tools. The exact terminal pane chat can run a command in its bound host shell under
+its user-owned surface choice and host control lease. The pane chat claims its session's approval cards,
 so the window's lane does not draw them again.
 
 ## Browser And Terminal Workspace
@@ -2175,28 +2143,15 @@ claiming current-directory, exit-status or agent-control capabilities that have
 not been attested. Host integration never installs the disposable-HOME startup
 files into the user's real HOME.
 
-A main-owned registry separately maps each conversation to its confined
-persistent PTY. The existing `TerminalSessionRef` fields (internal `tabId`,
-`lane` and host-issued `terminalSessionId`) may identify confinement,
-egress and authenticated block state; an isolated PTY's opaque terminal identity
-is never a workspace-tab or renderer authority. No tab-to-agent-companion binding
-remains. Host UI/IPC operates only on host refs; conversation PTYs use main-only
-lifecycle operations and authenticated observation rather than raw renderer output.
+Conversation commands run through the shell tools as command blocks. Each call
+has its own execution plan, permission decision, process tree and result.
+The block displays the route, working directory, status and bounded output.
+A successful command can carry its working directory into the next call.
+Shell variables, functions and other in-process state end with the command.
 
-Isolated commands appear inline in their owning conversation, with command,
-directory, running/final status, known exit code and collapsible bounded output.
-Conversation teardown awaits isolated-PTY exit and cleanup, including pending
-spawn and block registrations. Permission-scope release revokes its egress and
-execution authority earlier; a retained retiring completion lets teardown await
-the same exit/cleanup even after registry removal. Pane hiding/remount and host-tab close alone do not end
-it. If closing a pane also ends its conversation under existing lifecycle policy,
-that teardown releases the isolated PTY. Host-tab close always ends its own shell.
-
-Existing one-shot shell tools retain their explicit approved host/outside-sandbox
-execution route. Their inline badge reflects the actual execution mode: an
-unconfined command shows host execution rather than claiming isolation. Every
-persistent conversation PTY remains confined; approving a one-shot host command
-does not permit typing into a user's host terminal.
+A contained POSIX background block keeps its own container and remains owned
+by the shell task registry. Closing a terminal tab ends the tab's host shell.
+Conversation teardown settles the background blocks that conversation started.
 
 A workspace pane chat bound to its host terminal may run one eligible
 command at a time there through `terminal_run`, using the session
@@ -2963,7 +2918,7 @@ allowed). Each approval type maps the six choices onto its own store:
 | Card | Always deny | Allow for session / in this project / everywhere |
 |---|---|---|
 | Shell | user-global deny rule (`Bash(...)` / `PowerShell(...)`) | session, project or user-global allow rule, the host-derived exact rule unless edited |
-| Network | user-global `Network(<host>[:<port>])` deny rule | the grant of that lifetime (This session / while the isolated shell runs, This project, Always); an edited rule is saved as a `Network(...)` host rule instead |
+| Network | user-global `Network(<host>[:<port>])` deny rule | the grant of that lifetime (This session, This project, Always); an edited rule is saved as a `Network(...)` host rule instead |
 | Exact tool approval | exact deny of this tool and input (edited in Settings) | exact approval for the conversation (answers `allow-session`), for the project folder, or everywhere (a user-global approval, owner decision 2026-10-25) |
 | Folder access | exact deny of this request (edited in Settings) | **Always allow this folder** = the parent-folder grant; session and project are not offered |
 | One-shot request | not offered | not offered |
@@ -3010,7 +2965,7 @@ repository discovery cannot complete. Independently scanned narrower roots,
 including the working directory and private temporary directory, keep their
 own grants; removing an ambient temporary-root grant does not deny those
 children. The linked policy owns discovery and serialized-policy limits.
-The existing tool result and terminal output report why access was narrowed,
+The command result reports why access was narrowed,
 which roots lost their grants and which roots remain writable.
 
 Existing repository metadata permits index/ref updates, commits, branches and
@@ -3192,8 +3147,7 @@ validated ordinary read hints without commands retain their existing read lane.
 
 Every ASRT wrap carries an egress token as its `commandId`
 (`src/permissions/egress-invocations.ts`): one per Bash or PowerShell tool
-call, one per isolated conversation shell (for that PTY's lifetime), and
-one per confined plugin process — plugin child, worker, bundled hook, bundled
+call and one per confined plugin process — plugin child, worker, bundled hook, bundled
 MCP stdio server. The token is 16 random bytes, maps to its owner only while
 the process lives, and is never written down. ASRT records each proxy refusal
 under it; the deny monitor (`src/permissions/egress-deny-monitor.ts`),
@@ -3360,13 +3314,11 @@ the grants. A host rule keeps the grant invariants: an allow rule decides a
 connection only for a lifetime that request offers (a user rule where Always
 is offered, a project rule where This project is, a session rule where This
 session is), so a shared or session-strength connection identity is never
-admitted by a persistent rule; deny and ask rules apply everywhere. Host rules
-are shell-origin: an isolated terminal's connection never consults them and its
-banner offers none. An address literal has no host rule, and a
+admitted by a persistent rule; deny and ask rules apply everywhere. An address literal has no host rule, and a
 `Network(...)` rule naming one is refused when it is parsed. An edited
 wildcard host allow is saved with the same `wildcard-allow-sandboxed-only`
 warning as a wildcard shell allow. The scope values on the wire and on disk are
-`once`, `session`, `tab` (the retained internal terminal-lifetime scope), `project` and `always`; the earlier `conversation` and
+`once`, `session`, `project` and `always`; the earlier `conversation` and
 `workspace` names are refused everywhere, except that a version-1 grant file's
 `workspace` grants are migrated once: a grant made at its project root becomes
 the `project` grant for that root, and one made in a subdirectory of a
@@ -3376,28 +3328,12 @@ file is written back as version 2 on the next change. "This session" choices
 (network hosts, `Bash(<command>)` rules, exact approvals) end when the
 conversation is deleted: deleting a root conversation ends them for it and its
 sub-agents, and deleting a sub-agent session ends only that session's own
-network hosts, since its rules and approvals belong to the root. A conversation's
-isolated persistent PTY retains the terminal-origin egress approval path and
-terminal-lifetime grants, keyed by its internal terminal identity rather than a
-workspace host tab. Existing destination eligibility, one-connection allow-once
-semantics and revocation apply. The legacy serialized `tab` scope ends with
-that isolated shell; it is not host-tab read/write authority. The
-[terminal policy](permission-policy-design.md#commands-typed-into-a-workspace-terminal)
-owns the conversation lifecycle and private-host boundary. Every grant is bound to its origin (`shell` or
-`terminal`) and destination network class (`public`, `local` or `unverified`),
-for Allow once, session, tab, project and Always scopes. Matching,
-listing, use tracking and revocation preserve both fields, so neither another
-origin nor another class can reuse it. Settings shows the origin and preserves
-the class when revoking. A replan to a
-different class requires a fresh warning and decision before connecting.
-Project roots are compared after `canonicalizePathForMatch`. The
-connection is held while its approval card is pending and denied after 120 s
-without an answer, or at once when the isolated PTY is released. Requests from
-one internal terminal to one destination share the existing approval entry.
-A main-owned terminal-to-conversation alias routes confined conversation egress
-to the existing approval cards and follows that session's current attachment;
-there is no separate host-terminal banner or dock filtering. The user's native
-host shell gains no egress interception from this route.
+network hosts, since its rules and approvals belong to the root. Every shell grant binds the
+destination network class. A replan to a different class requires a fresh
+warning and decision before connecting. Existing persistent terminal grants
+remain visible for revocation and grant no shell access. The workspace host
+terminal uses the user's shell and has no invocation proxy.
+
 `src/permissions/egress-grants.ts` holds the grants, the persistent ones in
 `<AVE_HOME>/permissions/shell-egress-hosts.json`, revocable in Settings →
 Permissions → Network. Stored grants without `network` match only
@@ -3412,11 +3348,9 @@ address it resolved to, most restrictive first: link-local, cloud metadata,
 unspecified, multicast and broadcast addresses are refused without asking;
 loopback, `localhost`/`*.localhost`, local-network names (`*.local`,
 `*.localdomain`, `*.home.arpa`, `*.internal`, `*.lan`), RFC1918, CGNAT, ULA
-and site-local addresses are offered at most This session (a conversation's
-isolated shell: while that shell runs), with a local-network warning on the card, and persistent grants
+and site-local addresses are offered at most This session, with a local-network warning on the card, and persistent grants
 never apply to them. Only the desktop window
-answers an egress ask; an answer from any other surface leaves it pending. Session and
-tab grants are listed and revocable in Settings too, and revoking a grant closes the
+answers an egress ask; an answer from any other surface leaves it pending. Session grants are listed and revocable in Settings too, and revoking a grant closes the
 connections it let through that are still open. Each decision, including a
 refusal the proxy made before asking, writes an `egress-decision` sandbox audit
 row. DNS, route-lookup, and connection failures return 502; timeouts return
@@ -3424,7 +3358,7 @@ row. DNS, route-lookup, and connection failures return 502; timeouts return
 row with the failure kind and response status, without a denial decision.
 Policy refusals remain 403. Where `egressIdentityStrength() === "shared"` (the Windows shared proxy,
 or macOS with `allowAllUnixSockets`), both new approvals and reused grants stop
-at This session (a conversation's isolated shell: while that shell runs). Persistent grants remain stored
+at This session. Persistent grants remain stored
 when the channel becomes shared, but cannot authorize it; they apply again
 when the channel is strong. Grant lookup filters eligible scopes before
 selecting the narrowest match.
@@ -4073,9 +4007,7 @@ in its directory.
   recorded under that invocation's token only. Without MXC, shells keep the
   approved host route. Without either, the gate degrades as before. Extension
   holders and all MCP stdio wraps keep their separate confinement selection
-  and D2 local-network policy. The persistent conversation PTY, including the
-  side-chat terminal, stays off MXC and reads the process-wide capability so
-  its background descendants can survive individual commands. An MXC shell,
+  and D2 local-network policy. An MXC shell,
   its proxy listener, and its process tree are scoped to one invocation. There
   is no managed MXC shell job, so background processes in that container end
   with the invocation's containment.

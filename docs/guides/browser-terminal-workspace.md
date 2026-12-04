@@ -217,7 +217,7 @@ runtime evidence before claiming a resource-use improvement.
 
 <a id="terminal-lanes"></a>
 
-## Host terminals and isolated conversation shells
+## Host terminals and conversation command blocks
 
 Visible terminals have no lane selector. Each workspace or side-work-panel terminal contains one native
 shell. In the side work panel it is labeled **My terminal (host) · No agent
@@ -226,7 +226,7 @@ choice. It uses your real HOME,
 profile and validated initial directory. Its shell starts with the environment
 Ave itself was started with (for example `SSH_AUTH_SOCK` and `EDITOR`), without
 Ave's own variables (`AVE_*`, `ELECTRON_*`, the packaged `NODE_ENV`), and with
-`TERM_PROGRAM=Ave`. The agent's isolated shell and other agent child processes
+`TERM_PROGRAM=Ave`. Command blocks and other agent child processes
 still receive only the short allowlist. Moving or hiding the pane preserves its
 shell; closing the terminal tab ends that host shell.
 
@@ -350,35 +350,20 @@ says why. Only the output that arrived while the agent held control returns to
 the chat turn that asked for it. A pwsh terminal keeps shell integration, but
 the agent cannot type into it, and the terminal says so.
 
-An ordinary conversation owns its own **Agent (isolated)** persistent shell,
-with a disposable HOME and existing filesystem/process confinement. Each
-admitted command appears inline in that conversation with its command,
-directory, status, known exit code and collapsible bounded output, plus an
-isolated badge and color band. There is no separate isolated terminal tab or
-side-work-panel surface. Shell-tool activity uses the same authenticated
-observation path; the display grants no extra execution authority.
+An ordinary conversation runs commands in blocks through `bash` or `powershell`.
+Each block shows the route, directory, status and bounded output. A contained
+Bash command on macOS or Linux can keep running in its own container as a
+background task. Use the task panel to check its output or stop it.
 
-An ordinary conversation uses its own isolated shell. An eligible terminal-bound
-pane chat may target its own host terminal under the surface choice and native
-recipient checks above. Neither path may silently substitute another
-conversation's terminal. Host output disclosure remains bound to the approved
-current turn and block.
+When a command block offers **Open in terminal**, the button places the
+command at the prompt in a host terminal. Review it before
+pressing Enter. Variables and functions defined in one command block last for
+that call. To reuse them, group the commands in one block.
 
-Existing one-shot shell tools retain their explicit approved host/outside-sandbox
-execution route. Their inline badge reflects the actual execution mode: an
-unconfined command shows host execution rather than claiming isolation. Every
-persistent conversation PTY remains confined; approving a one-shot host command
-does not permit typing into a user's host terminal.
+From a terminal's own workspace pane chat, `terminal_run` uses the pane's
+bound shell under the surface permission choice. If its command is still
+running, `terminal_read` can fetch that command's output in the same user turn.
+You can explicitly attach another terminal block to share it with the chat.
 
-The host admits isolated shells only within authorized workspace projects;
-the whole user HOME cannot become the write-jail anchor. Missing confinement
-fails closed while your host shell stays usable. The current Windows isolated
-interactive backend remains unavailable; host integration does not establish
-that capability.
-
-The isolated shell lives until its owning conversation ends. Hiding a pane or
-closing a host tab alone does not end it; if the existing tab lifecycle also ends
-the pane conversation, conversation teardown releases its shell. A wait timeout
-can leave a command running, and cancelling a waiter is not cleanup proof.
-The [terminal permission policy](../architecture/permission-policy-design.md#commands-typed-into-a-workspace-terminal)
-owns readiness, confinement, output privacy and pending host-control requirements.
+See the [terminal permission policy](../architecture/permission-policy-design.md#commands-typed-into-a-workspace-terminal)
+for host command control and output privacy.
