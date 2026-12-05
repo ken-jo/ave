@@ -1,8 +1,10 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 const runtime = vi.hoisted(() => ({ initialize: vi.fn(), active: false }));
+const detector = vi.hoisted(() => ({ support: { state: "available" }, entry: "" }));
 vi.mock("../asrt-sandbox.js", () => ({
   initializeAsrtSandbox: runtime.initialize,
   isAsrtSandboxActive: () => runtime.active,
@@ -12,12 +14,14 @@ vi.mock("../mxc-macos.js", () => ({
     const { entry } = mxcShellSupervisorLocation(resources);
     expect(entry).not.toBe(resolve("dist/src/main/mxc-shell-supervisor.js"));
     expect(existsSync(entry)).toBe(true);
-    return { state: "available" };
+    detector.entry = entry;
+    return detector.support;
   },
 }));
 vi.mock("../mxc-runtime-root.js", () => ({ establishMxcRuntimeRoot: vi.fn() }));
 
 import { detectNativePosixShellSupport, initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
+import { sandboxCasesRun } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { mxcShellSupervisorLocation } from "../mxc-shell-supervisor-client.js";
 
 describe("native sandbox enforcement prerequisites", () => {
@@ -33,9 +37,34 @@ describe("native sandbox enforcement prerequisites", () => {
     expect(shouldSkipNativeSandboxTests("win32", { CI: "true" })).toBe(true);
   });
 
-  it.runIf(process.platform === "darwin")("builds the canary supervisor outside the source dist tree", async () => {
+  it.runIf(process.platform === "darwin")("keeps the bundled supervisor across case temp directory cleanup", async () => {
+    const caseScratch = mkdtempSync(join(tmpdir(), "supervisor-case-"));
+    try {
+      vi.stubEnv("TMPDIR", caseScratch);
+      await expect(detectNativePosixShellSupport()).resolves.toMatchObject({ support: { state: "available" } });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(caseScratch, { recursive: true, force: true });
+    }
+    const entry = detector.entry;
+    expect(existsSync(entry)).toBe(true);
     await expect(detectNativePosixShellSupport()).resolves.toMatchObject({ support: { state: "available" } });
+    expect(detector.entry).toBe(entry);
   }, 30_000);
+
+  it.runIf(process.platform === "darwin")("reports the detector reason in required jobs and declines optional measurement", async () => {
+    const unavailable = { state: "unavailable", reason: "binary-missing" };
+    detector.support = unavailable;
+    try {
+      vi.stubEnv("AVE_REQUIRE_SANDBOX_CASES", "1");
+      await expect(sandboxCasesRun()).rejects.toThrow("binary-missing");
+      vi.stubEnv("AVE_REQUIRE_SANDBOX_CASES", undefined);
+      await expect(sandboxCasesRun()).resolves.toBe(false);
+    } finally {
+      detector.support = { state: "available" };
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("fails instead of reporting enforcement after initialization stays inactive", async () => {
     runtime.active = false;

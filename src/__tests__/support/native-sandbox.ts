@@ -1,9 +1,12 @@
+import { tmpdir } from "node:os";
 import { afterAll } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { initializeAsrtSandbox, isAsrtSandboxActive } from "../../permissions/asrt-sandbox.js";
 import { buildNativeShellSupervisor } from "./mxc-shell-supervisor-native.js";
 import { registerSourceHostResources } from "./source-host-resources.js";
 
+// Capture the suite's scratch root before any case redirects TMPDIR.
+const SUITE_SCRATCH_ROOT = tmpdir();
 let macSupervisor: Promise<Awaited<ReturnType<typeof buildNativeShellSupervisor>>> | undefined;
 
 afterAll(async () => {
@@ -36,7 +39,7 @@ export async function detectNativePosixShellSupport() {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "linux") throw new Error("A POSIX container fixture requires macOS or Linux");
   if (platform === "darwin") {
-    macSupervisor ??= buildNativeShellSupervisor();
+    macSupervisor ??= buildNativeShellSupervisor(SUITE_SCRATCH_ROOT);
     configureHostResources((await macSupervisor).resources);
   } else {
     registerSourceHostResources();

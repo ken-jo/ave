@@ -9,9 +9,15 @@ export function sandboxCasesRequired(): boolean {
 }
 
 export async function sandboxCasesRun(): Promise<boolean> {
-  const posix = process.platform === "darwin" || process.platform === "linux";
-  const available = posix ? (await detectNativePosixShellSupport()).support.state === "available" : await asrtCanInitialize();
-  if (available) return true;
+  if (process.platform === "darwin" || process.platform === "linux") {
+    const { platform, support } = await detectNativePosixShellSupport();
+    if (support.state === "available") return true;
+    if (sandboxCasesRequired()) {
+      throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but the ${platform} native shell detector refused the route: ${JSON.stringify(support)}`);
+    }
+    return false;
+  }
+  if (await asrtCanInitialize()) return true;
   if (sandboxCasesRequired()) {
     throw new Error(
       "AVE_REQUIRE_SANDBOX_CASES=1 but the native confinement route is unavailable on this "
