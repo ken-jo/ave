@@ -23,7 +23,7 @@ const log = createLogger("egress-ask");
 
 let grantStore: EgressGrantStore | undefined;
 
-// The process's shell egress grant store (Settings lists and revokes through it). Created on first use; its "Allow once" hosts go with their invocation, and a terminal tab's "This tab" hosts with the tab's shell (the tab closed).
+// The process's shell egress grant store (Settings lists and revokes through it). Created on first use; its "Allow once" hosts go with their invocation.
 function egressGrantStore(): EgressGrantStore {
   if (grantStore === undefined) {
     const store = new EgressGrantStore(egressGrantFilePath(), (dropped) => {
@@ -37,19 +37,18 @@ function egressGrantStore(): EgressGrantStore {
         projectRoot: maskSensitiveData(dropped.projectRoot).masked,
       }).catch((error: unknown) => log.warn(`[egress] grant migration audit write failed: ${errorMessage(error)}`));
     });
-    onEgressInvocationReleased((token, { owner }) => {
+    onEgressInvocationReleased((token) => {
       store.releaseToken(token);
-      if (owner.kind === "terminal") store.releaseTab(owner.tabId);
     });
     grantStore = store;
   }
   return grantStore;
 }
 
-// Every grant Settings lists: this run's session and tab grants, then the persistent ones.
+// Every grant Settings lists: this run's session grants, then the persistent ones.
 export async function listEgressGrants(): Promise<readonly ListedEgressGrant[]> {
   const store = egressGrantStore();
-  return [...store.listSession(), ...store.listTab(), ...(await store.listPersistent())];
+  return [...store.listSession(), ...(await store.listPersistent())];
 }
 
 // Drop a deleted conversation's "This session" hosts (owner 2026-10-25: session scope dies with the session).

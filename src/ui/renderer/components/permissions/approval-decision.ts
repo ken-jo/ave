@@ -151,12 +151,10 @@ export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): A
 
 type EgressPayload = NonNullable<ApprovalRequest["egressHost"]>;
 
-/** A network card: an allow left as it is keeps the grant of that lifetime (revocable with the other grants); Always deny, and any allow whose rule is edited, saves a `Network(...)` host rule. Host rules are shell-origin, so a terminal tab's card offers none (its allows are grants only), and a destination the rule grammar cannot name (an address literal) offers none either. */
+/** A network card: an allow left as it is keeps the grant of that lifetime (revocable with the other grants); Always deny, and any allow whose rule is edited, saves a `Network(...)` host rule. Rule editing is unavailable for address literals. */
 export function networkDecisionModel(payload: EgressPayload, sessionId: string | undefined): ApprovalDecisionModel {
   const rule = payload.rule;
   const ruleEditing = (scopeHoldsRule: boolean): RuleEditing => rule !== null && scopeHoldsRule ? "inline" : null;
-  const terminal = payload.terminalTabId !== undefined;
-  const sessionScope: EgressGrantScope = terminal ? "tab" : "session";
   const scoped = (choice: RememberingChoice, scope: EgressGrantScope, holdsRule: boolean, labelKey = label(choice)): DecisionOption =>
     payload.scopes.includes(scope)
       ? offered(ruleEditing(holdsRule) === null ? null : rule, ruleEditing(holdsRule), labelKey)
@@ -165,9 +163,9 @@ export function networkDecisionModel(payload: EgressPayload, sessionId: string |
     variant: "network",
     options: {
       "deny-always": rule === null
-        ? refused(terminal ? "toolApprovalDialog.networkRuleTerminal" : "toolApprovalDialog.networkRuleUnavailable", label("deny-always"))
+        ? refused("toolApprovalDialog.networkRuleUnavailable", label("deny-always"))
         : offered(rule, "inline", label("deny-always")),
-      "allow-session": scoped("allow-session", sessionScope, !terminal && sessionId !== undefined, terminal ? "toolApprovalDialog.decisionAllowShell" : label("allow-session")),
+      "allow-session": scoped("allow-session", "session", sessionId !== undefined),
       "allow-run": NO_RUN_ALLOW,
       "allow-project": scoped("allow-project", "project", payload.projectCwd !== undefined),
       "allow-everywhere": scoped("allow-everywhere", "always", true),
@@ -287,7 +285,7 @@ export function ruleSaveFor(choice: RememberingChoice, editedRule: string | unde
 
 /** How a network card answers a choice: the host rule to save first (Always deny, or an edited allow), then the gate answer. An allow left as it is answers with the grant of the same lifetime. */
 export function networkAnswer(
-  payload: EgressPayload,
+  _payload: EgressPayload,
   choice: ApprovalCardChoice,
   editedRule: string | undefined,
 ): { readonly rule?: ApprovalRuleSave; readonly choice: "allow-once" | "deny-once"; readonly egressScope?: EgressGrantScope } {
@@ -304,7 +302,7 @@ export function networkAnswer(
     default: {
       if (editedRule !== undefined) return { rule: ruleSaveFor(choice, editedRule), choice: "allow-once", egressScope: "once" };
       const scope: EgressGrantScope = choice === "allow-session"
-        ? (payload.terminalTabId === undefined ? "session" : "tab")
+        ? "session"
         : choice === "allow-project" ? "project" : "always";
       return { choice: "allow-once", egressScope: scope };
     }

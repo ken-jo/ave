@@ -1,5 +1,5 @@
-/** Settings → Permissions → Network: the hosts a sandboxed shell may reach without asking because someone chose "This session", "This tab" (a workspace terminal), "This project" or "Always" on an egress ask, each with a Revoke button. A project or always grant
- * names its origin (agent shell calls or workspace terminals): it covers only that origin. Revoking also closes the connections that grant let through that are still open. "Allow once" grants end with their call and are not listed. Plugin workers never use these grants. */
+/** Settings → Permissions → Network: the hosts a sandboxed shell may reach without asking because someone chose "This session", "This project" or "Always" on an egress ask, each with a Revoke button. A project or always grant
+ * names its origin. Grants for retired terminals are listed for revocation. Revoking also closes the connections that grant let through that are still open. "Allow once" grants end with their call and are not listed. Plugin workers never use these grants. */
 import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -15,7 +15,7 @@ interface EgressGrantsListProps {
   readonly revoker?: (grant: ListedEgressGrant) => Promise<unknown>;
 }
 
-/** Who a persistent grant covers: the agent's shell calls or the workspace terminals (never both). */
+/** The origin recorded on a persistent grant. */
 const ORIGIN_LABEL_KEYS = {
   shell: "permissionsTab.networkGrantOriginShell",
   terminal: "permissionsTab.networkGrantOriginTerminal",
@@ -29,7 +29,6 @@ const NETWORK_LABEL_KEYS = {
 
 function grantKey(grant: ListedEgressGrant): string {
   const owner = grant.scope === "session" ? grant.sessionId
-    : grant.scope === "tab" ? grant.tabId
     : `${grant.origin}\n${grant.projectRoot ?? ""}`;
   return `${grant.scope}\n${owner}\n${grant.host}\n${grant.port}\n${grant.network ?? "public"}`;
 }
@@ -54,7 +53,6 @@ function revokeTarget(grant: ListedEgressGrant): RevocableEgressGrant {
     ...(grant.network === undefined ? {} : { network: grant.network }),
   };
   if (grant.scope === "session") return { ...destination, scope: "session", sessionId: grant.sessionId };
-  if (grant.scope === "tab") return { ...destination, scope: "tab", tabId: grant.tabId };
   return {
     ...destination,
     scope: grant.scope,
@@ -157,8 +155,6 @@ export function EgressGrantsList({ fetcher, revoker }: EgressGrantsListProps): R
                           session: grant.sessionId,
                           time: formatDateTime(grant.grantedAt),
                         })
-                      : grant.scope === "tab"
-                        ? translate("permissionsTab.networkGrantScopeShell", { time: formatDateTime(grant.grantedAt) })
                         : translate("permissionsTab.networkGrantScopeProject", {
                             origin: translate(ORIGIN_LABEL_KEYS[grant.origin]),
                             project: grant.projectRoot ?? "",

@@ -24,8 +24,6 @@ export interface DesktopHostCapabilities extends Pick<InitPluginRuntimeInput,
   getFocusedWindow(): BaseWindow | null;
   /** The live renderer hosting this exact session, or null when it is unhosted. */
   findSessionSurface(sessionId: string | undefined): WebContents | null;
-  /** The live terminal tab owner's renderer, or null; never fall back to another window. */
-  findTerminalSurface(tabId: string): WebContents | null;
   getAuthPartition(partition: string): Session;
   onBootShutdown(run: () => Promise<void>, needed: () => boolean): void;
   /** Initialize once before cues; Windows persisted-toast activation requires the shortcut and activator registration. */
@@ -72,9 +70,8 @@ export function requireDesktopHost(host: Pick<BootHost, "desktop">): DesktopHost
 export function promptSurfaceResolver(
   host: Pick<BootHost, "desktop">,
   getMainWindow: () => Pick<MainWindow, "webContents"> | null,
-): (sessionId: string | undefined, terminalTabId?: string) => WebContents | null {
-  return (sessionId, terminalTabId) => {
-    if (terminalTabId !== undefined) return host.desktop?.findTerminalSurface(terminalTabId) ?? null;
+): (sessionId: string | undefined) => WebContents | null {
+  return (sessionId) => {
     const holder = host.desktop?.findSessionSurface(sessionId) ?? null;
     if (holder) return holder;
     return getMainWindow()?.webContents ?? null;

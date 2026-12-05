@@ -954,7 +954,7 @@ remains a cleanup safeguard. Quarantine verifies the parent and moves only the
 protected child.
 
 Loader denies apply to isolated processes through the common filesystem policy,
-including the persistent conversation shell and worker confinement when enabled.
+including command blocks and worker confinement when enabled.
 They do not interpose on commands the user types into a host terminal. Existing
 loader trust prompts remain independent of these write denies. Hook discovery
 reads bounded regular configuration files without running repository programs.
@@ -1281,35 +1281,6 @@ repositories within the discovery bounds are
 handled by the post-exit quarantine sweep, not by mounts added to a running
 process. Deliberately skipped or deeper directories remain outside the Linux
 discovery coverage. This distinction must remain explicit in validation.
-
-Here a command means a new sandboxed process invocation through the wrapper.
-A persistent workspace PTY receives its OS profile when it starts; later blocks
-typed into that same process do not re-enter wrapper preparation or replace its
-existing Linux mounts. The unprivileged sandbox has dropped the capabilities
-needed to remount them, and the host wrapper has no live mount-update API.
-Shell-owned prompt or OSC markers cannot establish a reliable enforcement
-boundary: foreground code can emit them, background jobs can keep running, and
-raw terminal input does not pass through `terminal_run`. A post-block check
-cannot establish that a control file was not used before that check.
-
-Before each agent-typed command on Linux, the host re-scans the effective write
-roots and compares controls with the identities captured for that terminal's
-initial profile. New controls, replaced markers or directory links, or a scan failure
-refuses typing through the existing unverified-directory error path and asks
-the caller to close and reopen the Agent terminal. The baseline never advances
-without creating a fresh sandbox profile. Adding an authorized project outside
-the original write grant does not make it writable in the old shell.
-
-Repository metadata appearing after the last check inside an existing Agent
-write grant still has an exposure window from its appearance until that Agent
-shell exits. There is no time limit while the shell remains alive: foreground
-commands and background descendants can use it before the next check, and raw
-terminal input does not run that check. Reopening the Agent terminal creates a
-fresh profile and scans the metadata then present. Startup and terminal replay
-output, and every terminal tool result, carry an explicit notice describing the
-window and the need to reopen after metadata changes. This is a visible
-limitation, not a claim of per-block prevention or post-block quarantine. Fresh
-shell invocations retain the per-command rescan described above.
 
 A very large ambient root, such as the shared temporary directory, may
 therefore lose its broad write grant. An explicitly admitted working directory
@@ -2024,107 +1995,24 @@ content, as user-provided untrusted context. Side-work-panel host terminals have
 no agent read/write authority. Focus alone never creates it. The [workspace guide](../guides/browser-terminal-workspace.md#terminal-lanes)
 explains the visible host and inline isolated surfaces.
 
-An ordinary conversation instead owns an **Agent (isolated)** persistent PTY,
-with disposable HOME, authenticated integration and existing filesystem/process
-confinement. A main-owned conversation registry controls its lifetime. Internal
-`tabId`/lane/incarnation fields remain opaque confinement, block and egress
-identities, never a workspace tab binding or model-supplied ownership grant.
-The checks below govern isolated commands, not permission to write a host PTY.
+An ordinary conversation executes commands through `bash` or `powershell`.
+Each invocation gets a fresh execution plan and a block showing the route,
+working directory, status and output. POSIX contained Bash calls can run in
+the background as blocks with their own container. The shell policy also
+supports an approved host route. The workspace terminal is a separate
+user-owned surface.
 
-Agent spawn resolves its initial write-jail directory through host-owned
-authorized workspace projects, including user-approved external project roots.
-The candidate and admitted roots use canonical segment-aligned containment;
-paths resolving outside those roots and renderer-supplied authority are refused.
-This admission check is separate from sandbox access enforcement and is not
-by itself proof against subsequent path changes. The user HOME itself is
-never a valid Agent jail anchor, even if it appears as an authorized project.
-Host cwd validation remains separate from this Agent confinement gate.
+`terminal_run` ([terminal-run.ts](../../src/tools/terminal-run.ts)) requires
+the exact requesting chat's bound workspace terminal. It applies the
+[host command controls below](#host-command-control) and refuses a call
+without a bound terminal with guidance to use the shell tools. A `terminal_read` call
+consumes the exact continuation returned by `terminal_run` and can disclose
+only the corresponding command span in the same authorized user turn.
 
-`terminal_run` ([terminal-run.ts](../../src/tools/terminal-run.ts)) types one
-command into the invoking conversation's isolated PTY and presses Enter. From a
-workspace pane chat bound to a host terminal it targets that host shell instead,
-under [Host command control](#host-command-control). It remains a builtin in the `shell` category and uses the same
-policy classifier as `bash`; the isolated terminal ref is an execution identity, not a
-separate permission category. The checks in this section apply to Agent:
-
-- The command is the permission manager's bash rule subject, in the directory
-  the target terminal's shell last reported. `Bash(...)` deny, ask and allow
-  rules (user and project), the upload guardrail and the
-  sensitive-path floor read it exactly as they read a `bash` command. The
-  executor's shape-based shell checks (path containment and the structural
-  validator) read its `command` argument with the terminal's directory as its
-  working directory, as they read a `bash` call's `cwd`: a relative operand
-  that resolves outside the allowed directories asks for the directory grant.
-  Unlike a `bash` `cwd`, the terminal's own directory is not refused for being
-  outside them — the user may have moved the shell anywhere its sandbox
-  allows — so only the operands are judged.
-- A remembered decision covers the exact command and canonical directory in
-  the sealed internal terminal identity, `lane: "agent"`, `terminalSessionId`, and host containment
-  identity, only for the app session (`terminal-command` scope). A restarted
-  PTY is a new identity even when its internal terminal ID is unchanged. Each Agent
-  jail is fixed when its shell spawns. A bare `terminal_run` allow
-  pattern does not cover every command, because the tool keys policy on its
-  command as `bash` does.
-- The reviewer sees the isolated PTY's active containment. Execution
-  requires filesystem and process confinement for that exact incarnation;
-  an unavailable or changed capability fails closed. Its write paths, deny
-  floors and initial egress allow-list are fixed at spawn. Egress approvals
-  and revocations still apply through the live proxy and grant store.
-
-Agent terminal egress starts with an empty domain allowlist. Plugin manifests
-and model endpoint domains authorize worker traffic only; they do not grant
-terminal access. Unknown destinations retain the existing attributed terminal egress approval
-path, destination eligibility and allow-once/session-lifetime/persistent scope
-restrictions. Internal terminal grant identity does not give a workspace host
-tab authority over this conversation PTY. Allow once covers one connection;
-tab and persistent grants retain their existing attribution and revocation
-rules. A background descendant keeps its terminal's attributed proxy identity
-and follows the same approval path. Conversation teardown releases the isolated terminal's pending
-asks and terminal-lifetime grants. These approvals do not change the host shell.
-
-The target is resolved once from the actual authorized invoking conversation,
-never its parent or an active-tab fallback. Main supplies the initial cwd from
-session context; model arguments cannot select another conversation's terminal,
-a visible host tab or its cwd authority. The registry deduplicates concurrent
-spawn and seals the internal terminal identity, incarnation and containment
-before approval. Execute refuses a changed shell directory or replacement PTY.
-A terminal-bound pane turn targets only its bound host terminal, under the host
-rules below; when that terminal cannot take the command it refuses with the
-reason and never falls through to an isolated shell or a different target.
-
-`terminal_read` inventories and reads only the invoking conversation's existing
-isolated PTY. Targeted reads and continuations retain exact internal identity,
-incarnation and block checks and refuse every host ref or foreign conversation.
-Renderer spawn/input/resize/block/kill operations accept only host refs; they
-cannot control an isolated PTY through its internal identifier. Isolated output
-reaches conversation UI only through authenticated observation, not raw PTY data.
-Each command renders inline with command, cwd, status, known exit code and
-collapsible bounded output, with an isolated badge/color band.
-
-Pane unmount or host-tab close alone does not destroy the conversation PTY.
-Conversation teardown, including existing descendant cleanup, releases its PTY,
-egress identity, pending spawn and block registration without orphan creation.
-If existing tab lifecycle ends a pane conversation, that teardown also ends its
-PTY. Closing a host tab kills only its host shell. Shutdown/window cleanup
-handles both registries. A wait timeout can return a still-running command;
-cancelling a waiter is not process-cleanup proof.
-
-Unavailable confinement refuses without host/foreign fallback while the host
-shell remains usable. The current Windows isolated interactive backend cannot
-attest this contract. Supported host-shell integration is a separate capability:
-zsh, bash and pwsh (PowerShell 7) have it; Windows PowerShell, cmd, fish and nu
-do not and receive no agent-typing claim. pwsh integration attests prompts,
-directories and exits, but PSReadLine documents no bracketed paste, so its
-prompts report `Paste=0` and agent typing refuses them (`no-bracketed-paste`).
-On Windows the host shell selects the first `pwsh.exe` resolving to a file from
-drive-letter PATH entries, then `ProgramFiles\PowerShell\7`, otherwise `COMSPEC`
-or system cmd. pwsh integration applies whenever the selected shell is `pwsh.exe`.
-
-Existing one-shot shell tools retain their explicit approved host/outside-sandbox
-execution route. Their inline badge reflects the actual execution mode: an
-unconfined command shows host execution rather than claiming isolation. Every
-persistent conversation PTY remains confined; approving a one-shot host command
-does not permit typing into a user's host terminal.
+Host integration marks prompts, working directories and exits for zsh, bash
+and pwsh. The typing protocol requires an authenticated empty prompt and
+bracketed paste. The host can use pwsh for user interaction while agent typing
+is restricted to supported zsh and bash sessions.
 
 ### Host command control
 
@@ -2351,51 +2239,15 @@ erase its historical evidence. Evidence lives only in memory for the running
 application; restarting clears it. Command use is inferred from command blocks and static
 file contents, rather than proof of operating-system file opens.
 
-### Isolated shell readiness and command checks
+### Host shell readiness and command checks
 
-The directory the shell reports is text on the terminal's output stream, so
-it is checked against the operating system before the rules, the approval
-scope or project rules use it
-([shell-process.ts](../../src/main/terminal/shell-process.ts)). The terminal's
-foreground process group must be the shell itself: the process spawned on
-the pty, matched by pid and program name, so neither a program running in
-front of it nor a nested shell of the same name passes. That process's working
-directory, symlinks resolved, must equal the reported one. On macOS the
-foreground group comes from `ps`, and the working directory comes from
-`lsof -d cwd`. Node cannot call `proc_pidinfo` without a native addon, and
-`lsof` is the stock unprivileged reader of that call. Linux verification follows
-the inner-PTY checks below. An unsupported backend refuses the call. The
-comparison directory in the approval scope is the verified one.
-
-On macOS every wrapper before the shell (the pty trampoline, `env`,
-`sandbox-exec`, `bash -c`) execs in place, so the pty's process is the shell.
-On Linux the sandbox runs under `bwrap --new-session --unshare-pid`, kept as
-bubblewrap's defense against TIOCSTI input injection, so nothing in the
-sandbox holds the pty node-pty opened. The shell runs on a pty of its own that
-util-linux `script` opens inside the sandbox
-([terminal-inner-pty.ts](../../src/main/terminal/terminal-inner-pty.ts)), as
-`su --pty` does for the same problem: Ctrl-C, job control and readline
-behave as on any terminal, and a shell on the outer pty (where Ctrl-C killed
-bubblewrap and with it the whole terminal) is never started; a host without
-util-linux `script` gets no isolated conversation PTY, with the reason; the host shell remains
-available. The check reads `/proc`:
-- the shell is found by walking down from the pty's process along the one
-  chain the wrap builds (`bwrap`, `bwrap`, `bash` with the runtime's `socat`
-  bridges beside it, `apply-seccomp` twice, `script`, then the shell, by
-  name), one child per step. Only the verified outer bridge launcher's side
-  pids are exempt; extra children under a reaper are refused regardless of
-  their program names;
-- its innermost `NSpid` must equal the `Pid=` (`$$`) the prompt's `P` marker
-  reported, so the markers and the process are the same shell;
-- the foreground group of its own pty must be the shell itself;
-- it must have no child process: a command still finishing, or a background
-  job, which could write to the terminal or type into the line through
-  TIOCSTI on that pty, is refused (`shell-busy`). Any other process on that
-  pty sharing the shell's session or foreground group is also busy, including
-  processes that have been reparented;
-- its working directory must be the reported directory by device and inode,
-  not by path: the sandbox mounts directories of its own (an empty tmpfs over a
-  read-denied one) at paths the host also has.
+The host verifies the shell-reported working directory before policy uses it.
+[The foreground check](../../src/main/terminal/shell-process.ts) confirms that
+the PTY's foreground process is the original shell, then checks its physical
+directory. On macOS it reads the process table and checks the terminal device
+for other holders before Enter. On Linux it reads the shell and foreground
+group through `/proc` and refuses a shell with children or another process
+sharing its terminal. If verification is unavailable, the tool refuses to type.
 
 The command is typed only at an empty prompt, as the shell's own command
 markers report it ([terminal-blocks.ts](../../src/main/terminal/terminal-blocks.ts)
@@ -2444,8 +2296,7 @@ on the same approved line after a prompt reported no handler.
 Typing is a fixed protocol (pty-manager `typeLineAtPrompt`):
 1. Check the prompt state.
 2. Check the shell and its directory with the operating system.
-3. Write Ctrl-C. The tty (on Linux, the shell's own pty inside the sandbox)
-   turns it into SIGINT, which clears the line editor
+3. Write Ctrl-C. The host terminal turns it into SIGINT, which clears the line editor
    whatever its state: an ESC or Ctrl-X prefix waiting for its next key, a
    half-typed line.
 4. Wait for the fresh prompt, then check the directory and the state again.
@@ -2502,7 +2353,7 @@ approved.
 
 The markers that the hooks print (`D`, `P`, `A`, `C`) carry a per-terminal
 nonce, so printed text cannot forge them. The nonce reaches the shell in an
-owner-only file in the terminal's sandbox HOME. The startup file reads it into
+owner-only file in the terminal's temporary startup directory. The startup file reads it into
 an unexported shell variable and deletes the file before the first prompt.
 The nonce is never in the environment, which other processes can read. Only
 the hook functions read it, and they print only to the terminal. bash 4.4 and

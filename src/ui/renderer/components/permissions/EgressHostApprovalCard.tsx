@@ -1,4 +1,4 @@
-/** The approval dock card for an `egress-host` ask: a sandboxed shell call wants to connect to a host no grant covers. It draws the one decision row every approval card shares (owner 2026-10-25, unified approval card): Deny ▾ | Allow for session ▾ | Allow once. An allow left as it is answers `allow-once` with the grant of that lifetime (This session, This project, Always, from the scopes the host offered); Always deny, and an allow whose rule the person edited, first saves a `Network(...)` host rule and then answers once. The host refuses any scope it did not offer. A terminal-scoped ask offers only the scopes authorized by the host. */
+/** The approval dock card for an `egress-host` ask: a sandboxed shell call wants to connect to a host no grant covers. It draws the one decision row every approval card shares (owner 2026-10-25, unified approval card): Deny ▾ | Allow for session ▾ | Allow once. An allow left as it is answers `allow-once` with the grant of that lifetime (This session, This project, Always, from the scopes the host offered); Always deny, and an allow whose rule the person edited, first saves a `Network(...)` host rule and then answers once. The host refuses any scope it did not offer. */
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
@@ -173,7 +173,6 @@ export function EgressHostApprovalCard({
     return <InvalidEgressRequest request={request} locked={interactionLocked} onDecide={onDecide} />;
   }
   const target = egressTargetLabel(payload.host, payload.port);
-  const terminalTabId = payload.terminalTabId;
   return (
     <section
       className="flex min-w-0 flex-col gap-3 px-3 py-2 sm:px-4 sm:py-3"
@@ -185,19 +184,19 @@ export function EgressHostApprovalCard({
       <div className="min-w-0 space-y-1">
         <h3 className="text-sm font-semibold">{t("egressApprovalCard.title")}</h3>
         <p className="min-w-0 break-words text-xs text-muted-foreground">
-          {terminalTabId === undefined ? t("egressApprovalCard.body", { tool }) : t("egressApprovalCard.terminalBody")}
+          {t("egressApprovalCard.body", { tool })}
         </p>
         <code className="block min-w-0 break-all font-mono text-xs font-semibold" data-testid="egress-approval-target">
           {target}
         </code>
         {payload.network === "local" ? (
           <p role="note" className="min-w-0 break-words text-xs font-medium text-warning" data-testid="egress-approval-local-warning">
-            {t(terminalTabId === undefined ? "egressApprovalCard.localWarning" : "egressApprovalCard.localWarningShell")}
+            {t("egressApprovalCard.localWarning")}
           </p>
         ) : null}
         {payload.network === "unverified" ? (
           <p role="note" className="min-w-0 break-words text-xs font-medium text-warning" data-testid="egress-approval-unverified-warning">
-            {t(terminalTabId === undefined ? "egressApprovalCard.unverifiedWarning" : "egressApprovalCard.unverifiedWarningShell")}
+            {t("egressApprovalCard.unverifiedWarning")}
           </p>
         ) : null}
         <p className="min-w-0 break-words text-xs text-muted-foreground">
@@ -207,7 +206,7 @@ export function EgressHostApprovalCard({
       <NetworkDecisionRow request={request} locked={interactionLocked} decide={onDecide} />
       {payload.scopes.includes("project") || payload.scopes.includes("always") ? (
         <p className="min-w-0 break-words text-xs text-muted-foreground">
-          {t(terminalTabId === undefined ? "egressApprovalCard.revokeHint" : "egressApprovalCard.revokeHintTerminal")}
+          {t("egressApprovalCard.revokeHint")}
         </p>
       ) : null}
     </section>

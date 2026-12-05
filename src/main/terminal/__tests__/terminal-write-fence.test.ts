@@ -374,16 +374,13 @@ describe("terminal write fence", () => {
       "stopHostAgentCommand",
       "stopHostAgentCommand",
       "typeHostTerminalCommand",
-      "typeAgentTerminalCommand",
     ]);
 
     const host = source.slice(source.indexOf("export async function typeHostTerminalCommand("), source.indexOf("export interface HostTerminalTypingRequest"));
     const typing = source.slice(source.indexOf("export async function typeLineAtPrompt("), source.indexOf("const TERMINAL_NOT_READY_MESSAGES"));
-    const agent = source.slice(source.indexOf("export async function typeAgentTerminalCommand("), source.indexOf("export interface PromptTypingTarget"));
     const writeSites = /\b(?:\w+\.)+write\(/g;
     expect(host.match(writeSites)).toEqual(["session.pty.write("]);
     expect(host).toMatch(/write: \(data, withdrawPaste\) => \{[^}]*session\.pty\.write\(data\)/);
-    expect(agent).toMatch(/write: \(data\) => \{[^}]*session\.pty\.write\(data\)/);
     expect(typing.match(writeSites)).toEqual(["target.write("]);
     const sendBody = typing.slice(typing.indexOf("const send: SendPromptInput"), typing.indexOf("if (!hasOnlyTypeableCharacters("));
     expect(sendBody).toContain("target.write(data, withdrawPaste)");

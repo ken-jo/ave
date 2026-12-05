@@ -77,7 +77,6 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   "src/boot/steps/marketplace-setup.ts": ["src/permissions/asrt-sandbox.ts:*"],
   "src/main/app-shutdown.ts": ["releaseAsrtSandboxForExit"],
   "src/main/memory-map/inference-child.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
-  "src/main/terminal/pty-manager.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
   "src/mcp/mcp-client.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome", "wrapBundledCommand"],
   "src/permissions/worker-spawn.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
   "src/plugins/isolation/out-of-process-plugin.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],

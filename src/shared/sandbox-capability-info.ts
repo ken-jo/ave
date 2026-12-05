@@ -336,7 +336,7 @@ export type ContainerRawIpProbeVerdict = MacRawIpVerdict | LinuxRawIpVerdict;
 
 /** The scopes an egress grant can be given. A shell tool call's card offers Deny plus once, session, project, always (owner 2026-10-25, five-choice network card); a workspace terminal
  * tab's ladder is once, tab, always (`tab` takes the place of `session`: a terminal belongs to no conversation, design F). */
-export type EgressGrantScope = "once" | "session" | "tab" | "project" | "always";
+export type EgressGrantScope = "once" | "session" | "project" | "always";
 
 /** The widest egress-grant scope an identity strength can carry. With a shared identity another invocation of the same session can present the id a
  * grant was given to, so a grant must not outlive the session it was given in. The egress ask (proxy-egress PR 4) caps the scopes it offers with this. */

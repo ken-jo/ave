@@ -3,9 +3,9 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 // The shell egress grant store (egress-grants.ts), the per-extension worker lists (egress-runtime.ts) and the identity strength that caps the scopes (egress-identity.ts).
-import { mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { connect, createServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,14 +25,13 @@ import { egressIdentityStrength, noteAsrtUnixSocketPolicy } from "../egress-iden
 import { maxEgressGrantScope } from "../../shared/sandbox-capability-info.js";
 import { setWorkerEgressAllowlists, workerEgressAllowedDomains } from "../egress-runtime.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 import { canonicalizePathForMatch } from "../sensitive-paths.js";
 import { PermissionManager } from "../permission-manager.js";
-import { EGRESS_GRANT_SCOPE_LADDERS } from "../../shared/egress-grant-scopes.js";
+import { EGRESS_GRANT_SCOPES } from "../../shared/egress-grant-scopes.js";
 import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
-import { configureHostResources } from "../../main/host-resources.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -40,13 +39,15 @@ import * as featureNamespace from "../../main/storage/feature-namespace.js";
 import * as asrtSandbox from "../asrt-sandbox.js";
 
 const ALL = ["once", "session", "project", "always"] as const;
-const matchingScopes = Object.values(EGRESS_GRANT_SCOPE_LADDERS).flat();
-const subject = { token: "1".repeat(32), sessionId: "session-1", tabId: undefined, projectRoot: "", origin: "shell" as const };
+const matchingScopes = EGRESS_GRANT_SCOPES;
+const subject = { token: "1".repeat(32), sessionId: "session-1", projectRoot: "", origin: "shell" as const };
 const github = { host: "github.com", port: 443 };
 
 let dir: string;
 let file: string;
 let projectRoot: string;
+
+withSourceHostResources();
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ave-egress-grants-"));
@@ -164,11 +165,9 @@ describe("EgressGrantStore", () => {
     expect(readFileSync(file, "utf8")).toBe(saved);
   });
 
-  it.each(["once", "session", "tab"] as const)("keeps %s grants separate for every approved network class", async (scope) => {
+  it.each(["once", "session"] as const)("keeps %s grants separate for every approved network class", async (scope) => {
     const store = new EgressGrantStore(file);
-    const owner = scope === "tab"
-      ? { ...subject, sessionId: undefined, tabId: "terminal:0a1b2c3d-1", origin: "terminal" as const }
-      : subject;
+    const owner = subject;
     const networks = ["public", "local", "unverified"] as const;
     for (const network of networks) {
       const destination = { ...github, network };
@@ -177,7 +176,7 @@ describe("EgressGrantStore", () => {
       expect(await store.matchingScope(owner, destination, matchingScopes)).toBe(scope);
     }
     if (scope !== "once") {
-      const listed = scope === "tab" ? store.listTab() : store.listSession();
+      const listed = store.listSession();
       expect(listed.map(grant => grant.network)).toEqual(networks);
       for (const grant of listed) store.noteUse(scope, owner, grant);
       const target = listed.find(grant => grant.network === "local")!;
@@ -194,13 +193,12 @@ describe("EgressGrantStore", () => {
     const legacy = { scope, origin, ...github, ...(scope === "project" ? { projectRoot } : {}), grantedAt: "2026-10-19T00:00:00Z" };
     writeFileSync(file, JSON.stringify({ version: 2, grants: [legacy] }));
     const store = new EgressGrantStore(file);
-    const owner = { ...subject, origin };
+    const owner = subject;
     expect(await store.listPersistent()).toEqual([{ ...legacy, network: "public" }]);
-    expect(await store.matchingScope(owner, github, matchingScopes)).toBe(scope);
+    expect(await store.matchingScope(owner, github, matchingScopes)).toBe(origin === "shell" ? scope : undefined);
     for (const network of ["local", "unverified"] as const) {
       expect(await store.matchingScope(owner, { ...github, network }, matchingScopes)).toBeUndefined();
     }
-    expect(await store.matchingScope({ ...owner, origin: origin === "shell" ? "terminal" : "shell" }, github, matchingScopes)).toBeUndefined();
     expect((await store.revoke({ ...legacy, network: "public" })).removed).toBe(true);
   });
 
@@ -310,7 +308,7 @@ describe("EgressGrantStore", () => {
         { scope: "always", origin: "shell", host: "example.com", port: 443, network: "public", grantedAt: "2026-10-19T01:02:04.000Z" },
       ],
     });
-    const elsewhere = { token: "4".repeat(32), sessionId: undefined, tabId: undefined, projectRoot: join(dir, "other"), origin: "shell" as const };
+    const elsewhere = { token: "4".repeat(32), sessionId: undefined, projectRoot: join(dir, "other"), origin: "shell" as const };
     expect(await store.matchingScope(elsewhere, { host: "pypi.org", port: 443 }, matchingScopes)).toBeUndefined();
     expect(await store.matchingScope(elsewhere, { host: "example.com", port: 443 }, matchingScopes)).toBe("always");
     expect(await store.matchingScope({ ...elsewhere, projectRoot: `${subject.projectRoot}/` }, { host: "pypi.org", port: 443 }, matchingScopes))
@@ -429,7 +427,7 @@ describe("EgressGrantStore", () => {
 
   it("returns a revoked grant's uses when its rename landed in a gated home but the sync failed", async () => {
     const home = join(realpathSync(dir), ".ave");
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+
     setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
     setFixtureOwner(dir);
     vi.stubEnv("AVE_HOME", home);
@@ -573,178 +571,19 @@ describe("session grants and what a revoke closes", () => {
   });
 });
 
-describe("terminal tab grants (design F)", () => {
-  const TAB = "terminal:0a1b2c3d-1";
-  const TERMINAL_LADDER = ["once", "tab", "always"] as const;
-  const tabSubject = { token: "5".repeat(32), sessionId: undefined, tabId: TAB, projectRoot: undefined, origin: "terminal" as const };
-
-  it("records This tab for that tab only, never for a conversation, and lists it", async () => {
-    const store = new EgressGrantStore(file);
-    await store.grant("tab", TERMINAL_LADDER, tabSubject, github, new Date("2026-10-20T01:00:00.000Z"));
-    expect(await store.matchingScope({ ...tabSubject, token: "6".repeat(32) }, github, matchingScopes)).toBe("tab");
-    expect(await store.matchingScope({ ...tabSubject, tabId: "terminal:0a1b2c3d-2" }, github, matchingScopes)).toBeUndefined();
-    expect(await store.matchingScope(subject, github, matchingScopes)).toBeUndefined();
-    expect(store.listTab()).toEqual([
-      { scope: "tab", tabId: TAB, host: "github.com", port: 443, network: "public", grantedAt: "2026-10-20T01:00:00.000Z" },
-    ]);
-    expect(store.listSession()).toEqual([]);
-  });
-
-  it("refuses This tab without a tab, and This session for a terminal", async () => {
-    const store = new EgressGrantStore(file);
-    await expect(store.grant("tab", TERMINAL_LADDER, { ...tabSubject, tabId: undefined }, github)).rejects.toThrow(/no terminal tab/u);
-    await expect(store.grant("session", TERMINAL_LADDER, tabSubject, github)).rejects.toThrow(/was not offered/u);
-    await expect(store.grant("tab", ALL, subject, github)).rejects.toThrow(/was not offered/u);
-  });
-
-  it("drops a tab's grants and their uses when the tab's shell ends, and revokes one on request", async () => {
-    const store = new EgressGrantStore(file);
-    await store.grant("tab", TERMINAL_LADDER, tabSubject, github);
-    await store.grant("tab", TERMINAL_LADDER, tabSubject, { host: "pypi.org", port: 443 });
-    await store.grant("tab", TERMINAL_LADDER, { ...tabSubject, tabId: "terminal:0a1b2c3d-2" }, github);
-    store.noteUse("tab", tabSubject, github);
-    expect((await store.revoke({ scope: "tab", tabId: TAB, host: "pypi.org", port: 443 })).removed).toBe(true);
-    expect(store.releaseTab(TAB).map((grant) => grant.host)).toEqual(["github.com"]);
-    expect(await store.matchingScope(tabSubject, github, matchingScopes)).toBeUndefined();
-    expect(store.listTab().map((grant) => grant.tabId)).toEqual(["terminal:0a1b2c3d-2"]);
-    // The released tab's uses went with it: a later revoke names no live shell.
-    expect((await store.revoke({ scope: "tab", tabId: TAB, host: "github.com", port: 443 }))).toEqual({ removed: false, tokens: [] });
-  });
-
-  it("hands back the tab's shell when its grant is revoked", async () => {
-    const store = new EgressGrantStore(file);
-    await store.grant("tab", TERMINAL_LADDER, tabSubject, github);
-    store.noteUse("tab", tabSubject, github);
-    expect(await store.revoke({ scope: "tab", tabId: TAB, host: "github.com", port: 443 })).toEqual({ removed: true, tokens: [tabSubject.token] });
-  });
-
-  it("never holds a terminal's Allow once, and gives a terminal no This project", async () => {
-    const store = new EgressGrantStore(file);
-    await expect(store.grant("once", TERMINAL_LADDER, tabSubject, github)).rejects.toThrow(/Allow once is not held/u);
-    await expect(store.grant("project", [...TERMINAL_LADDER, "project"], { ...tabSubject, projectRoot: "/work/project" }, github))
-      .rejects.toThrow(/only a shell call can hold a project grant/u);
-    expect(await store.matchingScope(tabSubject, github, matchingScopes)).toBeUndefined();
-  });
-
-  it("keeps an Always grant to its origin: a terminal's never covers a shell call, nor the reverse", async () => {
-    const store = new EgressGrantStore(file);
-    await store.grant("always", TERMINAL_LADDER, tabSubject, github, new Date("2026-10-20T02:00:00.000Z"));
-    expect(await store.matchingScope({ ...tabSubject, tabId: "terminal:0a1b2c3d-9", token: "7".repeat(32) }, github, matchingScopes)).toBe("always");
-    expect(await store.matchingScope(subject, github, matchingScopes)).toBeUndefined();
-    await store.grant("always", ALL, subject, { host: "pypi.org", port: 443 }, new Date("2026-10-20T02:00:01.000Z"));
-    expect(await store.matchingScope(subject, { host: "pypi.org", port: 443 }, matchingScopes)).toBe("always");
-    expect(await store.matchingScope(tabSubject, { host: "pypi.org", port: 443 }, matchingScopes)).toBeUndefined();
-    // A shell workspace grant on the very directory terminals are anchored to does not reach a terminal either.
-    await store.grant("project", ALL, { ...subject, projectRoot: "/work/project" }, { host: "crates.io", port: 443 });
-    expect(await store.matchingScope({ ...tabSubject, projectRoot: "/work/project" }, { host: "crates.io", port: 443 }, matchingScopes)).toBeUndefined();
-    expect(await store.listPersistent()).toEqual([
-      { scope: "always", origin: "terminal", host: "github.com", port: 443, network: "public", grantedAt: "2026-10-20T02:00:00.000Z" },
-      { scope: "always", origin: "shell", host: "pypi.org", port: 443, network: "public", grantedAt: "2026-10-20T02:00:01.000Z" },
-      expect.objectContaining({ scope: "project", origin: "shell", host: "crates.io" }),
-    ]);
-    // Both origins may hold an Always grant for one destination; revoking one leaves the other.
-    await store.grant("always", ALL, subject, github);
-    expect((await store.revoke({ scope: "always", origin: "terminal", host: "github.com", port: 443 })).removed).toBe(true);
-    expect(await store.matchingScope(subject, github, matchingScopes)).toBe("always");
-    expect(await store.matchingScope(tabSubject, github, matchingScopes)).toBeUndefined();
-  });
-
-  it("keeps This tab to its own tab: another tab, a respawned shell's new tab id and a shell call do not use it", async () => {
-    const store = new EgressGrantStore(file);
-    await store.grant("tab", TERMINAL_LADDER, tabSubject, github);
-    expect(await store.matchingScope({ ...tabSubject, tabId: "terminal:0a1b2c3d-2", token: "8".repeat(32) }, github, matchingScopes)).toBeUndefined();
-    // A shell call carries no tab id, even inside the same conversation window.
-    expect(await store.matchingScope({ ...subject, token: "9".repeat(32) }, github, matchingScopes)).toBeUndefined();
-    // The tab's shell exited: its grants go with it, and the respawned shell asks again.
-    store.releaseTab(TAB);
-    expect(await store.matchingScope({ ...tabSubject, token: "a".repeat(32) }, github, matchingScopes)).toBeUndefined();
-  });
-
-  // Directory symlink creation may require a privilege the host does not grant.
-  it.skipIf(!canCreateSymlinks("dir"))("compares working directories after the sandbox's canonicalizer (symlinks resolved)", async () => {
-    const real = join(dir, "real-project");
-    const link = join(dir, "linked-project");
-    mkdirSync(real);
-    symlinkSync(real, link, "dir");
-    const store = new EgressGrantStore(file);
-    await store.grant("project", ALL, { ...subject, projectRoot: link }, github);
-    expect(await store.matchingScope({ ...subject, projectRoot: real }, github, matchingScopes)).toBe("project");
-    expect((await store.listPersistent())[0]).toMatchObject({ projectRoot: canonicalizePathForMatch(real) });
-  });
-
-  it("offers a terminal the tab ladder, capped like the shell's, and only in-memory scopes for a local destination", () => {
-    expect(egressGrantScopesFor("kernel-channel", "terminal")).toEqual(TERMINAL_LADDER);
-    expect(egressGrantScopesFor("shared", "terminal")).toEqual(["once", "tab"]);
-    expect(egressGrantScopesFor("kernel-channel", "shell")).toEqual(ALL);
-    expect(egressScopesForNetwork(TERMINAL_LADDER, "public")).toEqual(TERMINAL_LADDER);
-    expect(egressScopesForNetwork(TERMINAL_LADDER, "local")).toEqual(["once", "tab"]);
-    expect(egressScopesForNetwork(TERMINAL_LADDER, "unverified")).toEqual(["once", "tab"]);
-    expect(egressScopesForNetwork(TERMINAL_LADDER, "reserved")).toEqual([]);
-  });
-});
-
-describe("terminal tab grants in the running process (egress-runtime)", () => {
-  it("lists a tab grant beside the others and drops it when the tab's shell is released", async () => {
-    const { openEgressInvocation } = await import("../egress-invocations.js");
-    const { createEgressAskRuntimeCallback, listEgressGrants, revokeEgressGrant } = await import("../egress-runtime.js");
-    const tabId = "terminal:0a1b2c3d-7";
-    const shell = openEgressInvocation({ kind: "terminal", tabId });
-    const requests: unknown[] = [];
-    const callback = createEgressAskRuntimeCallback({
-      approvalGate: {
-        requestAndWait: answeringRequestAndWait((request: ApprovalRequestInput) => {
-          requests.push(request);
-          return { requestId: request.id, choice: "allow-once", egressScope: "tab" };
-        }),
-      },
-      shellAskEnabled: () => true,
-    });
-    // Both phases of one connection, as the patched ASRT calls them.
-    const ask = async (
-      destination: { host: string; port: number },
-      connection: { attributionKey: string; identity: "listener"; addresses: string[]; resolution: "pinned" },
-    ) => {
-      const { addresses, resolution, ...who } = connection;
-      const byName = await callback(destination, { ...who, phase: "name" });
-      return byName === true ? callback(destination, { ...who, phase: "resolved", addresses, resolution }) : byName;
-    };
-    try {
-      const context = { attributionKey: shell.token, identity: "listener" as const, addresses: ["140.82.112.3"], resolution: "pinned" as const };
-      expect(await ask({ host: "github.com", port: 443 }, context)).toBe(true);
-      expect(requests).toEqual([expect.objectContaining({
-        kind: "egress-host",
-        toolName: "terminal",
-        egressHost: expect.objectContaining({ host: "github.com", port: 443, terminalTabId: tabId, scopes: expect.arrayContaining(["once", "tab"]) }),
-      })]);
-      expect(requests[0]).not.toHaveProperty("sessionId");
-      expect((await listEgressGrants()).filter((grant) => grant.scope === "tab")).toEqual([
-        { scope: "tab", tabId, host: "github.com", port: 443, network: "public", grantedAt: expect.any(String) },
-      ]);
-      // Revoking from Settings works on a tab grant too.
-      await ask({ host: "pypi.org", port: 443 }, { ...context, addresses: ["151.101.0.223"] });
-      expect((await revokeEgressGrant({ scope: "tab", tabId, host: "pypi.org", port: 443 })).removed).toBe(true);
-    } finally {
-      shell.release();
-    }
-    expect((await listEgressGrants()).filter((grant) => grant.scope === "tab")).toEqual([]);
-  });
-});
-
 describe("shell domain grants in the running process", () => {
-  it("persists Always for later calls without granting the terminal a destination", async () => {
+  it("persists Always for later calls", async () => {
     const { openEgressInvocation } = await import("../egress-invocations.js");
     const { createEgressAskRuntimeCallback, listEgressGrants, revokeEgressGrant } = await import("../egress-runtime.js");
     const owner = { kind: "shell" as const, toolName: "bash" as const, toolUseId: undefined,
       context: { sessionId: "domain-session", workspaceRoot: dir, approvalSurface: "interactive" as const } };
     const first = openEgressInvocation(owner);
     const second = openEgressInvocation(owner);
-    const terminal = openEgressInvocation({ kind: "terminal", tabId: "terminal:0a1b2c3d-7" });
     const requests: unknown[] = [];
     const permissionManager = new PermissionManager(join(dir, "permissions.json"));
     permissionManager.setMode("strict");
     const callback = createEgressAskRuntimeCallback({ permissionManager, approvalGate: { requestAndWait: answeringRequestAndWait((request: ApprovalRequestInput) => {
       requests.push(request);
-      if (request.egressHost?.terminalTabId) return { requestId: request.id, choice: "deny-once" };
       return { requestId: request.id, choice: "allow-once", egressScope: "always" };
     }) }, shellAskEnabled: () => true });
     const destination = { host: "downloads.example.com", port: 443 };
@@ -766,12 +605,10 @@ describe("shell domain grants in the running process", () => {
       first.release();
       expect(await ask(second.token)).toBe(true);
       expect(requests).toHaveLength(1);
-      expect(await ask(terminal.token)).toEqual({ allow: false, reason: "denied by the user" });
-      expect(requests).toHaveLength(2);
       expect((await revokeEgressGrant(target)).removed).toBe(true);
     } finally {
       await revokeEgressGrant(target);
-      first.release(); second.release(); terminal.release();
+      first.release(); second.release();
     }
   });
 

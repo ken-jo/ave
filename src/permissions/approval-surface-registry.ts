@@ -40,8 +40,6 @@ function resolveSessionOwner(
 
 /** Store explicit delivery attachments without borrowing another run's surface. */
 export class ApprovalSurfaceRegistry {
-  private readonly terminals = new Map<string, WebContents | null>();
-  private readonly terminalSessions = new Map<string, string>();
   private unattributed: WebContents | null = null;
   private readonly ownerReleaseListeners = new Set<(owner: WebContents) => void>();
 
@@ -105,32 +103,6 @@ export class ApprovalSurfaceRegistry {
     this.sessions.delete(sessionId);
   }
 
-  registerTerminal(tabId: string, owner: WebContents | null): void {
-    requireIdentity(tabId);
-    requireSurface(owner);
-    this.terminalSessions.delete(tabId);
-    this.terminals.set(tabId, owner);
-  }
-
-  /** Confined terminal delivery follows its conversation's live host attachment. */
-  bindTerminalSession(tabId: string, sessionId: string): void {
-    requireIdentity(tabId);
-    requireIdentity(sessionId);
-    this.terminals.delete(tabId);
-    this.terminalSessions.set(tabId, sessionId);
-  }
-
-  releaseTerminal(tabId: string): void {
-    requireIdentity(tabId);
-    this.terminals.delete(tabId);
-    this.terminalSessions.delete(tabId);
-  }
-
-  terminalSessionId(tabId: string): string | undefined {
-    requireIdentity(tabId);
-    return this.terminalSessions.get(tabId);
-  }
-
   registerUnattributed(owner: WebContents | null): void {
     requireSurface(owner);
     this.unattributed = owner;
@@ -143,24 +115,13 @@ export class ApprovalSurfaceRegistry {
     for (const [sessionId, registered] of this.sessions) {
       if ("surface" in registered && registered.surface === owner) this.register(sessionId, null);
     }
-    for (const [tabId, registered] of this.terminals) {
-      if (registered === owner) this.terminals.set(tabId, null);
-    }
     if (this.unattributed === owner) this.unattributed = null;
     for (const listener of [...this.ownerReleaseListeners]) listener(owner);
   }
 
-  resolve(sessionId: string | undefined, terminalTabId?: string): WebContents | null {
+  resolve(sessionId: string | undefined): WebContents | null {
     let surface: WebContents | null;
-    if (terminalTabId !== undefined) {
-      requireIdentity(terminalTabId);
-      const terminalSessionId = this.terminalSessions.get(terminalTabId);
-      if (terminalSessionId !== undefined) {
-        if (sessionId !== undefined && sessionId !== terminalSessionId) return null;
-        return this.resolve(terminalSessionId);
-      }
-      surface = this.terminals.get(terminalTabId) ?? null;
-    } else if (sessionId === undefined) {
+    if (sessionId === undefined) {
       surface = this.unattributed;
     } else {
       const owner = resolveSessionOwner(this.sessions, sessionId);
@@ -176,9 +137,6 @@ export type ApprovalSurfaceUpdate =
   | { kind: "inherit"; sessionId: string; parentSessionId: string | undefined }
   | { kind: "move"; previousSessionId: string; sessionId: string }
   | { kind: "release"; sessionId: string }
-  | { kind: "attach-terminal"; tabId: string; surface: WebContents | null }
-  | { kind: "bind-terminal-session"; tabId: string; sessionId: string }
-  | { kind: "release-terminal"; tabId: string }
   | { kind: "attach-unattributed"; surface: WebContents | null }
   | { kind: "release-owner"; surface: WebContents }
   | { kind: "observe-owner-release" | "unobserve-owner-release"; listener: (owner: WebContents) => void;
@@ -187,11 +145,9 @@ export type ApprovalSurfaceUpdate =
 const registeredSessions = new Map<string, ApprovalOwner>();
 const registeredApprovalSurfaces = new ApprovalSurfaceRegistry(registeredSessions);
 
-/** Read-only delivery and terminal-binding lookups; all attachment and lifecycle updates use one host function. */
-export const approvalSurfaceRegistry: Readonly<Pick<ApprovalSurfaceRegistry, "resolve" | "terminalSessionId">> = Object.freeze({
-  resolve: (sessionId: string | undefined, terminalTabId?: string) =>
-    registeredApprovalSurfaces.resolve(sessionId, terminalTabId),
-  terminalSessionId: (tabId: string) => registeredApprovalSurfaces.terminalSessionId(tabId),
+/** Read-only delivery lookup; all attachment and lifecycle updates use one host function. */
+export const approvalSurfaceRegistry: Readonly<Pick<ApprovalSurfaceRegistry, "resolve">> = Object.freeze({
+  resolve: (sessionId: string | undefined) => registeredApprovalSurfaces.resolve(sessionId),
 });
 
 /** Look up the work-board delivery scope through the same live parent links as window delivery. */
@@ -224,12 +180,6 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
       return registeredApprovalSurfaces.move(update.previousSessionId, update.sessionId);
     case "release":
       return registeredApprovalSurfaces.release(update.sessionId);
-    case "attach-terminal":
-      return registeredApprovalSurfaces.registerTerminal(update.tabId, update.surface);
-    case "bind-terminal-session":
-      return registeredApprovalSurfaces.bindTerminalSession(update.tabId, update.sessionId);
-    case "release-terminal":
-      return registeredApprovalSurfaces.releaseTerminal(update.tabId);
     case "attach-unattributed":
       return registeredApprovalSurfaces.registerUnattributed(update.surface);
     case "release-owner":

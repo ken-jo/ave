@@ -121,7 +121,7 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
     expect(existsSync(run.home)).toBe(false);
   });
 
-  it("B3 BG1 BG6 keeps the issued block, owned HOME and invocation when the turn ends", async () => {
+  it("B3′ BG1 BG6 keeps the issued block, owned HOME and invocation when the turn ends", async () => {
     const run = fixture();
     const start = run.start(true);
     await run.started.promise;

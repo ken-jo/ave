@@ -11,7 +11,6 @@ import { PassThrough } from "node:stream";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import type { WindowsHoldVerdict } from "../../../shared/windows-path-facts.js";
 import { backgroundShellManager, BashTool } from "../../../tools/shell-tools.js";
-import * as terminalManager from "../../../main/terminal/pty-manager.js";
 import { buildHostShellExecutionPermitBinding, mintHostShellExecutionPermit, recordHostShellPolicyAuthorization } from "../../../permissions/host-shell-execution-permit.js";
 import { getHostShellExecutionPlan } from "../../../permissions/sandbox-capability.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
@@ -380,34 +379,6 @@ describe("ave:chat:sessionDelete", () => {
     }
     await expect(deletion).resolves.toEqual({ ok: true, wasLoaded: false });
     expect(deleteSession).toHaveBeenCalledWith(DELETED, undefined);
-  });
-
-  it("releases a loaded conversation mutation when its terminal never reports exit and lets deletion retry", async () => {
-    const { activity, deleteSession, remove } = await setup(DELETED);
-    const gone = deferred<void>();
-    const ending = vi.spyOn(terminalManager, "endConversationTerminalSession").mockReturnValue(gone.promise);
-    vi.useFakeTimers();
-    const deletion = remove();
-    let result: unknown;
-    void deletion.then((value) => { result = value; });
-    try {
-      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsHoldStopMs - 1);
-      expect(ending).toHaveBeenCalledWith(DELETED);
-      expect(activity.activeMutation()).not.toBeNull();
-      expect(result).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(1);
-      expect.soft(result).toEqual({ ok: false, error: "terminal-cleanup-unproven" });
-      expect(activity.activeMutation()).toBeNull();
-      expect(deleteSession).not.toHaveBeenCalled();
-      gone.resolve();
-      await expect(remove()).resolves.toEqual({ ok: true, wasLoaded: true });
-      expect(deleteSession).toHaveBeenCalledOnce();
-    } finally {
-      gone.resolve();
-      await deletion;
-      ending.mockRestore();
-      vi.useRealTimers();
-    }
   });
 
   it("keeps the conversation while an unconfirmed held launcher has no exit evidence", async () => {

@@ -235,9 +235,6 @@ describe("live native approval ownership", () => {
       windowIdForHostedSession: sessionId => sessionId === SESSION_ID ? windowId : null,
       liveOriginSessionId: () => undefined,
       boundSurface: () => ({ kind: "terminal", tabId: terminal.tabId }),
-      ensureConversationTerminal: async () => { throw new Error("Unexpected isolated terminal"); },
-      typeCommand: async () => { throw new Error("Unexpected isolated terminal write"); },
-      verifyShell: async () => { throw new Error("Unexpected isolated terminal verification"); },
       auditMismatch: () => {},
       host: {
         session: () => terminal,

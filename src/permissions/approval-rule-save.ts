@@ -181,10 +181,6 @@ export function planApprovalCardRule(
   const target = targetOf(snapshot);
   if (target === undefined) return fail("invalid-rule", "This request has no rule a card can save");
   if (target.kind === "shell" && action === "deny" && !target.context.denyAllowed) return fail("one-shot-not-recordable", "This request cannot create a deny rule");
-  // Host rules are shell-origin, like shell grants: a terminal tab's card saves none (its connections are decided by its grants).
-  if (target.kind === "network" && target.context.terminalTabId !== undefined) {
-    return fail("scope-not-offered", "A terminal tab's connections are decided by its grants; host rules apply to shell calls");
-  }
   if (action === "allow") {
     const refusal = allowRefusal(target, scope);
     if (refusal !== undefined) return fail(refusal, "This request cannot create an allow rule at that scope");

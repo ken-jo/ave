@@ -28,40 +28,17 @@ describe("approval surface registrations", () => {
     }
   });
 
-  it("routes a conversation terminal through its live session attachment and revokes the link on release", () => {
-    const registry = new ApprovalSurfaceRegistry();
-    const first = surface();
-    const second = surface();
-    registry.bindTerminalSession("internal-terminal", "child");
-    expect(registry.resolve(undefined, "internal-terminal")).toBeNull();
-    registry.register("root", first);
-    registry.inherit("child", "root");
-    expect(registry.resolve(undefined, "internal-terminal")).toBe(first);
-    expect(registry.terminalSessionId("internal-terminal")).toBe("child");
-    expect(registry.resolve("another-session", "internal-terminal")).toBeNull();
-    registry.register("root", second);
-    expect(registry.resolve(undefined, "internal-terminal")).toBe(second);
-    registry.releaseOwner(second);
-    expect(registry.resolve(undefined, "internal-terminal")).toBeNull();
-    registry.register("root", first);
-    registry.releaseTerminal("internal-terminal");
-    expect(registry.resolve(undefined, "internal-terminal")).toBeNull();
-    expect(() => registry.bindTerminalSession("internal-terminal", "")).toThrow("empty identity");
-  });
   it("routes attachment, inheritance and lifecycle changes through the common update function", () => {
     const first = surface();
     const second = surface();
     const root = "common-update-root";
     const child = "common-update-child";
     const moved = "common-update-moved";
-    const tab = "terminal:common-update";
     try {
       updateApprovalSurface({ kind: "attach", sessionId: root, surface: first });
       updateApprovalSurface({ kind: "inherit", sessionId: child, parentSessionId: root });
-      updateApprovalSurface({ kind: "attach-terminal", tabId: tab, surface: first });
       updateApprovalSurface({ kind: "attach-unattributed", surface: first });
       expect(approvalSurfaceRegistry.resolve(child)).toBe(first);
-      expect(approvalSurfaceRegistry.resolve(undefined, tab)).toBe(first);
       expect(approvalSurfaceRegistry.resolve(undefined)).toBe(first);
       updateApprovalSurface({ kind: "attach", sessionId: root, surface: second });
       updateApprovalSurface({ kind: "move", previousSessionId: child, sessionId: moved });
@@ -70,14 +47,11 @@ describe("approval surface registrations", () => {
       updateApprovalSurface({ kind: "release-owner", surface: second });
       expect(approvalSurfaceRegistry.resolve(root)).toBeNull();
       expect(approvalSurfaceRegistry.resolve(moved)).toBeNull();
-      updateApprovalSurface({ kind: "release-terminal", tabId: tab });
-      expect(approvalSurfaceRegistry.resolve(undefined, tab)).toBeNull();
       updateApprovalSurface({ kind: "release", sessionId: root });
       updateApprovalSurface({ kind: "release-owner", surface: first });
       expect(approvalSurfaceRegistry.resolve(undefined)).toBeNull();
     } finally {
       for (const sessionId of [root, child, moved]) updateApprovalSurface({ kind: "release", sessionId });
-      updateApprovalSurface({ kind: "release-terminal", tabId: tab });
       updateApprovalSurface({ kind: "attach-unattributed", surface: null });
     }
   });
@@ -171,39 +145,23 @@ describe("approval surface registrations", () => {
     expect(() => registry.register(" ", owner)).toThrow("empty identity");
     expect(() => registry.inherit("child", "")).toThrow("empty identity");
     expect(() => registry.resolve(" ")).toThrow("empty identity");
-    expect(() => registry.registerTerminal("", owner)).toThrow("empty identity");
     expect(() => registry.register("invalid-owner", undefined as never)).toThrow("invalid owner registration");
-    expect(() => registry.registerTerminal("terminal:invalid", {} as never)).toThrow("invalid owner registration");
     expect(() => registry.registerUnattributed(undefined as never)).toThrow("invalid owner registration");
   });
 
-  it("never borrows a session or unattributed owner for an unregistered terminal", () => {
-    const registry = new ApprovalSurfaceRegistry();
-    const owner = surface();
-    const terminalOwner = surface();
-    registry.register("session", owner);
-    registry.registerUnattributed(owner);
-    expect(registry.resolve("session", "terminal:one")).toBeNull();
-    registry.registerTerminal("terminal:one", terminalOwner);
-    expect(registry.resolve(undefined, "terminal:one")).toBe(terminalOwner);
-    registry.releaseTerminal("terminal:one");
-    expect(registry.resolve(undefined, "terminal:one")).toBeNull();
-  });
 
-  it("revokes only the closing owner's registrations, including terminals and unattributed asks", () => {
+  it("revokes only the closing owner's registrations, including unattributed asks", () => {
     const registry = new ApprovalSurfaceRegistry();
     const first = surface();
     const second = surface();
     registry.register("first", first);
     registry.register("second", second);
     registry.inherit("child", "first");
-    registry.registerTerminal("terminal:one", first);
     registry.registerUnattributed(first);
     registry.releaseOwner(first);
     expect(registry.resolve("first")).toBeNull();
     expect(registry.resolve("child")).toBeNull();
     expect(registry.resolve(undefined)).toBeNull();
-    expect(registry.resolve(undefined, "terminal:one")).toBeNull();
     expect(registry.resolve("second")).toBe(second);
   });
 });

@@ -1,5 +1,5 @@
-import { beforeAll, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { configureHostResources } from "../../../main/host-resources.js";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
 import {
@@ -52,7 +52,7 @@ import { deferred } from "../../../__tests__/test-helpers.js";
 import * as shellTasks from "../../../tools/shell-tools.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createPaneHostTerminalLoop } from "../../../engine/__tests__/support/pane-host-terminal-loop.js";
 import { ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
 import type { LLMProvider, StreamEvent } from "../../../engine/llm/types.js";
@@ -168,7 +168,7 @@ function register(
   return { sideChatMemoryManager };
 }
 
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 beforeEach(() => {
   handlers.clear();
   sent.length = 0;
@@ -199,7 +199,7 @@ describe("side-chat IPC domain", () => {
     pane.getSessionId.mockReturnValue("c9b54bd9-5a48-4d07-b41a-8b9756d23fc7");
     const pool = makePanePool(() => pane);
     const loop = surfaceKind === "rail" ? side : pane;
-    const gate = new ApprovalGate((sessionId, terminalTabId) => approvalSurfaceRegistry.resolve(sessionId, terminalTabId));
+    const gate = new ApprovalGate(approvalSurfaceRegistry.resolve);
     const afterConsent = vi.fn();
     loop.runTurn.mockImplementationOnce(async () => {
       expect(approvalSurfaceRegistry.resolve(loop.getSessionId())).toBe(owner);

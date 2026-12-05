@@ -10,7 +10,7 @@ export function approvalSurfaceResolver(
   windows?: () => Array<MainWindow | null | undefined>,
 ): ApprovalSurfaceResolver {
   return Object.assign(
-    (sessionId: string | undefined, terminalTabId?: string) => (registry ?? approvalSurfaceRegistry).resolve(sessionId, terminalTabId),
+    (sessionId: string | undefined) => (registry ?? approvalSurfaceRegistry).resolve(sessionId),
     {
       ...(registry === undefined && { projectOf: workBoardApprovalProjectOf }),
       findProjectRecipient: (root: string | undefined) => findWorkBoardProjectRecipient(windows?.() ?? [], root),
