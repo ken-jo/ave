@@ -75,11 +75,13 @@ for the app only at the platform's standard locations, never on PATH:
 - Linux: `/usr/lib/libreoffice` or `/usr/lib64/libreoffice`, with `soffice` and
   `unopkg` under `program`. Ave starts the system-installed app unconfined, as
   on macOS. It offers and starts the engine only with current MXC filter
-  proof for every applicable route. At least one route must qualify.
-  Requesting shell confinement requires the agent-shell proof. Requesting
-  extension confinement or having an active offline inference holder requires
-  the holder proof. A requested route without proof blocks the engine even
-  when another route has passed.
+  proof for every applicable route. At least one route must be ready to launch
+  this boot. Requesting shell confinement requires a live Linux container
+  shell capability and its filter proof. The online holder proof is required
+  when extension confinement is requested or when a live container plan
+  sends user hooks through that holder. Active offline inference also
+  requires the holder proof. A requested route without proof blocks the
+  engine even when another route has passed.
 
   The shell and holder boot checks exercise the pinned AF_UNIX seccomp helper
   (`apply-seccomp`). Ave binds the launcher and helper to their pins and file
