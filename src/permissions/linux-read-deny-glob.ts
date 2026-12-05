@@ -460,7 +460,7 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
       walk.unlisted.push(dir);
       if (real !== dir) walk.realOf.set(dir, real);
     };
-    let entries: GlobWalkEntry[];
+    let entries: GlobWalkEntry[] | undefined;
     try {
       const known = listings.get(real);
       if (known instanceof Error) throw known;
@@ -488,8 +488,11 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
         }
         denyWhole();
       }
-      continue;
     }
+    if (fromRoot && record.unlisted) {
+      throw new Error(`Cannot resolve Linux container read deny from ${dir}: ${globPath}`);
+    }
+    if (entries === undefined) continue;
     for (const p of fresh) record.listedFor.add(p);
     for (const entry of entries) {
       // Nearly every entry of a large tree: a plain file the pattern does not
@@ -658,13 +661,10 @@ export function* expandReadDenyGlobLinuxSteps(
     listings: opts.listings,
     walkFromRoot: opts.walkFromRoot,
   });
-  if (opts.walkFromRoot && walk.unlisted.includes("/")) {
-    throw new Error(`Cannot resolve Linux container read deny from /: ${globPattern}`);
-  }
   // Where a path the walk reported really lives: the denyRead loop mounts an
   // entry there, whatever spelling named it.
   const locationOf = (p: string) => walk.realOf.get(p) ?? p;
-  // An unlisted directory hides whatever the pattern matches beneath it.
+  // For walks below a literal base, an unlisted directory hides whatever the pattern matches beneath it.
   const candidates = new Set([...walk.matches, ...walk.unlisted]);
   if (walk.directoryMatches.length > 0) {
     // Everything beneath a directory-form match is itself a match (the

@@ -76,6 +76,8 @@ describe("Linux read-deny glob expansion", () => {
     const profile = join(root, "profile");
     const session = join(profile, "sessions", "first");
     const elsewhere = join(root, "elsewhere");
+    const sibling = join(root, "sibling");
+    mkdirSync(sibling);
     for (const dir of [session, elsewhere]) {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "history.json"), "");
@@ -83,7 +85,9 @@ describe("Linux read-deny glob expansion", () => {
     }
     // Expose only the fixture's branch of the real filesystem to the glob walk.
     const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    let unreadable: string | undefined;
     const listings = vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
+      if (dir === unreadable) throw Object.assign(new Error("Unreadable directory"), { code: "EACCES" });
       const entries = fs.readdirSync(dir, opts);
       if (dir === root || !root.startsWith(dir === "/" ? dir : `${dir}/`)) return entries;
       const branch = posix.relative(dir, root).split("/")[0];
@@ -102,8 +106,10 @@ describe("Linux read-deny glob expansion", () => {
       expect(plan.rows).toEqual([elsewhere, session].map(dir => expect.objectContaining({
         path: join(dir, "history.json"), access: "denied", reason: "user-deny", literal: true,
       })));
-      listings.mockImplementationOnce(() => { throw Object.assign(new Error("Unreadable root"), { code: "EACCES" }); });
-      await expect(project()).rejects.toThrow("Cannot resolve Linux container read deny from /");
+      unreadable = "/";
+      await expect(project()).rejects.toThrow(`Cannot resolve Linux container read deny from /: ${rule}`);
+      unreadable = sibling;
+      await expect(project()).rejects.toThrow(`Cannot resolve Linux container read deny from ${sibling}: ${rule}`);
     } finally {
       listings.mockRestore();
       vi.unstubAllEnvs();

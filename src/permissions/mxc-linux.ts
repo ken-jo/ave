@@ -135,22 +135,24 @@ export async function projectLinuxSavedSessionDenies(input: {
   }
   const grants = input.grants.map(path => canonicalPath(path, false, lookups));
   const listings: GlobWalkListings = new Map();
-  const unlistable = new Set<string>();
   const rows = await finishInTurns((function* () {
     const rows: ReturnType<typeof policyFloorRow>[] = [];
     for (const { pattern, user, walkFromRoot } of projected.values()) {
+      const unlistable = new Set<string>();
       const matches = yield* expandReadDenyGlobLinuxSteps(pattern, grants, unlistable, {
         listings, walkFromRoot, ...(root !== undefined && pattern.startsWith(`${root}/`) ? { anchor: root } : {}),
       });
+      // Root walks have already refused any unreadable directory. Below a literal base,
+      // the covering mask is sufficient only if no grant can expose the unresolved paths.
+      for (const path of unlistable) {
+        if (grants.some(grant => atOrUnder(grant, path, false))) {
+          throw new Error(`Cannot resolve Linux container read denies beneath: ${path}`);
+        }
+      }
       rows.push(...matches.map(path => policyFloorRow(path, "denied", user ? "user-deny" : "read-boundary", true)));
     }
     return rows;
   })(), signal);
-  for (const path of unlistable) {
-    if (grants.some(grant => atOrUnder(grant, path, false))) {
-      throw new Error(`Cannot resolve Linux container read denies beneath: ${path}`);
-    }
-  }
   return { denyRead: denyRead.filter(path => !projected.has(path)), userDenyRead: userDenyRead.filter(path => !projected.has(path)), rows };
 }
 
