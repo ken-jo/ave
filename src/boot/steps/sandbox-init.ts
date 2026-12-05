@@ -14,7 +14,6 @@ import type { SessionRepository } from "../../memory/session-repository.js";
 import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
 import {
-  canRetryWindowsAsProxyOnly,
   mxcShellCapability,
   planWindowsSandbox,
   windowsExtensionBootWarning,
@@ -29,7 +28,7 @@ import type { MxcSupport } from "../../permissions/mxc-windows.js";
 import type { EgressProtocolCoverage, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
 import type { WindowsMxcShellEgressMeasurement } from "../../permissions/sandbox-capability.js";
 import { classifySandboxDependencyErrors } from "../../permissions/sandbox-start-failure.js";
-import { denyUnenforceableKind, isObligationRefusal, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
+import { denyUnenforceableKind, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
 import { checkSandboxSweepRoot } from "../../shared/ave-home-test-guard.js";
@@ -37,9 +36,7 @@ import { removeOwnedPluginTree } from "../../plugins/installed-entry-fs.js";
 import { AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE, aveHomeBoundaryFailure, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, setAveHomePrivacyAtBoot, setAveHomePrivacyRefusalReporter } from "../../shared/ave-home.js";
 import { isAveHomeTrustPendingAtBoot } from "../../shared/ave-home-trust.js";
 import type { ProcessRunStateProbe } from "../../permissions/windows-process-start-time.js";
-import type { AsrtSandboxInitialization } from "../../permissions/asrt-sandbox.js";
 import { isWindowsBackgroundFeatureReleaseEnabled } from "../../permissions/windows-background-features.js";
-import { isWindowsAccountBackendAbsent } from "../../permissions/windows-confinement-evidence.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 const log = createLogger("ave");
@@ -62,7 +59,7 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
     }
     return;
   }
-  unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence);
+  unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence, record.bootstrapSha256);
   log.info({ mxcReleaseGateState: getMxcReleaseGateState()?.state }, "boot: release-gate record registered");
 }
 
@@ -209,30 +206,25 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
 
     // Interlock warnings use actual activation so requested-but-degraded confinement cannot suppress them.
     let sandboxActive = false;
-    const checkWindowsBootDependencies = (): ReturnType<typeof checkSandboxDependencies> => checkAsrtDependencies().catch((error: unknown) => ({
-      errors: [errorMessage(error)], warnings: [], dependencyFailure: error,
-    }));
-
     if (sandboxOptIn) {
-      const deps = process.platform === "win32"
-        ? await checkWindowsBootDependencies()
-        : await checkAsrtDependencies();
+      const deps: Awaited<ReturnType<typeof checkSandboxDependencies>> = process.platform === "win32"
+        ? { errors: [], warnings: [] } : await checkAsrtDependencies();
       const dependencyCauses = deps.errors.length > 0
         ? classifySandboxDependencyErrors(process.platform, deps.errors, deps.dependencyFailure)
         : [];
       // Record every Windows substrate branch for Settings; available containers carry agent shells independently of the other runtime.
       const windowsInputs = process.platform === "win32"
-        ? await detectWindowsBootInputs(shellRequested, workerRequested, deps)
+        ? await detectWindowsBootInputs(shellRequested, workerRequested)
         : undefined;
       const windowsPlan = windowsInputs === undefined ? undefined : planWindowsSandbox(windowsInputs);
       // Track proxy-only startup separately from the requested runtime plan.
-      let windowsStart = windowsPlan?.start;
+      const windowsStart = windowsPlan?.start;
       let windowsMxc = windowsInputs?.mxc;
       let windowsShellEgress: WindowsMxcShellEgressProbe | undefined;
       // One start probe per boot: its result settles whatever route this boot holds when it arrives, so an equivalent
       // republish meanwhile keeps the settlement, and a route another boot (or a reset) replaced discards it.
       let shellStartProbe: Promise<void> | undefined;
-      let windowsRoute: { readonly started: "srt-win" | "proxy-only" | "none"; readonly failed: boolean } | undefined;
+      let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
       // Extension holders share the container substrate the start probe exercises: a certified extension route stays
       // checking until that probe settles it, before boot completes and so before any extension start.
@@ -274,7 +266,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         const settled = at(windowsMxc);
         if (settled.shells === "mxc") prepareWindowsBashAtBoot();
         publishWindows(settled);
-        if (started === "proxy-only") setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
+        setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
         log.info(
           "boot: Windows sandbox settled — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
           windowsMxc.state === "unavailable" ? `unavailable (${windowsMxc.reason})` : windowsMxc.state,
@@ -283,7 +275,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           settled.shellEgressIdentity,
         );
       };
-      const recordWindows = (started: "srt-win" | "proxy-only" | "none", failed: boolean): void => {
+      const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;
         windowsRoute = { started, failed };
         const probing = windowsMxc?.state === "checking" && !failed && started !== "none";
@@ -302,7 +294,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         if (extensionPending && shellStartProbe !== undefined) extensionCheck ??= shellStartProbe;
       };
       /** Bound the pending extension check: past the deadline a start has no backend and asks (U2), never a refusal. */
-      const settleWindowsExtensionCheck = async (started: "srt-win" | "proxy-only"): Promise<void> => {
+      const settleWindowsExtensionCheck = async (started: "proxy-only"): Promise<void> => {
         if (extensionCheck === undefined || !extensionPending) return;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const expired = new Promise<void>((resolve) => { timer = setTimeout(resolve, TOOL_TIMEOUT_POLICY.mxcExtensionReadinessMs); });
@@ -321,7 +313,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               settingOn,
               explicitEnv,
               platform: process.platform,
-              depsOk: windowsInputs?.srtWinReady ?? deps.errors.length === 0,
+              depsOk: deps.errors.length === 0,
             });
 
       const privacyFailure = getAveHomePrivacyFailure();
@@ -351,26 +343,12 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       } else if (decision.action === "degrade") {
         // Failed settings activation warns and leaves isolation inactive; never publish a capability that did not initialize.
         const detail = deps.errors.join("; ");
-        if (process.platform === "win32") {
-          log.warn(
-            "boot: OS tool sandbox is ON but the Windows sandbox (srt-win) is NOT ready — " +
-              "tools run with NO OS isolation until setup completes. " +
-              (dependencyCauses.includes("windows-sandbox-missing") || dependencyCauses.includes("windows-sandbox-integrity-failed")
-                ? "Repair or reinstall Ave, then restart the app. "
-                : "Complete the one-time administrator install, then restart the app. ") +
-              "Windows confines filesystem + network, but not process isolation. " +
-              `Detail: ${detail}`,
-          );
-        } else {
-          log.warn(
-            "boot: OS tool sandbox is ON by default but its dependencies are missing — " +
-              "tools run with NO OS isolation (unsandboxed, isolation=none) until the deps are installed. " +
-              "Install the sandbox dependencies (Linux: bwrap, socat, ripgrep) to activate it, or turn it off " +
-      "in Settings → Permissions 'OS tool sandbox'. (Set AVE_SANDBOX_ENABLED=1 for shells or " +
-      "AVE_PLUGIN_WORKER_CONFINEMENT=1 for extension processes to make this fail-closed instead.) " +
-              `Missing: ${detail}`,
-          );
-        }
+        log.warn(
+          "boot: OS tool sandbox is ON by default but its dependencies are missing — " +
+          "tools run with NO OS isolation until the dependencies are installed. " +
+          "Install bwrap, socat and ripgrep on Linux, or turn off the sandbox in Settings → Permissions. " +
+          `Missing: ${detail}`,
+        );
         recordWindows("none", false);
         recordGate("degrade", decision.reason, deps.errors, dependencyCauses);
         if (shouldProbeLinuxShell) {
@@ -510,74 +488,31 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             });
             return upstream.router;
           })();
-          const initializeAs = (start: typeof windowsStart) =>
-            initializeAsrtSandbox({
-              allowedDomains: [],
-              strictAllowlist: false,
-              upstreamRouter,
-              // Derive deny paths from actual userData so custom directories remain protected.
-              userDataDir: ctx.host.userDataPath,
-              queryWindowsDocumentsPath: ctx.host.queryWindowsDocumentsPath,
-              ...(deps.linuxWrapperPrograms !== undefined ? { linuxWrapperPrograms: deps.linuxWrapperPrograms } : {}),
-              ...(start === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
-              ...(start === "srt-win" ? { windows: { backgroundInitialization: true } } : {}),
-            }, egressAskCallback, false, startupSignal);
-          let initialization: AsrtSandboxInitialization | undefined;
-          let srtWinRetried = false;
-          try {
-            initialization = await initializeAs(windowsStart);
-          } catch (srtWinErr) {
-            startupSignal?.throwIfAborted();
-            // A failed session setup clears runtime config, permitting clean proxy-only initialization for container shells.
-            // An unverifiable Ave home boundary refuses every confined start, so a proxy-only retry cannot help.
-            if (windowsInputs === undefined || windowsStart === undefined || !canRetryWindowsAsProxyOnly(windowsInputs, windowsStart)
-              || aveHomeBoundaryFailure(srtWinErr) !== undefined || isObligationRefusal(srtWinErr)) {
-              throw srtWinErr;
-            }
-            // What extensions get instead is the settled plan's warning below.
-            log.warn(
-              "boot: the Windows sandbox (srt-win) failed to start; retrying ASRT as the proxy only" +
-                (windowsInputs.shellRequested ? " so agent shells can run in Microsoft Execution Containers" : "") +
-                `. Cause: ${errorMessage(srtWinErr)}`,
-            );
-            srtWinRetried = true;
-            windowsStart = "proxy-only";
-            await initializeAs(windowsStart);
-          }
-          if (initialization?.windowsIsolation !== undefined) windowsStart = "proxy-only";
-          if (process.platform === "win32") setWindowsDenyUnenforceableAtBoot(undefined);
-          // Publish only initialized confinement: full on macOS/Linux, filesystem and network only on the Windows runtime.
-          // Inactive or degraded activation must leave capability none; reviewers rely on these dimensions.
-          const asrtBackend =
-            process.platform === "darwin"
-              ? "Seatbelt"
-              : process.platform === "win32"
-                ? windowsStart === "proxy-only" ? "proxy only" : "srt-win"
-                : "bwrap";
-          const confinementKind = process.platform === "win32" ? "partial" : "full";
-          const confines = sandboxConfinementForPlatform(
-            process.platform,
-            confinementKind,
-          );
-          const publishFullCapability = (backend: string): void => {
+          await initializeAsrtSandbox({
+            allowedDomains: [],
+            strictAllowlist: false,
+            upstreamRouter,
+            userDataDir: ctx.host.userDataPath,
+            queryWindowsDocumentsPath: ctx.host.queryWindowsDocumentsPath,
+            ...(deps.linuxWrapperPrograms !== undefined ? { linuxWrapperPrograms: deps.linuxWrapperPrograms } : {}),
+            ...(windowsStart === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
+          }, egressAskCallback, false, startupSignal);
+          const asrtBackend = process.platform === "darwin" ? "Seatbelt" : "bwrap";
+          if (windowsStart === "proxy-only") setWindowsDenyUnenforceableAtBoot(undefined);
+          else {
             setActiveSandboxCapability({
               kind: "asrt",
               confidence: "verified",
               platform: process.platform,
-              reason: process.platform === "win32"
-                ? `ASRT (${backend}) active — filesystem + network contained, process isolation unavailable`
-                : `ASRT (${backend}) active — fs+process+network contained`,
-              // Report measured shell confinement dimensions, never a generic active flag.
-              confines,
+              reason: `ASRT (${asrtBackend}) active — fs+process+network contained`,
+              confines: sandboxConfinementForPlatform(process.platform, "full"),
             });
-          };
-          if (windowsStart !== "proxy-only") publishFullCapability(asrtBackend);
+          }
           if (windowsInputs !== undefined && windowsStart !== undefined) {
             recordWindows(windowsStart, false);
             if (windowsStart !== "none") await settleWindowsExtensionCheck(windowsStart);
             const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
-            const extensionWarning = workerRequested && (windowsPlan?.start !== "srt-win" || srtWinRetried)
-              ? windowsExtensionBootWarning(substrate) : undefined;
+            const extensionWarning = workerRequested ? windowsExtensionBootWarning(substrate) : undefined;
             if (extensionWarning !== undefined) log.warn(extensionWarning);
             log.info(
               "boot: Windows sandbox — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
@@ -594,34 +529,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             workerAllowlists.modelEndpointHosts.length,
             sandboxTempRoot,
           );
-          sandboxActive = true;
+          sandboxActive = process.platform !== "win32" || getWindowsSandboxSubstrate()?.extensions === "mxc";
           recordGate(
             "activate",
             windowsStart === "proxy-only" ? "activate-windows-mxc-proxy-only" : decision.reason,
             deps.errors,
             dependencyCauses,
           );
-          // The proxy and the degraded command routes are ready. Session ACL work cannot hold boot here.
-          void initialization?.windowsIsolation?.then((result) => {
-            if (initialization?.isCurrent() !== true || result.status === "cancelled") return;
-            if (result.status === "ready") {
-              publishFullCapability("srt-win");
-              recordWindows("srt-win", false);
-              recordGate("activate", decision.reason, deps.errors, dependencyCauses);
-              log.info("boot: Windows session isolation ready; subsequent commands can use the isolated extension backend");
-              return;
-            }
-            const cause = errorMessage(result.error);
-            log.warn(`boot: the Windows sandbox (srt-win) failed to start; ASRT stays proxy only. Cause: ${cause}`);
-            const current = getWindowsSandboxSubstrate();
-            const extensionWarning = workerRequested && current !== null ? windowsExtensionBootWarning(current) : undefined;
-            if (extensionWarning !== undefined) log.warn(extensionWarning);
-            const containersAvailable = windowsInputs !== undefined
-              && canRetryWindowsAsProxyOnly(windowsInputs, "srt-win");
-            recordGate(containersAvailable ? "activate" : "degrade",
-              containersAvailable ? "activate-windows-mxc-proxy-only" : "degrade-windows-init-failed",
-              [cause], ["init-failed"]);
-          });
         } catch (initErr) {
           startupSignal?.throwIfAborted();
           const boundaryFailure = process.platform === "win32" ? aveHomeBoundaryFailure(initErr) : undefined;
@@ -691,8 +605,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       }
     } else {
       if (isWindowsBackgroundFeatureReleaseEnabled()) {
-        const dependencies = await checkWindowsBootDependencies();
-        const windowsInputs = await detectWindowsBootInputs(false, false, dependencies);
+        const windowsInputs = await detectWindowsBootInputs(false, false);
         setWindowsSandboxSubstrate(windowsSubstrateFor(windowsInputs, "none"));
       }
       if (process.platform === "darwin") {
@@ -921,7 +834,6 @@ export async function sweepStaleWindowsSandboxHomes(
 async function detectWindowsBootInputs(
   shellRequested: boolean,
   workerRequested: boolean,
-  dependencies: Awaited<ReturnType<typeof checkSandboxDependencies>>,
 ): Promise<WindowsSandboxPlanInputs & { launcherIdentity: string | undefined; isLauncherCurrent: () => boolean }> {
   const { detectHostMxcPrerequisites, getHostWxcExecIdentity } = await import("../../permissions/mxc-windows.js");
   let launcherIdentity: string | undefined;
@@ -933,8 +845,6 @@ async function detectWindowsBootInputs(
   const mxc = await detectHostMxcPrerequisites(launcherIdentity).catch((error: unknown): MxcSupport => ({
     state: "unavailable", reason: "probe-failed", windowsBuild: null, detail: errorMessage(error),
   }));
-  const accountProbeSucceeded = dependencies.errors.length === 0 && dependencies.dependencyFailure === undefined;
-  const accountBackendAbsent = isWindowsAccountBackendAbsent(dependencies);
   if (mxc.state === "unavailable") {
     log.warn({ mxcHostState: mxc.state, mxcHostReason: mxc.reason },
       "boot: MXC host prerequisites unavailable (build %s): %s", mxc.windowsBuild ?? "unknown", mxc.detail);
@@ -958,8 +868,6 @@ async function detectWindowsBootInputs(
     extensionMxc: releaseGate === undefined ? { state: "unavailable", reason: "native-validation-required" }
       : releaseGate.state === "available" && hostMxc.state === "unavailable" ? { state: "unavailable", reason: hostMxc.reason } : releaseGate,
     windowsBuild: mxc.windowsBuild,
-    srtWinReady: accountProbeSucceeded && dependencies.accountBackendAbsent !== true,
-    ...(accountBackendAbsent ? { accountBackendAbsent: true } : {}),
   };
 }
 

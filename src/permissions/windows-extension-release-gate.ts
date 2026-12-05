@@ -3,6 +3,7 @@ import { MxcCapabilityUnavailableError, MxcProcessContractError } from "./mxc-ex
 import { classifyMxcReleaseGate, type MxcExtensionReleaseGateEvidence, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
 
 let releaseGateEvidence: MxcExtensionReleaseGateEvidence | undefined;
+let bootstrapSha256: string | undefined;
 let releaseGateRecordRefused = false;
 let releaseGateGeneration = 0;
 const releaseGateListeners = new Set<() => void>();
@@ -10,6 +11,8 @@ const releaseGateListeners = new Set<() => void>();
 export function getMxcReleaseGateEvidence(): MxcExtensionReleaseGateEvidence | undefined {
   return releaseGateEvidence;
 }
+
+export function getMxcReleaseGateBootstrapSha256(): string | undefined { return bootstrapSha256; }
 
 export function getMxcReleaseGateGeneration(): number { return releaseGateGeneration; }
 
@@ -21,15 +24,17 @@ export function onMxcReleaseGateChanged(listener: () => void): () => void {
 /** Registers the install-wide record (contract fields 8-13) certified for this
  * packaged build. Each holder start checks the record and fails closed without
  * it. Returns the unregister function. */
-export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGateEvidence): () => void {
+export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGateEvidence, helperSha256?: string): () => void {
   if (releaseGateEvidence !== undefined) throw new MxcProcessContractError("Release-gate evidence is already registered");
   const record = Object.freeze({ ...evidence });
   releaseGateEvidence = record;
+  bootstrapSha256 = helperSha256;
   releaseGateGeneration += 1;
   for (const listener of releaseGateListeners) listener();
   return () => {
     if (releaseGateEvidence !== record) return;
     releaseGateEvidence = undefined;
+    bootstrapSha256 = undefined;
     releaseGateGeneration += 1;
     for (const listener of releaseGateListeners) listener();
   };

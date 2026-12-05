@@ -119,24 +119,6 @@ exports[`ordinary Windows trace at b06e62407 > MXC lost release quarantines only
 }
 `;
 
-exports[`ordinary Windows trace at b06e62407 > bundled plugin command hook with account 1`] = `
-{
-  "creates": 1,
-  "decision": "allow",
-  "environment": {
-    "PARITY_HOOK_ENV": "configured",
-    "PLUGIN_DATA": "<root>",
-    "PLUGIN_ROOT": "<root>",
-  },
-  "events": [
-    "create account parity-hook 1",
-    "close parity-hook 1",
-    "release account hold",
-  ],
-  "reason": "fixture",
-}
-`;
-
 exports[`ordinary Windows trace at b06e62407 > bundled plugin command hook with legacy 1`] = `
 {
   "creates": 1,
@@ -169,37 +151,6 @@ exports[`ordinary Windows trace at b06e62407 > bundled plugin command hook with 
     "release hook:parity",
   ],
   "reason": "fixture",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > bundled-stdio-account 1`] = `
-{
-  "creates": 2,
-  "events": [
-    "create account parity-mcp 1",
-    "prepared ",
-    "published mcp_parity_bundle_fixture_tool_1",
-    "create account parity-mcp 2",
-    "prepared mcp_parity_bundle_fixture_tool_1",
-    "published mcp_parity_bundle_fixture_tool_2",
-    "close parity-mcp 1",
-    "release account hold",
-    "release account hold",
-    "retired mcp_parity_bundle_fixture_tool_2",
-    "close parity-mcp 2",
-    "release account hold",
-    "release account hold",
-  ],
-  "outcomes": [
-    {
-      "degraded": [],
-      "servers": 1,
-    },
-    {
-      "degraded": [],
-      "servers": 1,
-    },
-  ],
 }
 `;
 
@@ -472,7 +423,7 @@ exports[`ordinary Windows trace at b06e62407 > ordinary MCP MXC holder verifies 
   "events": [
     "open lease",
     "prepare supervisor",
-    "footprint <root>\\project,<root>\\staging\\<staging>,<runtime>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>,<root>\\project,<root>\\staging\\<staging>,<runtime>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>",
+    "footprint <root>\\project,<root>\\staging\\<staging>,<runtime>,<bootstrap>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>,<root>\\project,<root>\\staging\\<staging>,<runtime>,<bootstrap>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>",
     "create target",
     "published mcp_parity_tool_1",
     "dispose holder",
@@ -691,63 +642,6 @@ exports[`ordinary Windows trace at b06e62407 > ordinary MXC supervisor state pre
 }
 `;
 
-exports[`ordinary Windows trace at b06e62407 > ordinary account holder grants access, starts the wrapper and sends the relay request 1`] = `
-{
-  "args": [
-    "fixture",
-  ],
-  "command": true,
-  "cwd": true,
-  "events": [
-    "check caller",
-    "hold account grant",
-    "check caller",
-    "check caller",
-    "create account wrapper",
-    "release account grant",
-  ],
-  "input": "fixture input",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > ordinary account hook handles cancel after creation 1`] = `
-{
-  "decision": "deny",
-  "events": [
-    "create account parity-hook 1",
-    "stop: hook caller aborted",
-    "close parity-hook 1",
-    "release account hold",
-  ],
-  "reason": "Hook execution cancelled",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > ordinary account hook handles invalidate after creation 1`] = `
-{
-  "decision": "deny",
-  "events": [
-    "create account parity-hook 1",
-    "stop: hook command permission changed",
-    "release account hold",
-    "close parity-hook 1",
-  ],
-  "reason": "hook command denied before spawn: Hook definition changed before execution",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > ordinary account relay handles its announcement with refusal=false 1`] = `
-"{"command":"fixture-target","args":["argument"],"env":{"FIXTURE":"value"}}
-fixture input"
-`;
-
-exports[`ordinary Windows trace at b06e62407 > ordinary account relay handles its announcement with refusal=true 1`] = `
-{
-  "failure": "[child-loopback-link] the child wrote something other than its announce first",
-  "outputEnded": true,
-}
-`;
-
 exports[`ordinary Windows trace at b06e62407 > ordinary bundled MXC holder verifies preparation, native admission and release 1`] = `
 {
   "confinement": "windows-mxc",
@@ -757,7 +651,7 @@ exports[`ordinary Windows trace at b06e62407 > ordinary bundled MXC holder verif
     "check caller",
     "check caller",
     "prepare supervisor",
-    "footprint <root>\\project,<root>\\staging\\<staging>,<runtime>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>,<root>\\project,<root>\\staging\\<staging>,<runtime>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>",
+    "footprint <root>\\project,<root>\\staging\\<staging>,<runtime>,<bootstrap>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>,<root>\\project,<root>\\staging\\<staging>,<runtime>,<bootstrap>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>",
     "check caller",
     "create target",
     "check caller",
@@ -774,7 +668,7 @@ exports[`ordinary Windows trace at b06e62407 > ordinary direct MXC holder verifi
     "open lease",
     "admit request",
     "prepare supervisor",
-    "footprint <root>\\staging\\<staging>,<root>\\project,<runtime>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>,<root>\\staging\\<staging>,<root>\\project,<runtime>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>",
+    "footprint <root>\\staging\\<staging>,<root>\\project,<runtime>,<bootstrap>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>,<root>\\staging\\<staging>,<root>\\project,<runtime>,<bootstrap>,<root>\\staging\\<staging>\\home,<root>\\staging\\<staging>\\temp,<runtime>",
     "create target",
     "dispose holder",
     "close lease",
@@ -837,16 +731,15 @@ exports[`ordinary Windows trace at b06e62407 > ordinary legacy hook handles time
 }
 `;
 
-exports[`ordinary Windows trace at b06e62407 > ordinary user account hook handles shell policy change after creation 1`] = `
+exports[`ordinary Windows trace at b06e62407 > ordinary relay handles its announcement with refusal=false 1`] = `
+"{"command":"fixture-target","args":["argument"],"env":{"FIXTURE":"value"}}
+fixture input"
+`;
+
+exports[`ordinary Windows trace at b06e62407 > ordinary relay handles its announcement with refusal=true 1`] = `
 {
-  "decision": "deny",
-  "events": [
-    "create account parity-hook 1",
-    "stop: hook shell policy changed",
-    "release account hold",
-    "close parity-hook 1",
-  ],
-  "reason": "hook shell execution policy changed before spawn",
+  "failure": "[child-loopback-link] the child wrote something other than its announce first",
+  "outputEnded": true,
 }
 `;
 
@@ -856,21 +749,6 @@ exports[`ordinary Windows trace at b06e62407 > plugin-child entry 1`] = `
   "events": [
     "create legacy plugin child",
     "connected",
-    "close plugin child",
-    "retired",
-  ],
-  "failure": undefined,
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > plugin-child entry with account 1`] = `
-{
-  "creates": 1,
-  "events": [
-    "hold account grant",
-    "create account plugin child",
-    "connected",
-    "release account grant",
     "close plugin child",
     "retired",
   ],
@@ -895,17 +773,6 @@ exports[`ordinary Windows trace at b06e62407 > plugin-child entry with holder 1`
 `;
 
 exports[`ordinary Windows trace at b06e62407 > plugin-child process 1`] = `
-{
-  "creates": 0,
-  "events": [],
-  "failure": {
-    "code": "process-entry-unconfined",
-    "name": "ProcessEntryUnconfinedError",
-  },
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > plugin-child process with account 1`] = `
 {
   "creates": 0,
   "events": [],
@@ -1012,37 +879,6 @@ exports[`ordinary Windows trace at b06e62407 > process child ranked refusal with
 }
 `;
 
-exports[`ordinary Windows trace at b06e62407 > user stdio account route with handshake failure 1`] = `
-{
-  "creates": 1,
-  "events": [
-    "create account parity-mcp 1",
-    "close parity-mcp 1",
-  ],
-  "failure": {
-    "code": null,
-    "name": "Error",
-  },
-  "tools": [],
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > user stdio account route with ready 1`] = `
-{
-  "creates": 1,
-  "events": [
-    "create account parity-mcp 1",
-    "close parity-mcp 1",
-    "release account hold",
-    "release account hold",
-  ],
-  "failure": undefined,
-  "tools": [
-    "mcp_parity-account_tool_1",
-  ],
-}
-`;
-
 exports[`ordinary Windows trace at b06e62407 > user-command-hook 1`] = `
 {
   "creates": 1,
@@ -1053,44 +889,6 @@ exports[`ordinary Windows trace at b06e62407 > user-command-hook 1`] = `
   ],
   "reason": "fixture",
   "route": "legacy",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=false record=missing 1`] = `
-{
-  "creates": 0,
-  "decision": "deny",
-  "events": [],
-  "reason": "sandbox unavailable: Windows container route is unavailable for the admitted hook",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=false record=refused 1`] = `
-{
-  "creates": 0,
-  "decision": "deny",
-  "events": [],
-  "reason": "sandbox unavailable: Windows container route is unavailable for the admitted hook",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=true record=missing 1`] = `
-{
-  "creates": 0,
-  "decision": "deny",
-  "events": [
-    "account launch",
-  ],
-  "reason": "sandbox unavailable: fixture account launch",
-}
-`;
-
-exports[`ordinary Windows trace at b06e62407 > user-shell-hook account=true record=refused 1`] = `
-{
-  "creates": 0,
-  "decision": "deny",
-  "events": [],
-  "reason": "sandbox unavailable: Windows container route is unavailable for the admitted hook",
 }
 `;
 

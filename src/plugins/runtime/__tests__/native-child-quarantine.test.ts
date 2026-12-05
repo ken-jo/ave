@@ -24,7 +24,8 @@ import type { PluginRuntime } from "../../runtime.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
 import { planWindowsExtensionHolder } from "../../../permissions/mxc-extension-readiness.js";
 import { registerMxcReleaseGateEvidence } from "../../../permissions/mxc-extension-admission.js";
-import { MXC_RELEASE_GATE_EVIDENCE } from "../../../__tests__/support/mxc-supervisor.js";
+import { MXC_FIXTURE_BOOTSTRAP, MXC_RELEASE_GATE_EVIDENCE } from "../../../__tests__/support/mxc-supervisor.js";
+import { mxcHolderCommand } from "../../../permissions/mxc-holder-command.js";
 import { windowsCommandLine } from "../../../shared/windows-command-line.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
@@ -223,7 +224,7 @@ describe("native plugin child quarantine through the runtime", () => {
   // The production wiring, with no routed factory: real executable and staging checks, so Windows only.
   describe.skipIf(process.platform !== "win32")("the production provider under a selected container plan", () => {
     const selectContainerPlan = (): void => {
-      backendPlan.current = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
+      backendPlan.current = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
       accountRoute.mockClear();
     };
 
@@ -273,8 +274,9 @@ describe("native plugin child quarantine through the runtime", () => {
       expect(spec.floorPierces).toEqual([]);
       expect(spec).not.toHaveProperty("probe");
       expect(spec.assertRequest).toBeTypeOf("function");
-      expect(() => spec.assertRequest?.({ command: windowsCommandLine(spec.command, spec.args), workingDirectory: spec.cwd } as never, spec.cwd)).not.toThrow();
-      expect(() => spec.assertRequest?.({ command: windowsCommandLine(spec.command, spec.args), workingDirectory: winPath.dirname(spec.cwd) } as never, spec.cwd))
+      const command = mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(spec.command, spec.args));
+      expect(() => spec.assertRequest?.({ command, workingDirectory: spec.cwd } as never, spec.cwd)).not.toThrow();
+      expect(() => spec.assertRequest?.({ command, workingDirectory: winPath.dirname(spec.cwd) } as never, spec.cwd))
         .toThrow(/^Admitted plugin request does not/u);
       expect(accountRoute).not.toHaveBeenCalled();
       await runtime.stopAll();

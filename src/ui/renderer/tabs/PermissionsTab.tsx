@@ -48,7 +48,6 @@ import {
   type SandboxContainerShellUnavailableReason,
   type SandboxMxcUnavailableReason,
   type SandboxWindowsExtensionReason,
-  type SandboxWindowsStatusInfo,
   type SandboxWindowsSubstrateInfo,
 } from "../../../shared/sandbox-capability-info.js";
 import { PERMISSION_REVIEWER_FRAMEWORK } from "../../../shared/permission-reviewer-framework.js";
@@ -77,113 +76,6 @@ const DEFAULT_REVIEWER_SETTINGS: PermissionReviewerSettings = {
   mode: "disabled",
   fallbackOnError: "deny",
 };
-
-/** What the Windows install click led to, as the panel shows it. */
-interface WindowsInstallOutcomeView {
-  /** The main-side `outcome`, or `refused` / `unexpected` for other shapes. */
-  outcome: string;
-  tone: "success" | "info" | "warning" | "error";
-  text: string;
-  /** With `outcome: "failed"` / `refused`: the stable code main reported. */
-  errorCode?: string;
-}
-
-/** Localized copy per stable failure code. Only the code crosses IPC: ASRT's message holds srt-win output and local paths, so it stays in the main log. */
-const WINDOWS_INSTALL_FAILURE_COPY: Record<string, () => string> = {
-  install_wfp_failed: () => t("permissionsTab.osSandboxWindowsInstallFailedWfp"),
-  install_user_failed: () => t("permissionsTab.osSandboxWindowsInstallFailedUser"),
-  install_config_conflict: () => t("permissionsTab.osSandboxWindowsInstallFailedConfigConflict"),
-  install_ambient_failed: () => t("permissionsTab.osSandboxWindowsInstallFailedAmbient"),
-  srt_win_not_found: () => t("permissionsTab.osSandboxWindowsInstallFailedHelperMissing"),
-  "srt-win-not-found": () => t("permissionsTab.osSandboxWindowsInstallFailedHelperMissing"),
-  "srt-win-integrity-mismatch": () => t("permissionsTab.osSandboxWindowsHelperIntegrityError"),
-  unexpected: () => t("permissionsTab.osSandboxWindowsInstallFailedUnexpected"),
-};
-
-const WINDOWS_USER_STATE_LABEL: Record<string, () => string> = {
-  absent: () => t("permissionsTab.osSandboxWindowsUserStateAbsent"),
-  incomplete: () => t("permissionsTab.osSandboxWindowsUserStateIncomplete"),
-  ready: () => t("permissionsTab.osSandboxWindowsUserStateReady"),
-};
-
-const WINDOWS_WFP_STATE_LABEL: Record<string, () => string> = {
-  absent: () => t("permissionsTab.osSandboxWindowsWfpStateAbsent"),
-  installed: () => t("permissionsTab.osSandboxWindowsWfpStateInstalled"),
-  "cannot-read": () => t("permissionsTab.osSandboxWindowsWfpStateCannotRead"),
-};
-
-/** Boot degraded because the bundled Windows helper is missing or failed its integrity check. An env opt-in leaves
- * the toggles off, so the helper status and notice key on this as well as on the toggles, agreeing with the banner. */
-function bootReportsWindowsHelperFailure(boot: SandboxCapabilityInfo["boot"] | undefined): boolean {
-  return (boot?.action === "degrade" || boot?.action === "abort") &&
-    boot.causes.some((cause) => cause === "windows-sandbox-missing" || cause === "windows-sandbox-integrity-failed");
-}
-
-function windowsStateLabel(labels: Record<string, () => string>, value: unknown): string {
-  return typeof value === "string" && Object.hasOwn(labels, value)
-    ? labels[value]()
-    : t("permissionsTab.osSandboxWindowsStateUnknown");
-}
-
-const UNEXPECTED_WINDOWS_INSTALL_VIEW = (): WindowsInstallOutcomeView => ({
-  outcome: "unexpected",
-  tone: "error",
-  text: t("permissionsTab.osSandboxWindowsInstallUnexpected"),
-});
-
-/** Every value `sandboxWindowsInstall` can resolve to; an outcome, an IPC refusal, an older shape, or something unexpected; becomes a visible
- * state. The click must never end looking like nothing happened (). No free text from main reaches the screen; only codes and localized copy do. */
-function describeWindowsInstallResult(result: unknown): WindowsInstallOutcomeView {
-  if (!result || typeof result !== "object" || Array.isArray(result)) {
-    return UNEXPECTED_WINDOWS_INSTALL_VIEW();
-  }
-  const record = result as Record<string, unknown>;
-  if (record.ok === false) {
-    const code = ipcErrorCode(record.error);
-    const message = code === "user-keyboard-required"
-      ? t("permissionsTab.osSandboxWindowsInstallNeedsClick")
-      : ipcFailureText("Windows install", record, t("formatIpcError.unknownError"));
-    return { outcome: "refused", tone: "error", text: t("permissionsTab.osSandboxWindowsInstallError", { message }), errorCode: code };
-  }
-  // An older main process answers without `outcome`; read what it did say.
-  const outcome = typeof record.outcome === "string"
-    ? record.outcome
-    : record.cancelled === true
-      ? "cancelled"
-      : record.ready === true
-        ? "ready"
-        : record.ready === false
-          ? "installed-unverified"
-          : undefined;
-  switch (outcome) {
-    case "ready":
-      return { outcome, tone: "success", text: t("permissionsTab.osSandboxWindowsInstallReady") };
-    case "already-ready":
-      return { outcome, tone: "info", text: t("permissionsTab.osSandboxWindowsInstallAlreadyReady") };
-    case "installed-unverified":
-      return {
-        outcome,
-        tone: "warning",
-        text: t("permissionsTab.osSandboxWindowsInstallUnverified", {
-          userState: windowsStateLabel(WINDOWS_USER_STATE_LABEL, record.userState),
-          wfpState: windowsStateLabel(WINDOWS_WFP_STATE_LABEL, record.wfpState),
-        }),
-      };
-    case "cancelled":
-      return { outcome, tone: "warning", text: t("permissionsTab.osSandboxWindowsInstallCancelled") };
-    case "timed-out":
-      return { outcome, tone: "error", text: t("permissionsTab.osSandboxWindowsInstallTimedOut") };
-    case "failed": {
-      const errorCode = ipcErrorCode(record.errorCode) ?? "unexpected";
-      const text = Object.hasOwn(WINDOWS_INSTALL_FAILURE_COPY, errorCode)
-        ? WINDOWS_INSTALL_FAILURE_COPY[errorCode]()
-        : t("permissionsTab.osSandboxWindowsInstallFailedOther", { code: errorCode });
-      return { outcome, tone: "error", text, errorCode };
-    }
-    default:
-      return UNEXPECTED_WINDOWS_INSTALL_VIEW();
-  }
-}
 
 /** Settings text for each reason MXC cannot carry agent shells (`mxc-windows.ts`). */
 const MXC_UNAVAILABLE_REASON_KEY = {
@@ -318,7 +210,7 @@ const WINDOWS_EXTENSION_REASON_KEY = {
 } as const satisfies Record<SandboxWindowsExtensionReason, string>;
 
 /** What a selected container does not hide or block (design D2/D3 and the contract's measured residuals). Shown only
- * for a selected MXC plan: these describe the container request, never the srt-win fallback or an unconfined process. */
+ * for a selected MXC plan: these describe the container request, and describe the Windows container posture. */
 const WINDOWS_MXC_EXTENSION_DISCLOSURE_KEYS = [
   ["windows", "permissionsTab.osSandboxWindowsExtensionsWindows"],
   ["folder-names", "permissionsTab.osSandboxWindowsExtensionsFolderNames"],
@@ -353,12 +245,12 @@ const HOME_PRIVACY_FIX_KEY = {
   "boundary-unlisted": "permissionsTab.homePrivacyFixBoundaryUnlisted",
   "extra-principals": null,
   "workspace-extra-principals": null,
-} as const satisfies Record<NonNullable<SandboxWindowsStatusInfo["homePrivacyError"]>["category"], string | null>;
+} as const satisfies Record<NonNullable<SandboxCapabilityInfo["homePrivacyError"]>["category"], string | null>;
 
 /** `sentence` followed by the category's own fix, when the cause text does not already carry one, and what shells do: every boot
  * privacy failure forces the shell floor (sandbox-capability.ts getHostShellExecutionPlan), approved for the session or not, except
  * helper-unavailable, which denies shells and hooks until a restart. */
-function withHomePrivacyFix(sentence: string, error: NonNullable<SandboxWindowsStatusInfo["homePrivacyError"]>): string {
+function withHomePrivacyFix(sentence: string, error: NonNullable<SandboxCapabilityInfo["homePrivacyError"]>): string {
   const fix = HOME_PRIVACY_FIX_KEY[error.category];
   const shells = t(error.category === "helper-unavailable" ? "permissionsTab.homePrivacyShellDenied" : "permissionsTab.homePrivacyShellAsk");
   return `${fix === null ? sentence : `${sentence} ${t(fix)}`} ${shells}`;
@@ -371,9 +263,7 @@ function WindowsExtensionStatus({ substrate }: { substrate: SandboxWindowsSubstr
   if (!plan) {
     return (
       <p data-testid="os-sandbox-windows-substrate-extensions">
-        {substrate.extensions === "srt-win"
-          ? t("permissionsTab.osSandboxWindowsExtensionsSrtWin")
-          : t("permissionsTab.osSandboxWindowsExtensionsNone")}
+        {t("permissionsTab.osSandboxWindowsExtensionsNone")}
       </p>
     );
   }
@@ -387,9 +277,7 @@ function WindowsExtensionStatus({ substrate }: { substrate: SandboxWindowsSubstr
         ? t("permissionsTab.osSandboxWindowsExtensionsChecking")
         : plan.readiness === "rejected"
           ? t("permissionsTab.osSandboxWindowsExtensionsRejected", { reason })
-          : plan.readiness === "fallback"
-            ? t("permissionsTab.osSandboxWindowsExtensionsFallback", { reason })
-            : t("permissionsTab.osSandboxWindowsExtensionsUnavailable", { reason });
+          : t("permissionsTab.osSandboxWindowsExtensionsUnavailable", { reason });
   return (
     <>
       <p
@@ -425,14 +313,6 @@ function WindowsExtensionStatus({ substrate }: { substrate: SandboxWindowsSubstr
     </>
   );
 }
-
-const WINDOWS_INSTALL_OUTCOME_TONE: Record<WindowsInstallOutcomeView["tone"], string> = {
-  success: "border-success/(--opacity-medium) bg-success/(--opacity-faint) text-success",
-  info: "border-info/(--opacity-medium) bg-info/(--opacity-soft) text-info",
-  warning: "border-warning/(--opacity-medium) bg-warning/(--opacity-soft) text-warning",
-  error: "border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) text-destructive",
-};
-
 
 /** A thrown IPC failure as this tab shows it. The thrown text can carry paths and internal messages, so it goes to the renderer log, and the screen gets localized copy only. */
 function thrownErrorText(context: string, error: unknown): string {
@@ -628,13 +508,6 @@ export function PermissionsTab({
   // and not clickable (native run 3: it read "disabled" under a notice saying the environment forces it on).
   const workerConfinementForced = envForcedPaths.includes("features.pluginWorkerConfinement");
   const workerConfinementEffective = workerConfinementEnabled || workerConfinementForced;
-  // Windows srt-win repair flow (the OS sandbox is normally provisioned at app-install time; this panel is the re-provision/repair fallback). `windowsStatus` holds the latest readiness snapshot once the user opts in on win32; the panel renders off it.
-  // `windowsInstallPhase` is where a click is: "installing" (main checks status, then may raise the UAC prompt) or "refreshing" (re-reading status afterwards); while it is set the "Re-provision" button is disabled. `windowsInstallOutcome` is what the last click led to, shown until the next.
-  const [windowsStatus, setWindowsStatus] = useState<SandboxWindowsStatusInfo | null>(null);
-  const [windowsInstallPhase, setWindowsInstallPhase] = useState<"installing" | "refreshing" | null>(null);
-  const windowsInstallBusy = windowsInstallPhase !== null;
-  const [windowsInstallOutcome, setWindowsInstallOutcome] = useState<WindowsInstallOutcomeView | null>(null);
-
   // A read that has succeeded once keeps its last-known values on screen when a later refresh fails; the failure goes to the
   // banner instead. Replacing loaded content with a loading or error line would collapse the scroll container and lose the user's place.
   const loadedReadsRef = useRef(new Set<PanelLoad>());
@@ -758,24 +631,6 @@ export function PermissionsTab({
     if (!editorEnabled) return;
     return getApi().onSettingsUpdated(() => { void fetchAll(); });
   }, [editorEnabled, fetchAll]);
-
-  useEffect(() => {
-    // On win32 with either setting ON (or a reported home-privacy / helper failure), surface the consent/setup state so
-    // the panel persists across navigations until ready. Extension provisioning is separate from MXC shell readiness.
-    // Unread settings are not "not requested": the read-only status is fetched so the setup panel can say it is waiting on them.
-    const windowsSetupRelevant = panelLoad.settings !== "ready" || sandboxEnabled || workerConfinementEffective ||
-      sandboxCapability?.homePrivacyError !== undefined || bootReportsWindowsHelperFailure(sandboxCapability?.boot);
-    if (sandboxCapability?.platform !== "win32" || !windowsSetupRelevant) {
-      setWindowsStatus(null);
-      return;
-    }
-    let cancelled = false;
-    void window.ave.permission.sandboxWindowsStatus().then((status) => {
-      if (status.instructions) console.warn("[ave] permissions: Windows setup diagnostics:", status.instructions);
-      if (!cancelled) setWindowsStatus(status);
-    }).catch(() => { /* The explicit setup action reports repair errors. */ });
-    return () => { cancelled = true; };
-  }, [sandboxCapability?.platform, sandboxCapability?.homePrivacyError, sandboxCapability?.boot, sandboxEnabled, workerConfinementEffective, panelLoad.settings]);
 
   const fetchApprovals = useCallback(async () => {
     if (!window.ave?.userApproval) return;
@@ -1021,7 +876,6 @@ export function PermissionsTab({
     setBusy(true);
     setEnabled(next);
     // Clear any stale install outcome whenever a toggle moves.
-    setWindowsInstallOutcome(null);
     try {
       const res = await window.ave.permission.updateSecuritySettings({
         features: isShell ? { osToolSandbox: next } : { pluginWorkerConfinement: next },
@@ -1066,41 +920,6 @@ export function PermissionsTab({
   };
   const handleSandboxToggle = () => toggleConfinementScope("shell");
   const handleWorkerConfinementToggle = () => toggleConfinementScope("pluginWorkers");
-
-  // The ONLY user-consented privilege-escalation trigger. The OS sandbox is normally provisioned at app-install time (NSIS customInstall), so this is the manual REPAIR
-  // / re-provision path; invoked from an explicit "Re-provision" click inside the win32 panel, never automatically. Triggers ASRT's single self-elevating UAC prompt.
-  const handleWindowsInstall = async () => {
-    if (windowsInstallBusy) return;
-    setWindowsInstallOutcome(null);
-    // The install is invoked straight from the click: preload stamps the click's transient user activation onto the call, and that
-    // lapses after ~5 s. Main validates it at entry, then reads status (up to ~45 s) and raises the UAC prompt only when setup is needed ().
-    setWindowsInstallPhase("installing");
-    try {
-      let view: WindowsInstallOutcomeView;
-      try {
-        view = describeWindowsInstallResult(await window.ave.permission.sandboxWindowsInstall());
-      } catch (error) {
-        // Main logs its own failure; this records the renderer's side of it.
-        console.warn("[ave] sandboxWindowsInstall rejected:", errorMessage(error));
-        view = { outcome: "refused", tone: "error", text: t("permissionsTab.osSandboxWindowsInstallRejected") };
-      }
-      if (view.outcome === "refused") {
-        console.warn("[ave] sandboxWindowsInstall refused:", view.errorCode ?? "rejected");
-      }
-      // Shown whatever the status re-read says: an unchanged panel is exactly what made the click look
-      // like a no-op. The user's opt-in stays ON in every case, so the panel remains the place to retry.
-      setWindowsInstallOutcome(view);
-      setWindowsInstallPhase("refreshing");
-      try {
-        setWindowsStatus(await window.ave.permission.sandboxWindowsStatus());
-      } catch (error) {
-        console.warn("[ave] sandboxWindowsStatus re-read failed:", errorMessage(error));
-        showBanner("error", t("permissionsTab.osSandboxWindowsStatusRefreshFailed"));
-      }
-    } finally {
-      setWindowsInstallPhase(null);
-    }
-  };
 
   const refreshRules = async () => {
     const r = await window.ave.permission.listScopedRules();
@@ -1269,10 +1088,7 @@ export function PermissionsTab({
   const shellStatusError = sandboxCapability?.shell?.state === "error";
   const sandboxDegraded =
     sandboxBoot !== null && (sandboxBoot.action === "degrade" || sandboxBoot.action === "abort");
-  // "Requested" needs the stored settings; until they are read, only a boot-reported helper failure can say so.
-  const settingsRead = panelLoad.settings === "ready";
-  const windowsHelperRequested =
-    (settingsRead && (sandboxEnabled || workerConfinementEffective)) || bootReportsWindowsHelperFailure(sandboxBoot);
+  const windowsHomePrivacyError = sandboxCapability?.platform === "win32" ? sandboxCapability.homePrivacyError : undefined;
   // Windows: which substrate carries shells and extensions this session. Shown whenever boot recorded one, so an unavailable MXC is never silent.
   const windowsSubstrate = sandboxCapability?.windowsSubstrate ?? null;
   const macContainer = sandboxCapability?.platform === "darwin" ? sandboxCapability.containerShell : undefined;
@@ -1513,13 +1329,9 @@ export function PermissionsTab({
               </Button>
               <p role="status">{extensionTrustStatus === "revoked" ? t("permissionsTab.windowsExtensionTrustRevoked")
                 : extensionTrustStatus === "error" ? t("permissionsTab.windowsExtensionTrustRevokeError") : ""}</p>
-              {windowsSubstrate.extensionEgressIdentity === "shared" && windowsSubstrate.extensions === "srt-win" ? (
-                <p data-testid="os-sandbox-windows-shared-identity">{t("permissionsTab.osSandboxWindowsSharedIdentity")}</p>
-              ) : null}
             </div>
           ) : null}
-          {/* ── Windows srt-win consent flow ── */}
-          {(sandboxCapability?.profileReadDenyWarnings ?? windowsStatus?.profileReadDenyWarnings ?? []).map(({ path, principals }) => (
+          {(sandboxCapability?.profileReadDenyWarnings ?? []).map(({ path, principals }) => (
             <p key={path} data-testid="os-sandbox-windows-profile-read-deny-warning" role="alert"
               className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
               {principals?.length
@@ -1527,103 +1339,20 @@ export function PermissionsTab({
                 : t("permissionsTab.osSandboxWindowsProfileReadDenyUnverified", { path })}
             </p>
           ))}
-          {windowsInstallOutcome ? (
-            <p
-              data-testid="os-sandbox-windows-install-outcome"
-              data-outcome={windowsInstallOutcome.outcome}
-              data-error-code={windowsInstallOutcome.errorCode}
-              role={windowsInstallOutcome.tone === "error" ? "alert" : "status"}
-              className={`whitespace-pre-line rounded-md border px-3 py-2 text-dense ${WINDOWS_INSTALL_OUTCOME_TONE[windowsInstallOutcome.tone]}`}
+          {windowsHomePrivacyError ? (
+            <div
+              data-testid="os-sandbox-windows-home-privacy-error"
+              role="alert"
+              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
             >
-              {windowsInstallOutcome.text}
-            </p>
-          ) : null}
-          {windowsInstallPhase ? (
-            <p
-              data-testid="os-sandbox-windows-install-pending"
-              data-phase={windowsInstallPhase}
-              role="status"
-              className="text-dense italic text-muted-foreground"
-            >
-              {windowsInstallPhase === "installing"
-                ? t("permissionsTab.osSandboxWindowsInstallPending")
-                : t("permissionsTab.osSandboxWindowsInstallRefreshing")}
-            </p>
-          ) : null}
-          {/* Until settings are read the setup panel cannot say whether it was requested; the section's one settings notice above covers it. */}
-          {(windowsHelperRequested || windowsStatus?.homePrivacyError) && windowsStatus?.applicable && !windowsStatus.ready ? (
-            windowsStatus.homePrivacyError ? (
-              <div
-                data-testid="os-sandbox-windows-home-privacy-error"
-                role="alert"
-                className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
-              >
-                {withHomePrivacyFix(t("permissionsTab.osSandboxWindowsHomePrivacyError", {
-                  path: windowsStatus.homePrivacyError.path,
-                  reason: homePrivacyReasonText(windowsStatus.homePrivacyError),
-                }), windowsStatus.homePrivacyError)}
-                {/* A helper that gave no answer offers no run without isolation: only a restart retries the check. */}
-                {windowsStatus.homePrivacyError.category === "helper-unavailable"
-                  ? null : ` ${t("permissionsTab.homePrivacyPerStartHint")}`}
-                <HomePrivacyFixCommand error={windowsStatus.homePrivacyError} />
-              </div>
-            ) : windowsStatus.helperError ? (
-              <p
-                data-testid="os-sandbox-windows-helper-unavailable"
-                data-error-code={windowsStatus.helperError}
-                role="status"
-                className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
-              >
-                {windowsStatus.helperError === "srt-win-integrity-mismatch"
-                  ? t("permissionsTab.osSandboxWindowsHelperIntegrityError")
-                  : t("permissionsTab.osSandboxWindowsInstallFailedHelperMissing")}
-              </p>
-            ) : windowsStatus.userState !== "absent" ||
-            windowsStatus.wfpState !== "absent" ? (
-              // Install partially ran or status cannot be fully read. Show the localized setup guidance and keep the explicit retry action available. Setup does not require signing out.
-              <div
-                data-testid="os-sandbox-windows-setup-status"
-                className="space-y-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-soft) px-3 py-2 text-dense text-info"
-              >
-                <p className="font-medium">{t("permissionsTab.osSandboxWindowsReloginHeading")}</p>
-                <p className="italic">{t("permissionsTab.osSandboxWindowsReloginPending")}</p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  data-testid="os-sandbox-windows-install"
-                  disabled={windowsInstallBusy}
-                  onClick={() => void handleWindowsInstall()}
-                >
-                  {windowsInstallBusy
-                    ? t("permissionsTab.osSandboxWindowsInstalling")
-                    : t("permissionsTab.osSandboxWindowsInstallButton")}
-                </Button>
-              </div>
-            ) : (
-              // Sandbox not ready (install-time provisioning was cancelled/failed or the app was not installed via the
-              // NSIS installer). REPAIR fallback: warning card + a "Re-provision" button. No auto-UAC; the user must click.
-              <div
-                data-testid="os-sandbox-windows-consent"
-                className="space-y-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
-              >
-                <p className="font-medium">{t("permissionsTab.osSandboxWindowsConsentHeading")}</p>
-                <p>{t("permissionsTab.osSandboxWindowsConsentBody")}</p>
-                <p className="italic">{t("permissionsTab.osSandboxWindowsReloginPending")}</p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  data-testid="os-sandbox-windows-install"
-                  disabled={windowsInstallBusy}
-                  onClick={() => void handleWindowsInstall()}
-                >
-                  {windowsInstallBusy
-                    ? t("permissionsTab.osSandboxWindowsInstalling")
-                    : t("permissionsTab.osSandboxWindowsInstallButton")}
-                </Button>
-              </div>
-            )
+              {withHomePrivacyFix(t("permissionsTab.osSandboxWindowsHomePrivacyError", {
+                path: windowsHomePrivacyError.path,
+                reason: homePrivacyReasonText(windowsHomePrivacyError),
+              }), windowsHomePrivacyError)}
+              {windowsHomePrivacyError.category === "helper-unavailable"
+                ? null : ` ${t("permissionsTab.homePrivacyPerStartHint")}`}
+              <HomePrivacyFixCommand error={windowsHomePrivacyError} />
+            </div>
           ) : null}
           <UpstreamProxySettings />
         </SettingsSection>

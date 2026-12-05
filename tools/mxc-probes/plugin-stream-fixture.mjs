@@ -1,12 +1,13 @@
 import { writeSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { payload } from "./plugin-stream-payload.mjs";
 
 // Deliberately bypass the child writer only for negative controls.
 export const createPlugin = async (context) => {
   let seen = null;
   return { handlers: {
     subscribe: async () => { context.hostApi.config.onChange("value", (value) => { seen = value; }); return true; },
-    read: async () => ({ seen, bytes: "한".repeat(256 * 1024) }),
+    read: async () => ({ seen, bytes: payload }),
     forge: async () => {
       const reply = new Promise((resolve, reject) => {
         let pending = "";

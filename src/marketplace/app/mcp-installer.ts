@@ -322,6 +322,7 @@ class McpInstalledFilesError extends Error {
 
 export interface VerifiedMcpPackage {
   readonly root: string;
+  readonly dataDirectory: string;
   readonly digest: string;
   readonly assertCurrent: () => void;
 }
@@ -359,7 +360,7 @@ export async function verifyInstalledMcpFiles(
       assertSelectedTreeDigest(serverId, installDir, digest);
       assertSelectedTreeEntries(serverId, readdirSync(installDir));
     };
-    return { root: installDir, digest, assertCurrent };
+    return { root: installDir, dataDirectory: join(home, "mcp-data", assertSafeArtifactSlug(record.name)), digest, assertCurrent };
   }
   let installDir: string;
   try { installDir = join(root, assertSafeArtifactSlug(serverId)); }

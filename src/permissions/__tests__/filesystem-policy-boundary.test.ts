@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import childProcess, { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -180,25 +180,14 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
     ["local admin share", (root: string) => `\\\\localhost\\${root[0]}$${root.slice(2)}`, "write", /literal local absolute path/],
     ["remote share", () => "\\\\fixture.invalid\\share\\data", "write", /literal local absolute path/],
     ["device namespace", () => "\\\\.\\pipe\\fixture", "read", /literal local absolute path/],
-  ] as const)("refuses a plugin envelope with %s before home admission or directory preparation", async (_name, spell, field, refusal) => {
-    const { sandbox, runtime } = await setup();
-    vi.spyOn(sandbox, "isPluginWorkerConfinementActive").mockReturnValue(true);
+  ] as const)("rejects %s in a Windows filesystem grant request", async (_name, spell, field, refusal) => {
+    const { sandbox } = await setup();
     const machine = "C:\\FixtureProgramData";
     vi.stubEnv("ProgramData", machine);
-    const authority = await import("../../shared/ave-home-authority.js");
-    const admit = vi.spyOn(authority, "bindAveHomeAuthority").mockImplementation(() => {
-      throw new Error("Home admission reached before envelope refusal");
-    });
-    const prepare = join(scratch(), "unprepared");
-    const envelope = { read: [prepare], write: [] as string[] };
-    envelope[field].push(spell(machine));
-    const { spawnConfinedPluginChild } = await import("../../plugins/isolation/out-of-process-plugin.js");
-    await expect(spawnConfinedPluginChild({ pluginId: "fixture", envelope,
-      socketDir: join(scratch(), "sockets"), launch: { kind: "entry", childEntryPath: join(scratch(), "entry.js") } }))
-      .rejects.toThrow(refusal);
-    expect(admit).not.toHaveBeenCalled();
-    expect(existsSync(prepare)).toBe(false);
-    expect(runtime.grantWindowsAcl).not.toHaveBeenCalled();
+    const requested = [spell(machine)];
+    const read = field === "read" ? requested : [];
+    const write = field === "write" ? requested : [];
+    expect(() => sandbox.assertWindowsPluginGrantRequests(read, write)).toThrow(refusal);
   });
 
   it.each(["short name", "junction"] as const)("keeps %s refusal at pinned admission", async kind => {
@@ -223,7 +212,7 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
   });
 
   it.each(["session-init", "config-register", "config-unregister", "per-command", "worker-api", "worker-spawn", "holder", "plugin", "bundled"] as const)
-    ("refuses machine-root writes from %s without a native boundary call", async producer => {
+    ("refuses a request for machine-root writes from %s without a native boundary call", async producer => {
       const settings = { allowWrite: [] as string[] };
       const { sandbox, runtime, update } = await setup(settings);
       const allowWrite = [process.env.ProgramData!];
@@ -251,7 +240,7 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
         } else if (producer === "worker-spawn") {
           const { spawnWorker } = await import("../worker-spawn.js");
           await expect(spawnWorker({ pluginId: "fixture", workerId: "fixture", control: "output-only-v1", command: "fixture.exe", allowWritePaths: allowWrite }))
-            .rejects.toThrow(/contains machine root/);
+            .rejects.toThrow("Windows worker confinement requires a container holder");
         } else if (producer === "holder") {
           const { holdWindowsFilesystemGrant } = await import("../windows-acl-grant-holder.js");
           await expect(holdWindowsFilesystemGrant({ label: "fixture", allowRead: [], allowWrite })).rejects.toThrow(/contains machine root/);
@@ -259,7 +248,7 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
           const { spawnConfinedPluginChild } = await import("../../plugins/isolation/out-of-process-plugin.js");
           await expect(spawnConfinedPluginChild({ pluginId: "fixture", envelope: { read: [], write: allowWrite },
             socketDir: join(scratch(), "sockets"), launch: { kind: "entry", childEntryPath: join(scratch(), "entry.js") } }))
-            .rejects.toThrow(/contains machine root/);
+            .rejects.toThrow("Windows plugin confinement requires a container holder");
         } else {
           const { spawnWindowsBundledProcess } = await import("../../sandbox/wrap-bundled-command.js");
           await expect(spawnWindowsBundledProcess({ label: "fixture", command: "fixture.exe", args: [], baseEnv: {}, allowRead: [], allowWrite, egressOwner: TEST_WORKER_EGRESS_OWNER }))

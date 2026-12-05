@@ -11,7 +11,7 @@ import { cleanCapturedExit } from "./probe-common.mjs";
 export { PACKAGED_OBSERVATIONS } from "../../scripts/lib/mxc-release-gate-probe-contract.mjs";
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
-export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
+export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "workload", "supervisor-b", "container-b", "workload-b"]);
 // Host substitutions that gate row 13. The denied folder's host swap records the limit of name-based denies.
 const GATED_SUBSTITUTIONS = Object.freeze(["grant", "cwd", "executable"]);
 const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable", "ancestorRename"]);

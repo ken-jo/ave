@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { win32 as winPath } from "node:path";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
+import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
+import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
@@ -63,14 +65,15 @@ vi.mock("../../permissions/sandbox-home-registry.js", async (original) => ({
 vi.mock("../../permissions/confined-child.js", async (original) => {
   const actual = await original<typeof import("../../permissions/confined-child.js")>();
   const { buildMxcConfinedChildRequest } = await import("../../permissions/mxc-confined-child-request.js");
+  const { MXC_FIXTURE_BOOTSTRAP } = await import("../../__tests__/support/mxc-supervisor.js");
   return {
     ...actual,
     liveMxcHolderWritableRoots: () => [],
     // The native entry's own admission is row 2's; this stand-in builds and validates the exact request it would send.
     spawnMxcConfinedChild: async (spec: Record<string, never>) => {
       state.nativeStarts += 1;
-      state.requests.push(buildMxcConfinedChildRequest({ command: spec.command, args: spec.args, cwd: spec.cwd,
-        home: spec.home, temp: spec.temp, grants: { readwrite: spec.allowWrite, readonly: spec.allowRead, denied: [] },
+      state.requests.push(buildMxcConfinedChildRequest({ bootstrap: MXC_FIXTURE_BOOTSTRAP, command: spec.command, args: spec.args, cwd: spec.cwd,
+        home: spec.home, temp: spec.temp, grants: { readwrite: spec.allowWrite, readonly: [...spec.allowRead, MXC_FIXTURE_BOOTSTRAP], denied: [] },
         baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, proxyUrl: "http://127.0.0.1:43210" }));
       const server = containedServer();
       return { process: server.process, confinement: "windows-mxc", release: server.release };
@@ -192,7 +195,7 @@ function client(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   setProcessPlatform("win32");
   for (const [name, value] of Object.entries(RUNTIME_ENV)) { savedEnv[name] = process.env[name]; process.env[name] = value; }
-  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
+  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
   state.requests = [];
   state.nativeStarts = 0;
   __resetWrappedMcpServersForTest();
@@ -230,7 +233,7 @@ describe("contained MCP request", () => {
       expect(mcp.getState().status).toBe("connected");
       expect(state.nativeStarts).toBe(1);
       expect(state.requests).toMatchObject([{
-        command: windowsCommandLine(NODE, args), workingDirectory: payload,
+        command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(NODE, args)), workingDirectory: payload,
         environment: { PLUGIN_ROOT: payload, PLUGIN_DATA: data, PYTHONUNBUFFERED: "configured", FS_TOKEN: "fixture-key" },
       }]);
       expect(state.requests[0]?.environment).not.toHaveProperty("fs_token");
@@ -252,7 +255,8 @@ describe("contained MCP request", () => {
     expect(request!.environment!.LOCALAPPDATA).toMatch(STAGING_HOME_PATTERN);
     expect(request!.workingDirectory).toBe(SANDBOX);
     expect(request!.inheritDefaultEnvironment).toBe(false);
-    expect(request!.command.startsWith(`"${NODE}"`)).toBe(true);
+    const { parseMxcHolderCommand } = await import("../../permissions/mxc-holder-command.js");
+    expect(parseMxcHolderCommand(request!.command)?.originalImage).toBe(NODE);
   });
 
   it("falls back to the private staging HOME as cwd only without a sandbox root", async () => {

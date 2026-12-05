@@ -946,7 +946,6 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [PERMISSIONS.approvalSentenceSelect]: "required",
   [PERMISSIONS.userApprovalRecord]: "required",
   [PERMISSIONS.userApprovalRevoke]: "required",
-  [PERMISSIONS.sandboxWindowsInstall]: "required",
   [PERMISSIONS.homeTrustApprove]: "required",
   [PERMISSIONS.homeTrustRemove]: "required",
   // Local-owner Tailnet sharing: all mutations are host-renderer-only and

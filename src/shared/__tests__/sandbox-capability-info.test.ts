@@ -118,12 +118,6 @@ describe("describeShellSandboxStatus", () => {
     }))).toEqual({ state: "unavailable", setting: true, envForced: false, causes: ["missing-bwrap", "missing-socat"] });
   });
 
-  it("reports Windows Plan B as unavailable for shells even though ASRT is active", () => {
-    expect(describeShellSandboxStatus(input({
-      setting: true, requestedAtBoot: true, boot: ACTIVATED, shellPlanFallback: "windows-partial-shell-acl-unsafe",
-    }))).toMatchObject({ state: "unavailable", causes: ["windows-shell-not-contained"] });
-  });
-
   it("reports a helper-unavailable shell denial as a home privacy failure", () => {
     expect(describeShellSandboxStatus(input({
       setting: true, requestedAtBoot: true, boot: ACTIVATED, shellPlanMode: "blocked", shellPlanFallback: "home-privacy-helper-unavailable",
@@ -153,7 +147,7 @@ describe("describeShellSandboxStatus", () => {
       requestedAtBoot: true, boot: degraded, shellPlanFallback: "requested-sandbox-unavailable",
     })).state).toBe("off");
     expect(describeShellSandboxStatus(input({
-      requestedAtBoot: true, boot: ACTIVATED, shellPlanFallback: "windows-partial-shell-acl-unsafe",
+      requestedAtBoot: true, boot: ACTIVATED, shellPlanFallback: "active-sandbox-not-shell-contained",
     })).state).toBe("off");
   });
 

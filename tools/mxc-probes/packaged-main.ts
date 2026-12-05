@@ -1,6 +1,7 @@
 import "../../src/main/bare-program-lookup.js";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { mkdir } from "node:fs/promises";
 import type { Socket } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -13,6 +14,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { probePluginStreams } from "./plugin-stream-session.js";
 import { assertLaunchMatchesIntent } from "../../src/plugins/isolation/mxc-plugin-child.js";
 import { windowsCommandLine } from "../../src/shared/windows-command-line.js";
+import { mxcHolderCommand } from "../../src/permissions/mxc-holder-command.js";
 import PINS from "../../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { buildProbeFilesystem } from "./filesystem-policy.mjs";
@@ -30,8 +32,8 @@ import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 const emit = (frame: object): void => { process.stdout.write(JSON.stringify(frame) + "\n"); };
 async function run(): Promise<void> {
   const { runDirectory, mode, token, observerExecutable } = packagedMainArguments(process.argv.slice(2));
-  if (process.platform !== "win32" || process.arch !== "x64" || !path.isAbsolute(runDirectory) || !/^[a-f0-9]{32}$/.test(token)) {
-    throw new Error("Packaged probe requires Windows x64 and an owned absolute run directory");
+  if (process.platform !== "win32" || !/^(x64|arm64)$/u.test(process.arch) || !path.isAbsolute(runDirectory) || !/^[a-f0-9]{32}$/.test(token)) {
+    throw new Error("Packaged probe requires a supported Windows architecture and an owned absolute run directory");
   }
   const resources = path.join(path.dirname(process.execPath), "resources");
   configureHostResources({ resourcePath: resources, isPackaged: true });
@@ -141,14 +143,25 @@ async function run(): Promise<void> {
     const address = proxy.address();
     if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
     const policy = buildProbeFilesystem(process.execPath, runDirectory, process.env.SYSTEMROOT);
-    const args = [path.join(runDirectory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
+    const lifetime = mode === "wrapped-lifetime";
+    const args = [path.join(runDirectory, "fixture.mjs"), lifetime ? "lifetime" : mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
     if (mode.startsWith("plugin")) args.push(path.join(resources, "app.asar", "dist", "src", "main", "plugin-child-main.js"));
-    if (mode === "lifetime") args.push(inspector.addonPath);
-    // Plugin rows quote exactly as the production planner must, so the adapter's intent check runs natively.
+    if (mode === "lifetime" || lifetime) args.push(inspector.addonPath);
+    const plugin = mode.startsWith("plugin");
+    const wrapped = plugin || lifetime;
+    const bootstrap = path.join(resources, "windows-job", process.arch, "ave-job.exe");
+    const environment = safeEnvironment(runDirectory);
+    if (wrapped) {
+      const home = path.join(runDirectory, "home");
+      const temp = path.join(runDirectory, "temp");
+      await Promise.all([mkdir(home), mkdir(temp)]);
+      Object.assign(environment, { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp, TMPDIR: temp });
+      policy.filesystem.readonlyPaths.push(bootstrap);
+    }
     const request: ContainerRequest = {
-      command: mode.startsWith("plugin") ? windowsCommandLine(process.execPath, args) : [process.execPath, ...args].map(windowsQuote).join(" "),
-      containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: policy.enumeratePaths } } },
-      workingDirectory: runDirectory, environment: safeEnvironment(runDirectory), inheritDefaultEnvironment: false,
+      command: wrapped ? mxcHolderCommand(bootstrap, windowsCommandLine(process.execPath, args)) : [process.execPath, ...args].map(windowsQuote).join(" "),
+      containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
+      workingDirectory: runDirectory, environment, inheritDefaultEnvironment: false,
       filesystem: policy.filesystem,
       network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: `http://127.0.0.1:${address.port}` } },
       ui: { disable: false, clipboard: "none", allowInputInjection: false },
@@ -156,7 +169,7 @@ async function run(): Promise<void> {
     emit({ event: "main-ready", pid: process.pid });
     advertised = true;
     // Inside the try so a refused intent still closes the controls and the loopback proxy in `finally`.
-    if (mode.startsWith("plugin")) assertLaunchMatchesIntent(request, { command: process.execPath, args, cwd: runDirectory });
+    if (plugin) assertLaunchMatchesIntent(request, { command: process.execPath, args, cwd: runDirectory });
     await command("begin");
     if (preflightRequested) {
       try { assertMxcExtensionSupervisorPreflight(request, runtimeRoot, []); }
@@ -196,7 +209,7 @@ async function run(): Promise<void> {
       } finally { await owned.dispose(); }
     } else {
       try {
-        await finishPackagedLifetime(owned, command, finishManaged, TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, emit);
+        await finishPackagedLifetime(owned, command, finishManaged, TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, emit, lifetime);
       } catch (error) {
         if (!expectSupervisorLoss || !(error instanceof MxcProcessCleanupError) || !(error.cause instanceof MxcSupervisorLostError)) throw error;
         expectedCleanupError = error;

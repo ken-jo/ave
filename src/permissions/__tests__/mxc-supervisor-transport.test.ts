@@ -7,7 +7,7 @@ import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-s
 import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
-import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcExtensionRequest, createMxcHolderRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
@@ -446,6 +446,106 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.runtime.holdExecutable).toHaveBeenCalledWith(createMxcExtensionRequest().command);
   });
 
+  it("holds both images until a split bootstrap record and preserves the following binary stderr", async () => {
+    const request = createMxcHolderRequest();
+    const f = transportFixture(request);
+    const observed = deferred<void>();
+    const release = vi.fn();
+    f.runtime.holdExecutable = vi.fn(command => ({ command, chain: IMAGE_CHAIN, release }));
+    const starting = f.launch(undefined, event => {
+      if (event.type === "creating") expect(event.originalImageChain).toEqual(IMAGE_CHAIN);
+      if (event.type === "native-created") observed.resolve();
+    });
+    await observed.promise;
+    expect(f.runtime.holdExecutable).toHaveBeenNthCalledWith(1, request.command);
+    expect(f.runtime.holdExecutable).toHaveBeenNthCalledWith(2, "C:\\Ave\\runtime.exe");
+    expect(f.spawn).toHaveBeenCalledExactlyOnceWith(request);
+    const record = Buffer.alloc(12);
+    record.write("AVEMXC01");
+    const payload = Buffer.from([0, 255, 65, 10]);
+    f.fixture.stderr.write(record.subarray(0, 5));
+    f.fixture.resolve({ exitCode: 23, timedOut: false });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(release).not.toHaveBeenCalled();
+    f.fixture.stderr.end(Buffer.concat([record.subarray(5), payload]));
+    const child = await starting;
+    expect(release).toHaveBeenCalledTimes(2);
+    f.fixture.stdout.end();
+    expect(await collect(child.stderr)).toEqual(payload);
+    await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
+  });
+
+  it("forwards interactive input and output while the bootstrap stderr pipe stays open", async () => {
+    const f = transportFixture(createMxcHolderRequest());
+    const observed = deferred<void>();
+    const starting = f.launch(undefined, event => {
+      if (event.type === "native-created") observed.resolve();
+    });
+    await observed.promise;
+    f.fixture.stdout.write("first");
+    f.fixture.stderr.write(Buffer.concat([Buffer.from("AVEMXC01"), Buffer.alloc(4)]));
+    const child = await starting;
+    const output = child.stdout[Symbol.asyncIterator]();
+    const errors = collect(child.stderr);
+    try {
+      expect((await output.next()).value).toEqual(Buffer.from("first"));
+      f.fixture.stdin.on("data", (bytes: Buffer) => f.fixture.stdout.write(bytes));
+      f.fixture.stdin.once("finish", () => {
+        f.fixture.stdout.end();
+        f.fixture.stderr.end(Buffer.from([0, 255]));
+        f.fixture.resolve({ exitCode: 23, timedOut: false });
+      });
+      child.stdin.write("initialize");
+      expect((await output.next()).value).toEqual(Buffer.from("initialize"));
+      child.stdin.write("tools/call");
+      expect((await output.next()).value).toEqual(Buffer.from("tools/call"));
+      child.stdin.end();
+      expect((await output.next()).done).toBe(true);
+      expect(await errors).toEqual(Buffer.from([0, 255]));
+      await expect(child.completion).resolves.toEqual({ exitCode: 23, timedOut: false });
+    } finally {
+      await child.dispose();
+    }
+  });
+
+  it("starts teardown when native wait fails while the bootstrap record is pending", async () => {
+    const f = transportFixture(createMxcHolderRequest());
+    const reading = deferred<void>();
+    f.fixture.stderr.on("newListener", name => {
+      if (name === "readable") reading.resolve();
+    });
+    const starting = f.launch();
+    void starting.catch(() => {});
+    await reading.promise;
+    f.fixture.reject(new Error("Native wait failed"));
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+      await expect(starting).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    } finally {
+      f.fixture.stderr.end();
+      await starting.catch(() => {});
+    }
+    expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
+    expect(f.fatal).not.toHaveBeenCalled();
+  });
+
+  it("observes native creation and disposes when the bootstrap refuses startup", async () => {
+    const f = transportFixture(createMxcHolderRequest());
+    const record = Buffer.alloc(12);
+    record.write("AVEMXC01");
+    record.writeUInt32LE(5, 8);
+    const events: string[] = [];
+    const start = f.launch(undefined, event => {
+      events.push(event.type);
+      if (event.type === "native-created") f.fixture.stderr.write(record);
+    });
+    await expect(start).rejects.toThrow(/bootstrap refused startup/);
+    expect(events).toContain("native-created");
+    expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+    expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
+  });
+
   it.each(["revoked authorization", "replaced filesystem identity", "current authorization"])("checks %s at the SDK call after authenticated delivery", async (change) => {
     const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
     try {
@@ -471,8 +571,37 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it.each([false, true])("requires the data handle source before native policy application (available: %s)", async (available) => {
+    const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
+    const source = { pid: 52, creationTime: "53", handles: ["54"] };
+    const close = vi.fn();
+    const release = createMxcReleaseGate(root, [root], undefined, source);
+    const f = transportFixture();
+    f.runtime.holdDirectory = vi.fn(() => {
+      if (!available) throw new MxcProcessContractError("Data hold was lost");
+      return close;
+    });
+    try {
+      const start = f.launch(undefined, undefined, undefined, undefined, { release });
+      if (available) {
+        const child = await start;
+        expect(f.spawn).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        await child.dispose();
+        expect(close).toHaveBeenCalledOnce();
+      } else {
+        await expect(start).rejects.toThrow("Data hold was lost");
+        expect(f.spawn).not.toHaveBeenCalled();
+      }
+      expect(f.runtime.holdDirectory).toHaveBeenCalledExactlyOnceWith(source);
+    } finally {
+      release.revoke();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("requires the supported platform and a packaged installation on the public path", async () => {
-    await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), {
+    await expect(spawnMxcExtensionProcess(createMxcHolderRequest(), {
       beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
       cwdHold: {} as Parameters<typeof spawnMxcExtensionProcess>[1]["cwdHold"],
     })).rejects.toBeInstanceOf(MxcCapabilityUnavailableError);
@@ -557,7 +686,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
   });
 
   it.runIf(process.platform === "win32")("checks artifacts only in trusted-host classification and keeps ordinary supervisor launch ordering", async () => {
-    const request = createMxcExtensionRequest();
+    const request = createMxcHolderRequest();
     const { workingDirectory: grant, filesystem } = request;
     ok(grant && filesystem);
     const directDeny = win32.join(grant, "private");

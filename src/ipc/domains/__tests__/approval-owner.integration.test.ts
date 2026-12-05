@@ -494,7 +494,7 @@ describe("live native approval ownership", () => {
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability(windowsProxyOnlyCapability());
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
-        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: false });
+        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711" });
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
       expect(getHostShellExecutionPlan()).toMatchObject({ sandboxed: true, substrate: "mxc" });
     }

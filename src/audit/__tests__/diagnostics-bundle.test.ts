@@ -206,7 +206,7 @@ describe("buildDiagnosticsBundle — PII / secret exclusion", () => {
 describe("buildDiagnosticsBundle — effective Windows shell route", () => {
   it.each(["available", "checking"] as const)("records the effective route while containers are %s", async state => {
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
-      mxc: { state }, windowsBuild: null, srtWinReady: false });
+      mxc: { state }, windowsBuild: null });
     const zip = new AdmZip(await build({ windowsSandbox: substrate }));
     const status = zip.getEntry("sandbox-status.json");
     const manifest = zip.getEntry("manifest.json");

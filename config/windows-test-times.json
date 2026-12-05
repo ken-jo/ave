@@ -1528,7 +1528,7 @@
     "src/routines/__tests__/routine-engine.test.ts": 263,
     "src/sandbox/__tests__/mxc-bundled-holder.test.ts": 125,
     "src/sandbox/__tests__/path-validator.test.ts": 58,
-    "src/sandbox/__tests__/runtime-grant-native.test.ts": 64380,
+    "src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts": 64380,
     "src/sandbox/__tests__/windows-bundled-process.test.ts": 34,
     "src/sdk/__tests__/sdk.test.ts": 10,
     "src/shared/__tests__/a2a.test.ts": 13,

@@ -22,7 +22,7 @@ import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { consumeMxcExtensionAdmission, createMxcExtensionAdmission, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
-import { createMxcExtensionRequest } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 
 const childProcessMock = vi.hoisted(() => ({
   spawn: vi.fn(),
@@ -196,7 +196,6 @@ function bootMxcShells(): void {
     workerRequested: false,
     mxc: { state: "available" },
     windowsBuild: "10.0.26300.9711",
-    srtWinReady: false,
   });
   setWindowsSandboxSubstrate(substrate, mxcShellCapability());
 }
@@ -952,9 +951,8 @@ describe("builtin shell — Windows MXC containers", () => {
     });
     try {
       const issued = {
-        request: createMxcExtensionRequest(), holder: {}, executableIdentity: "a".repeat(64),
-        bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-          fallback: { version: "0.0.80", ready: false } }),
+        request: createMxcHolderRequest(), holder: {}, executableIdentity: "a".repeat(64),
+        bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
       };
       const holder = createMxcExtensionAdmission(issued);
       if (confirmed) checkStart.mockResolvedValue(START_FAILED);

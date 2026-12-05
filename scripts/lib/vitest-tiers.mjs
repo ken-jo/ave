@@ -4,6 +4,7 @@ export const NATIVE_TIER_TESTS = [
   "src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts",
   "src/permissions/__tests__/container-route-unswitched.test.ts",
   "src/permissions/__tests__/mxc-extension-admission.windows.test.ts",
+  "src/permissions/__tests__/mxc-extension-native.integration.test.ts",
   "src/permissions/__tests__/mxc-runtime-root-floor.test.ts",
   "src/permissions/__tests__/mxc-runtime-root.test.ts",
   "src/permissions/__tests__/mxc-macos-boundary.native.test.ts",
@@ -13,7 +14,7 @@ export const NATIVE_TIER_TESTS = [
   "src/permissions/__tests__/mxc-linux-holder-canary.native.test.ts",
   "src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts",
   "src/plugins/isolation/__tests__/confined-plugin-child.test.ts",
-  "src/sandbox/__tests__/runtime-grant-native.test.ts",
+  "src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts",
   "src/shared/__tests__/ave-home-boundaries.windows.test.ts",
   "src/shared/__tests__/ave-home-configuration-read.windows.test.ts",
 ];

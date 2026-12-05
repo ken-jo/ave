@@ -157,7 +157,6 @@ export const PERMISSIONS = {
   sandboxCapabilityChanged: "ave:permissions:sandbox-capability-changed",
   // Read-only: Windows srt-win install readiness (group + WFP state) + the verbatim ASRT install
   // instructions. Drives the win32 consent panel in PermissionsTab. Non-win32 returns a clean "not-applicable" shape.
-  sandboxWindowsStatus: "ave:permissions:sandbox-windows-status",
   // Read-only (sender-frame-guarded): the shell egress grants that outlive a conversation ("This workspace" and "Always"). Drives Settings → Permissions → Network "Allowed hosts".
   egressGrantsList: "ave:permissions:egress-grants-list",
   // MUTATING (sender-frame-guarded + user-keyboard intent): revoke one of those grants.
@@ -173,9 +172,6 @@ export const PERMISSIONS = {
   // MUTATING (sender-frame-guarded + user-gesture intent): change it. The only writer of `upstreamProxy`; `settings:update` refuses the key.
   upstreamProxySet: "ave:permissions:upstream-proxy-set",
   updateSecuritySettings: "ave:permissions:update-security-settings",
-  // MUTATING (sender-frame-guarded): the ONLY user-consented privilege escalation entry point;
-  // triggers ASRT installWindowsSandbox's single self-elevating UAC prompt. Never auto-triggered.
-  sandboxWindowsInstall: "ave:permissions:sandbox-windows-install",
   // Home content review: the read serves one snapshot; approve and remove act only on its rows and need a user gesture.
   homeTrustReview: "ave:permissions:home-trust-review",
   homeTrustApprove: "ave:permissions:home-trust-approve",

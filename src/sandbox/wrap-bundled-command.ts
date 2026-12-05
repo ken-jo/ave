@@ -36,7 +36,6 @@ import {
   type MxcHolderProcess,
   type MxcConfinedChildSpec,
 } from "../permissions/confined-child.js";
-import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
@@ -248,7 +247,6 @@ export async function spawnWindowsBundledProcess(input: {
   readonly windowsStartSignal?: AbortSignal;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
-  readonly userHookShellPlan?: HostShellExecutionPlan;
   /** The owner also runs ASRT's per-command cleanup with the hold. */
   readonly ownsCommandSandbox?: boolean;
 }): Promise<WindowsBundledSpawn> {
@@ -297,7 +295,6 @@ export async function spawnWindowsBundledProcess(input: {
       ...(input.windowsStartSignal ? { windowsStartSignal: input.windowsStartSignal } : {}),
       // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
       cwd: input.cwd ?? sandboxHome.path,
-      ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),
       refreshStillValid: input.refreshStillValid,
       assertStillValid: phase => {
         held.assertAlive();
@@ -458,7 +455,6 @@ export function assertMxcHolderNotBashForm(command: string, shellFlavor?: string
   throw new MxcBashIncompatibleError(planWindowsExtensionHolder({
     requested: true,
     mxc: { state: "unavailable", reason: "bash-incompatible" },
-    fallback: { version: "0.0.80", ready: false },
   }));
 }
 
@@ -744,7 +740,7 @@ function removeStagingTree(root: string): void {
 /** Remove a dead holder's staging tree. It is first renamed to its `.retired` sibling, so nothing can reach it by its
  * granted name mid-removal. The rename retries Windows lock codes, which a just-exited holder's handles can still
  * raise. A partial failure leaves the marked remainder for the next sweep. */
-async function removeHolderStaging(root: string): Promise<void> {
+async function removeHolderStaging(root: string, requireComplete = false): Promise<void> {
   if (!liveStaging.delete(root)) return;
   forgetIssuedContainerHome(hostPath().join(root, "home"));
   try {
@@ -758,6 +754,7 @@ async function removeHolderStaging(root: string): Promise<void> {
     removeStagingTree(root);
   } catch (error) {
     log.warn(`holder staging removal incomplete: ${(error as Error).message}`);
+    if (requireComplete) throw error;
   }
 }
 
@@ -868,6 +865,8 @@ export interface MxcBundledHolderInput {
   readonly allowWrite: readonly string[];
   /** Host-captured read roots of the owning incarnation (a plugin generation, a bundled payload). */
   readonly ownedReadRoots: readonly string[];
+  readonly dataOnlyDirectory?: string;
+  readonly replacementScope?: string;
   /** The reads, among `allowRead`, held inside the protected read floor. Named by the host from the reviewed declaration, never by the plugin. */
   readonly floorPierces?: readonly string[];
   readonly egressOwner: WorkerEgressOwner;
@@ -966,6 +965,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       stagingRoot: staging.root,
       filesystemOwnership: { readRoots: [...input.ownedReadRoots], writeRoots: allowWrite, hostStorageRoots: [] },
       holder: Object.freeze({ label: input.label }),
+      ...(input.dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory: input.dataOnlyDirectory }),
+      ...(input.replacementScope === undefined ? {} : {
+        replacementScope: input.replacementScope, releaseStaging: () => removeHolderStaging(staging.root, true),
+      }),
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
@@ -990,9 +993,9 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ? { process: spawned.process, confinement: spawned.confinement }
       : { process: spawned.process, confinement: spawned.confinement }),
     get quarantined() { return quarantined; },
-    release: () => releasing ??= spawned.release().then(() => removeHolderStaging(staging.root), (error: unknown) => {
+    release: () => releasing ??= spawned.release().then(() => input.replacementScope === undefined ? removeHolderStaging(staging.root) : undefined, (error: unknown) => {
       quarantined = true;
-      releasing = undefined;
+      if (input.replacementScope === undefined) releasing = undefined;
       throw error;
     }),
   };

@@ -225,7 +225,7 @@ export function setWindowsSandboxSubstrate(
     throw new Error("setWindowsSandboxSubstrate: measured egress requires available MXC shells");
   }
   if (info.extensionPlan !== undefined) assertSandboxWindowsExtensionPlan(info.extensionPlan);
-  if (!["mxc", "approved-host", "none"].includes(info.shells) || !["mxc", "srt-win", "none"].includes(info.extensions)
+  if (!["mxc", "approved-host", "none"].includes(info.shells) || !["mxc", "none"].includes(info.extensions)
       || info.shellEgressIdentity !== (info.shells === "mxc" ? "kernel-channel" : "shared")) {
     throw new Error("setWindowsSandboxSubstrate: invalid substrate or shell egress identity");
   }
@@ -261,7 +261,7 @@ export function setWindowsSandboxSubstrate(
   const coverageOnly = coverage !== previous?.shellEgressProtocolCoverage && previous?.shells === "mxc"
     && info.shells === "mxc" && info.mxc.state === "available" && previous.mxc.state === "available"
     && previous.extensions === info.extensions && previousPlan === extensionPlan
-    && previous.windowsBuild === info.windowsBuild && previous.srtWinReady === info.srtWinReady
+    && previous.windowsBuild === info.windowsBuild
     && _mxcShellCapability !== undefined && mxcShellCapability !== undefined
     && sameShellCapability(_mxcShellCapability, mxcShellCapability);
   _windowsSubstrate = Object.freeze({ ...substrate, mxc: Object.freeze({ ...info.mxc }),

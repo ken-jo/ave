@@ -66,7 +66,7 @@
     src/tools/__tests__/mxc-shell-launch.test.ts
     src/tools/__tests__/mxc-link-traversal.integration.test.ts
     src/tools/__tests__/mxc-pipe-lifetime.integration.test.ts
-    src/sandbox/__tests__/runtime-grant-native.test.ts
+    src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts
     src/permissions/__tests__/sandbox-control-writes-mxc.integration.test.ts
     src/main/terminal/__tests__/host-shell-integration.test.ts
     src/permissions/__tests__/host-shell-execution-permit.test.ts

@@ -232,9 +232,8 @@ const { PluginChildTerminationUnverifiedError } = await import("../../plugins/is
 const { ConfinementStateWriteGrantError } = await import("../../permissions/confinement-state-paths.js");
 const { getLocale, setLocale, t } = await import("../../i18n/runtime.js");
 
-const READY = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
-const FALLBACK = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
-  fallback: { version: "0.0.80", ready: true } });
+const READY = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
+const UNAVAILABLE = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" } });
 const NODE = "C:\\Program Files\\nodejs\\node.exe";
 const REAL_PLATFORM = process.platform;
 let unregister: (() => void) | undefined;
@@ -302,7 +301,7 @@ afterEach(() => {
 describe("container holder selection", () => {
   it("is selected only by a ready container plan where the holder route is on: Windows and macOS", () => {
     expect(isMxcExtensionBackendSelected()).toBe(true);
-    state.plan = FALLBACK;
+    state.plan = UNAVAILABLE;
     expect(isMxcExtensionBackendSelected()).toBe(false);
     state.plan = READY;
     setProcessPlatform("darwin");
@@ -312,15 +311,12 @@ describe("container holder selection", () => {
   });
 
   it("does not select a container holder when the plan requires native validation", () => {
-    for (const ready of [true, false]) {
-      state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
-        fallback: { version: "0.0.80", ready } });
-      expect(isMxcExtensionBackendSelected()).toBe(false);
-    }
+    state.plan = UNAVAILABLE;
+    expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
   it("refuses to run when the container backend is not selected", async () => {
-    state.plan = FALLBACK;
+    state.plan = UNAVAILABLE;
     await expect(spawnMxcBundledHolder(input())).rejects.toBeInstanceOf(MxcProcessContractError);
     expect(state.spawn).not.toHaveBeenCalled();
   });
@@ -356,7 +352,7 @@ describe("bash-incompatible before admission", () => {
     expect(refusal).toBeInstanceOf(MxcBashIncompatibleError);
     const plan = (refusal as InstanceType<typeof MxcBashIncompatibleError>).plan;
     assertSandboxWindowsExtensionPlan(plan);
-    expect(plan).toMatchObject({ reason: "bash-incompatible", readiness: "unavailable", selectedBackend: "none", fallbackVersion: null });
+    expect(plan).toMatchObject({ reason: "bash-incompatible", readiness: "unavailable", selectedBackend: "none" });
     expect((refusal as { code: string }).code).toBe("bash-incompatible");
     expect(state.spawn).not.toHaveBeenCalled();
   });
@@ -875,8 +871,7 @@ describe("teardown", () => {
 });
 
 describe("container refusal copy (row 6 disclosure)", () => {
-  const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "bash-incompatible" },
-    fallback: { version: "0.0.80", ready: false } });
+  const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "bash-incompatible" } });
   const refusals = (): readonly (Error & { code: string })[] => [
     new holderModule.MxcExecutableNotAdmissibleError("detail"),
     new holderModule.MxcHolderWorkspaceBusyError(),
@@ -988,7 +983,7 @@ describe("plugin child start resources", () => {
   it("refuses when the container backend is not selected, and revokes a prepared launch once it is withdrawn", async () => {
     const launch = await prepareMxcPluginChildLaunch(intent());
     expect(() => launch.assertCurrent()).not.toThrow();
-    state.plan = FALLBACK;
+    state.plan = UNAVAILABLE;
     expect(() => launch.assertCurrent()).toThrow(MxcProcessContractError);
     await expect(prepareMxcPluginChildLaunch(intent())).rejects.toBeInstanceOf(MxcProcessContractError);
   });

@@ -30,7 +30,6 @@ export type HostShellFallbackReason =
   | "disabled-by-setting"
   | "disabled-for-conversation"
   | "platform-unsupported"
-  | "windows-partial-shell-acl-unsafe"
   | "git-bash-host"
   | "requested-sandbox-unavailable"
   | "active-sandbox-not-shell-contained"

@@ -70,7 +70,6 @@ const accountRoute = {
 };
 vi.mock("../windows-acl-grant-holder.js", () => ({
   startWindowsAclGrantHolder: () => accountRoute.startWindowsAclGrantHolder(),
-  stopWindowsAclGrantHolder: () => {},
   terminateChildBestEffort: () => {},
 }));
 vi.mock("../confined-child.js", () => ({ spawnConfinedChild: () => accountRoute.spawnConfinedChild(), assertMxcDescendantOutsideParent: () => {} }));
@@ -226,10 +225,15 @@ describe("contained plugin worker", () => {
     for (const reached of Object.values(accountRoute)) expect(reached).not.toHaveBeenCalled();
   });
 
-  it("keeps the account route when the container backend is not selected", async () => {
+  it.each([true, false])("refuses worker confinement without a selected holder when a live parent exists=%s", async hasParent => {
     selected = false;
-    await expect(spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" })).rejects.toThrow("account grant holder reached");
+    if (!hasParent) withdrawParent();
+    await expect(spawnWorker({ ...spec("D:\\work\\a"), control: "output-only-v1" })).rejects.toThrow(
+      hasParent ? "A container worker requires its container entry" : "Windows worker confinement requires a container holder",
+    );
     expect(spawnMxcBundledHolder).not.toHaveBeenCalled();
+    expect(marks.mark).not.toHaveBeenCalled();
+    for (const reached of Object.values(accountRoute)) expect(reached).not.toHaveBeenCalled();
   });
 });
 

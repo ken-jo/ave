@@ -4,11 +4,14 @@ import type { MxcConfinedChildSpawn } from "./confined-child.js";
 interface MxcHolderLifetime {
   readonly label: string;
   readonly cleanup: () => Promise<void>;
+  readonly replacementScope?: string;
+  readonly revoke?: () => void;
   readonly settle: (verified: boolean) => void;
   pending?: Promise<void>;
 }
 
 const holders = new Set<MxcHolderLifetime>();
+const replacementScopes = new Set<string>();
 const admissionSealListeners = new Set<() => void>();
 let admissionClosedReason: string | undefined;
 let draining: Promise<void> | undefined;
@@ -31,29 +34,38 @@ function releaseHolder(holder: MxcHolderLifetime): Promise<void> {
   if (holder.pending) return holder.pending;
   holder.pending = Promise.resolve().then(holder.cleanup).then(() => {
     holders.delete(holder);
+    if (holder.replacementScope !== undefined) replacementScopes.delete(holder.replacementScope);
     holder.settle(true);
   }, (error: unknown) => {
     holder.settle(false);
     throw error;
-  }).finally(() => { holder.pending = undefined; });
+  }).finally(() => {
+    if (holder.replacementScope === undefined) holder.pending = undefined;
+  });
+  holder.revoke?.();
   return holder.pending;
 }
 
-export function assertMxcHolderLifetimeAdmissionOpen(): void {
+export function assertMxcHolderLifetimeAdmissionOpen(replacementScope?: string): void {
   if (admissionClosedReason !== undefined) throw new Error(`Container holder admission is closed: ${admissionClosedReason}`);
+  if (replacementScope !== undefined && replacementScopes.has(replacementScope)) {
+    throw new Error("Container holder scope is still owned");
+  }
 }
 
 /** Register before native creation; the closure also owns resources allocated by a failed start. */
-export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>): { release(): Promise<void>; readonly termination: Promise<boolean> } {
-  assertMxcHolderLifetimeAdmissionOpen();
+export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>,
+  options?: { readonly replacementScope?: string; readonly revoke?: () => void }): { release(): Promise<void>; readonly termination: Promise<boolean> } {
+  assertMxcHolderLifetimeAdmissionOpen(options?.replacementScope);
   let settle!: (verified: boolean) => void;
   const termination = new Promise<boolean>(resolve => { settle = resolve; });
-  const holder: MxcHolderLifetime = { label, cleanup, settle };
+  const holder: MxcHolderLifetime = { label, cleanup, settle, ...options };
+  if (holder.replacementScope !== undefined) replacementScopes.add(holder.replacementScope);
   holders.add(holder);
   return { release: () => releaseHolder(holder), termination };
 }
 
-/** Failed releases remain owned and are retried on the next drain. */
+/** Failed releases remain owned. Unscoped lifetimes may retry on the next drain. */
 export function drainMxcHolderLifetimes(): Promise<void> {
   if (draining) return draining;
   draining = (async () => {

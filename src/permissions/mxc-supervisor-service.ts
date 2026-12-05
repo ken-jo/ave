@@ -6,7 +6,8 @@ import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
-import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import { assertMxcExtensionRequest, requireMxcHolderRequest } from "./mxc-extension-request.js";
+import { mxcImageToken } from "./mxc-holder-command.js";
 import { assertMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 
@@ -25,12 +26,43 @@ function nativeLaunchRejection(error: unknown): MxcLaunchRejection | undefined {
   return isMxcLaunchRejection(launch) ? launch : undefined;
 }
 
+const HOLDER_START_MAGIC = Buffer.from("AVEMXC01", "ascii");
+
+// Keep the iterator so no byte behind the startup record can be lost or
+// forwarded before ready, including stderr emitted in the very same chunk.
+async function readHolderStartup(stream: Readable) {
+  const iterator = stream.iterator({ destroyOnReturn: false });
+  const record = Buffer.alloc(12);
+  let received = 0;
+  while (received < record.length) {
+    const next = await iterator.next();
+    if (next.done) throw new MxcProcessContractError("Missing extension bootstrap startup record");
+    const bytes = Buffer.from(next.value);
+    const used = bytes.copy(record, received);
+    received += used;
+    if (received === record.length) {
+      if (!record.subarray(0, HOLDER_START_MAGIC.length).equals(HOLDER_START_MAGIC)) {
+        throw new MxcProcessContractError("Invalid extension bootstrap startup record");
+      }
+      const error = record.readUInt32LE(HOLDER_START_MAGIC.length);
+      if (error !== 0) throw new MxcProcessContractError(`Extension bootstrap refused startup (Win32 ${error})`);
+      return (async function* () {
+        if (bytes.length > used) yield bytes.subarray(used);
+        yield* iterator;
+      })();
+    }
+  }
+  throw new MxcProcessContractError("Missing extension bootstrap startup record");
+}
+
 /** One container incarnation per supervisor. All dependencies are host-owned. */
 export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness: Readable,
   bootstrap: () => Promise<MxcSupervisorRuntime>, onFatal: () => void, requireRelease = false): Promise<void> {
   let owned: MxcNativeProcess | undefined;
   let processPin: ReturnType<MxcSupervisorRuntime["pinProcess"]> | undefined;
   let releaseImage: (() => void) | undefined;
+  let releaseDirectory: (() => void) | undefined;
+  let releaseDataDirectory: (() => void) | undefined;
   let admissionAuthorization: { resolve(authorized: boolean | MxcReleaseProof): void } | undefined;
   let nativeObservation: { id: number; resolve(): void } | undefined;
   let ownerLost = false;
@@ -73,7 +105,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   liveness.resume();
   if (liveness.readableEnded || liveness.destroyed) handleOwnerLoss();
 
-  const forward = async (stream: Readable, type: "stdout" | "stderr"): Promise<void> => {
+  const forward = async (stream: AsyncIterable<Buffer>, type: "stdout" | "stderr"): Promise<void> => {
     for await (const chunk of stream) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       for (let offset = 0; offset < bytes.length; offset += MXC_STREAM_CHUNK_BYTES) {
@@ -87,6 +119,8 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
         case "start": {
           if (starting || stopping) throw new MxcProcessContractError("Supervisor start is not available");
           assertMxcExtensionRequest(frame.request);
+          const wrapped = /\\ave-job\.exe$/iu.test(mxcImageToken(frame.request.command)?.image ?? "")
+            ? requireMxcHolderRequest(frame.request) : undefined;
           starting = (async () => {
             const runtime = await bootstrap();
             if (stopping) return null;
@@ -98,7 +132,16 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               throw new MxcImagePathUnverifiedError({ cause });
             }
             if (!image) throw new MxcImagePathUnverifiedError();
-            releaseImage = image.release;
+            let original: ReturnType<MxcSupervisorRuntime["holdExecutable"]> | undefined;
+            releaseImage = () => { original?.release(); image.release(); };
+            if (wrapped !== undefined) {
+              try { original = runtime.holdExecutable(wrapped.originalLine); }
+              catch (cause) {
+                if (cause instanceof MxcImagePathUnverifiedError || cause instanceof MxcInstallAclWeakError) throw cause;
+                throw new MxcImagePathUnverifiedError({ cause });
+              }
+              if (!original) throw new MxcImagePathUnverifiedError();
+            }
             const sdkRequest = { ...frame.request, command: image.command };
             const probe = (() => {
               try { return runtime.sdk.probe(sdkRequest); }
@@ -117,7 +160,8 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             runtime.auditModules();
             if (stopping) return null;
             const authorized = new Promise<boolean | MxcReleaseProof>((resolve) => { admissionAuthorization = { resolve }; });
-            await channel.send({ type: "creating", imageChain: image.chain });
+            await channel.send({ type: "creating", imageChain: image.chain,
+              ...(original === undefined ? {} : { originalImageChain: original.chain }) });
             // No native creation until the owner revalidates admitted roots after
             // bootstrap/probing and acknowledges over the authenticated channel.
             const release = await authorized;
@@ -126,19 +170,22 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             // A single argument is deliberate: telemetry options are never passed.
             const requestDigest = mxcRequestDigest(frame.request);
             let nativePending!: ReturnType<MxcSupervisorRuntime["sdk"]["spawn"]>;
-            let releaseDirectory: (() => void) | undefined;
             try {
               commitUnderAdmission(() => {
                 if (release === true) {
                   if (requireRelease) throw new MxcProcessContractError("Missing extension authorization at native creation");
                   return;
                 }
-                const source = assertMxcReleaseGate(release);
-                if (source !== undefined) {
-                  releaseDirectory = runtime.holdDirectory?.(source);
+                const { cwdHold, dataHold } = assertMxcReleaseGate(release);
+                if (cwdHold !== undefined) {
+                  releaseDirectory = runtime.holdDirectory?.(cwdHold);
                   if (releaseDirectory === undefined) throw new MxcProcessContractError("Missing supervisor working directory hold");
-                  assertMxcReleaseGate(release);
                 }
+                if (dataHold !== undefined) {
+                  releaseDataDirectory = runtime.holdDirectory?.(dataHold);
+                  if (releaseDataDirectory === undefined) throw new MxcProcessContractError("Missing supervisor marketplace data hold");
+                }
+                assertMxcReleaseGate(release);
               }, () => {
                 creationStarted = true;
                 spawnPending = true;
@@ -147,11 +194,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (launch) launchRejection = { error, launch };
                   throw classifyBackendFailure(error);
                 })
-                  .finally(() => { spawnPending = false; releaseDirectory?.(); releaseImage?.(); releaseImage = undefined; });
+                  .finally(() => { spawnPending = false; });
               });
             } catch (error) {
               spawnPending = false;
-              releaseDirectory?.();
               throw error;
             }
             // Keep adopting a late handle even if the notification channel fails.
@@ -179,6 +225,19 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               await owned.dispose();
               return null;
             }
+            let workloadStderr: AsyncIterable<Buffer> = owned.stderr;
+            if (wrapped !== undefined) {
+              const startup = readHolderStartup(owned.stderr);
+              // A failed native wait can leave the pipe open. A successful wait
+              // can beat the pipe read for a short workload, so still read its record.
+              workloadStderr = await Promise.race([startup, owned.completion.then(() => startup)]);
+            }
+            if (stopping) {
+              await owned.dispose();
+              return null;
+            }
+            releaseDirectory?.(); releaseDirectory = undefined;
+            releaseImage?.(); releaseImage = undefined;
             await channel.send({ type: "ready", id: owned.id, nodeVersion: process.versions.node, ...mxcModuleDiagnostics(nativeModules), ownerHandle: runtime.ownerHandle,
               requestDigest, startEvidence: {
                 installedPayloadVerified: Array.isArray(nativeModules),
@@ -190,7 +249,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                 ancestorQueriesSupported,
               } });
             forwarding = true;
-            const stdout = forward(owned.stdout, "stdout"), stderr = forward(owned.stderr, "stderr");
+            const stdout = forward(owned.stdout, "stdout"), stderr = forward(workloadStderr, "stderr");
             void stdout.catch(fail); void stderr.catch(fail);
             try {
               const result = await owned.completion;
@@ -288,7 +347,11 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
     throw failure;
   } finally {
     processPin?.close();
-    if (!spawnPending) releaseImage?.();
+    if (!spawnPending && (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined)) {
+      releaseDirectory?.();
+      releaseImage?.();
+    }
+    if (!creationStarted || owned?.state === "terminated" || launchRejection !== undefined) releaseDataDirectory?.();
     clearTimeout(watchdog);
     liveness.off("end", handleOwnerLoss); liveness.off("close", handleOwnerLoss); liveness.off("error", handleLivenessError); liveness.off("data", handleLivenessData);
     channel.input.destroy();

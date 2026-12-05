@@ -1,5 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 // Workers talk to their plugin only over stdin/stdout/stderr (worker stdio control v1 or output-only); no platform allocates a socket, a port or a loopback channel for them. stdin EOF is the liveness signal in both modes.
-// Windows uses a dedicated per-worker holder grant and cleanup, never a shared all-plugin grant. Worker-confinement off preserves exact argv/secret-stripped env with no wrap. Production tools require a host-owned routing contract; manifest worker routing is not accepted.
 
 import { errorMessage } from "../shared/error-message.js";
 import { createLogger } from "../lib/logger.js";
@@ -33,26 +33,20 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
 import { assertMxcDescendantOutsideParent, spawnConfinedChild, type MxcConfinedChildSpawn } from "./confined-child.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "./launcher-environment.js";
-import { MxcProcessCleanupError } from "./mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
 import { liveMxcPluginChildHolder } from "./mxc-holder-lifetime.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
+import { terminateChildBestEffort } from "./windows-acl-grant-holder.js";
 import { createSandboxProcessHome } from "./sandbox-process-home.js";
-import {
-  startWindowsAclGrantHolder,
-  stopWindowsAclGrantHolder,
-  terminateChildBestEffort,
-} from "./windows-acl-grant-holder.js";
 import {
   assertExtensionStartAllowed,
   isPluginWorkerConfinementActive,
   cleanupAsrtSandboxAfterCommand,
-  grantWindowsWorkerFilesystemAccess,
   pluginGrantPathsBeyondOwnRoots,
-  type WindowsWorkerFilesystemGrant,
 } from "./asrt-sandbox.js";
 import { extensionStartIdentity, workerStartKey, type ExtensionStartAuthority } from "./extension-start-consent.js";
 import {
@@ -223,6 +217,13 @@ function definedEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> 
 }
 
 // Spawn a plugin worker, host-mediated and (gate ON) ASRT-wrapped. See the module header for the model. A stdio-control worker resolves only after it answered the host's hello; otherwise it is stopped, its exit awaited, and the call rejects with WorkerControlFailedError.
+const windowsWorkerParent = new AsyncLocalStorage<{ readonly holder: MxcConfinedChildSpawn | undefined }>();
+
+/** Keep delegated starts bound to the calling incarnation across consent and preparation. */
+export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn | undefined, start: () => T): T {
+  return windowsWorkerParent.run({ holder }, start);
+}
+
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "output-only-v1" }): Promise<OutputOnlyWorker>;
 export function spawnWorker(spec: SpawnWorkerSpec & { readonly control: "stdio-control-v1" }): Promise<StdioControlWorker>;
 export function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>;
@@ -231,12 +232,15 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   // refuses that plan, and the legacy gate reads off under it, so neither is consulted on this route.
   // Windows and macOS: the selection already names the platforms whose extensions run in containers.
   const contained = isMxcExtensionBackendSelected();
-  // An unconfined worker is a plain spawn below with no later crossing, so this one spends the consent.
+  // Check before preparation. Windows spends this worker's one-start consent at creation.
+  const { extensionStart, ...facts } = spec;
+  const start = { key: workerStartKey(spec.pluginId, spec.workerId), identity: extensionStartIdentity(facts), authority: extensionStart };
+  const boundParent = process.platform === "win32" ? windowsWorkerParent.getStore() : undefined;
+  if (process.platform === "win32" && !contained && (boundParent || liveMxcPluginChildHolder(spec.pluginId) !== undefined)) {
+    throw new MxcProcessContractError("A container worker requires its container entry");
+  }
   if (!contained) {
-    // Everything the host was handed to run this worker from is its identity: a consent for another spec does not start this one.
-    const { extensionStart, ...facts } = spec;
-    assertExtensionStartAllowed({ holder: "worker",
-      start: { key: workerStartKey(spec.pluginId, spec.workerId), identity: extensionStartIdentity(facts), authority: extensionStart, spend: true } });
+    assertExtensionStartAllowed({ holder: "worker", start: { ...start, spend: process.platform !== "win32" } });
   }
   const safePlugin = safeSegment(spec.pluginId, "pluginId");
   const safeWorker = safeSegment(spec.workerId, "workerId");
@@ -261,7 +265,7 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     // Taken before the first await, so this spawn cannot pick up a replacement incarnation. Row 2 refuses the start
     // once this parent is gone and ends the worker with it.
     parent = liveMxcPluginChildHolder(spec.pluginId);
-    if (parent === undefined) {
+    if (parent === undefined || (boundParent !== undefined && boundParent.holder !== parent)) {
       throw new Error(`[worker-spawn] ${label}: refusing a container worker whose plugin has no live container process`);
     }
     // The holder's ownership roots repeat the worker's declared grants, so, before anything is created, the host holds the declaration to the
@@ -291,11 +295,19 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
       reserveWrappedWorker(safePlugin, safeWorker));
   }
 
+  if (process.platform === "win32" && isPluginWorkerConfinementActive()) {
+    throw new MxcProcessContractError("Windows worker confinement requires a container holder");
+  }
   // Gate OFF → plain unwrapped spawn
   if (!isPluginWorkerConfinementActive()) {
     assertManagedChildProcessAdmissionOpen(`worker:${safePlugin}:${safeWorker}`);
     // A bare name resolves on PATH only, never in the inherited host cwd.
-    const child = spawn(resolveHostProgram(spec.command, baseEnv), args, {
+    const executable = resolveHostProgram(spec.command, baseEnv);
+    if (process.platform === "win32") {
+      if (liveMxcPluginChildHolder(safePlugin) !== undefined) throw new MxcProcessContractError("A container worker requires its container entry");
+      assertExtensionStartAllowed({ holder: "worker", start: { ...start, spend: true } });
+    }
+    const child = spawn(executable, args, {
       stdio: WORKER_STDIO,
       shell: false,
       windowsHide: true,
@@ -307,139 +319,6 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
 
   // A wrapped worker owns a stable per-(plugin,worker) identity. Keep that key reserved while it is running OR stopping; otherwise a replacement can lose its marker when the old exit arrives.
   const releaseWorkerReservation = reserveWrappedWorker(safePlugin, safeWorker);
-
-  if (process.platform === "win32") {
-    let holder: ChildProcess;
-    try {
-      holder = startWindowsAclGrantHolder(
-        `worker:${safePlugin}:${safeWorker}:asrt-win-acl`,
-      );
-    } catch (err) {
-      releaseWorkerReservation();
-      throw err;
-    }
-    const holderPid = holder.pid;
-    if (holderPid === undefined) {
-      stopWindowsAclGrantHolder(holder);
-      releaseWorkerReservation();
-      throw new Error("[worker-spawn] Windows ACL grant holder started without a pid");
-    }
-    let sandboxHome: ReturnType<typeof createSandboxProcessHome>;
-    try {
-      sandboxHome = createSandboxProcessHome();
-    } catch (err) {
-      stopWindowsAclGrantHolder(holder);
-      releaseWorkerReservation();
-      throw err instanceof Error ? err : new Error(String(err));
-    }
-    let grant: WindowsWorkerFilesystemGrant | undefined;
-    let wrapped = false;
-    let marked = false;
-    let child: ChildProcess | undefined;
-    let grantReleased = false;
-    let asrtCleanupRequested = false;
-    let holderStopped = false;
-    let holderFailure: Error | undefined;
-    const cleanupResources = (): void => {
-      if (marked) {
-        marked = false;
-        unmarkPluginWorkerWrapped(safePlugin, safeWorker);
-      }
-      if (wrapped && !asrtCleanupRequested) {
-        asrtCleanupRequested = true;
-        void cleanupAsrtSandboxAfterCommand();
-      }
-      if (grant !== undefined && !grantReleased) {
-        grantReleased = true;
-        try {
-          grant.release();
-        } catch {
-          // Cleanup must continue even if ASRT reports the grant was already gone.
-        }
-      }
-      if (!holderStopped) {
-        holderStopped = true;
-        stopWindowsAclGrantHolder(holder);
-      }
-    };
-    const finalizeResources = (): void => {
-      cleanupResources();
-      sandboxHome.cleanup();
-      releaseWorkerReservation();
-    };
-    const holderDied = (first?: unknown, second?: unknown): void => {
-      if (holderStopped) return;
-      holderStopped = true;
-      holderFailure =
-        first instanceof Error
-          ? first
-          : new Error(
-              `[worker-spawn] Windows ACL grant holder exited before worker cleanup ` +
-                `(code=${String(first ?? "null")} signal=${String(second ?? "null")})`,
-            );
-      if (child !== undefined) {
-        terminateChildBestEffort(child);
-      } else {
-        cleanupResources();
-        sandboxHome.cleanup();
-        releaseWorkerReservation();
-      }
-    };
-    const assertHolderAlive = (): void => {
-      if (holderFailure !== undefined) throw holderFailure;
-    };
-    holder.once("exit", holderDied);
-    holder.once("error", holderDied);
-    try {
-      grant = await grantWindowsWorkerFilesystemAccess({
-        holderPid,
-        allowRead: [sandboxHome.path, ...stateGrant, ...(spec.allowReadPaths ?? [])],
-        allowWrite: [sandboxHome.path, ...stateGrant, ...(spec.allowWritePaths ?? [])],
-        assertStillValid: assertHolderAlive,
-        sandboxHome: sandboxHome.path,
-      });
-      assertHolderAlive();
-
-      // Windows grants reachability through ACLs against the holder process, so the wrap carries the deny floor only. The worker runs through the stdio relay: srt-win delivers neither its environment nor its stdin, and stdin is the liveness pipe — without the relay a worker reads its end at once and takes the host for gone (measured).
-      const spawned = await spawnConfinedChild({
-        command: spec.command,
-        args,
-        label: `worker:${safePlugin}:${safeWorker}:asrt-win`,
-        egressOwner: { kind: "worker", role: "worker", pluginId: spec.pluginId, instanceId: spec.workerId },
-        grantMode: "deny-only",
-        baseEnv,
-        extraEnv: { ...sandboxHome.env },
-        stdio: WORKER_STDIO,
-        windowsStdio: "relay",
-        // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
-        cwd: sandboxHome.path,
-        assertStillValid: assertHolderAlive,
-        onWrapped: () => {
-          wrapped = true;
-          markPluginWorkerWrapped(safePlugin, safeWorker);
-          marked = true;
-        },
-      });
-      child = spawned.child;
-      child.once("exit", () => finalizeResources());
-      child.once("error", () => {
-        // `error` can mean signal/message delivery failed while the child is still alive. Definitive resource finalization stays on exit/close.
-      });
-      child.once("close", () => finalizeResources());
-      assertHolderAlive();
-
-      return await openHandle(child, control, label, spawned);
-    } catch (err) {
-      if (child !== undefined) {
-        terminateChildBestEffort(child);
-      } else {
-        cleanupResources();
-        sandboxHome.cleanup();
-        releaseWorkerReservation();
-      }
-      throw err instanceof Error ? err : new Error(String(err));
-    }
-  }
 
   let command: string;
   let sandboxHome: ReturnType<typeof createSandboxProcessHome>;

@@ -3987,30 +3987,17 @@ in its directory.
   it fails the command closed. This assumes the per-machine installer
   (`nsis.perMachine`): the file lives where only administrators can write, so
   the signed-in user cannot swap it after the check. A source checkout's
-  `resources/` is user-writable; that is a developer setup.
-- **Boot plan** (`windows-sandbox-plan.ts`). MXC and srt-win are independent.
-  Session ACL preparation runs asynchronously after the proxy starts, so boot
-  readiness never waits for its stamp. Pending preparation uses the same
-  proxy-only capability and command routes as failed preparation. Success
-  enables isolation for subsequent commands without restarting proxies or
-  changing already-admitted holders. Failure retains the degraded routes and
-  publishes the startup diagnostic. Reset invalidates pending promotion before
-  releasing session ACLs.
-  With ready MXC, shells run in containers
-  whether or not srt-win is installed;
-  without srt-win, ASRT starts as the proxy only (`windows.externalConfinement`,
-  patch part 3, which also skips the srt-win dependency check `initialize()`
-  runs first), the process-wide capability confines nothing, and extensions
-  run unconfined with a boot warning. Measured on a host without srt-win: the
-  patched proxy starts, an srt-win wrap is refused, a container reaches an
-  allowed host through its listener and the proxy, and a refused host is
-  recorded under that invocation's token only. Without MXC, shells keep the
-  approved host route. Without either, the gate degrades as before. Extension
-  holders and all MCP stdio wraps keep their separate confinement selection
-  and D2 local-network policy. An MXC shell,
-  its proxy listener, and its process tree are scoped to one invocation. There
-  is no managed MXC shell job, so background processes in that container end
-  with the invocation's containment.
+  `resources/` is user-writable; that is a developer setup. For extension
+  holders, the owner approved one exact read-only file grant for the
+  certified-digest `ave-job.exe` on 2026-12-05. The host checks the SHA-256
+  against the release-gate record entry `windows-job/<arch>/ave-job.exe`
+  before admission and rechecks before native creation, which requires the
+  same protected-install image hold as the workload.
+- **Boot plan** (`windows-sandbox-plan.ts`). When Windows shell or worker confinement is requested, Ave starts the relay. Shell containment requires live MXC readiness. Extension containment additionally requires the packaged release record and per-start proof.
+  The relay supplies network mediation. Eligible host shells require approval
+  when MXC is unavailable. Windows isolated agent terminals are unavailable.
+  An MXC shell, its proxy listener and its process tree are scoped to one
+  invocation. Background processes in that container end with the invocation.
 
 - **Filesystem.** A container working directory inside the runtime root is
   refused, except the launch's own issued HOME (matched by path and file identity).
@@ -4189,15 +4176,14 @@ in its directory.
   ignores the injected `HTTP(S)_PROXY` variables and fails closed.
 - **Settings.** Permissions shows the substrate chosen for shells and
   extensions, the MXC unavailable reason with the Windows build, the Bash
-  limit, the DNS channel, and that extensions share one proxy identity.
+  limit, and the DNS channel.
   There is no Windows shell local-network setting: once the start probe
   passes, status and the diagnostics bundle report the MXC route for shells.
   Extension confinement and its local-network policy remain independent.
 - **Extension disclosure (row 6).** The Permissions card renders the
   extension state from `SandboxWindowsSubstrateInfo.extensionPlan`, never from
   `extensions` alone: `checking` and `rejected` say starts are refused and that
-  nothing runs unconfined; `fallback` names srt-win 0.0.80 under one shared
-  account and its reason; `unavailable` and `off` say extensions are not
+  nothing runs unconfined. `unavailable` and `off` say extensions are not
   confined. Every closed reason maps to a catalog key. A ready MXC plan is
   described as a selection, not proof that a process runs contained (a
   plugin's Doctor card shows its own `windows-mxc` confinement, labelled
@@ -4238,7 +4224,7 @@ in its directory.
   because the user performed the removal. The MCP tab re-reads server state
   when the window regains focus or becomes visible.
 
-Not covered: plugin workers stay on srt-win. MXC's proxy mode forbids direct
+MXC's proxy mode forbids direct
 egress rules, so a loopback worker channel cannot reach a container; host
 protocol 5 gives workers stdio control instead, and the container worker adapter
 follows it. Windows PowerShell 5.1 and Node inside a container start only in an

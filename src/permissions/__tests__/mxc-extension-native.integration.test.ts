@@ -1,32 +1,43 @@
 // Native enforcement of the extension container request the host builds: the production request builder and supervisor
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
+import { openMxcMachineFixture } from "../../__tests__/support/mxc-machine-fixture.js";
+import { traceMxcNativeSupervisor } from "../../__tests__/support/mxc-native-supervisor-trace.js";
+import { mxcFixtureBootstrapSha256 } from "../../__tests__/support/mxc-supervisor-install.js";
+import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
+import { McpClient } from "../../mcp/mcp-client.js";
 import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
 import { prepareMxcPluginChildLaunch } from "../../plugins/isolation/mxc-plugin-child-launch.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { openMxcEgressLease } from "../egress-host-listener.js";
 import { admitMxcExtensionFilesystem } from "../asrt-sandbox.js";
-import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
+import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
+import { buildMxcConfinedChildRequest, buildMxcDiagnosticChildRequest } from "../mxc-confined-child-request.js";
 import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
 import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
 import { rankMxcRowsBySpelling } from "../mxc-windows.js";
+import { parseMxcHolderCommand } from "../mxc-holder-command.js";
 import * as sandboxCapability from "../sandbox-capability.js";
 
 vi.mock("../egress-host-listener.js", async (original) => ({
   ...await original<typeof import("../egress-host-listener.js")>(),
-  openMxcEgressLease: async () => ({ url: "http://127.0.0.1:9", port: 9, close: async () => {} }),
+  openMxcEgressLease: vi.fn(async () => ({ url: "http://127.0.0.1:9", port: 9, close: async () => {} })),
 }));
 
 vi.mock("../mxc-extension-process.js", async (original) => ({
@@ -34,13 +45,77 @@ vi.mock("../mxc-extension-process.js", async (original) => ({
   spawnMxcExtensionProcess: vi.fn(),
 }));
 
+const fixtureBootstrap = vi.hoisted(() => ({ path: "", verifiedInstall: false }));
+vi.mock("../mxc-holder-bootstrap.js", async original => {
+  const actual = await original<typeof import("../mxc-holder-bootstrap.js")>();
+  return {
+    resolveMxcHolderBootstrap: () => fixtureBootstrap.verifiedInstall ? actual.resolveMxcHolderBootstrap() : ({
+      path: fixtureBootstrap.path || join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"),
+      sha256: "a".repeat(64),
+    }),
+    assertMxcBootstrapDigest: (file: string, digest: string) => {
+      if (fixtureBootstrap.verifiedInstall) actual.assertMxcBootstrapDigest(file, digest);
+    },
+  };
+});
+
 const RUNNER = `
 const chunks = [];
 process.stdin.on("data", (chunk) => chunks.push(chunk)).on("end", async () => {
   const out = {};
   try {
     const sdk = await import("@microsoft/mxc-sdk/v1");
-    const result = await sdk.run({ ...JSON.parse(Buffer.concat(chunks).toString("utf8")), timeoutMs: 60000 });
+    const request = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (request.binary) {
+      const { buffer } = await import("node:stream/consumers");
+      const child = await sdk.spawn({ ...request.container, timeoutMs: 60000 });
+      try {
+        const stdout = buffer(child.standardOutput);
+        const stderr = buffer(child.standardError);
+        child.standardInput.end(Buffer.from(request.binary, "hex"));
+        const stopped = (async () => {
+          if (!request.grandchildJournal) return;
+          const { readFile } = await import("node:fs/promises");
+          const { setTimeout: pause } = await import("node:timers/promises");
+          const deadline = Date.now() + 30000;
+          let pid;
+          while (Date.now() < deadline) {
+            try {
+              pid = Number(await readFile(request.grandchildJournal, "utf8"));
+              if (Number.isSafeInteger(pid) && pid > 0) break;
+            } catch (error) { if (error.code !== "ENOENT") throw error; }
+            await pause(50);
+          }
+          if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("No live grandchild journal");
+          const kernel = require("koffi").load("kernel32.dll");
+          const open = kernel.func("uintptr_t __stdcall OpenProcess(uint32_t, int32_t, uint32_t)");
+          const wait = kernel.func("uint32_t __stdcall WaitForSingleObject(uintptr_t, uint32_t)");
+          const close = kernel.func("int32_t __stdcall CloseHandle(uintptr_t)");
+          const handle = open(0x00100000, 0, pid);
+          try {
+            if (!handle || wait(handle, 0) !== 258) throw new Error("Cannot retain a live grandchild");
+            child.kill();
+            const stopDeadline = Date.now() + 30000;
+            let state = wait(handle, 0);
+            while (state === 258 && Date.now() < stopDeadline) {
+              await pause(50);
+              state = wait(handle, 0);
+            }
+            out.grandchildSignaled = state === 0;
+          } finally {
+            if (handle) close(handle);
+            kernel.unload();
+          }
+        })();
+        const [output, errors, result] = await Promise.all([stdout, stderr, child.wait(), stopped]);
+        Object.assign(out, { stdout: output.toString("hex"), stderr: errors.toString("hex"), exitCode: result.exitCode });
+      } finally {
+        child.dispose();
+      }
+      process.stdout.write(JSON.stringify(out));
+      return;
+    }
+    const result = await sdk.run({ ...request, timeoutMs: 60000 });
     out.exitCode = result.exitCode;
     out.stdout = result.stdout;
   } catch (error) {
@@ -49,7 +124,9 @@ process.stdin.on("data", (chunk) => chunks.push(chunk)).on("end", async () => {
   process.stdout.write(JSON.stringify(out));
 });`;
 
-function runMxcRequest(env: Record<string, string>, request: unknown): { exitCode?: number; stdout?: string; threw?: string } {
+function runMxcRequest(env: Record<string, string>, request: unknown): {
+  exitCode?: number; stdout?: string; stderr?: string; grandchildSignaled?: boolean; threw?: string;
+} {
   const child = spawnSync(process.execPath, ["-e", RUNNER], { input: JSON.stringify(request), env, encoding: "utf8", windowsHide: true, timeout: 120_000 });
   try {
     return JSON.parse(child.stdout) as ReturnType<typeof runMxcRequest>;
@@ -57,6 +134,36 @@ function runMxcRequest(env: Record<string, string>, request: unknown): { exitCod
     throw new Error(`Container runner produced no result: status ${String(child.status)} ${child.stderr.slice(0, 400)}`);
   }
 }
+
+const MCP_DATA_SERVER = [
+  'const fs = require("node:fs"), p = require("node:path");',
+  'const [own, sibling] = process.argv.slice(2);',
+  'let initialized = false, notified = false;',
+  'const denied = (fn) => { try { fn(); return false; } catch (error) { return ["EPERM", "EACCES"].includes(error.code); } };',
+  'require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {',
+  '  const { id, method, params } = JSON.parse(line);',
+  '  let result;',
+  '  if (method === "notifications/initialized" && initialized) notified = true;',
+  '  if (id === undefined) return;',
+  '  if (method === "initialize" && params?.protocolVersion && params?.clientInfo?.name) {',
+  '    initialized = true;',
+  '    result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "data-fixture", version: "1" } };',
+  '  } else if (notified && method === "tools/list") {',
+  '    result = { tools: [{ name: "probe", description: "Read fixture data", inputSchema: { type: "object", properties: { volumeRoots: { type: "array", items: { type: "string" } } }, required: ["volumeRoots"] } }] };',
+  '  } else if (notified && method === "tools/call" && params?.name === "probe") {',
+  '    const data = { own: fs.readFileSync(p.join(own, "known.txt"), "utf8") };',
+  '    data.parentListDenied = denied(() => fs.readdirSync(p.dirname(own)));',
+  '    data.siblingListDenied = denied(() => fs.readdirSync(sibling));',
+  '    data.volumeListDenied = params.arguments.volumeRoots.map((root) => denied(() => fs.readdirSync(root)));',
+  '    data.sibling = denied(() => fs.readFileSync(p.join(sibling, "known.txt")));',
+  '    data.create = denied(() => fs.writeFileSync(p.join(own, "new.txt"), "x"));',
+  '    data.modify = denied(() => fs.writeFileSync(p.join(own, "known.txt"), "x"));',
+  '    result = { content: [{ type: "text", text: JSON.stringify(data) }] };',
+  '  }',
+  '  const reply = result ? { result } : { error: { code: -32601, message: "Method not found" } };',
+  '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...reply }) + "\\n");',
+  '});',
+].join("\n");
 
 describe.runIf(process.platform === "win32")("native extension container filesystem boundary", () => {
   it("denies writes outside the grant, through a grandchild and through a junction, and leaves nothing behind", { timeout: 240_000 }, async (context) => {
@@ -123,7 +230,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const { readwrite, readonly, denied: deniedPaths } = rankMxcRowsBySpelling(admitted.model, existsSync);
       const grants = { readwrite, readonly, denied: deniedPaths };
       expect(grants.denied).toContain(denied);
-      const request = buildMxcConfinedChildRequest({
+      const request = buildMxcDiagnosticChildRequest({
         command: shell,
         args,
         cwd: granted,
@@ -133,6 +240,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
         baseEnv: { SystemRoot: systemRoot, PATH: join(systemRoot, "System32") },
         proxyUrl: "http://127.0.0.1:9",
       });
+      expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
       const base = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
       const environment = mxcSupervisorEnvironment(base, state);
       const snapshot = (): string => [root, granted, protectedDirectory, outside, denied, staging]
@@ -159,6 +267,67 @@ describe.runIf(process.platform === "win32")("native extension container filesys
     }
   });
 
+  it("restores the sealed environment for a native image and preserves binary stdio, EOF and exit status", { timeout: 240_000 }, async (context) => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    await requireMxcCapability(context.skip);
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-native-image-")));
+    const stage = join(root, "stage");
+    const home = join(stage, "home");
+    const temp = join(stage, "temp");
+    const systemRoot = windowsSystemRoot();
+    const shellDirectory = join(systemRoot, "System32", "WindowsPowerShell", "v1.0");
+    const command = join(shellDirectory, "powershell.exe");
+    const bootstrap = join(root, "resources", "windows-job", process.arch, "ave-job.exe");
+    try {
+      for (const directory of [home, temp, dirname(bootstrap)]) mkdirSync(directory, { recursive: true });
+      copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), bootstrap);
+      const script = [
+        '$ErrorActionPreference = "Stop"',
+        '$ProgressPreference = "SilentlyContinue"',
+        '$expected = Join-Path (Split-Path $env:HOME) "temp"',
+        'if ($env:TEMP -ne $expected -or $env:TMP -ne $expected -or $env:TMPDIR -ne $expected -or $env:LOCALAPPDATA -ne $env:HOME) { exit 93 }',
+        '$file = [IO.File]::Open((Join-Path $expected "native.tmp"), [IO.FileMode]::CreateNew)',
+        '$file.Dispose()',
+        '$inputStream = [Console]::OpenStandardInput()',
+        '$outputStream = [Console]::OpenStandardOutput()',
+        '$inputStream.CopyTo($outputStream)',
+        '$outputStream.Flush()',
+        '[Console]::OpenStandardError().WriteByte(255)',
+      ];
+      const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
+      const request = (commands: string[]) => buildMxcConfinedChildRequest({
+        command, bootstrap,
+        args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(commands.join("; "), "utf16le").toString("base64")],
+        cwd: home, home, temp, baseEnv, grants: { readonly: [shellDirectory, bootstrap], readwrite: [stage], denied: [] },
+        proxyUrl: "http://127.0.0.1:9",
+      });
+      const binary = "00ff0d0a807f";
+      const environment = mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state"));
+      const result = runMxcRequest(environment, { container: request([...script, "exit 37"]), binary });
+      expect(result).toEqual({ exitCode: 37, stdout: binary, stderr: "4156454d5843303100000000ff" });
+      expect(existsSync(join(temp, "native.tmp"))).toBe(true);
+      rmSync(join(temp, "native.tmp"));
+      const grandchild = Buffer.from([
+        '$ProgressPreference = "SilentlyContinue"',
+        '[IO.File]::WriteAllText((Join-Path $env:TEMP "grandchild.pid"), [string]$PID)',
+        'Start-Sleep -Seconds 100',
+      ].join("; "), "utf16le").toString("base64");
+      const cancelled = runMxcRequest(environment, {
+        container: request([...script,
+          `$child = Start-Process -FilePath (Join-Path $PSHOME "powershell.exe") -ArgumentList "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", "${grandchild}" -PassThru -NoNewWindow`,
+          '$child.WaitForExit()',
+          'exit 94',
+        ]),
+        binary,
+        grandchildJournal: join(temp, "grandchild.pid"),
+      });
+      expect(cancelled).toMatchObject({ stdout: binary, stderr: "4156454d5843303100000000ff", grandchildSignaled: true });
+      expect(cancelled.exitCode).not.toBe(94);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.for(["worker", "mcp-server", "hook", "plugin-child"] as const)(
     "starts a %s with the protected names denied and only its staging write grant", { timeout: 120_000 }, async (role, context) => {
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
@@ -167,18 +336,87 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-holder-native-")));
       const cwd = join(root, "generation");
       mkdirSync(cwd);
+      const helperDirectory = join(root, "resources", "windows-job", process.arch);
+      mkdirSync(helperDirectory, { recursive: true });
+      fixtureBootstrap.path = join(helperDirectory, "ave-job.exe");
+      copyFileSync(join(process.cwd(), "resources", "windows-job", process.arch, "ave-job.exe"), fixtureBootstrap.path);
+      const sibling = join(helperDirectory, "sibling.txt");
+      writeFileSync(sibling, "ungranted");
       const systemRoot = windowsSystemRoot();
       const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
+      const ungrantedImage = join(root, "ungranted.exe");
+      copyFileSync(command, ungrantedImage);
+      const exitArgs = ["-e", "process.exit(42)"];
+      const control = spawnSync(ungrantedImage, exitArgs, { windowsHide: true, timeout: 5_000 });
+      expect(control.error).toBeUndefined();
+      expect(control.status).toBe(42);
       const entry = join(cwd, "entry.cjs");
+      const quoting = ["", 'a"b', "a b\\", "한글", "&|<>^%"];
       writeFileSync(entry, `
-const { mkdirSync, renameSync, rmdirSync, writeFileSync } = require("node:fs");
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const { mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
+if (JSON.stringify(process.argv.slice(4)) !== JSON.stringify(${JSON.stringify(quoting)})) throw new Error("Workload argv changed");
 const root = dirname(process.env.HOME);
+const expectedTemp = join(root, "temp");
+const temp = require("node:os").tmpdir();
+const { HOME, TEMP, TMP, TMPDIR, LOCALAPPDATA } = process.env;
+assert.deepEqual([TEMP, TMP, TMPDIR, temp], Array(4).fill(expectedTemp));
+assert.equal(LOCALAPPDATA, HOME);
+for (const directory of [TEMP, TMP, TMPDIR, LOCALAPPDATA]) {
+  assert.ok(statSync(directory).isDirectory(), directory);
+  const probe = join(directory, "write-probe.txt");
+  writeFileSync(probe, "writable", { flag: "wx" });
+  unlinkSync(probe);
+}
+writeFileSync(join(root, "environment.json"), JSON.stringify({ TEMP, TMP, TMPDIR, LOCALAPPDATA }));
+
+const helper = join(process.argv[2], "ave-job.exe");
+const exitArgs = ${JSON.stringify(exitArgs)};
+const workload = [process.execPath, ...exitArgs];
+const receipt = join(temp, "receipt.txt");
+writeFileSync(receipt, "unchanged", { flag: "wx" });
+const configPipe = ${JSON.stringify(String.raw`\\.\pipe\ave-job-test-config`)};
+for (const [mode, args] of [
+  ["receipt", ["--receipt", receipt, ...workload]],
+  ["hold", ["--hold", ...workload]],
+  ["hold-policy-v1", ["--hold-policy-v1", ...workload]],
+  ["extension-stdio-v2", ["--extension-stdio-v2", ...workload]],
+  ["test-policy-reader", ["--test-policy-reader", receipt]],
+  ["config pipe", [...workload, "--", "--config", configPipe]],
+  ["default", workload],
+]) {
+  const result = spawnSync(helper, args, { windowsHide: true, timeout: 5_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 126, mode);
+  assert.equal(result.stderr.length, 0, mode);
+}
+assert.equal(readFileSync(receipt, "utf8"), "unchanged");
+
+const allowed = spawnSync(helper, ["--mxc-holder", ...workload], { windowsHide: true, timeout: 5_000 });
+assert.ifError(allowed.error);
+assert.equal(allowed.status, 42);
+assert.equal(allowed.stderr.subarray(0, 8).toString(), "AVEMXC01");
+assert.equal(allowed.stderr.readUInt32LE(8), 0);
+const denied = spawnSync(helper, ["--mxc-holder", ${JSON.stringify(ungrantedImage)}, ...exitArgs], {
+  windowsHide: true, timeout: 5_000,
+});
+assert.ifError(denied.error);
+assert.equal(denied.status, 125);
+assert.equal(denied.stderr.subarray(0, 8).toString(), "AVEMXC01");
+assert.notEqual(denied.stderr.readUInt32LE(8), 0);
+
+writeFileSync(join(temp, "temp.txt"), "keep", { flag: "wx" });
 writeFileSync(join(root, "ordinary.txt"), "keep");
+writeFileSync(join(process.env.HOME, "home.txt"), "keep");
 // A vacant denied name refuses a rename into it, and the root cannot be renamed beside its ungranted parent.
 process.chdir(__dirname);
 mkdirSync(join(root, "renamed-in"));
 const refusals = {};
+try { readdirSync(dirname(root)); } catch (error) { refusals.stagingParentListDenied = ["EPERM", "EACCES"].includes(error.code); }
+try { readdirSync(process.argv[2]); } catch (error) { refusals.helperDirectoryListDenied = ["EPERM", "EACCES"].includes(error.code); }
+try { readFileSync(process.argv[3]); } catch (error) { refusals.helperSiblingReadDenied = ["EPERM", "EACCES"].includes(error.code); }
 try { renameSync(join(root, "renamed-in"), join(root, ".agents")); throw new Error("Renamed a directory into a protected name"); }
 catch (error) { if (!error.code) throw error; refusals.renameIn = error.code; }
 rmdirSync(join(root, "renamed-in"));
@@ -190,19 +428,23 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
   throw new Error("Created a protected entry: " + leaf);
 }
 `);
-      const args = [entry];
+      const args = [entry, helperDirectory, sibling, ...quoting];
       const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
-      const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-        fallback: { version: "", ready: false } });
+      const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
       const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
       const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
       let release: (() => Promise<void>) | undefined;
+      let observedStaging: string | undefined;
       const start = vi.mocked(spawnMxcExtensionProcess);
       start.mockImplementationOnce(async (request, options) => {
         options.beforeSpawn();
         const home = request.environment?.HOME;
         if (home === undefined) throw new Error("The admitted holder request has no HOME");
         const staging = dirname(home);
+        observedStaging = staging;
+        expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
+        expect(parseMxcHolderCommand(request.command)?.originalImage).toBe(command);
+        expect(request.filesystem?.readonlyPaths?.filter(path => path.startsWith(helperDirectory))).toEqual([fixtureBootstrap.path]);
         // No .ave carrier on Windows: its absent name is denied, so every emitted deny is a vacant name directly under the root.
         const carrier = join(staging, ".ave");
         const protectedPaths = [join(staging, ".vscode"), join(staging, ".git"), join(staging, ".agents"), carrier];
@@ -210,12 +452,25 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         expect(request.filesystem?.deniedPaths).toEqual(expect.arrayContaining(protectedPaths));
         expect((request.filesystem?.deniedPaths ?? []).every((path) => dirname(path) === staging)).toBe(true);
         expect(readdirSync(staging).sort()).toEqual(["home", "temp"]);
+        expect(readdirSync(dirname(staging))).toContain(winPath.basename(staging));
         const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
         expect(result).toMatchObject({ exitCode: 0 });
+        const temp = join(staging, "temp");
+        expect(JSON.parse(readFileSync(join(staging, "environment.json"), "utf8"))).toEqual({
+          TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: home,
+        });
         expect(readFileSync(join(staging, "ordinary.txt"), "utf8").trim()).toBe("keep");
+        expect(readFileSync(join(home, "home.txt"), "utf8")).toBe("keep");
         // The plugin child, whose cwd is outside staging, measures EPERM for the root. A holder whose cwd is its staging HOME
         // can see EBUSY first, from a handle open beneath the root.
-        const refusals = JSON.parse(readFileSync(join(staging, "refusals.json"), "utf8")) as { renameIn: string; rootRename: string };
+        const refusals = JSON.parse(readFileSync(join(staging, "refusals.json"), "utf8")) as {
+          renameIn: string; rootRename: string; stagingParentListDenied?: boolean;
+          helperDirectoryListDenied?: boolean; helperSiblingReadDenied?: boolean;
+        };
+        expect(refusals.stagingParentListDenied).toBe(true);
+        expect(refusals.helperDirectoryListDenied).toBe(true);
+        expect(refusals.helperSiblingReadDenied).toBe(true);
+        expect(readFileSync(join(staging, "temp", "temp.txt"), "utf8")).toBe("keep");
         expect(refusals.renameIn).toBe("EPERM");
         expect(role === "plugin-child" ? ["EPERM"] : ["EPERM", "EBUSY"]).toContain(refusals.rootRename);
         expect(protectedPaths.some(existsSync)).toBe(false);
@@ -250,6 +505,186 @@ for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave
         expect(start).toHaveBeenCalledOnce();
       } finally {
         await release?.();
+        start.mockReset();
+        fixtureBootstrap.path = "";
+        getPlan.mockRestore();
+        unregister();
+        rmSync(root, { recursive: true, force: true });
+      }
+      if (observedStaging === undefined) throw new Error("Expected an observed staging directory");
+      expect(existsSync(observedStaging)).toBe(false);
+    },
+  );
+
+  it("initializes a marketplace MCP server over owned stdio with its own read-only data", { timeout: 120_000 }, async (context) => {
+    const trace = traceMxcNativeSupervisor("marketplace-mcp");
+    if (trace) context.onTestFinished(trace.finish);
+    const sourceResources = { resourcePath: join(process.cwd(), "resources"), isPackaged: false };
+    configureHostResources(sourceResources);
+    const mxc = await requireMxcCapability(context.skip);
+    const executable = process.execPath;
+    const fixture = await openMxcMachineFixture("Ave-Mcp-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
+    const start = vi.mocked(spawnMxcExtensionProcess);
+    const lease = vi.mocked(openMxcEgressLease);
+    let root: string | undefined;
+    let client: McpClient | undefined;
+    let unregister: (() => void) | undefined;
+    let relayStarted = false;
+    try {
+      const helperSha256 = mxcFixtureBootstrapSha256(fixture.resources);
+      establishMxcRuntimeRoot();
+      root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
+      const parent = join(root, "mcp-data");
+      const id = "own";
+      const own = join(parent, id);
+      const sibling = join(parent, "sibling");
+      const payload = join(root, "payload");
+      const sandboxRoot = join(root, "sandbox");
+      for (const directory of [own, sibling, payload, sandboxRoot]) mkdirSync(directory, { recursive: true });
+      writeFileSync(join(own, "known.txt"), "own data");
+      writeFileSync(join(sibling, "known.txt"), "sibling data");
+      const entry = join(payload, "entry.cjs");
+      writeFileSync(entry, MCP_DATA_SERVER);
+      const command = fixture.executable;
+      process.execPath = command;
+      configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
+      fixtureBootstrap.verifiedInstall = true;
+      unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, helperSha256);
+      const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
+      sandboxCapability.setWindowsSandboxSubstrate(substrate);
+      startEgressRelayService({ ask: async () => false });
+      relayStarted = true;
+      const native = await vi.importActual<typeof import("../mxc-extension-process.js")>("../mxc-extension-process.js");
+      const egress = await vi.importActual<typeof import("../egress-host-listener.js")>("../egress-host-listener.js");
+      start.mockClear().mockImplementationOnce(native.spawnMxcExtensionProcess);
+      lease.mockClear().mockImplementationOnce(egress.openMxcEgressLease);
+      const config = { id, transport: "stdio" as const, command, args: [entry, own, sibling],
+        marketplacePayloadRoot: payload, sandboxRoot };
+      const approval = stdioApproval(id, command);
+      client = new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
+        undefined, undefined, undefined, undefined, undefined,
+        { root: payload, dataDirectory: own, digest: "fixture", assertCurrent: () => {} });
+      trace?.mark("mcp-connect");
+      await client.connect();
+      trace?.mark("mcp-connected");
+      expect(client.getState().status).toBe("connected");
+      expect(sandboxCapability.isMcpServerWrapped(id)).toBe(true);
+      expect(start).toHaveBeenCalledOnce();
+      expect(lease).toHaveBeenCalledOnce();
+      const [launch] = start.mock.calls;
+      const [result] = start.mock.results;
+      if (!launch || result?.type !== "return") throw new Error("Native supervisor launch was not observed");
+      const [request, { dataHold }] = launch;
+      const owned = await result.value;
+      expect(owned.startEvidence?.requestDigest).toBe(mxcRequestDigest(request));
+      expect(request.filesystem?.readonlyPaths).toContain(own);
+      expect(request.filesystem?.readonlyPaths).not.toContain(sibling);
+      expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
+      const volumeRoots = [...new Set([
+        parent, sibling, command,
+        ...(request.filesystem?.readonlyPaths ?? []),
+        ...(request.filesystem?.readwritePaths ?? []),
+      ].map((path) => winPath.parse(path).root.toUpperCase()))];
+      for (const volumeRoot of volumeRoots) expect(Array.isArray(readdirSync(volumeRoot))).toBe(true);
+      expect(readdirSync(parent).sort()).toEqual([id, "sibling"]);
+      expect(readdirSync(sibling)).toEqual(["known.txt"]);
+
+      // Drop the host copy. The supervisor's adopted handle still prevents a rename until the holder exits.
+      expect(dataHold?.isHeld()).toBe(true);
+      await dataHold?.release();
+      expect(dataHold?.isHeld()).toBe(false);
+      const moved = join(parent, "moved");
+      expect(() => renameSync(own, moved)).toThrow();
+      trace?.mark("mcp-call");
+      const output = await client.callTool("probe", { volumeRoots });
+      trace?.mark("mcp-reply");
+      expect(JSON.parse(output.text)).toEqual({
+        own: "own data", parentListDenied: true, siblingListDenied: true,
+        volumeListDenied: volumeRoots.map(() => true), sibling: true, create: true, modify: true,
+      });
+      expect(readFileSync(join(sibling, "known.txt"), "utf8")).toBe("sibling data");
+      expect(readFileSync(join(own, "known.txt"), "utf8")).toBe("own data");
+      expect(existsSync(join(own, "new.txt"))).toBe(false);
+      trace?.mark("mcp-disconnect");
+      await client.disconnect(true);
+      trace?.mark("mcp-disconnected");
+      renameSync(own, moved);
+    } finally {
+      try {
+        await client?.disconnect(true);
+      } finally {
+        process.execPath = executable;
+        configureHostResources(sourceResources);
+        sandboxCapability.__resetWindowsSandboxSubstrateForTest();
+        unregister?.();
+        start.mockReset();
+        fixtureBootstrap.verifiedInstall = false;
+        lease.mockClear();
+        if (relayStarted) await stopEgressRelayService();
+        if (root) rmSync(root, { recursive: true, force: true });
+        fixture.dispose();
+      }
+    }
+  });
+
+  it.for(["leaf-junction", "leaf-symlink", "parent-junction", "lost-hold", "overlap"] as const)(
+    "keeps the marketplace data boundary for %s", { timeout: 120_000 }, async (scenario, context) => {
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      await requireMxcCapability(context.skip);
+      establishMxcRuntimeRoot();
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-data-boundary-")));
+      const parent = join(root, "mcp-data");
+      const own = join(parent, "own");
+      const sibling = join(parent, "sibling");
+      const unrelated = join(root, "unrelated");
+      const payload = join(root, "payload");
+      const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
+      const systemRoot = windowsSystemRoot();
+      const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
+      const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(
+        planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
+      );
+      const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+      const start = vi.mocked(spawnMxcExtensionProcess);
+      const lease = vi.mocked(openMxcEgressLease);
+      start.mockClear();
+      lease.mockClear();
+      const sealed = vi.fn();
+      try {
+        for (const directory of [own, sibling, unrelated, payload]) mkdirSync(directory, { recursive: true });
+        writeFileSync(join(own, "known.txt"), "own data");
+        writeFileSync(join(sibling, "known.txt"), "sibling data");
+        const entry = join(payload, "entry.cjs");
+        writeFileSync(entry, 'throw new Error("A refused server must never start");');
+        if (scenario === "leaf-junction" || scenario === "leaf-symlink") {
+          renameSync(own, join(root, "original"));
+          symlinkSync(unrelated, own, scenario === "leaf-junction" ? "junction" : "dir");
+        }
+        if (scenario === "parent-junction") {
+          renameSync(parent, join(root, "original"));
+          symlinkSync(unrelated, parent, "junction");
+        }
+
+        start.mockImplementationOnce(async (_request, options) => {
+          if (scenario === "lost-hold") await options.dataHold?.release();
+          options.beforeSpawn();
+          sealed();
+          throw new Error("A refused launch crossed the creation gate");
+        });
+        const reads = scenario === "overlap" ? [payload, own, parent] : [payload, own];
+        const launch = spawnMxcBundledHolder({
+          label: "mcp:data-boundary", command, args: [entry, own, sibling], baseEnv, holderEnv: {},
+          allowRead: reads, ownedReadRoots: reads, dataOnlyDirectory: own, allowWrite: [],
+          egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "data-boundary" },
+        });
+        await expect(launch).rejects.toThrow(/Marketplace data directory|marketplace data isolation/);
+        expect(sealed).not.toHaveBeenCalled();
+        if (scenario !== "lost-hold") {
+          expect(start).not.toHaveBeenCalled();
+          expect(lease).not.toHaveBeenCalled();
+        }
+        expect(readdirSync(unrelated)).toEqual([]);
+      } finally {
         start.mockReset();
         getPlan.mockRestore();
         unregister();

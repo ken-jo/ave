@@ -54,7 +54,7 @@ type MxcReleaseGateRecordFailure =
   | "build-mismatch";
 
 export type MxcReleaseGateRecordResult =
-  | { readonly ok: true; readonly evidence: MxcExtensionReleaseGateEvidence }
+  | { readonly ok: true; readonly evidence: MxcExtensionReleaseGateEvidence; readonly bootstrapSha256?: string }
   | { readonly ok: false; readonly reason: MxcReleaseGateRecordFailure };
 
 /** `<resources>/mxc-release-gate/<arch>.json`, joined with the given path rules (the host's by default). */

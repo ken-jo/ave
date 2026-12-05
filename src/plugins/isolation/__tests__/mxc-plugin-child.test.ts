@@ -5,7 +5,7 @@ import { join, win32 as winPath } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
-import { createMxcExtensionRequest } from "../../../__tests__/support/mxc-supervisor.js";
+import { createMxcHolderRequest } from "../../../__tests__/support/mxc-supervisor.js";
 import type { MxcConfinedChildSpawn, MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
 import type { OwnedMxcExtensionProcess } from "../../../permissions/mxc-extension-process.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../../../permissions/mxc-extension-errors.js";
@@ -13,7 +13,6 @@ import { liveMxcPluginChildHolder, registerMxcHolderLifetime } from "../../../pe
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../../__tests__/support/mxc-staging-parent.js";
 import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
-import { windowsCommandLine } from "../../../shared/windows-command-line.js";
 import { PluginChildTerminationUnverifiedError } from "../plugin-child-transport.js";
 import { attachMxcPluginChild, spawnMxcPluginChild } from "../mxc-plugin-child.js";
 import { PluginChildInputWriteDecoder, pluginChildInputCredit } from "../plugin-child-credit.js";
@@ -42,9 +41,8 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
 
 const STAGING_ID = "0123456789abcdef0123456789abcdef";
 
-/** The request row 2 would build: `windowsCommandLine(command, args)` and the cwd verbatim. */
 function admittedRequest(spec: Pick<MxcConfinedChildSpec, "command" | "args" | "cwd">): ContainerRequest {
-  return { ...createMxcExtensionRequest(), command: windowsCommandLine(spec.command, spec.args), workingDirectory: spec.cwd };
+  return createMxcHolderRequest(spec.command, spec.args, spec.cwd);
 }
 
 function fixture() {

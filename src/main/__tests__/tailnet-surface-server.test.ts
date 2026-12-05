@@ -10,10 +10,6 @@ import { DEFAULT_TAILNET_OBSERVER_PORT, TAILNET_OBSERVER_PORT_BLOCKED } from "..
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { useTempDirs as trackTempDirs } from "../../__tests__/test-helpers.js";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import * as windowsRuntime from "@anthropic-ai/sandbox-runtime";
-import * as windowsIntegrity from "../../permissions/srt-win-integrity.js";
-import * as sandboxCapability from "../../permissions/sandbox-capability.js";
-import * as aveHome from "../../shared/ave-home.js";
 import * as sandbox from "../../permissions/asrt-sandbox.js";
 import * as listenerPortPolicy from "../../permissions/tailnet-listener-policy.js";
 import * as portHints from "../tailnet-port-hint.js";
@@ -49,15 +45,6 @@ import {
   type TailscaleCommandResult,
   type TailscaleCommandRunner,
 } from "../tailnet-surface-server.js";
-
-vi.mock(import("@anthropic-ai/sandbox-runtime"), async importOriginal => {
-  const runtime = await importOriginal();
-  return {
-    ...runtime,
-    resolveSrtWin: vi.fn(runtime.resolveSrtWin),
-    checkWindowsSandboxStatusAsync: vi.fn(runtime.checkWindowsSandboxStatusAsync),
-  };
-});
 
 vi.mock(import("node:net"), async importOriginal => {
   const net = await importOriginal();
@@ -127,10 +114,11 @@ afterEach(async () => {
 });
 
 describe("Tailnet observer lifecycle", () => {
-  it("refuses an overridden port in the confined-worker loopback range before starting", async () => {
+  it.each(["first", "interior", "last"] as const)("refuses the %s port in the Windows confined-worker loopback range before starting", async position => {
     const port = DEFAULT_TAILNET_OBSERVER_PORT;
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const range = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue([port - 1, port]);
+    const ranges = { first: [port, port + 2], interior: [port - 1, port + 1], last: [port - 2, port] } as const;
+    const range = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue(ranges[position]);
     try {
       const f = options({
         AVE_TAILNET_OBSERVER: "1",
@@ -154,89 +142,56 @@ describe("Tailnet observer lifecycle", () => {
     }
   });
 
-  it.each(["extended", "unreadable", "stock", "disabled save", "environment-disabled save"] as const)("handles the %s Windows listener case", async installed => {
-    const port = DEFAULT_TAILNET_OBSERVER_PORT;
+  it.each([false, true])("can save a disabled Windows listener with a reserved port (environment disabled: %s)", async disabledByEnvironment => {
+    const port = DEFAULT_TAILNET_OBSERVER_PORT - 1;
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const requested = vi.spyOn(sandboxCapability, "isPluginWorkerConfinementRequestedAtBoot").mockReturnValue(true);
-    // The dependency check passed, but background Windows isolation has not selected the worker yet.
-    const substrate = vi.spyOn(sandboxCapability, "getWindowsSandboxSubstrate").mockReturnValue({
-      mxc: { state: "available" }, windowsBuild: "26100", shells: "mxc", extensions: "none",
-      srtWinReady: true, shellEgressIdentity: "kernel-channel", extensionEgressIdentity: "shared",
-    });
-    const stock = [...sandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE] as [number, number];
-    const configured = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue(stock);
-    const privacy = vi.spyOn(aveHome, "getAveHomePrivacyFailure").mockReturnValue(undefined);
-    const prepare = vi.spyOn(windowsIntegrity, "prepareSrtWinExecutable").mockReturnValue("srt-win.exe");
-    vi.mocked(windowsRuntime.resolveSrtWin).mockReturnValue({ exe: "srt-win.exe", prependArgs: [] });
-    const unreadable = installed !== "stock" && installed !== "extended";
-    const status = vi.mocked(windowsRuntime.checkWindowsSandboxStatusAsync).mockResolvedValue({
-      user: { provisioned: false, groupExists: false, inBuiltinUsers: false, inSandboxGroup: false, hiddenFromLogon: false, credPresent: false, realUserSid: "S-1-5-21-1" },
-      wfp: unreadable ? { state: "cannot-read", filters: 0 } : {
-        state: "installed", filters: 2, portRange: installed === "stock" ? stock : [port, stock[1]],
-      },
-    });
+    const range = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue([port, port + 1]);
+    const refusal = "tailnet-observer-port-confined-worker-range";
     try {
-      if (installed === "disabled save" || installed === "environment-disabled save") {
-        const customPort = port - 1;
-        const dir = makeTempDir();
-        const namespace = {
-          dir, writeJson: (name: string, value: unknown) => writeJsonAtomic(dir, name, value),
-        } as FeatureNamespaceHandle;
-        const read = () => readTailnetObserverConfigFile(namespace);
-        await namespace.writeJson("observer.json", { enabled: true, authorization: TAILNET_IDENTITY, port: customPort });
-        const env = installed === "environment-disabled save" ? { AVE_TAILNET_OBSERVER: "0" } : {};
-        const f = options(env);
-        f.input.dependencies.readConfigFile = read;
-        const starting = maybeStartTailnetObserverServer(f.input);
-        if (installed === "disabled save") await expect(starting).rejects.toThrow("tailnet-observer-confined-range-unverified");
-        else await expect(starting).resolves.toBeNull();
-
-        const service = createTailnetObserverConfigService({
-          pairedSharingBootstrapFailed: () => false,
-          env, readConfigFile: read,
-          writeConfigFile: file => writeTailnetObserverConfigFile(file, namespace),
-          readOwnDeviceAdmission: async () => false,
-          probeEnvironment: async () => tailscaleEnvironment(null),
-        });
-        const saved = (await service.snapshot()).saved;
-        status.mockClear();
-        if (installed === "disabled save") {
-          await expect(service.apply(saved)).rejects.toThrow("tailnet-observer-confined-range-unverified");
-          expect(status).toHaveBeenCalledOnce();
-          status.mockClear();
-        }
-        const enabled = installed === "environment-disabled save";
-        await expect.soft(service.apply({ ...saved, enabled })).resolves.toMatchObject({ restartNeeded: enabled });
-        expect.soft(status).not.toHaveBeenCalled();
-        expect.soft(await read()).toEqual({ ...(enabled ? { enabled } : {}), authorization: TAILNET_IDENTITY, port: customPort });
-        await stopTailnetObserverServer();
-        resetTailnetObserverServerForTests();
-        const rebooted = options(env);
-        rebooted.input.dependencies.readConfigFile = read;
-        await expect.soft(maybeStartTailnetObserverServer(rebooted.input)).resolves.toBeNull();
-        expect.soft(status).not.toHaveBeenCalled();
-        expect(rebooted.startServer).not.toHaveBeenCalled();
-        return;
-      }
-      const f = options({
-        AVE_TAILNET_OBSERVER: "1",
-        AVE_TAILNET_OBSERVER_AUTHORIZATION: CAPABILITY_ENV,
-        AVE_TAILNET_OBSERVER_PORT: String(port),
-      });
+      const dir = makeTempDir();
+      const namespace = {
+        dir, writeJson: (name: string, value: unknown) => writeJsonAtomic(dir, name, value),
+      } as FeatureNamespaceHandle;
+      const read = () => readTailnetObserverConfigFile(namespace);
+      await namespace.writeJson("observer.json", { enabled: true, authorization: TAILNET_IDENTITY, port });
+      const env = disabledByEnvironment ? { AVE_TAILNET_OBSERVER: "0" } : {};
+      const f = options(env);
+      f.input.dependencies.readConfigFile = read;
       const starting = maybeStartTailnetObserverServer(f.input);
-      if (installed === "stock") {
-        await expect(starting).resolves.toEqual({ port });
+      if (disabledByEnvironment) {
+        await expect(starting).resolves.toBeNull();
+        expect(range).not.toHaveBeenCalled();
       } else {
-        const reason = installed === "extended" ? "tailnet-observer-port-confined-worker-range"
-          : "tailnet-observer-confined-range-unverified";
-        await expect(starting).rejects.toThrow(reason);
-        expect(getTailnetObserverRuntimeState().lastStartError).toBe(reason);
-        expect(f.startServer).not.toHaveBeenCalled();
+        await expect(starting).rejects.toThrow(refusal);
+        expect(getTailnetObserverRuntimeState().lastStartError).toBe(refusal);
       }
-      expect(status).toHaveBeenCalledOnce();
+      expect(f.startServer).not.toHaveBeenCalled();
+
+      const service = createTailnetObserverConfigService({
+        pairedSharingBootstrapFailed: () => false,
+        env, readConfigFile: read,
+        writeConfigFile: file => writeTailnetObserverConfigFile(file, namespace),
+        readOwnDeviceAdmission: async () => false,
+        probeEnvironment: async () => tailscaleEnvironment(null),
+      });
+      const saved = (await service.snapshot()).saved;
+      if (!disabledByEnvironment) {
+        await expect(service.apply(saved)).rejects.toThrow(refusal);
+        expect(await read()).toEqual({ enabled: true, authorization: TAILNET_IDENTITY, port });
+      }
+      range.mockClear();
+      await expect(service.apply({ ...saved, enabled: disabledByEnvironment })).resolves.toMatchObject({ restartNeeded: disabledByEnvironment });
+      expect(await read()).toEqual({ ...(disabledByEnvironment ? { enabled: true } : {}), authorization: TAILNET_IDENTITY, port });
+      await stopTailnetObserverServer();
+      resetTailnetObserverServerForTests();
+      const rebooted = options(env);
+      rebooted.input.dependencies.readConfigFile = read;
+      await expect(maybeStartTailnetObserverServer(rebooted.input)).resolves.toBeNull();
+      expect(range).not.toHaveBeenCalled();
+      expect(rebooted.startServer).not.toHaveBeenCalled();
     } finally {
-      status.mockClear();
-      for (const spy of [prepare, privacy, configured, substrate, requested, platform]) spy.mockRestore();
+      range.mockRestore();
+      platform.mockRestore();
     }
   });
 

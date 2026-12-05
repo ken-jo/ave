@@ -1,7 +1,7 @@
 // The packaged main's release-gate holders: two UI-enabled containers, each behind its own production egress lease
 // and relay, plus a synchronous image replacement access check at the native creation boundary.
 import diagnostics from "node:diagnostics_channel";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import path from "node:path";
@@ -13,6 +13,8 @@ import { MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcWritableDenyAnc
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
+import { mxcHolderCommand } from "../../src/permissions/mxc-holder-command.js";
+import { windowsCommandLine } from "../../src/shared/windows-command-line.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { buildProbeFilesystem } from "./filesystem-policy.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
@@ -113,7 +115,7 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
   shape(policy);
   return {
     command: [executable, ...args].map(windowsQuote).join(" "),
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: policy.enumeratePaths } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
     workingDirectory, environment: safeEnvironment(environmentRoot), inheritDefaultEnvironment: false,
     filesystem: policy.filesystem,
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: proxyUrl } },
@@ -199,7 +201,17 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     const overlap = await overlapAttempt(context, request("overlap", leaseA.url));
     emit({ event: "overlap-result", ...overlap });
     const startHolder = async (holder: "a" | "b", proxyUrl: string) => {
-      const child = await spawnMxcExtensionProcessForDiagnostics(request(holder, proxyUrl), { onLifecycle: pinningLifecycle(context, holder) });
+      const directory = holder === "a" ? runDirectory : path.join(runDirectory, holder);
+      const mode = holder === "a" ? "release-gate" : "release-gate-peer";
+      const args = [path.join(directory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
+      const home = path.join(directory, "home"), temp = path.join(directory, "temp");
+      await Promise.all([mkdir(home), mkdir(temp)]);
+      const bootstrap = path.join(path.dirname(process.execPath), "resources", "windows-job", process.arch, "ave-job.exe");
+      const wrapped = request(holder, proxyUrl);
+      wrapped.command = mxcHolderCommand(bootstrap, windowsCommandLine(process.execPath, args));
+      wrapped.filesystem!.readonlyPaths!.push(bootstrap);
+      Object.assign(wrapped.environment!, { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp, TMPDIR: temp });
+      const child = await spawnMxcExtensionProcessForDiagnostics(wrapped, { onLifecycle: pinningLifecycle(context, holder) });
       owned.push(child);
       const finish = observeManagedProcess(child);
       child.stderr.resume();
