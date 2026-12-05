@@ -663,11 +663,19 @@ it.runIf(process.platform === "linux")("shares newly created temp entries with t
   await requireSandboxCases(context);
   const root = mkdtempSync(join(tmpdir(), "ave-shared-temp-"));
   temporaryRoots.push(root);
-  const target = join(root, "shared");
+  const cwd = join(root, "workspace");
+  const scratch = join(root, "scratch");
+  mkdirSync(cwd);
+  mkdirSync(scratch);
+  const target = join(scratch, "shared");
+  const write = `printf shared > ${shellQuote(target)}`;
   await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
-  const run = (command: string) => runNativePosixShell({ cwd: root, command });
+  const run = (command: string) => runNativePosixShell({ cwd, command, writeRoots: [cwd, scratch] });
   try {
-    const first = await run(`printf shared > ${shellQuote(target)}`);
+    const withoutScratch = await runNativePosixShell({ cwd, command: write });
+    expect(withoutScratch.status).not.toBe(0);
+    expect(fs.existsSync(target)).toBe(false);
+    const first = await run(write);
     expect(first.status, first.stderr).toBe(0);
     expect(execFileSync("cat", [target], { encoding: "utf8" })).toBe("shared");
     const second = await run(`cat ${shellQuote(target)}`);
