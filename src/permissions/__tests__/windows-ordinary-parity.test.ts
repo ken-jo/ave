@@ -1,13 +1,14 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
+import { mxcFixtureBootstrapPath } from "../../__tests__/support/mxc-supervisor.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { pluginChildEntryPath } from "../../__tests__/support/plugin-child-entry.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -28,6 +29,7 @@ import { acceptHostOverLoopback, relayStdioOverLoopback } from "../../plugins/is
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { spawnMxcConfinedChild } from "../confined-child.js";
@@ -35,6 +37,7 @@ import { ExtensionStartConsentRequiredError, listPendingExtensionStarts, settleP
 import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { mxcSupervisorEnvironment } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
+import { mxcHolderCommand } from "../mxc-holder-command.js";
 import { registerMxcHolderLifetime } from "../mxc-holder-lifetime.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
 import { bootstrapMxcSupervisor } from "../mxc-supervisor-bootstrap.js";
@@ -50,7 +53,7 @@ import {
 import { registerMxcReleaseGateEvidence } from "../windows-extension-release-gate.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
 
-const fixtureExecutable = () => process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
+const fixtureExecutable = () => realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
 
 const observed = vi.hoisted(() => ({
   events: [] as string[], next: 0, fail: false, childEntry: undefined as string | undefined,
@@ -89,6 +92,20 @@ vi.mock("node:fs", async importActual => {
   } };
 });
 
+function fixtureBootstrap(): string {
+  if (observed.rankRoot === undefined) throw new Error("No holder fixture root");
+  return mxcFixtureBootstrapPath(join(observed.rankRoot, "resources"));
+}
+
+function stageFixtureBootstrap(): void {
+  const bootstrap = fixtureBootstrap();
+  mkdirSync(dirname(bootstrap), { recursive: true });
+  writeFileSync(bootstrap, "holder bootstrap fixture");
+}
+
+vi.mock("../mxc-holder-bootstrap.js", async () =>
+  (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(fixtureBootstrap));
+
 vi.mock("../mxc-runtime-root.js", async importActual => {
   const actual = await importActual<typeof import("../mxc-runtime-root.js")>();
   return {
@@ -115,10 +132,14 @@ vi.mock("../mxc-extension-process.js", async importActual => {
   return { ...actual, spawnMxcExtensionProcess: async (...args: Parameters<typeof actual.spawnMxcExtensionProcess>) => {
     if (!observed.positiveMxc) return actual.spawnMxcExtensionProcess(...args);
     const [request, options] = args;
+    const bootstrap = fixtureBootstrap();
+    expect(request.command).toBe(mxcHolderCommand(bootstrap,
+      windowsCommandLine(fixtureExecutable(), [observed.mxcMcp ? "parity-mcp" : "fixture"])));
+    expect(request.filesystem?.readonlyPaths).toContain(bootstrap);
     options.beforeSupervisor();
     observed.events.push("prepare supervisor");
     const root = observed.rankRoot;
-    const footprint = options.paths.map(path => root && path.toLowerCase().startsWith(root.toLowerCase())
+    const footprint = options.paths.map(path => win32.relative(path, bootstrap) === "" ? "<bootstrap>" : root && path.toLowerCase().startsWith(root.toLowerCase())
       ? `<root>${path.slice(root.length).replace(/\b[0-9a-f]{32}\b/giu, "<staging>")}` : "<runtime>");
     observed.events.push(`footprint ${footprint.join(",")}`);
     const target = observed.mxcMcp ? makeFixtureTarget("mxc", "parity-mcp", false) : undefined;
@@ -183,8 +204,10 @@ vi.mock("../asrt-sandbox.js", async importActual => {
     admitMxcExtensionFilesystem: (...args: Parameters<typeof actual.admitMxcExtensionFilesystem>) => {
       if (!observed.rankRoot) return actual.admitMxcExtensionFilesystem(...args);
       const root = observed.rankRoot;
+      const bootstrap = fixtureBootstrap();
+      expect(args[0].allowRead).toContain(bootstrap);
       return {
-        model: mxcPolicyModel({ allowRead: observed.positiveMxc ? [dirname(fixtureExecutable())] : [],
+        model: mxcPolicyModel({ allowRead: observed.positiveMxc ? [dirname(fixtureExecutable()), bootstrap] : [],
           allowWrite: observed.positiveMxc ? args[0].allowWrite ?? [] : [join(root, "project")],
           denyRead: [], denyWrite: [], requiredWriteDenies: observed.positiveMxc ? [] : [join(root, "project", ".ave", "commands")], protectedFloor: [] }),
         configuredWriteDenies: [], assertStillValid() {},
@@ -400,6 +423,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
         setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
         setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         if (name === "required isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
+        stageFixtureBootstrap();
         for (const path of [join(cwd, ".ave"), data, join(root, "storage"), launch.home, launch.temp]) mkdirSync(path, { recursive: true });
         await turnExtensionPolicyContext.run(policy, async () => {
           if (caller === "MCP") {
@@ -605,6 +629,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
       windowsBuild: null, mxc: { state: "available" } });
     try {
+      stageFixtureBootstrap();
       for (const path of [cwd, launch.home, launch.temp]) mkdirSync(path, { recursive: true });
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());

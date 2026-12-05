@@ -1,7 +1,7 @@
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 // Run each escape against the real factory, permissions, audit sink and confinement; controls must prove the probe works.
 // Required sandbox cases fail if unavailable; unmeasured controls never count as passes.
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach, type TestContext } from "vitest";
 
 let permissionEvents: ReturnType<typeof collectPermissionEvents>;
 beforeEach(() => { permissionEvents = collectPermissionEvents(); });
@@ -38,7 +38,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/support/host-runtime.js";
 import { requireMxcCapability } from "../../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../../__tests__/support/mxc-supervisor.js";
-import { stageMxcSupervisor } from "../../../__tests__/support/mxc-supervisor-install.js";
+import { mxcFixtureBootstrapSha256, stageMxcSupervisor } from "../../../__tests__/support/mxc-supervisor-install.js";
 import { installIncompatibleSecurityModule } from "../../../__tests__/support/windows-powershell-fixtures.js";
 import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
 import { planWindowsSandbox } from "../../../boot/steps/windows-sandbox-plan.js";
@@ -394,8 +394,8 @@ function contextFor(installed: Installed, host: ProductionHost, config: Record<s
 }
 
 /** Start the real Windows holder route with a fixture install record and the sealed supervisor payload. */
-async function initializeWindowsHolderRoute(): Promise<void> {
-  const mxc = await requireMxcCapability(reason => { throw new Error(String(reason)); });
+async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<void> {
+  const mxc = await requireMxcCapability(skip);
   establishMxcRuntimeRoot();
   if (windowsRuntime === undefined) {
     const programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles;
@@ -408,7 +408,7 @@ async function initializeWindowsHolderRoute(): Promise<void> {
     windowsRuntime = { executable: join(windowsInstall, "node.exe"), resourcePath, childEntryPath };
   }
   const executable = process.execPath;
-  const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+  const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, mxcFixtureBootstrapSha256(windowsRuntime.resourcePath));
   releaseWindowsHolderRoute = () => {
     process.execPath = executable;
     configureHostResources(HOST_RESOURCES);
@@ -438,9 +438,8 @@ async function spawnInstalled(
   config: Record<string, unknown> = {},
   { wrapped = true }: { readonly wrapped?: boolean } = {},
 ): Promise<Spawned> {
-  if (wrapped) {
-    if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute();
-    else await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  if (wrapped && !WINDOWS_HOLDER_ROUTE) {
+    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
   }
   const host = productionHost(installed, config);
   let stdout = "";
@@ -798,8 +797,9 @@ describe("the controls, which must hold before any escape is asserted", () => {
 describe("the four escapes, against the production factory", () => {
   it.runIf(CONFINEMENT_PLATFORM)(
     "1a/1b: reads nothing of the host's secrets or a neighbour's data, and the gate denies the foreign key under the spawn-bound id",
-    async () => {
-      if (!WINDOWS_HOLDER_ROUTE && !(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.secrets, "the secrets control did not hold").toBe("held");
       const spawned = await spawnInstalled(staged.fixture);
       try {
@@ -922,12 +922,12 @@ describe("the four escapes, against the production factory", () => {
 
   it.runIf(CONFINEMENT_PLATFORM)(
     "1c: refuses the spawn when the declared write grant names the secrets directory, and no child exists",
-    async () => {
-      if (!WINDOWS_HOLDER_ROUTE && !(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.secrets, "the secrets control did not hold").toBe("held");
       let observed = false;
-      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute();
-      else await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      if (!WINDOWS_HOLDER_ROUTE) await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
       const config = { escapeDir: staged.secretsDir };
       const host = productionHost(staged.fixture, config);
       const factory = createOutOfProcessPluginFactory({
@@ -951,8 +951,9 @@ describe("the four escapes, against the production factory", () => {
 
   it.runIf(CONFINEMENT_PLATFORM)(
     "2: reaches no listener directly, and hostFetch refuses the undeclared host before any socket",
-    async () => {
-      if (!WINDOWS_HOLDER_ROUTE && !(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.network, "the network control did not hold").toBe("held");
       const [firstProxyPort, lastProxyPort] = getWindowsProxyPortRange();
       const destinationInProxyRange = process.platform === "win32" && listenerPort >= firstProxyPort && listenerPort <= lastProxyPort;
@@ -1023,8 +1024,9 @@ describe("the four escapes, against the production factory", () => {
 
   it.runIf(CONFINEMENT_PLATFORM)(
     "4: a patched child leaves host objects and connection identity intact",
-    async () => {
-      if (!WINDOWS_HOLDER_ROUTE && !(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.patch, "the patch control did not hold").toBe("held");
       const hostFetch = globalThis.fetch;
       const table = HOSTAPI_DISPATCH_TABLE;

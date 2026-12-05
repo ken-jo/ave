@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
 
@@ -14,6 +14,8 @@ vi.mock("../mxc-runtime-root.js", async (original) => ({
   ...await original<typeof import("../mxc-runtime-root.js")>(),
   mxcStagingParent: (await import("../../__tests__/support/mxc-staging-parent.js")).suiteMxcStagingParent,
 }));
+vi.mock("../mxc-holder-bootstrap.js", async () =>
+  (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(() => fixtureBootstrap()));
 vi.mock("../asrt-sandbox.js", async (original) => {
   const actual = await original<typeof import("../asrt-sandbox.js")>();
   const { mxcPolicyModel } = await import("../../__tests__/support/mxc-policy-rows.js");
@@ -71,7 +73,7 @@ const { planWindowsExtensionHolder } = await import("../mxc-extension-readiness.
 const { MxcWritableDenyAncestorError } = await import("../mxc-extension-errors.js");
 const { drainMxcHolderLifetimes, liveMxcPluginChildHolder } = await import("../mxc-holder-lifetime.js");
 const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
-const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-supervisor.js");
+const { MXC_RELEASE_GATE_EVIDENCE, mxcFixtureBootstrapPath } = await import("../../__tests__/support/mxc-supervisor.js");
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { spawnMxcPluginChild } = await import("../../plugins/isolation/mxc-plugin-child.js");
 const { resolvePluginPaths } = await import("../../plugins/plugin-paths.js");
@@ -82,6 +84,8 @@ const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { __resetActiveWrappedWorkersForTest, spawnWorker } = await import("../worker-spawn.js");
 
 const PLUGIN = "example-plugin";
+const bootstrapRoot = (): string => join(aveHome(), "..", "native-parent-bootstrap");
+const fixtureBootstrap = (): string => mxcFixtureBootstrapPath(bootstrapRoot());
 
 // Windows path admission runs through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
@@ -104,6 +108,8 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     state.openLease.mockClear();
     __resetActiveWrappedWorkersForTest();
     unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+    mkdirSync(dirname(fixtureBootstrap()), { recursive: true });
+    writeFileSync(fixtureBootstrap(), "holder bootstrap fixture");
     for (const dir of [join(pluginRoot(), "gen"), join(dataDir(), "cache"), join(dataDir(), "models"), join(pluginRoot(), "socket"), work()]) {
       mkdirSync(dir, { recursive: true });
     }
@@ -112,6 +118,7 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     await drainMxcHolderLifetimes();
     unregisterReleaseGate();
     rmSync(work(), { recursive: true, force: true });
+    rmSync(bootstrapRoot(), { recursive: true, force: true });
     vi.unstubAllEnvs();
   });
 

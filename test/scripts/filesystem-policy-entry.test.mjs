@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   isArrowFunction, isAwaitExpression, isBinaryExpression, isBlock, isCallExpression, isElementAccessExpression, isFunctionDeclaration,
-  isIdentifier, isIfStatement, isImportSpecifier, isPropertyAccessExpression, isStringLiteral, isTypeQueryNode,
+  isIdentifier, isIfStatement, isImportSpecifier, isPropertyAccessExpression, isStringLiteral, isThrowStatement, isTypeQueryNode,
   isVariableDeclaration, isVariableStatement, SyntaxKind,
 } from "typescript/unstable/ast";
 import { parseSourceTexts } from "../../scripts/lib/ts7-ast.mjs";
@@ -231,7 +231,13 @@ function assertContainerAdmission(source) {
   assertPlatformArm(platform.elseStatement.expression, "linuxRows", "linuxAdmission");
   const windows = platform.elseStatement.elseStatement;
   assert.ok(windows && isBlock(windows));
-  const [admit] = windows.statements;
+  const [bootstrapGuard, admit] = windows.statements;
+  assert.ok(bootstrapGuard && isIfStatement(bootstrapGuard) && !bootstrapGuard.elseStatement
+    && isThrowStatement(bootstrapGuard.thenStatement), "Expected the bootstrap refusal before Windows filesystem admission");
+  const guard = bootstrapGuard.expression;
+  assert.ok(isBinaryExpression(guard) && guard.operatorToken.kind === SyntaxKind.EqualsEqualsEqualsToken
+    && isIdentifier(guard.left) && guard.left.text === "bootstrap"
+    && isIdentifier(guard.right) && guard.right.text === "undefined");
   directCall(initializer(admit, "windows"), "admitMxcExtensionFilesystem");
   assertEffectsFollow(holder, windows, admit, ["rankMxcFilesystem"]);
 
@@ -256,6 +262,7 @@ test("the admission check rejects an alternate creation branch", () => {
       if (seatbeltFloors !== undefined && labels !== undefined) return composeMacPolicy();
       else if (linuxRows !== undefined && linuxAdmission !== undefined) return composeLinuxPolicy();
       else {
+        if (bootstrap === undefined) throw new Error("Missing bootstrap");
         const windows = admitMxcExtensionFilesystem();
         return rankMxcFilesystem(windows.model);
       }

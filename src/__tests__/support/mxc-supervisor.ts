@@ -1,4 +1,5 @@
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
+import { win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../../permissions/mxc-extension-protocol.js";
@@ -7,6 +8,18 @@ import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 
 export const MXC_FIXTURE_BOOTSTRAP = "C:\\Program Files\\Ave\\resources\\windows-job\\x64\\ave-job.exe";
+
+/** The fixture only replaces package resolution and hashing. Holder admission still checks the file identity. */
+export function mxcHolderBootstrapFixture(path: () => string) {
+  return {
+    resolveMxcHolderBootstrap: () => ({ path: path(), sha256: "a".repeat(64) }),
+    assertMxcBootstrapDigest: () => {},
+  };
+}
+
+export function mxcFixtureBootstrapPath(resources: string): string {
+  return win32.join(resources, "windows-job", "x64", "ave-job.exe");
+}
 
 /** Contract fields 8-13 all observed: the install record a test registers in place of the release gate. */
 export const MXC_RELEASE_GATE_EVIDENCE: MxcExtensionReleaseGateEvidence = {

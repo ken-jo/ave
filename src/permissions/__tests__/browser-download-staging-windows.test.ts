@@ -9,11 +9,14 @@ import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { checkSandboxStampTargets } from "../../__tests__/support/ave-home-isolation-guard.js";
 import { withProvidedContext } from "../../__tests__/support/provided-context.js";
+import { mxcFixtureBootstrapPath } from "../../__tests__/support/mxc-supervisor.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { claimRunDir, STALE_RUN_DIR_AGE_MS, sweepStaleRunDirs } from "../../__tests__/support/test-run-dirs.js";
 import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources, getHostResources } from "../../main/host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
+import { mxcHolderCommand } from "../mxc-holder-command.js";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 
@@ -349,6 +352,8 @@ vi.mock("../mxc-runtime-root.js", async (original) => {
   const { simulatedRuntimeRoot } = await import("../../__tests__/support/simulated-win32-drive.js");
   return { ...simulatedRuntimeRoot(await original()), mxcStagingParent: mxcStagingParentFor() };
 });
+vi.mock("../mxc-holder-bootstrap.js", async () =>
+  (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(() => bootstrapPath));
 vi.mock("../mxc-extension-process.js", () => ({ spawnMxcExtensionProcess: (...args: unknown[]) => runtime.nativeSpawn(...args) }));
 vi.mock("../sandbox-capability.js", async (original) => {
   const actual = await original<typeof import("../sandbox-capability.js")>();
@@ -460,6 +465,8 @@ const profileRoot = nativeRoot === null ? "C:\\Users\\alice" : hostPath.join(nat
 const programRoot = nativeRoot === null ? "C:\\Program Files" : hostPath.join(nativeRoot, "programs");
 const launcherPath = `${programRoot}\\app\\resources\\mxc\\x64\\wxc-exec.exe`;
 const nodePath = `${programRoot}\\nodejs\\node.exe`;
+
+const bootstrapPath = mxcFixtureBootstrapPath(hostPath.win32.join(programRoot, "app", "resources"));
 
 function writeDriveFile(path: string): void {
   if (nativeRoot === null) {
@@ -1212,12 +1219,14 @@ describe("the browser download staging folder in a container holder's native req
   beforeEach(async () => {
     runtime.containerBackend = true;
     writeDriveFile(nodePath);
+    writeDriveFile(bootstrapPath);
     const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
     const { MXC_RELEASE_GATE_EVIDENCE, mxcStartRecord } = await import("../../__tests__/support/mxc-supervisor.js");
     unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     runtime.nativeSpawn.mockImplementation(async (request: { filesystem: ContainerFilesystem }, options: { onOwned: (child: unknown) => void; beforeSpawn: () => void }) => {
-      for (const row of pinWindowsPaths([...request.filesystem.readonlyPaths, ...request.filesystem.readwritePaths])) {
-        expect(row).toMatchObject({ exists: true, directory: true });
+      const paths = [...request.filesystem.readonlyPaths, ...request.filesystem.readwritePaths];
+      for (const [index, row] of pinWindowsPaths(paths).entries()) {
+        expect(row).toMatchObject({ exists: true, directory: fold(paths[index] ?? "") !== fold(bootstrapPath) });
         expect(row.canonical).not.toBeNull();
         expect(row.volumeSerial).not.toBeNull();
         expect(row.fileId).not.toBeNull();
@@ -1252,7 +1261,9 @@ describe("the browser download staging folder in a container holder's native req
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fs" },
     });
     try {
-      const sent = lastCall(runtime.nativeSpawn)[0] as { filesystem: ContainerFilesystem; environment?: Record<string, string> };
+      const sent = lastCall(runtime.nativeSpawn)[0] as { command: string; filesystem: ContainerFilesystem; environment?: Record<string, string> };
+      expect(sent.command).toBe(mxcHolderCommand(bootstrapPath, windowsCommandLine(nodePath, ["server.js"])));
+      expect(sent.filesystem.readonlyPaths.map(fold)).toContain(fold(bootstrapPath));
       // The control: the server's own sandbox root is the container's to write.
       expect(containerAccess(sent.filesystem, `${sandboxRoot}\\cache.db`)).toBe("readwrite");
       for (const name of [".vscode", ".agents", ".git"]) {

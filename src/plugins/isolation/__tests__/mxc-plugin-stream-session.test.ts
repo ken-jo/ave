@@ -36,6 +36,7 @@ describe("plugin acceptance fixture over portable process pipes", () => {
       };
       try {
         copyFileSync(new URL("../../../../tools/mxc-probes/plugin-stream-fixture.mjs", import.meta.url), join(directory, "plugin.mjs"));
+        copyFileSync(new URL("../../../../tools/mxc-probes/plugin-stream-payload.mjs", import.meta.url), join(directory, "plugin-stream-payload.mjs"));
         const result = await probePluginStreams(owned, directory, overflow, observeManagedProcess(owned));
         expect(result).toMatchObject({ passed: true, releases: 1, activeWatchers: 0 });
         if (!overflow) {

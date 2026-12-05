@@ -22,7 +22,7 @@ import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { consumeMxcExtensionAdmission, createMxcExtensionAdmission, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
-import { createMxcExtensionRequest } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcHolderRequest } from "../../__tests__/support/mxc-supervisor.js";
 
 const childProcessMock = vi.hoisted(() => ({
   spawn: vi.fn(),
@@ -951,7 +951,7 @@ describe("builtin shell — Windows MXC containers", () => {
     });
     try {
       const issued = {
-        request: createMxcExtensionRequest(), holder: {}, executableIdentity: "a".repeat(64),
+        request: createMxcHolderRequest(), holder: {}, executableIdentity: "a".repeat(64),
         bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
       };
       const holder = createMxcExtensionAdmission(issued);
