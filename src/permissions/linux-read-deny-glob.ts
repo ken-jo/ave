@@ -29,8 +29,16 @@ interface ExpandGlobOptions {
 type GlobWalkEntry = Pick<fs.Dirent, "name" | "isDirectory" | "isSymbolicLink">;
 /** What listing a real directory gave, its entries with their types or the
  *  error that has it denied whole: a second position, or a second pattern,
- *  reads the same answer. */
-export type GlobWalkListings = Map<string, GlobWalkEntry[] | Error>;
+ *  reads the same answer. Entries that only a shorter name could list, after
+ *  the real path failed, keep that failure beside them: the directory is
+ *  denied whole by every pattern that reads them, and a walk from the root
+ *  refuses it, whichever pattern listed it first. */
+export type GlobWalkListings = Map<string, GlobWalkEntry[] | Error | UnreadListing>;
+/** A listing made through a shorter name after the real path failed. */
+interface UnreadListing {
+  entries: GlobWalkEntry[];
+  realPathError: unknown;
+}
 type GlobWalkOptions = ExpandGlobOptions & {
   withDirectoryForm?: boolean;
   followSymlinkedDirectories?: boolean;
@@ -328,7 +336,7 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
     short: string,
     call: (name: string) => T,
     absent: (error: unknown) => boolean,
-    unread: () => void,
+    unread: (error: unknown) => void,
   ): T => {
     try {
       return call(real);
@@ -344,7 +352,7 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
         log.debug(
           `[Sandbox] ${real} could not be read for glob pattern ${globPath}, so it is covered whole, whatever ${short} leads to: ${first}`,
         );
-        unread();
+        unread(first);
       }
       return answer;
     }
@@ -453,7 +461,9 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
     if (fresh.length === 0) continue;
     yield;
     // Once. What one pattern denies is denied for the whole configuration, so
-    // what the short name listed is kept for the next pattern like any other.
+    // what the short name listed is kept for the next pattern, together with
+    // the failure of the real path: each pattern that reads it denies the
+    // directory whole, and a walk from the root refuses it.
     const denyWhole = () => {
       if (record.unlisted) return;
       record.unlisted = true;
@@ -464,16 +474,30 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
     try {
       const known = listings.get(real);
       if (known instanceof Error) throw known;
-      entries =
-        known ??
-        onRealPath(
+      if (known === undefined) {
+        let realPathError: unknown;
+        let unread = false;
+        entries = onRealPath(
           real,
           frame.short,
           (p) => listEntries(p, real),
           (err) => codeOf(err) === "ENOENT",
-          denyWhole,
+          (err) => {
+            unread = true;
+            realPathError = err;
+            denyWhole();
+          },
         );
-      listings.set(real, entries);
+        listings.set(real, unread ? { entries, realPathError } : entries);
+      } else if (Array.isArray(known)) {
+        entries = known;
+      } else {
+        log.debug(
+          `[Sandbox] ${real} could not be read for glob pattern ${globPath}, so it is covered whole: ${known.realPathError}`,
+        );
+        denyWhole();
+        entries = known.entries;
+      }
     } catch (err) {
       const errorCode = codeOf(err);
       log.debug(`[Sandbox] Error listing ${dir} for glob pattern ${globPath}: ${err}`);

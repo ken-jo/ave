@@ -70,6 +70,18 @@ describe("Linux read-deny glob expansion", () => {
     }
   });
 
+  async function mockListingsWithinFixture(cannotRead: (dir: string) => boolean) {
+    // Expose only the fixture's branch of the real filesystem to the glob walk.
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    return vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
+      if (cannotRead(dir)) throw Object.assign(new Error("Unreadable directory"), { code: "EACCES" });
+      const entries = fs.readdirSync(dir, opts);
+      if (dir === root || !root.startsWith(dir === "/" ? dir : `${dir}/`)) return entries;
+      const branch = posix.relative(dir, root).split("/")[0];
+      return entries.filter(entry => entry.name === branch);
+    }) as typeof readdirSync);
+  }
+
   it.runIf(process.platform !== "win32")("projects a root-anchored user deny inside and outside saved sessions", async () => {
     const { projectLinuxSavedSessionDenies } = await import("../mxc-linux.js");
     const { posixPolicyLookups } = await import("../mxc-posix.js");
@@ -83,16 +95,8 @@ describe("Linux read-deny glob expansion", () => {
       writeFileSync(join(dir, "history.json"), "");
       writeFileSync(join(dir, "visible.json"), "");
     }
-    // Expose only the fixture's branch of the real filesystem to the glob walk.
-    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
     let unreadable: string | undefined;
-    const listings = vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
-      if (dir === unreadable) throw Object.assign(new Error("Unreadable directory"), { code: "EACCES" });
-      const entries = fs.readdirSync(dir, opts);
-      if (dir === root || !root.startsWith(dir === "/" ? dir : `${dir}/`)) return entries;
-      const branch = posix.relative(dir, root).split("/")[0];
-      return entries.filter(entry => entry.name === branch);
-    }) as typeof readdirSync);
+    const listings = await mockListingsWithinFixture(dir => dir === unreadable);
     vi.stubEnv("AVE_HOME", profile);
     try {
       const rule = "/**/history.json";
@@ -115,6 +119,51 @@ describe("Linux read-deny glob expansion", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  // The shared listing keeps the real path's failure beside what the short
+  // name listed, so the root walk refuses whichever rule listed it first.
+  it.runIf(process.platform !== "win32").each([
+    { order: ["root", "session"] },
+    { order: ["session", "root"] },
+    { order: ["session", "visible", "root"] },
+  ] as const)(
+    "refuses an unreadable directory first listed through a shorter link (rules $order)",
+    async ({ order }) => {
+      const { projectLinuxSavedSessionDenies } = await import("../mxc-linux.js");
+      const { posixPolicyLookups } = await import("../mxc-posix.js");
+      const profile = join(root, "profile");
+      const session = join(profile, "sessions", "first");
+      const target = join(root, "long-physical-name-for-the-external-directory");
+      const link = join(session, "link");
+      mkdirSync(session, { recursive: true });
+      mkdirSync(target);
+      writeFileSync(join(target, "history.json"), "");
+      symlinkSync(target, link, "dir");
+      expect(link.length).toBeLessThan(target.length);
+      const listings = await mockListingsWithinFixture(dir => dir === target);
+      vi.stubEnv("AVE_HOME", profile);
+      try {
+        const named = {
+          root: "/**/history.json",
+          session: `${session}/**/history.json`,
+          visible: `${session}/**/visible.json`,
+        };
+        const rules = order.map(rule => named[rule]);
+        const projected = projectLinuxSavedSessionDenies({
+          denyRead: rules, userDenyRead: rules, grants: [session],
+          lookups: posixPolicyLookups(root, false), signal: new AbortController().signal,
+        });
+        // The root walk may reach the directory by either name first.
+        const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        await expect(projected).rejects.toThrow(new RegExp(
+          `^Cannot resolve Linux container read deny from (${literal(target)}|${literal(link)}): ${literal(named.root)}$`,
+        ));
+      } finally {
+        listings.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("yields to the event loop and checks cancellation before resuming", async () => {
     const { finishInTurns } = await import("../linux-read-deny-glob.js");
