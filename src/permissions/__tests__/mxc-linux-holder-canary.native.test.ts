@@ -9,7 +9,8 @@ import {
   isLinuxSocketFilterProven,
 } from "../mxc-linux.js";
 import {
-  __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, setContainerShellSubstrate,
+  __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
+  setActiveSandboxCapability, setContainerShellSubstrate, setLinuxHolderSupport,
   setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot,
 } from "../sandbox-capability.js";
 
@@ -59,8 +60,10 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     cache = currentMxcRuntimeHost().cacheHome;
   });
   afterEach(() => {
+    __resetActiveSandboxCapabilityForTest();
     __resetContainerShellSubstrateForTest();
     __resetSandboxRequestedAtBootForTest();
+    setLinuxHolderSupport(undefined);
     setProvenLinuxHolderRoute(undefined);
     _forgetMxcRuntimeRootForTest(cache);
     vi.unstubAllEnvs();
@@ -99,11 +102,14 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     }
     setContainerShellSubstrate("linux", shell);
     setShellSandboxRequestedAtBoot(true);
+    expect(isLinuxSocketFilterProven()).toBe(false);
+    setActiveSandboxCapability({ kind: "asrt", platform: "linux", confidence: "verified", reason: "Runtime ready" });
     expect(isLinuxSocketFilterProven()).toBe(shell.state === "available");
     const { route, support } = await detectHostMxcLinuxHolderSupport(resources);
     expect(support.state).toBe("available");
     expect(route).toBeDefined();
     setProvenLinuxHolderRoute(route);
+    setLinuxHolderSupport(support);
     setPluginWorkerConfinementRequestedAtBoot(true);
     expect(isLinuxSocketFilterProven()).toBe(shell.state === "available");
     setShellSandboxRequestedAtBoot(false);

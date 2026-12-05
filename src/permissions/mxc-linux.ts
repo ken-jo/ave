@@ -47,7 +47,7 @@ import {
 } from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
-import { getContainerShellSubstrate, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getHostShellExecutionPlan, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
 import { quoteSandboxWrappedWord as quote } from "./sandbox-wrapped-command.js";
@@ -233,9 +233,10 @@ export function _setLinuxShellProgramsForTest(programs: PinnedMxcLinuxShellProgr
 export function isLinuxSocketFilterProven(): boolean {
   if (process.platform !== "linux") return false;
   const shellRequested = isShellSandboxRequestedAtBoot();
-  const holderRequired = isPluginWorkerConfinementRequestedAtBoot() || isOfflineHolderConfinementActive();
-  const shellPrograms = shellRequested && getContainerShellSubstrate("linux")?.state === "available"
-    ? provenLinuxShellPrograms : undefined;
+  const shellPrograms = detectMxcShellCapability() === undefined ? undefined : provenLinuxShellPrograms;
+  const hookPlan = getHostShellExecutionPlan("default", "hook");
+  const holderRequired = isPluginWorkerConfinementRequestedAtBoot() || isOfflineHolderConfinementActive()
+    || (hookPlan.mode === "asrt" && hookPlan.substrate === "mxc");
   const holderPrograms = holderRequired ? provenLinuxHolderRoute()?.programs : undefined;
   if (shellRequested && shellPrograms === undefined || holderRequired && holderPrograms === undefined) return false;
   if (shellPrograms === undefined && holderPrograms === undefined) return false;
