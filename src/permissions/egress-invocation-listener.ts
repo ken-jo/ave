@@ -4,10 +4,18 @@ import { chmodSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
-import { refuseInvocationListenerConnections, scheduleInvocationListenerRelease } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
+
+// An ended profile can still address its port. Keep it unavailable for reuse while late traffic is dropped.
+const INVOCATION_LISTENER_QUARANTINE_MS = 30 * 60 * 1_000;
+let listenerQuarantineMsForTest: number | undefined;
+
+export function _setListenerQuarantineForTest(ms: number | undefined): void {
+  if (process.env.VITEST !== "true") throw new Error("Quarantine clock overrides require the test runner");
+  listenerQuarantineMsForTest = ms;
+}
 
 // Where the listener forwards, and as whom. Read once per forwarded request.
 interface InvocationProxyUpstream {
@@ -371,13 +379,15 @@ async function openListener(
       // Shed the HTTP callbacks and their invocation authority. The bound sockets only drop connections.
       server.removeAllListeners("request");
       server.removeAllListeners("connect");
-      refuseInvocationListenerConnections(server);
+      server.removeAllListeners("connection");
+      server.on("connection", socket => socket.destroy());
       server.unref();
       hold.unref();
       if (retention === "quarantine") {
-        scheduleInvocationListenerRelease(() => {
+        const timer = setTimeout(() => {
           void release().catch((error: unknown) => log.error(`Could not release quarantined invocation proxy sockets: ${errorMessage(error)}`));
-        });
+        }, listenerQuarantineMsForTest ?? INVOCATION_LISTENER_QUARANTINE_MS);
+        timer.unref();
       }
     })().catch((error: unknown) => {
       // The port may still be bound: a later close tries again.

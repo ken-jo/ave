@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import childProcess, { type ChildProcess } from "node:child_process";
@@ -37,6 +38,11 @@ vi.mock("@anthropic-ai/sandbox-runtime", async original => ({
   grantWindowsAcl: vi.fn(), revokeWindowsAcl: vi.fn(),
   getWindowsSandboxUserStatus: vi.fn(() => ({ provisioned: true, credPresent: true, sid: "S-1-5-21-100-200-300-1001" })),
 }));
+vi.mock("../windows-wrap-utils.js", async () => {
+  const utilities = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js");
+  return { windowsWrapUtils: () => utilities };
+});
+
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async original => ({
   ...await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>(),
   stampWindowsAclAsync: vi.fn().mockResolvedValue(undefined),
@@ -259,3 +265,5 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
       } finally { holder.emit("exit", 0, null); }
     });
 });
+
+withSourceHostResources();

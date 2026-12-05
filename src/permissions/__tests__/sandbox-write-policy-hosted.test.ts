@@ -107,8 +107,8 @@ vi.mock("../../shared/policy-home.js", async original => {
 
 vi.mock("node:os", async original => ({ ...(await original<typeof import("node:os")>()) }));
 
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js", async original => {
-  const actual = await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js")>();
+vi.mock("../sandbox-path-spelling.js", async original => {
+  const actual = await original<typeof import("../sandbox-path-spelling.js")>();
   const paths = await vi.importActual<typeof import("node:path")>("node:path");
   return { ...actual, normalizePathForSandbox: (path: string, ...args: unknown[]) => driveFixture.enabled && /^[A-Za-z]:[\\/]/u.test(path)
     ? paths.win32.normalize(path) : Reflect.apply(actual.normalizePathForSandbox, undefined, [path, ...args]) };
@@ -117,6 +117,11 @@ vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js", async ori
 // The package runs outside the module mocks and expands on the host's own fs, where a drive spelling is one over-long relative name.
 // On a POSIX host each drive-spelled row is expanded at its backing file and named back on the drive. A host-spelled row is one the
 // test spells at the backing files itself, and is expanded there as given.
+vi.mock("../windows-wrap-utils.js", async () => {
+  const utilities = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js");
+  return { windowsWrapUtils: () => utilities };
+});
+
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async original => {
   const actual = await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>();
   const onDrive = (path: string): boolean => /^[A-Za-z]:[\\/]/u.test(path);
@@ -298,12 +303,7 @@ describe("hosted write policy spellings", () => {
     if (platform === "darwin") {
       expect(writeDenies).toContain(join(root, ".ave", "diff-cache"));
       for (const path of nonCoveringDenies) expect(writeDenies).toContain(path);
-      // The host's own scripts and the vendored broker stay denied, each by its one native spelling.
-      if (hostPlatform !== "win32") {
-        for (const path of [String.raw`C:\ave\dist\skill-scripts`, String.raw`C:\ave\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win`]) {
-          expect(writeDenies).toContain(path);
-        }
-      }
+      if (hostPlatform !== "win32") expect(writeDenies).toContain(String.raw`C:\ave\dist\skill-scripts`);
       // No row is a host path re-rooted under the fixture's cwd.
       for (const entry of writeDenies ?? []) expect((typeof entry === "string" ? entry : entry.path).split("hosted-checkout-").length).toBeLessThanOrEqual(2);
       // These are the rows the POSIX budget (sandbox-write-policy.ts) counts. A fit by a few bytes fails on a longer checkout or the next floor name,

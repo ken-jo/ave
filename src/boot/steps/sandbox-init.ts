@@ -323,6 +323,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         recordWindows("none", true);
         recordGate("degrade", "degrade-ave-home-privacy-failed", [privacyFailure.reason], ["ave-home-privacy-failed"]);
       } else {
+        let unsubscribeDenyMonitor: (() => void) | undefined;
         try {
           const workerAllowlists = await buildWorkerEgressAllowlists();
           const { setWorkerEgressAllowlists, createEgressAskRuntimeCallback } = await import(
@@ -418,7 +419,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               import("../../permissions/egress-deny-monitor.js"),
               import("../../permissions/egress-logging.js"),
             ]);
-            await startEgressDenyMonitor({
+            unsubscribeDenyMonitor = await startEgressDenyMonitor({
               subscribe: subscribeAsrtViolations,
               emit: emitSandboxAudit,
               capability: detectSandboxCapability,
@@ -502,6 +503,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             windowsStart === "proxy-only" ? "activate-windows-mxc-proxy-only" : decision.reason,
           );
         } catch (initErr) {
+          unsubscribeDenyMonitor?.();
           startupSignal?.throwIfAborted();
           if (initErr instanceof PosixBootRefusalError) throw initErr;
           const boundaryFailure = process.platform === "win32" ? aveHomeBoundaryFailure(initErr) : undefined;

@@ -118,6 +118,7 @@ export function rewriteAsarPathToUnpacked(pathValue: string): string {
 
 // Every initialization, dependency and grant helper must receive the explicit trusted binary path; implicit resolution could execute a planted workspace broker. Resolve the unpacked architecture payload synchronously and pin layout equality with the package export.
 export function getVendoredSrtWinExePath(): string {
+  if (process.platform !== "win32") throw new Error("The Windows broker requires Windows");
   const packageJson = createRequire(import.meta.url).resolve(
     "@anthropic-ai/sandbox-runtime/package.json",
   );
@@ -301,6 +302,7 @@ function refreshTailnetPortDenies(manager: Awaited<ReturnType<typeof loadSandbox
 onTailnetListenerPortsChanged(() => refreshTailnetPortDenies(loadedSandboxManagerForRelease));
 // Configuration and identity of the live relay-only session.
 let containerOnlyConfig: SandboxRuntimeConfig | undefined;
+const posixViolationSubscriptions = new Set<() => void>();
 
 function wrapRuntimeAbsent(): boolean {
   return process.platform !== "win32" || containerOnlyConfig !== undefined;
@@ -1369,11 +1371,13 @@ function applySandboxFilesystemPolicy(
 
 // Dynamically import the ESM-only ASRT package. Kept in one place so the dynamic-import shape (and the ESM-in-Electron rationale above) lives in a single spot. Resolved lazily — importing this module has no side effects.
 async function loadSandboxManager() {
+  if (process.platform !== "win32") throw new Error("The wrap manager requires Windows");
   const mod = await import("@anthropic-ai/sandbox-runtime");
   return mod.SandboxManager;
 }
 
 async function loadWindowsSandboxRuntime() {
+  if (process.platform !== "win32") throw new Error("The account runtime requires Windows");
   return await import("@anthropic-ai/sandbox-runtime");
 }
 
@@ -3047,7 +3051,7 @@ function logResetRows(report: SandboxResetReport | undefined): void {
   }
 }
 
-// Forget a just-initialized ASRT singleton after the runtime probe fails. `active` is not set until after the probe, but the manager may already own proxy/helper state; reset it best-effort without masking the typed failure.
+// Release a Windows runtime whose startup failed. `active` is not set until after the probe, but the manager may already own proxy/helper state; reset it best-effort without masking the typed failure.
 async function discardFailedAsrtInitialization(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>> | undefined,
 ): Promise<void> {
@@ -3172,7 +3176,8 @@ export async function initializeAsrtSandbox(
       active = true;
       return { isCurrent: () => active && sandboxSession === session };
     }
-    const trustedSettings = process.platform === "win32" && queryWindowsDocumentsPath !== undefined
+    if (process.platform !== "win32") throw new Error("The OS sandbox is unavailable on this platform");
+    const trustedSettings = queryWindowsDocumentsPath !== undefined
       ? { ...settings, resolveWindowsDocumentsPath: await resolveWindowsDocumentsPath(queryWindowsDocumentsPath, startupSignal) }
       : settings;
     return await initializeSandboxRuntime(trustedSettings, askCb, enableLogMonitor, startupSignal, queryWindowsDocumentsPath);
@@ -3194,11 +3199,8 @@ async function initializeSandboxRuntime(
     assertAveHomePrivacyForConfinement();
   }
   // Containers confine this session's Windows children, so only the egress relay serves them: the wrap runtime stays unloaded.
-  const isWindows = process.platform === "win32";
-  const runtime = isWindows && trustedSettings.windows?.externalConfinement !== true
-    ? await loadWindowsSandboxRuntime()
-    : undefined;
-  const SandboxManager = isWindows ? runtime?.SandboxManager : await loadSandboxManager();
+  const runtime = trustedSettings.windows?.externalConfinement !== true ? await loadWindowsSandboxRuntime() : undefined;
+  const SandboxManager = runtime?.SandboxManager;
   startupSignal?.throwIfAborted();
   const backgroundInitialization = process.platform === "win32"
     && trustedSettings.windows?.backgroundInitialization === true
@@ -3219,7 +3221,6 @@ async function initializeSandboxRuntime(
   _workerUnixSocketDirs.clear();
   try {
     useAppOwnedSandboxTempRoot();
-    if (process.platform !== "win32") await gatherWindowsReadDenyEvidence(trustedSettings);
     startupSignal?.throwIfAborted();
     const config = buildSandboxConfig(withWorkerUnixSockets(trustedSettings), gatherWindowsReadDenyEvidence, snapshotWindowsLiveGrants(sandboxSession));
     fullConfig = config;
@@ -3274,10 +3275,7 @@ async function initializeSandboxRuntime(
     await discardFailedAsrtInitialization(SandboxManager);
     throw windowsAclBudgetError(error, configuredDenies);
   }
-  // macOS and Linux once their holder route is on: extensions run as holders or, consented, unconfined; never on the wrap.
-  holderConfinementIsExternal = process.platform === "win32"
-    ? initialSettings.windows?.externalConfinement === true
-    : (process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform);
+  holderConfinementIsExternal = initialSettings.windows?.externalConfinement === true;
   loadedSandboxManagerForRelease = SandboxManager;
   active = true;
   const isCurrent = (): boolean => active && sandboxSession === session;
@@ -3669,6 +3667,7 @@ export function computeDynamicEndpointHosts(
 
 // Only host-allocated socket directories may update shared policy; never accept plugin/manifest/server paths. Register before wrapping, refcount holders and preserve trusted base config. macOS needs a directory subpath; Linux needs AF_UNIX plus the writable bind, since per-command network overrides are inert.
 export async function registerWorkerUnixSocketDir(socketDir: string, holder: object): Promise<void> {
+  assertWrapRuntime("registerWorkerUnixSocketDir");
   if (!active || _baseTrustedSettings === undefined) {
     throw new Error(
       "registerWorkerUnixSocketDir: ASRT sandbox is not active (initialize at boot first)",
@@ -3718,6 +3717,7 @@ export async function registerWorkerUnixSocketDir(socketDir: string, holder: obj
 
 // Release one holder of a socket dir's UDS allowance; the last release drops it and pushes the rebuilt SHARED config. Unknown dirs are a no-op. Called by spawnWorker on worker exit/stop and by a plugin child's teardown, so a dead holder's allowance does not linger and a live one's is not dropped.
 export async function unregisterWorkerUnixSocketDir(socketDir: string, holder: object): Promise<void> {
+  if (wrapRuntimeAbsent()) return;
   const entry = _workerUnixSocketDirs.get(socketDir);
   if (entry === undefined || !entry.holders.delete(holder)) return;
   if (entry.holders.size > 0) return;
@@ -4235,7 +4235,7 @@ function assertPrivateHelperGrants(read: readonly string[], write: readonly stri
 
 // Per-command cleanup pass-through (`SandboxManager.cleanupAfterCommand`). Call after a wrapped command finishes.
 export async function cleanupAsrtSandboxAfterCommand(): Promise<void> {
-  if (containerOnlyConfig !== undefined) return;
+  if (wrapRuntimeAbsent()) return;
   const SandboxManager = await loadSandboxManager();
   SandboxManager.cleanupAfterCommand();
 }
@@ -4255,6 +4255,7 @@ async function resetSandboxRuntime(): Promise<void> {
   holderConfinementIsExternal = false;
   const containerOnly = wrapRuntimeAbsent();
   clearPosixRelayCapability();
+  for (const unsubscribe of posixViolationSubscriptions) unsubscribe();
   containerOnlyConfig = undefined;
   // Reset base settings and live socket holders so reinitialization cannot inherit stale allowances.
   _baseTrustedSettings = undefined;
@@ -4294,6 +4295,7 @@ async function resetSandboxRuntime(): Promise<void> {
 // teardown; the release then stays pending, so the private helper copy is kept for the runtime's exit handler and the next boot's recovery
 // to retry.
 async function resetWrapRuntime(): Promise<void> {
+  if (process.platform !== "win32") throw new Error("Wrap reset requires Windows");
   const SandboxManager = await loadSandboxManager();
   try {
     logResetRows(await SandboxManager.reset());
@@ -4308,11 +4310,14 @@ async function resetWrapRuntime(): Promise<void> {
 // Windows the session's ACEs are revoked and restored now rather than by the next boot's recovery. A failure propagates to the caller's shutdown outcome.
 export async function releaseAsrtSandboxForExit(): Promise<void> {
   // An initializing owner can already hold proxies or bridges without an active capability.
-  if (active || sandboxInitializationPending || sandboxResetPending !== undefined) await resetAsrtSandbox();
+  if (active || sandboxInitializationPending || sandboxResetPending !== undefined || posixViolationSubscriptions.size > 0) {
+    await resetAsrtSandbox();
+  }
 }
 
 // Introspection: whether the current platform supports ASRT sandboxing. Pass-through to `SandboxManager.isSupportedPlatform`.
 export async function isAsrtSandboxSupported(): Promise<boolean> {
+  if (process.platform !== "win32") throw new Error("Wrap support inspection requires Windows");
   const SandboxManager = await loadSandboxManager();
   return SandboxManager.isSupportedPlatform();
 }
@@ -4325,7 +4330,7 @@ export async function annotateWithSandboxViolations(
   notices: readonly string[] = [],
 ): Promise<string> {
   const joined = [text, ...new Set(notices)].filter(Boolean).join("\n");
-  const wrapped = containerOnlyConfig !== undefined ? joined
+  const wrapped = wrapRuntimeAbsent() ? joined
     : (await loadSandboxManager()).annotateStderrWithSandboxFailures(commandId, joined);
   // A contained route's refusals are the relay's records, in the same block.
   const relayed = egressRelayViolationLines(commandId);
@@ -4347,7 +4352,7 @@ export async function annotateWithSandboxViolations(
  * Proxy denials and transport errors are separate policy decisions, never a host retry signal. */
 export async function filesystemSandboxBlockForCommand(commandId: string, command: string, cwd: string): Promise<SandboxBlock | undefined> {
   assertCommandId("filesystemSandboxBlockForCommand", commandId);
-  if (containerOnlyConfig !== undefined) return undefined;
+  if (wrapRuntimeAbsent()) return undefined;
   const SandboxManager = await loadSandboxManager();
   const records = SandboxManager.getSandboxViolationStore().getViolationsForCommand(commandId);
   const denied = records.some(({ line }) => !/^(?:deny|fail)\s/u.test(line)
@@ -4367,6 +4372,14 @@ export async function subscribeAsrtViolations(
   listener: (violations: readonly AsrtViolationRecord[]) => void,
 ): Promise<() => void> {
   const offRelay = subscribeEgressRelayViolations(listener);
+  if (process.platform === "darwin" || process.platform === "linux") {
+    const unsubscribe = () => {
+      posixViolationSubscriptions.delete(unsubscribe);
+      offRelay();
+    };
+    posixViolationSubscriptions.add(unsubscribe);
+    return unsubscribe;
+  }
   const SandboxManager = await loadSandboxManager();
   const offStore = SandboxManager.getSandboxViolationStore().subscribe(listener);
   return () => {

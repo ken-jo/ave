@@ -233,9 +233,9 @@ const DARWIN_DROPPED = [
 function writeDenyFloor(platform: NodeJS.Platform, userDataDir?: string): string[] {
   Object.defineProperty(process, "platform", { value: platform, configurable: true });
   try {
-    const vendored = getVendoredSrtWinExePath().replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "");
+    const vendored = platform === "win32" ? getVendoredSrtWinExePath().replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "") : undefined;
     return getDefaultSensitiveWriteDenyPaths(userDataDir === undefined ? undefined : hostFixturePath(userDataDir))
-      .map((path) => fixtureSpelling(path.split(vendored).join("<srt-win>")));
+      .map((path) => fixtureSpelling(vendored === undefined ? path : path.split(vendored).join("<srt-win>")));
   } finally {
     Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
   }
@@ -243,7 +243,7 @@ function writeDenyFloor(platform: NodeJS.Platform, userDataDir?: string): string
 
 // main's floor as a POSIX platform spells it, with that platform's userData dir.
 function posixFloor(userData: string): string[] {
-  return MAIN_FLOOR.map((path) => path === USER_DATA ? userData : path.replace(/\/$/, ""));
+  return MAIN_FLOOR.filter(path => path !== "<srt-win>").map((path) => path === USER_DATA ? userData : path.replace(/\/$/, ""));
 }
 
 describe("the OS deny floor per platform", () => {
@@ -275,7 +275,7 @@ describe("the OS deny floor per platform", () => {
   it.each([undefined, FIXTURE_USER_DATA])("darwin is main's floor minus the other-OS rows (userData %s)", (userData) => {
     const dropped = new Set(DARWIN_DROPPED.map((segments) => `${FIXTURE_HOME}/${segments}`));
     const expected = posixFloor(userData ?? `${FIXTURE_HOME}/Library/Application Support/Ave`).filter((path) => !dropped.has(path));
-    expect(expected.length).toBe(MAIN_FLOOR.length - DARWIN_DROPPED.length);
+    expect(expected.length).toBe(MAIN_FLOOR.length - DARWIN_DROPPED.length - 1);
     expect(writeDenyFloor("darwin", userData)).toEqual(expected);
   });
 

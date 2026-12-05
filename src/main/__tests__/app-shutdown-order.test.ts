@@ -494,16 +494,15 @@ describe("OS sandbox release at quit", () => {
     vi.resetModules();
     const shutdown = await configuredShutdown();
     const sandbox = await vi.importActual<typeof import("../../permissions/asrt-sandbox.js")>("../../permissions/asrt-sandbox.js");
-    const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
+    const relay = await import("../../permissions/egress-relay/relay.js");
     const resetting = deferred<void>();
     const finishReset = deferred<void>();
     const fallback = deferred<void>();
     const deadline = deferred<void>();
-    const reset = vi.spyOn(SandboxManager, "reset").mockImplementation(async () => {
+    const reset = vi.spyOn(relay, "stopEgressRelayService").mockImplementation(async () => {
       resetting.resolve();
       await finishReset.promise;
       calls.push("sandboxResetFinished");
-      return { windowsAclUnreleased: [] };
     });
     releaseAsrtSandboxForExit.mockImplementationOnce(sandbox.resetAsrtSandbox).mockImplementationOnce(() => {
       fallback.resolve();
