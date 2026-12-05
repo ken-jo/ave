@@ -158,10 +158,13 @@ describe("real sandbox ceiling withdrawal", () => {
           allowWritePaths: [workerRoot],
         });
         const workerExited = new Promise<void>((resolve) => worker!.onExit(() => resolve()));
+        const childExited = child.waitForExit();
+        // Mirror native plugin registration so a genuine cleanup failure settles as quarantine.
+        void childExited.catch((error: unknown) => registration.quarantine(String(error)));
         await Promise.all([waitForFile(childFile), waitForFile(workerFile)]);
         subject.attach(async () => {
           child!.link.terminate("approved root withdrawn");
-          await child!.waitForExit?.();
+          await childExited;
           registration.dispose();
         }, () => worker!.stop());
         if (retarget) {
@@ -175,7 +178,7 @@ describe("real sandbox ceiling withdrawal", () => {
         writeFileSync(settingsPath, JSON.stringify({ permissions: { additionalDirectories: retarget ? [other] : [] } }));
         expect(registration.assertCurrent).toThrow(/sandbox-grant-outside-ceiling/);
         expect(await subject.retireSandboxGrantsOutsideCeiling()).toEqual([PLUGIN_ID]);
-        await workerExited;
+        await Promise.all([childExited, workerExited]);
         expect(subject.failureKind()).toBe("sandbox-grant-outside-ceiling");
         const stoppedFiles = retarget ? [join(held, "child", "child.txt"), join(held, "worker", "worker.txt")] : [childFile, workerFile];
         const afterRetirement = stoppedFiles.map((path) => readFileSync(path, "utf8"));

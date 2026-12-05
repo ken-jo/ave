@@ -729,6 +729,13 @@ function addGitDirectoryControls(
   return true;
 }
 
+export class SandboxGitWriteRootChangedError extends Error {
+  constructor() {
+    super("Sandbox Git cleanup write root identity changed during invocation");
+    this.name = "SandboxGitWriteRootChangedError";
+  }
+}
+
 // Capture the bounded Linux control set without creating missing mount targets. A post-command pass uses only pre-resolved stores: newly introduced routing bytes and marker links never choose a host path for quarantine.
 export function snapshotSandboxGitControls(
   writeRoots: readonly string[], previous?: SandboxGitControlSnapshot,
@@ -757,7 +764,7 @@ export function snapshotSandboxGitControls(
     if (isPhysicalPathWithin(resolvePolicyPath(sandboxQuarantineRoot(), process.cwd()), root)) continue;
     const current = gitEntryIdentity(root);
     if (identity !== undefined && !sameGitEntry(identity, current)) {
-      throw new Error("Sandbox Git cleanup write root identity changed during invocation");
+      throw new SandboxGitWriteRootChangedError();
     }
     if (current === undefined) continue;
     if (current.kind !== "directory" || realpathSync.native(root) !== root) {

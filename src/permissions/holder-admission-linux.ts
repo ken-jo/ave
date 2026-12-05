@@ -20,7 +20,7 @@ import {
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { createLinuxPrivateSockets, type LinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
-import { restrictSandboxGitControlSnapshot } from "./sandbox-write-policy.js";
+import { restrictSandboxGitControlSnapshot, SandboxGitWriteRootChangedError } from "./sandbox-write-policy.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import type { PolicyModel } from "./policy-model.js";
 
@@ -165,6 +165,10 @@ export async function startLinuxContainerHolder(input: {
       try {
         const notice = cleanupGit?.();
         if (notice !== undefined) deferWatchedReceipt(notice);
+      } catch (error) {
+        if (!(error instanceof SandboxGitWriteRootChangedError)) throw error;
+        // The sweep left the changed root alone. This refusal does not invalidate the verified exit.
+        log.warn(error.message);
       } finally { releaseGit?.(); }
     });
     // Holder release is a detection point; a holder has no command result, so the next command's result carries it.

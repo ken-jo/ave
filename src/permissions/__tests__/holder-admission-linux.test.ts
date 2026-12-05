@@ -1,9 +1,10 @@
 // What a Linux holder start does when a step after its ready byte fails (review #764 P2-3): the holder is stopped
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { snapshotSandboxGitControls } from "../sandbox-write-policy.js";
 
 const fake = vi.hoisted(() => ({
   validate: vi.fn((): void => {}),
@@ -12,6 +13,7 @@ const fake = vi.hoisted(() => ({
   dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
   runtimeRoot: vi.fn<() => string>(),
   built: vi.fn<(proxySocket: unknown) => void>(),
+  writeRoots: [] as string[],
 }));
 
 vi.mock("../mxc-runtime-root.js", async (actual) => ({
@@ -21,7 +23,7 @@ vi.mock("../mxc-runtime-root.js", async (actual) => ({
 vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-placeholders.js")>(),
   holdMxcLinuxPlaceholders: async () => ({
-    grants: { readwrite: [], readonly: [], denied: [], chainFolders: [], ungrantedDenies: [], watched: undefined },
+    grants: { readwrite: fake.writeRoots, readonly: [], denied: [], chainFolders: [], ungrantedDenies: [], watched: undefined },
     validate: fake.validate, releaseForeignClaims: fake.releaseForeignClaims, release: fake.release,
     recordHolder: () => {},
   }),
@@ -34,7 +36,19 @@ vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-holder-launch.js")>(),
   translateLinuxHolderRequest: async () => ({ options: [], command: ["sh", "-c", "true"], seccomp: Buffer.alloc(0) }),
   linuxHolderLaunchDigest: () => "digest",
-  startLinuxHolder: async () => ({ process: { pid: 1 }, confinement: "linux-container", dispose: fake.dispose }),
+  startLinuxHolder: async (_call: unknown, options: {
+    beforeRelease(): Promise<void>;
+    afterVerifiedStop(): Promise<void>;
+  }) => {
+    await options.beforeRelease();
+    return {
+      process: { pid: 1 }, confinement: "linux-container", dispose: async (reason?: string) => {
+        const exit = await fake.dispose(reason);
+        await options.afterVerifiedStop();
+        return exit;
+      },
+    };
+  },
 }));
 
 const { createLinuxHolderStaging, startLinuxContainerHolder } = await import("../holder-admission-linux.js");
@@ -88,10 +102,12 @@ it.skipIf(process.platform === "win32")("keeps an online holder's proxy path wit
 
 describe("a Linux holder start that fails after its ready byte", () => {
   let folder: string;
-  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), "ave-admission-linux-")); });
+  beforeEach(() => { folder = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-admission-linux-"))); });
   afterEach(() => {
     rmSync(folder, { recursive: true, force: true });
-    for (const spy of Object.values(fake)) spy.mockClear();
+    fake.writeRoots.length = 0;
+    for (const spy of Object.values(fake)) if (vi.isMockFunction(spy)) spy.mockClear();
+    vi.unstubAllEnvs();
     fake.validate.mockImplementation(() => {});
     fake.releaseForeignClaims.mockImplementation(async () => {});
   });
@@ -99,10 +115,29 @@ describe("a Linux holder start that fails after its ready byte", () => {
   const start = () => startLinuxContainerHolder({
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
-    rows: { model: {} as never, lookups: {} as never, gitControlSnapshot: undefined, writeRoots: [] },
+    rows: { model: {} as never, lookups: { canonical: (path: string) => path } as never,
+      gitControlSnapshot: fake.writeRoots.length === 0 ? undefined : snapshotSandboxGitControls(fake.writeRoots), writeRoots: fake.writeRoots },
     staging: { folder },
     argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
+  });
+
+  it.skipIf(process.platform === "win32")("releases a stopped holder when Git cleanup refuses the replacement root", async () => {
+    vi.stubEnv("AVE_HOME", join(folder, "host"));
+    const root = join(folder, "write");
+    const retired = join(folder, "retired");
+    mkdirSync(root);
+    fake.writeRoots.push(root);
+    const holder = await start();
+    writeFileSync(join(root, "config"), "retired contents");
+    renameSync(root, retired);
+    mkdirSync(root);
+    writeFileSync(join(root, "config"), "replacement contents");
+
+    await expect(holder.dispose()).resolves.toEqual({ code: 0, signal: null });
+    expect(fake.release).toHaveBeenCalledOnce();
+    expect(readFileSync(join(root, "config"), "utf8")).toBe("replacement contents");
+    expect(readFileSync(join(retired, "config"), "utf8")).toBe("retired contents");
   });
 
   it("stops the holder and keeps the error when releasing the other runs' claims fails", async () => {
