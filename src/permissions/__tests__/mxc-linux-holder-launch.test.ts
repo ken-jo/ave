@@ -97,9 +97,11 @@ describe("Linux holder bwrap record", () => {
   });
 
   // Rows V-01..V-07: the account's socket directory in the call the launcher made, read in mount order.
-  describe("the account's socket directory in the recorded mounts", () => {
-    const [directory] = linuxPrivateSocketRoots();
-    if (directory === undefined) throw new Error("this host names no socket directory");
+  // POSIX hosts only: the directory is named from the account's numeric id, which a Windows host does not have, so the
+  // product names none there and there is nothing for these rows to place. The body of a skipped group is still read
+  // when the file loads, so the name it would use must not be required here.
+  describe.runIf(process.platform !== "win32")("the account's socket directory in the recorded mounts", () => {
+    const directory = linuxPrivateSocketRoots()[0] ?? "/host-names-no-socket-directory";
     const above = dirname(directory);
     const socket = join(directory, "h-own", "proxy.sock");
     const other = join(directory, "h-other", "proxy.sock");
