@@ -11,8 +11,8 @@ import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
 import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { ancestorRenameAttempts, rawSocketAttempt } from "./packaged-release-gate-holder.mjs";
-import { observeManagedProcess, unaccountedHolderRoles } from "./process-lifecycle.mjs";
-import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, finishPackagedLifetime, LIFETIME_FIXTURE_FAILURE_EXIT_CODE, packagedLifetimeHeldRoles } from "./packaged-processes.mjs";
+import { observeManagedProcess, observeProcessDeath, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, finishPackagedLifetime, LIFETIME_FIXTURE_FAILURE_EXIT_CODE, observePackagedLifetimeAction, packagedLifetimeHeldRoles } from "./packaged-processes.mjs";
 
 const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
@@ -430,6 +430,39 @@ test("either lifetime fixture signaling before the command fails the pre-disposa
     assert.throws(() => assertPackagedLifetimePinsLive(native, lifetimePins), new RegExp(`Lifetime ${role} exited before`));
   }
 });
+
+for (const launcher of ["exited before", "survived", "signaled after"]) {
+  test(`wrapped lifetime action requires the launcher live before and signaled after (${launcher})`, async () => {
+    const heldRoles = packagedLifetimeHeldRoles("wrapped-lifetime");
+    const records = ["main", "supervisor", "container", ...heldRoles].map((role) => ({ role, handle: role }));
+    const live = new Set(records.map(({ handle }) => handle));
+    const hold = { handle: "hold", armed: new Set(heldRoles) };
+    live.add(hold.handle);
+    if (launcher === "exited before") live.delete("container");
+    const native = { wait: (handle) => live.has(handle) ? 258 : 0, exitCode: () => 1 };
+    let acted = false;
+    const observe = () => observePackagedLifetimeAction(native, { records }, async () => {
+      acted = true;
+      for (const { handle } of records) {
+        if (launcher !== "survived" || handle !== "container") live.delete(handle);
+      }
+      const accounting = await observeProcessDeath(native, records, [], 0, 0);
+      const disposal = confirmPackagedLifetimeDisposal({ event: "lifetime-teardown", exitCode: 1 }, records, heldRoles, hold, native);
+      assert.equal(disposal.event, "disposed");
+      return { ...accounting, passed: true };
+    });
+
+    if (launcher === "exited before") {
+      await assert.rejects(observe, /Lifetime container exited before the lifetime action/);
+      assert.equal(acted, false);
+    } else {
+      const row = await observe();
+      assert.equal(acted, true);
+      assert.equal(row.passed, launcher === "signaled after");
+      assert.deepEqual(row.survivorsBeforeCleanup.map(({ role }) => role), launcher === "survived" ? ["container"] : []);
+    }
+  });
+}
 
 for (const [mode, fixture] of [["lifetime", "container"], ["wrapped-lifetime", "workload"]]) {
   test(`${mode} disposal checks both held fixtures`, () => {

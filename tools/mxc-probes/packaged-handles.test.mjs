@@ -8,7 +8,7 @@ import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
 import { armLifetimeHold, lifetimeFixtureTargets, observeMappedImage } from "./packaged-observer.mjs";
 import { finishPackagedMain, releasePackagedPins } from "./packaged-processes.mjs";
-import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
+import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks, terminatePinnedProcess } from "./packaged-protocol.mjs";
 
 test("a live mapping match separately records whether the creator object was verified", () => {
   const leaf = { handle: "retained-file", identity: "original-file-id" };
@@ -79,6 +79,44 @@ test("the lifetime hold uses only independently challenged handles with duplicat
   await arm(native, challenged);
   assert.deepEqual(attempts, ["grandchild", "challenged-container"]);
   assert.deepEqual([...hold.armed], ["grandchild", "transferred"]);
+});
+
+for (const field of ["pid", "nonce"]) {
+  test(`a mismatched hold acknowledgement ${field} leaves only the acknowledged pin armed`, async () => {
+    const targets = [
+      { pin: { pid: 42, handle: "parent-pin" }, handle: "challenged-parent" },
+      { pin: { pid: 43, handle: "grandchild-pin" }, handle: "challenged-grandchild" },
+    ];
+    const hold = { armed: new Set(), duplicateInto: (handle) => `event-for-${handle}` };
+    const acknowledgements = new Map();
+    await assert.rejects(armLifetimeHold(hold, targets, (pid, nonce) => {
+      acknowledgements.set(pid, { pid, nonce });
+    }, (pid) => {
+      const acknowledgement = acknowledgements.get(pid);
+      return pid === 42 ? { ...acknowledgement, [field]: field === "pid" ? 999 : "wrong-nonce" } : acknowledgement;
+    }), /Mismatched lifetime hold acknowledgement/);
+    assert.deepEqual([...hold.armed], ["grandchild-pin"]);
+  });
+}
+
+test("emergency cleanup opens only query, synchronize, and terminate access", () => {
+  const closed = [];
+  const native = {
+    wait: () => 258,
+    pid: () => 42,
+    open(rights, inherit, pid) {
+      assert.deepEqual([rights, inherit, pid], [0x00101001, false, 42]);
+      return "cleanup";
+    },
+    sameProcess: (pin, handle) => pin === "retained" && handle === "cleanup",
+    terminate(handle, code) {
+      assert.deepEqual([handle, code], ["cleanup", 74]);
+      return true;
+    },
+    close: (handle) => closed.push(handle),
+  };
+  terminatePinnedProcess(native, "retained", 74);
+  assert.deepEqual(closed, ["cleanup"]);
 });
 
 test("a failed native close is reported after attempting the other released pins", async () => {

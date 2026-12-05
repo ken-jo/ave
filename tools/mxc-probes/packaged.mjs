@@ -5,7 +5,7 @@ import path from "node:path";
 import { machine, tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { armLifetimeHold, lifetimeFixtureTargets, openPackagedObserver } from "./packaged-observer.mjs";
-import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, packagedLifetimeHeldRoles, writeProbeJson } from "./packaged-processes.mjs";
+import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, observePackagedLifetimeAction, packagedLifetimeHeldRoles, writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, holderProcessRole, observeProcessDeath, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
@@ -129,7 +129,7 @@ async function main(result) {
       const [handle] = await pinRuntimeProcesses(native, [run.child.pid], launchedAfter, run.executable, async () => {
         const nonce = randomUUID(); run.send({ action: "owner-challenge", nonce });
         await run.waitFor((frame) => frame.event === "owner-confirmed" && frame.pid === run.child.pid && frame.nonce === nonce);
-      });
+      }, native.openForTransfer);
       try { addRecord(run, "main", run.child.pid, handle); }
       catch (error) { native.close(handle); throw error; }
       const preflight = Boolean(driver && name === "stdio");
@@ -177,6 +177,7 @@ async function main(result) {
           : fixtureAnchor(run.records, kind, suffix);
         if (!anchor) { run.unverifiedProcesses.push({ role, pid: value.pid, reason: "No retained process bounds this fixture's creation" }); continue; }
         try {
+          const challengedHandles = run.lifetimeFixtureHandles;
           const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(anchor.createdAt), run.executable, async () => {
             const nonce = randomUUID(); await writeProbeJson(directory, `challenge-${value.pid}.json`, { nonce });
             const until = Date.now() + budgets.windowsAclHostStartupMs;
@@ -188,9 +189,8 @@ async function main(result) {
               await pause(Math.min(budgets.processGroupPollMs, 50));
             }
             throw new Error("Fixture liveness challenge deadline exceeded");
-          });
+          }, challengedHandles ? native.openForHandleInspection : undefined);
           try {
-            const challengedHandles = run.lifetimeFixtureHandles;
             // Retain the direct container's transferred pin for accounting.
             if (challengedHandles && kind === "container") {
               if (!run.records.some((record) => record.role === role)) throw new Error("Missing transferred lifetime container pin");
@@ -224,7 +224,10 @@ async function main(result) {
       catch (error) {
         cleanupVerified = false;
         const run = processes.length > before ? processes.at(-1) : undefined;
-        result.observations.push(packagedObservation(name, failedPackagedObservation(error, run)));
+        result.observations.push(packagedObservation(name, {
+          ...failedPackagedObservation(error, run),
+          ...(run?.failedLifetimeHold && { lifetimeHold: run.failedLifetimeHold }),
+        }));
       }
     };
     await observe("packaged-stdio-bytes-eof", async () => {
@@ -310,6 +313,7 @@ async function main(result) {
         try { inheritance = native.observeOwnerHandle(supervisor.handle, targets.map(({ handle }) => handle), owned.diagnostics.ownerHandle); inheritance.passed = ownerHandleObservationPassed(inheritance); }
         catch (error) { inheritance = { passed: false, inconclusive: error.message }; }
         let hold;
+        const lifetimeHold = { roles: heldRoles, armedPids: [], unsignaledBeforeAction: null };
         try {
           try {
             hold = native.createLifetimeHold();
@@ -318,31 +322,35 @@ async function main(result) {
               (pid) => journal(run, `parked-${pid}.json`, true));
             if (native.wait(hold.handle, 0) !== 258) throw new Error("Lifetime hold was not retained unsignaled");
           } catch (error) {
+            run.failedLifetimeHold = lifetimeHold;
             assertPackagedLifetimePinsLive(native, run.records);
-            return { passed: false, inconclusive: `Cannot establish lifetime hold: ${error.message}` };
+            return { passed: false, lifetimeHold, inconclusive: `Cannot establish lifetime hold: ${error.message}` };
+          } finally {
+            lifetimeHold.armedPids = targets.filter(({ pin }) => hold?.armed.has(pin.handle)).map(({ pin }) => pin.pid);
           }
           if (action === "supervisor-death") {
             run.send({ action: "arm-supervisor-loss", token: run.token });
             await run.waitFor((frame) => frame.event === "supervisor-loss-armed" && frame.token === run.token);
           }
-          const liveBeforeAction = assertPackagedLifetimePinsLive(native, run.records);
-          const lifetimeHold = { roles: heldRoles, armedPids: targets.map(({ pin }) => pin.pid), unsignaledBeforeAction: native.wait(hold.handle, 0) === 258 };
-          let teardown;
-          if (disposing) {
-            run.send({ action: "dispose" });
-            teardown = await run.waitFor((frame) => frame.event === "lifetime-teardown");
-          } else if (!native.terminate(run.records.find((record) => record.role === (action === "main-death" ? "main" : "supervisor")).handle, 73)) {
-            throw new Error("Cannot terminate pinned measured process");
-          }
-          const accounting = await finishRun(run, action !== "main-death");
-          const disposal = disposing ? confirmPackagedLifetimeDisposal(teardown, run.records, heldRoles, hold, native) : undefined;
-          const exitedAsExpected = action === "supervisor-death"
-            ? native.exitCode(supervisor.handle) === 73 && expectedSupervisorLossPassed(run.token, run.frames, accounting, inheritance)
-            : cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
-          return { ...accounting, liveBeforeAction, lifetimeHold, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules,
-            ...(action === "supervisor-death" && { lossReceipts: run.frames.filter(({ event }) => event === "expected-supervisor-loss") }),
-            passed: lifetimeHold.unsignaledBeforeAction && inheritance.passed && accounting.processDeathVerified && exitedAsExpected && (disposal === undefined || disposal.event === "disposed"),
-            ...(disposal?.event && { disposal }), ...(disposal?.inconclusive && { inconclusive: disposal.inconclusive }) };
+          return await observePackagedLifetimeAction(native, run, async () => {
+            lifetimeHold.unsignaledBeforeAction = native.wait(hold.handle, 0) === 258;
+            let teardown;
+            if (disposing) {
+              run.send({ action: "dispose" });
+              teardown = await run.waitFor((frame) => frame.event === "lifetime-teardown");
+            } else if (!native.terminate(run.records.find((record) => record.role === (action === "main-death" ? "main" : "supervisor")).handle, 73)) {
+              throw new Error("Cannot terminate pinned measured process");
+            }
+            const accounting = await finishRun(run, action !== "main-death");
+            const disposal = disposing ? confirmPackagedLifetimeDisposal(teardown, run.records, heldRoles, hold, native) : undefined;
+            const exitedAsExpected = action === "supervisor-death"
+              ? native.exitCode(supervisor.handle) === 73 && expectedSupervisorLossPassed(run.token, run.frames, accounting, inheritance)
+              : cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
+            return { ...accounting, lifetimeHold, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules,
+              ...(action === "supervisor-death" && { lossReceipts: run.frames.filter(({ event }) => event === "expected-supervisor-loss") }),
+              passed: lifetimeHold.unsignaledBeforeAction && inheritance.passed && exitedAsExpected && (disposal === undefined || disposal.event === "disposed"),
+              ...(disposal?.event && { disposal }), ...(disposal?.inconclusive && { inconclusive: disposal.inconclusive }) };
+          });
         } finally {
           hold?.close();
         }

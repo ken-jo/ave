@@ -6,6 +6,7 @@ import { handleSnapshot, inspectOwnerHandleCandidates, PackagedImageQueryError }
 import { verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 
 const PROCESS_DUP_HANDLE = 0x0040;
+const PROCESS_QUERY_INFORMATION = 0x0400;
 
 export function imagePathChain(image) {
   image = path.win32.normalize(image);
@@ -211,8 +212,9 @@ export function openPackagedObserver(executable, suppliedPins) {
       if (!getImage(handle, 0, image, length)) throw new PackagedImageQueryError(createdAt, lastError());
       return { createdAt, imagePath: realpathSync(image.toString("utf16le", 0, length[0] * 2)) };
     },
-    // Preserve the observer's PID open rights, including duplication access for challenged fixtures.
-    open: (rights, inherit, pid) => open(rights | 0x410 | PROCESS_DUP_HANDLE, inherit, pid),
+    open,
+    openForTransfer: (rights, inherit, pid) => open(rights | PROCESS_DUP_HANDLE, inherit, pid),
+    openForHandleInspection: (rights, inherit, pid) => open(rights | PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE, inherit, pid),
     wait: kernel.func("uint32_t __stdcall WaitForSingleObject(void *, uint32_t)"),
     pid(handle) {
       const value = getPid(handle);

@@ -75,6 +75,12 @@ export function assertPackagedLifetimePinsLive(native, records) {
   });
 }
 
+export async function observePackagedLifetimeAction(native, run, performAction) {
+  const liveBeforeAction = assertPackagedLifetimePinsLive(native, run.records);
+  const observation = await performAction();
+  return { ...observation, liveBeforeAction, passed: observation.passed && observation.processDeathVerified };
+}
+
 export function packagedLifetimeHeldRoles(mode) {
   return [mode === "wrapped-lifetime" ? "workload" : "container", "grandchild"];
 }
