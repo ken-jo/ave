@@ -5,7 +5,7 @@ import { dirname, join, posix } from "node:path";
 import type { DocumentEngineInstallationError, DocumentEngineInstallationState } from "../shared/document-engine.js";
 import { fetchPublicHttpResponse } from "../core/network-guard.js";
 import type { AtomicFileIdentity } from "../lib/atomic-file.js";
-import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
+import { isLinuxSocketFilterProven } from "../permissions/mxc-linux.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
 import { assertCodexLocations, captureNativePathRoute } from "./codex-executable-location.js";
@@ -91,7 +91,7 @@ export function _setDocumentEngineAppCandidatesForTest(candidates: readonly Inst
 }
 
 function unsupportedReason(): "unsupported-platform" | "linux-socket-filter-unavailable" | undefined {
-  if (process.platform === "linux") return isLinuxSocketFilterActive() ? undefined : "linux-socket-filter-unavailable";
+  if (process.platform === "linux") return isLinuxSocketFilterProven() ? undefined : "linux-socket-filter-unavailable";
   if (process.platform !== "darwin" && candidatesForTest === undefined) return "unsupported-platform";
   return undefined;
 }

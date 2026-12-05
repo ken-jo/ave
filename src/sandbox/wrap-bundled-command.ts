@@ -28,6 +28,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
 import { captureLinuxHolderRows, linuxHolderProcess, startLinuxContainerHolder } from "../permissions/holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
+import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
 import { createLogger } from "../lib/logger.js";
 import {
   liveMxcHolderWritableRoots,
@@ -64,7 +65,7 @@ import {
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { assertMxcHolderStaging } from "../permissions/mxc-filesystem-ownership.js";
-import { createMxcRunStaging, mxcStagingParent, removeMxcRunStaging } from "../permissions/mxc-runtime-root.js";
+import { createMxcRunStaging, mxcStagingParent, mxcStagingParentPath, removeMxcRunStaging } from "../permissions/mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { renameDirectory, renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "../permissions/egress-invocations.js";
@@ -363,16 +364,16 @@ export function isMxcExtensionBackendSelected(): boolean {
   return plan?.selectedBackend === "mxc" && plan.readiness === "ready";
 }
 
-/** macOS and Linux: this app run proved the holder route. A user hook admitted under a container shell plan runs as a
- * holder when it did, whatever the extension setting: a user hook follows the shell setting. */
+/** A macOS user hook follows the shell setting and needs the holder route proved this run. */
 function isUserHookHolderRouteReady(): boolean {
-  if (process.platform === "darwin") return isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
-  return process.platform === "linux" && isContainerHolderRouteEnabled("linux") && provenLinuxHolderRoute() !== undefined;
+  return process.platform === "darwin" && isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
 }
 
 /** Whether this holder start is routed to a container: the extension plan, or for a user hook the holder route. */
 function isHolderStartRouted(owner: WorkerEgressOwner): boolean {
-  return isMxcExtensionBackendSelected() || (owner.role === "hook" && owner.pluginId === undefined && isUserHookHolderRouteReady());
+  const userHook = owner.role === "hook" && owner.pluginId === undefined;
+  if (process.platform === "linux") return userHook || isPluginWorkerConfinementRequestedAtBoot();
+  return isMxcExtensionBackendSelected() || (userHook && isUserHookHolderRouteReady());
 }
 
 /** The container executable is inside a workspace or a holder-writable root, is not a Windows executable, or cannot be resolved. */
@@ -630,7 +631,7 @@ function assertNoLiveWorkspaceWriter(allowWrite: readonly string[], workspaceRoo
   if (busy.length === 0) return;
   // The caller's workspace write contains another holder's private staging tree.
   let staging: string[] = [];
-  try { staging = pathForms([mxcStagingParent(process.platform)]); } catch { /* no staging parent: the busy root is not under one */ }
+  try { staging = pathForms([mxcStagingParentPath()]); } catch { /* the busy root cannot be attributed to staging */ }
   throw new MxcHolderWorkspaceBusyError(busy.some((live) => staging.some((root) => atOrUnderOnHost(live, root))));
 }
 
@@ -663,6 +664,7 @@ const probedStagingParents = new Set<string>();
  * so a crash never leaves an unmarked tree. The marker sits in the staging parent, which no holder is granted.
  */
 function createHolderStaging(): HolderStaging {
+  if (process.platform === "linux") requireLinuxOnlineHolderLaunchReadiness();
   const parent = mxcStagingParent(process.platform);
   sweepHolderStaging(parent);
   const dir = hostPath().join(parent, randomBytes(16).toString("hex"));
@@ -913,7 +915,8 @@ export function prepareMxcHolderStart(input: {
   /** Only after verified termination, or for a start that never reached native creation. */
   release(): Promise<void>;
 } {
-  if (!isMxcExtensionBackendSelected()) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
+  const selected = process.platform === "linux" ? isPluginWorkerConfinementRequestedAtBoot() : isMxcExtensionBackendSelected();
+  if (!selected) throw new MxcProcessContractError(`${input.label}: the extension container backend is not selected`);
   assertHolderEnvironmentAdmissible(input.baseEnv);
   // macOS has no build-time release record; its readiness is the boot check's proof (lead decision L2).
   if (windowsHost()) assertMxcReleaseGateEvidence();
@@ -1094,25 +1097,25 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
 
 /** Start the host-owned inference child in the bridge-free Linux holder proved at boot. */
 export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { readonly signal: AbortSignal }): Promise<OfflineHolder> {
-  const route = provenLinuxHolderRoute();
-  if (process.platform !== "linux" || route?.offlineProven !== true || !isOfflineHolderConfinementActive()) {
-    throw new MxcProcessContractError(`${input.label}: the Linux offline holder route is not proven`);
-  }
-  const checkAdmission = (): void => {
+  const { route, runtimeRoot } = requireLinuxOfflineHolderLaunchReadiness();
+  const checkRequest = (): void => {
     input.signal.throwIfAborted();
     if (quarantinedOfflineHolders.has(input.label)) throw new MxcHolderQuarantinedError(input.label);
+  };
+  const recheckAdmission = (): void => {
+    checkRequest();
     assertManagedChildProcessAdmissionOpen(input.label);
     if (provenLinuxHolderRoute() !== route || !isOfflineHolderConfinementActive()) {
       throw new MxcProcessContractError(`${input.label}: the Linux offline holder route is no longer proven`);
     }
   };
-  checkAdmission();
+  checkRequest();
   const staging = createMxcRunStaging();
   return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.home, staging.temp];
     const boundary = createAveHomeBoundarySnapshot();
     const rows = await boundary.run(() => captureLinuxHolderRows({
-      readRoots: [], writeRoots, floorPierces: [], longLived: true, route, signal: input.signal,
+      readRoots: [], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
     }));
     const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
     const holder = await startLinuxContainerHolder({
@@ -1126,14 +1129,14 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
         }
       },
       recheck: () => withLocalityDecision(() => {
-        checkAdmission();
+        recheckAdmission();
         if (measurePosixExecutableIdentity(input.command) !== identity) {
           throw new MxcProcessContractError("Container executable changed after admission");
         }
       }),
     });
     try {
-      checkAdmission();
+      recheckAdmission();
     } catch (error) {
       await holder.dispose("offline holder admission changed before it was ready");
       throw error;

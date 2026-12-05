@@ -14,7 +14,6 @@ import {
   checkAsrtDependencies,
   initializeAsrtSandbox,
   isAsrtSandboxActive,
-  isLinuxSocketFilterActive,
   isPluginWorkerConfinementActive,
   isShellSandboxActive,
   releaseAsrtSandboxForExit,
@@ -114,7 +113,6 @@ describe("shared sandbox runtime lifecycle", () => {
 
   function expectInactive() {
     expect(isAsrtSandboxActive()).toBe(false);
-    expect(isLinuxSocketFilterActive()).toBe(false);
     expect(isShellSandboxActive()).toBe(false);
     expect(isPluginWorkerConfinementActive()).toBe(false);
   }
@@ -206,7 +204,6 @@ describe("shared sandbox runtime lifecycle", () => {
     const initialized = await startup;
     expect(initialized.isCurrent()).toBe(true);
     expect(isShellSandboxActive()).toBe(true);
-    expect(isLinuxSocketFilterActive()).toBe(true);
     expect(isPluginWorkerConfinementActive()).toBe(false);
     expect(boundary.closeListener).toHaveBeenCalledExactlyOnceWith(token);
     expect(boundary.cleanup).toHaveBeenCalledOnce();

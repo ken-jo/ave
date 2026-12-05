@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerLinuxWrapperProgramFixtures, withSandboxManagerConfig } from "../../__tests__/support/linux-wrapper-programs.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { getDocumentEngineInstallationState } from "../../main/document-engine-installation.js";
-import { ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE, initializeAsrtSandbox, isAsrtSandboxActive, isLinuxSocketFilterActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 
 const runtime = vi.hoisted(() => ({
   config: undefined as SandboxRuntimeConfig | undefined,
@@ -112,7 +112,7 @@ it("rejects an unpinned helper even if the path verifier can read a pinned repla
     code: ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE,
   });
   expect(runtime.startProbe).not.toHaveBeenCalled();
-  expect(isLinuxSocketFilterActive()).toBe(false);
+  expect(isAsrtSandboxActive()).toBe(false);
 });
 
 it("rejects a helper replaced between verification and the probe spawn even if it would be restored", async () => {
@@ -131,7 +131,7 @@ it("rejects a helper replaced between verification and the probe spawn even if i
     code: ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE,
   });
   expect(runtime.startProbe).not.toHaveBeenCalled();
-  expect(isLinuxSocketFilterActive()).toBe(false);
+  expect(isAsrtSandboxActive()).toBe(false);
 });
 
 it("rejects a changed live wrapper configuration after the probe", async () => {
@@ -146,24 +146,11 @@ it("rejects a changed live wrapper configuration after the probe", async () => {
     code: ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE,
   });
   expect(runtime.startProbe).toHaveBeenCalledOnce();
-  expect(isLinuxSocketFilterActive()).toBe(false);
+  expect(isAsrtSandboxActive()).toBe(false);
 });
 
-it.each(["removed", "replaced", "reconfigured"])("refuses the engine after the boot-proven helper is %s", async (change) => {
+it("keeps the document engine unavailable with only a successful wrapper probe", async () => {
   await initializeAsrtSandbox({ allowedDomains: [] });
-  expect(isLinuxSocketFilterActive()).toBe(true);
-
-  if (change === "removed") rmSync(runtime.helper);
-  else if (change === "replaced") {
-    renameSync(runtime.helper, join(home, "original-helper"));
-    writeFileSync(runtime.helper, "Replacement helper");
-  } else {
-    const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-    const config = runtime.config;
-    if (config === undefined) throw new Error("Sandbox configuration was not initialized");
-    SandboxManager.updateConfig({ ...config, seccomp: { applyPath: "/missing/apply-seccomp" } });
-  }
-
   expect(isAsrtSandboxActive()).toBe(true);
   expect(await getDocumentEngineInstallationState()).toMatchObject({
     phase: "unsupported", error: "linux-socket-filter-unavailable",

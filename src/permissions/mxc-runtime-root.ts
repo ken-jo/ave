@@ -155,9 +155,12 @@ function inspectOrCreatePrivateDirectory(path: string, what: string): Stats {
 
 /** Require a real directory of this account closed to every other account. */
 function ensurePrivateDirectory(path: string, uid: number, what: string): string {
-  const entry = inspectOrCreatePrivateDirectory(path, what);
-  if (!privateTo(entry, uid)) refuse(`${what} is a link, not a directory, not this account's, or open to other accounts`);
+  assertPrivateDirectory(inspectOrCreatePrivateDirectory(path, what), uid, what);
   return path;
+}
+
+function assertPrivateDirectory(entry: Stats, uid: number, what: string): void {
+  if (!privateTo(entry, uid)) refuse(`${what} is a link, not a directory, not this account's, or open to other accounts`);
 }
 
 const atOrUnder = (child: string, parent: string): boolean =>
@@ -555,6 +558,28 @@ export function requireMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHo
   return known.root;
 }
 
+const STAGING_PARENT_NAME = "staging";
+const STAGING_PARENT_LABEL = "Container staging parent";
+
+/** The staging path for diagnostics that must not allocate directories. */
+export function mxcStagingParentPath(): string {
+  const flavor = process.platform === "win32" ? winPath : posixPath;
+  return flavor.join(mxcRuntimeRootFloorPath(), STAGING_PARENT_NAME);
+}
+
+/** An existing POSIX staging parent must be private. Launch creates an absent parent. */
+export function assertMxcPosixStagingParentReady(runtimeRoot: string, host: MxcRuntimeHost = currentMxcRuntimeHost()): void {
+  const uid = posixUid(host);
+  const path = posixPath.join(runtimeRoot, STAGING_PARENT_NAME);
+  let entry: Stats | undefined;
+  try {
+    entry = lstatSync(path, { throwIfNoEntry: false });
+  } catch (error) {
+    refuse(`${STAGING_PARENT_LABEL} could not be inspected`, error);
+  }
+  if (entry !== undefined) assertPrivateDirectory(entry, uid, STAGING_PARENT_LABEL);
+}
+
 /**
  * Where holder staging directories are created, per platform. This is the only place that decides it.
  *
@@ -568,12 +593,12 @@ export function mxcStagingParent(platform: NodeJS.Platform = process.platform, h
   if (current.platform !== platform) refuse("Container staging is resolved on the platform it runs on");
   if (platform === "win32") {
     const root = requireMxcRuntimeRoot(current);
-    const staging = ensureWindowsDirectory(winPath.join(root, "staging"), "Container staging parent");
+    const staging = ensureWindowsDirectory(winPath.join(root, STAGING_PARENT_NAME), STAGING_PARENT_LABEL);
     // Again once staging exists: a path swapped while it was created is refused before anything is placed in it.
     assertWindowsRuntimeRootUnmoved(root);
     return staging;
   }
-  return ensurePrivateDirectory(posixPath.join(requireMxcRuntimeRoot(current), "staging"), posixUid(current), "Container staging parent");
+  return ensurePrivateDirectory(posixPath.join(requireMxcRuntimeRoot(current), STAGING_PARENT_NAME), posixUid(current), STAGING_PARENT_LABEL);
 }
 
 /** Under the test runner only: the root the run's set-up proved and published by identity
@@ -718,24 +743,60 @@ const sameDirectory = (fd: number, path: string): boolean => {
   return named?.isDirectory() === true && named.dev === held.dev && named.ino === held.ino;
 };
 
+function linuxSocketNamespaceLocation(): LinuxSocketNamespaceLocation {
+  const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
+  try {
+    const base = realpathSync.native("/tmp");
+    assertAncestorsHeld(base, 0);
+    return { path: posixPath.join(base, socketNamespaceName(uid)), uid };
+  } catch (cause) {
+    throw new LinuxPrivateSocketError("The system temporary directory could not be verified", { cause });
+  }
+}
+
+function assertPrivateSocketNamespace(entry: Stats, uid: number): void {
+  if (!privateTo(entry, uid)) {
+    throw new LinuxPrivateSocketError("The account's socket directory name is held by an entry that is not this account's private directory");
+  }
+}
+
+function holdsSocketNamespace(path: string): boolean {
+  return socketNamespace?.path === path && sameDirectory(socketNamespace.fd, path);
+}
+
+function assertSocketNamespaceHeld(held: boolean): void {
+  if (!held) {
+    throw new LinuxPrivateSocketError("The account's socket directory was replaced after this process first used it");
+  }
+}
+
+interface LinuxSocketNamespaceLocation {
+  readonly path: string;
+  readonly uid: number;
+}
+
+/** Inspect the namespace without claiming it, holding a descriptor, or refreshing timestamps. */
+export function checkLinuxSocketNamespace(use: "mask" | "allocate"): LinuxSocketNamespaceLocation {
+  try {
+    const location = linuxSocketNamespaceLocation();
+    const { path, uid } = location;
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry !== undefined) assertPrivateSocketNamespace(entry, uid);
+    if (use === "allocate" && socketNamespace !== undefined) assertSocketNamespaceHeld(holdsSocketNamespace(path));
+    return location;
+  } catch (cause) {
+    if (cause instanceof LinuxPrivateSocketError) throw cause;
+    throw new LinuxPrivateSocketError("The account's socket directory could not be inspected", { cause });
+  }
+}
+
 /**
  * The account's socket namespace as it stands now. `held` is false once the name no longer holds the directory this
  * process established first: containers it started earlier mask that one, not its replacement.
  */
-function establishLinuxSocketNamespace(): { readonly path: string; readonly held: boolean } {
+function establishLinuxSocketNamespace({ path, uid }: LinuxSocketNamespaceLocation): { readonly path: string; readonly held: boolean } {
   try {
-    const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
-    let base: string;
-    try {
-      base = realpathSync.native("/tmp");
-      assertAncestorsHeld(base, 0);
-    } catch (cause) {
-      throw new LinuxPrivateSocketError("The system temporary directory could not be verified", { cause });
-    }
-    const path = posixPath.join(base, socketNamespaceName(uid));
-    if (!privateTo(claimSocketNamespace(path), uid)) {
-      throw new LinuxPrivateSocketError("The account's socket directory name is held by an entry that is not this account's private directory");
-    }
+    assertPrivateSocketNamespace(claimSocketNamespace(path), uid);
     if (socketNamespace === undefined) {
       const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
       try {
@@ -748,7 +809,7 @@ function establishLinuxSocketNamespace(): { readonly path: string; readonly held
       }
       socketNamespace = { path, fd };
     }
-    const held = socketNamespace.path === path && sameDirectory(socketNamespace.fd, path);
+    const held = holdsSocketNamespace(path);
     if (held) {
       // An age-based temp cleaner reads these times: a directory in use is not an idle one. Best effort: the directory
       // is established either way.
@@ -772,7 +833,7 @@ function establishLinuxSocketNamespace(): { readonly path: string; readonly held
  * another account, a file or a link there refuses by name. The directory is never removed.
  */
 export function requireLinuxSocketNamespace(): string {
-  return establishLinuxSocketNamespace().path;
+  return establishLinuxSocketNamespace(checkLinuxSocketNamespace("mask")).path;
 }
 
 function removeSocketDirectory(path: string): void {
@@ -823,17 +884,14 @@ export function ownLinuxSocketEndpoint(sockets: LinuxPrivateSockets, endpoint: "
  * runtime root. `remove` takes the per-run directory alone: the namespace stays for the containers that mask it. */
 export function createLinuxPrivateSockets(): LinuxPrivateSockets {
   try {
-    const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
+    const location = checkLinuxSocketNamespace("mask");
     // A replaced namespace takes no socket from this process again: containers it started earlier mask the original.
-    const requireHeld = (): string => {
-      const { path, held } = establishLinuxSocketNamespace();
-      if (!held) throw new LinuxPrivateSocketError("The account's socket directory was replaced after this process first used it");
-      return path;
-    };
-    const directory = makePrivateSocketDirectory(posixPath.join(requireHeld(), "h-"), uid);
+    const { path, held } = establishLinuxSocketNamespace(location);
+    assertSocketNamespaceHeld(held);
+    const directory = makePrivateSocketDirectory(posixPath.join(path, "h-"), location.uid);
     try {
       // The per-run directory was made by name: the name must still be the directory this process holds.
-      requireHeld();
+      checkLinuxSocketNamespace("allocate");
       const proxyPath = posixPath.join(directory, "proxy.sock");
       const probePath = posixPath.join(directory, "probe.sock");
       const limit = SOCKET_PATH_MAX_BYTES[process.platform];
@@ -868,6 +926,10 @@ function selfOwner(host: MxcRuntimeHost): RunOwner {
   // Without it a crash would leave a tree no later run could prove abandoned.
   if (start === null) refuse("This process's start identity is unavailable, so its container directories could not be marked as owned");
   return { pid: host.pid, start, instance: INSTANCE };
+}
+
+export function assertMxcRunStagingOwnerAvailable(): void {
+  selfOwner(currentMxcRuntimeHost());
 }
 
 const socketDirectoryOf = (runRoot: string): string =>

@@ -45,14 +45,15 @@ export async function captureLinuxHolderRows(input: {
   readonly floorPierces: readonly string[];
   readonly longLived: boolean;
   readonly route: ProvenLinuxHolderRoute;
+  readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
 }): Promise<LinuxHolderRows> {
   const base = posixPolicyLookups(getPolicyHome(), false);
   const { model, mandatory } = await linuxHolderPolicyModel({
     allowRead: input.readRoots, allowWrite: input.writeRoots, floorPierces: input.floorPierces, lookups: base,
-    programs: input.route.programs, ...(input.signal === undefined ? {} : { signal: input.signal }),
+    programs: input.route.programs, runtimeRoot: input.runtimeRoot, ...(input.signal === undefined ? {} : { signal: input.signal }),
   });
-  const watchedRoots = linuxHolderWatchedRoots(mandatory.allowWrite, input.longLived);
+  const watchedRoots = linuxHolderWatchedRoots(mandatory.allowWrite, input.longLived, input.runtimeRoot);
   return Object.freeze({
     model, lookups: { ...base, watchedRoots }, gitControlSnapshot: mandatory.gitControlSnapshot,
     writeRoots: Object.freeze([...mandatory.allowWrite]),

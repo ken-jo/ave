@@ -63,7 +63,10 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   },
   trackManagedChildProcess: (child: unknown, opts: unknown) => trackMock(child, opts),
 }));
-vi.mock("node:child_process", () => ({ spawn: (...args: unknown[]) => spawnMock(...args) }));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  spawn: (...args: unknown[]) => spawnMock(...args),
+}));
 
 const { resolvePluginChildEntryPath, spawnConfinedChild } = await import("../confined-child.js");
 const { startFakeRelayPeer } = await import("../../__tests__/support/fake-relay-peer.js");

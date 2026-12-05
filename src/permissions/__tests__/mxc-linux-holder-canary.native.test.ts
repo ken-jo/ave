@@ -3,9 +3,17 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
+import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import {
   _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _LINUX_HOLDER_BRIDGE_CHECK_FOR_TEST, _runLinuxHolderCanaryForTest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport,
+  isLinuxSocketFilterProven,
 } from "../mxc-linux.js";
+import {
+  __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
+  setActiveSandboxCapability, setContainerShellSubstrate, setLinuxHolderSupport,
+  setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot,
+} from "../sandbox-capability.js";
 
 // Paths the canary must find missing, though the host has them (review #758 P3-6).
 const missing = vi.hoisted(() => new Set<string>());
@@ -29,7 +37,7 @@ vi.mock("node:fs", async (actual) => {
 });
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
 
-const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
+const NATIVE = process.platform === "linux" && process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
 const ADD_LINK = `
 import ctypes, fcntl, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
@@ -52,7 +60,13 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     vi.stubEnv("AVE_TEST_SANDBOX_BASE", root);
     cache = currentMxcRuntimeHost().cacheHome;
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await stopEgressRelayService();
+    __resetActiveSandboxCapabilityForTest();
+    __resetContainerShellSubstrateForTest();
+    __resetSandboxRequestedAtBootForTest();
+    setLinuxHolderSupport(undefined);
+    setProvenLinuxHolderRoute(undefined);
     _forgetMxcRuntimeRootForTest(cache);
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
@@ -88,7 +102,21 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     } else {
       expect(shell).toMatchObject({ state: "available" });
     }
-    await expect(detectHostMxcLinuxHolderSupport(resources)).resolves.toMatchObject({ support: { state: "available" } });
+    setContainerShellSubstrate("linux", shell);
+    setShellSandboxRequestedAtBoot(true);
+    expect(isLinuxSocketFilterProven()).toBe(false);
+    setActiveSandboxCapability({ kind: "asrt", platform: "linux", confidence: "verified", reason: "Runtime ready" });
+    startEgressRelayService({ ask: async () => false });
+    expect(isLinuxSocketFilterProven()).toBe(shell.state === "available");
+    const { route, support } = await detectHostMxcLinuxHolderSupport(resources);
+    expect(support.state).toBe("available");
+    expect(route).toBeDefined();
+    setProvenLinuxHolderRoute(route);
+    setLinuxHolderSupport(support);
+    setPluginWorkerConfinementRequestedAtBoot(true);
+    expect(isLinuxSocketFilterProven()).toBe(shell.state === "available");
+    setShellSandboxRequestedAtBoot(false);
+    expect(isLinuxSocketFilterProven()).toBe(true);
   });
 
   it("reports the first failure: no runtime root, then missing programs", async () => {

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const fixtures = vi.hoisted(() => ({
   extension: new TextEncoder().encode("pinned extension"),
@@ -75,7 +76,7 @@ vi.mock("../codex-executable-artifact.js", async (original) => {
     return handle;
   } };
 });
-vi.mock("../../permissions/asrt-sandbox.js", () => ({ isLinuxSocketFilterActive: fixtures.linuxFilter }));
+vi.mock("../../permissions/mxc-linux.js", () => ({ isLinuxSocketFilterProven: fixtures.linuxFilter }));
 vi.mock("../../core/network-guard.js", () => ({ fetchPublicHttpResponse: fixtures.fetch }));
 vi.mock("../codex-executable-location.js", async (original) => ({ ...await original<typeof import("../codex-executable-location.js")>(), assertCodexLocations: async (...args: Parameters<typeof import("../codex-executable-location.js").assertCodexLocations>) => {
   if (args[1]?.requireRootOwnership) {
@@ -94,6 +95,8 @@ vi.mock("../document-engine-release-pins.js", async () => {
 });
 vi.mock("../document-engine-signature.js", () => ({ verifyDocumentEngineAppSignature: fixtures.verifyPlatform }));
 vi.mock("../document-engine-system-command.js", () => ({ runDocumentEngineSystemCommand: fixtures.system }));
+
+withSourceHostResources();
 
 const HOST_PLATFORM = process.platform;
 let home: string;
@@ -704,7 +707,7 @@ describe("a payload main installed", () => {
 });
 
 describe("Linux document engine availability", () => {
-  it("offers installation only while the current boot has an active socket filter", async () => {
+  it("offers installation only while each Linux confinement route in use has a current filter proof", async () => {
     setProcessPlatform("linux");
     await installApp();
     fixtures.linuxFilter.mockReturnValue(true);

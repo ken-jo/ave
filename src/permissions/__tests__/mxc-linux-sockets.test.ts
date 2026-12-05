@@ -90,7 +90,7 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
   });
 
   const captureModel = (ave: AveProcess) => ave.linuxContainerPolicyModel({
-    allowRead: [], allowWrite: [work], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs,
+    allowRead: [], allowWrite: [work], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot: paths.runtime,
   });
   function requests(ave: AveProcess, model: ReturnType<typeof captureModel>, proxySocket: ReturnType<AveProcess["createLinuxPrivateSockets"]> | "offline" = "offline") {
     const lookups = ave.posixPolicyLookups(paths.home, false);
@@ -110,7 +110,7 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
   async function expectShellSocketRefusal(ave: AveProcess) {
     const scratch = join(temp, "canary-runtime");
     mkdirSync(scratch);
-    await expect(ave._runLinuxCanaryForTest(scratch, { launcher: "/fixture/launcher", helper: "/bin/sh", env: {} }))
+    await expect(ave._runLinuxCanaryForTest(scratch, { launcher: "/fixture/launcher", helper: "/bin/sh", env: {}, validate: () => {} }))
       .resolves.toEqual({ state: "shell-socket-unavailable" });
     expect(readdirSync(scratch)).toEqual([]);
     rmdirSync(scratch);

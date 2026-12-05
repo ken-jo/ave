@@ -89,6 +89,7 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {
   return {
     ...await original<typeof import("../../permissions/mxc-runtime-root.js")>(),
     mxcConfinementStatePaths: () => state.statePaths,
+    mxcStagingParentPath: () => SYNTHETIC_MXC_STAGING_PARENT,
     mxcStagingParent: () => {
       state.stagingParentCalls += 1;
       if (state.stagingParentRefusal !== undefined && state.stagingParentCalls >= state.stagingParentRefusalFrom) throw state.stagingParentRefusal;
