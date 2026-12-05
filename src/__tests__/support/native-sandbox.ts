@@ -1,4 +1,17 @@
+import { afterAll } from "vitest";
+import { configureHostResources } from "../../main/host-resources.js";
 import { initializeAsrtSandbox, isAsrtSandboxActive } from "../../permissions/asrt-sandbox.js";
+import { buildNativeShellSupervisor } from "./mxc-shell-supervisor-native.js";
+import { registerSourceHostResources } from "./source-host-resources.js";
+
+let macSupervisor: Promise<Awaited<ReturnType<typeof buildNativeShellSupervisor>>> | undefined;
+
+afterAll(async () => {
+  // The builder already removes its files if the bundle fails.
+  const supervisor = await macSupervisor?.catch(() => undefined);
+  supervisor?.dispose();
+  macSupervisor = undefined;
+});
 
 /** Native enforcement is mandatory in CI; only an explicit local opt-out may skip it. */
 export function shouldSkipNativeSandboxTests(
@@ -22,8 +35,12 @@ export async function initializeRequiredSandbox(
 export async function detectNativePosixShellSupport() {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "linux") throw new Error("A POSIX container fixture requires macOS or Linux");
-  const { registerSourceHostResources } = await import("./source-host-resources.js");
-  registerSourceHostResources();
+  if (platform === "darwin") {
+    macSupervisor ??= buildNativeShellSupervisor();
+    configureHostResources((await macSupervisor).resources);
+  } else {
+    registerSourceHostResources();
+  }
   const { getHostResources } = await import("../../main/host-resources.js");
   const { establishMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
   establishMxcRuntimeRoot();
@@ -53,7 +70,7 @@ export async function runNativePosixShell(input: {
   readonly readRoots?: readonly string[];
   readonly writeRoots?: readonly string[];
   readonly environment?: Readonly<Record<string, string>>;
-  readonly beforeStart?: () => void;
+  readonly beforeStart?: (proxyPort: number) => void;
 }) {
   const { createContainedShellLifecycle } = await import("../../tools/contained-shell-lifecycle.js");
   const { openEgressInvocation } = await import("../../permissions/egress-invocations.js");
@@ -80,7 +97,7 @@ export async function runNativePosixShell(input: {
       timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...home.env, ...input.environment },
     }, lifecycle);
-    input.beforeStart?.();
+    input.beforeStart?.(launch.proxyPort);
     const { child, completion } = launch.start("test:posix-boundary", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
     let stdout = "";
     let stderr = "";

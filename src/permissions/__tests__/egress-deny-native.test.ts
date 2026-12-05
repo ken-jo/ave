@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, type TestContext } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,12 +13,6 @@ import { detectSandboxCapability } from "../sandbox-capability.js";
 
 const CURL = "/usr/bin/curl";
 const nativePlatform = process.platform === "darwin" || process.platform === "linux";
-
-function requireNativeCase(context: TestContext): void {
-  if (existsSync(CURL)) return;
-  if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("Native egress checks require curl");
-  context.skip("curl is unavailable");
-}
 
 let stopMonitor: (() => void) | undefined;
 afterEach(async () => {
@@ -39,9 +33,12 @@ async function startRelayWithMonitor(): Promise<SandboxEgressDenyAuditEntry[]> {
 }
 
 describe.runIf(nativePlatform)("container egress refusal attribution", () => {
+  beforeAll(() => {
+    if (!existsSync(CURL)) throw new Error("Native egress checks require curl");
+  });
+
   for (const kind of ["direct", "literal shell", "opaque script"] as const) {
-    it(`denies an actual ${kind} upload outside the host allowlist`, async (context) => {
-      requireNativeCase(context);
+    it(`denies an actual ${kind} upload outside the host allowlist`, async () => {
       const cwd = realpathSync(mkdtempSync(join(tmpdir(), "egress-deny-upload-")));
       try {
         const payload = join(cwd, "upload.txt");
@@ -72,8 +69,7 @@ describe.runIf(nativePlatform)("container egress refusal attribution", () => {
     }, 60_000);
   }
 
-  it("audits a Bash call's refused host under its toolUseId and annotates the output", async (context) => {
-    requireNativeCase(context);
+  it("audits a Bash call's refused host under its toolUseId and annotates the output", async () => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "egress-deny-bash-")));
     try {
       const rows = await startRelayWithMonitor();
