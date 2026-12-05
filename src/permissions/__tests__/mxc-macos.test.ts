@@ -137,7 +137,7 @@ describe("macOS container shell request", () => {
       .toThrow(expect.objectContaining({ code: "relative-row" }));
   });
 
-  it("refuses a named link to an admitted shell root even if the write floor demotes it", () => {
+  it.runIf(process.platform === "darwin")("refuses a named link to an admitted shell root even if the write floor demotes it", () => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "named-link-work-")));
     try {
       const lookups = posixPolicyLookups(cwd, true);
@@ -152,7 +152,7 @@ describe("macOS container shell request", () => {
     }
   });
 
-  it("refuses a named link to a second admitted root removed by a read floor", () => {
+  it.runIf(process.platform === "darwin")("refuses a named link to a second admitted root removed by a read floor", () => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "named-link-read-floor-")));
     try {
       const withheld = join(cwd, "withheld");
