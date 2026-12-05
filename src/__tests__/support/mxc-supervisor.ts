@@ -1,8 +1,25 @@
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
+import { win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import { mxcRequestDigest, type MxcExtensionStartEvidence, type MxcExtensionStartRecord } from "../../permissions/mxc-extension-protocol.js";
 import type { MxcExtensionReleaseGateEvidence } from "../../permissions/mxc-extension-readiness.js";
+import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
+
+export const MXC_FIXTURE_BOOTSTRAP = "C:\\Program Files\\Ave\\resources\\windows-job\\x64\\ave-job.exe";
+
+/** The fixture only replaces package resolution and hashing. Holder admission still checks the file identity. */
+export function mxcHolderBootstrapFixture(path: () => string) {
+  return {
+    resolveMxcHolderBootstrap: () => ({ path: path(), sha256: "a".repeat(64) }),
+    assertMxcBootstrapDigest: () => {},
+  };
+}
+
+export function mxcFixtureBootstrapPath(resources: string): string {
+  return win32.join(resources, "windows-job", "x64", "ave-job.exe");
+}
 
 /** Contract fields 8-13 all observed: the install record a test registers in place of the release gate. */
 export const MXC_RELEASE_GATE_EVIDENCE: MxcExtensionReleaseGateEvidence = {
@@ -46,12 +63,24 @@ export const MXC_FIXTURE_IMAGE_CHAIN = [
 export function createMxcExtensionRequest(): ContainerRequest {
   return {
     command: '"C:\\Ave\\runtime.exe" "C:\\Ave\\staging\\entry.js"',
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: ["C:\\"] } } },
+    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } },
     workingDirectory: "C:\\Ave\\staging",
     environment: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\Ave\\staging", HOME: "C:\\Ave\\staging", TEMP: "C:\\Ave\\staging", TMP: "C:\\Ave\\staging", ELECTRON_RUN_AS_NODE: "1" },
     inheritDefaultEnvironment: false,
     filesystem: { readwritePaths: ["C:\\Ave\\staging"], readonlyPaths: ["C:\\Ave", "C:\\Windows"], deniedPaths: [], clearPolicyOnExit: true },
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: "http://127.0.0.1:12345" } },
     ui: { disable: false, clipboard: "none", allowInputInjection: false },
+  };
+}
+
+export function createMxcHolderRequest(command = "C:\\Ave\\runtime.exe", args: readonly string[] = [], cwd = "C:\\Ave\\staging"): ContainerRequest {
+  const request = createMxcExtensionRequest();
+  const home = "C:\\Ave\\staging\\home";
+  const temp = "C:\\Ave\\staging\\temp";
+  const filesystem = request.filesystem;
+  if (filesystem?.readonlyPaths === undefined) throw new Error("Expected fixture read-only paths");
+  return { ...request, command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(command, args)), workingDirectory: cwd,
+    environment: { ...request.environment, HOME: home, LOCALAPPDATA: home, TEMP: temp, TMP: temp, TMPDIR: temp },
+    filesystem: { ...filesystem, readonlyPaths: [...filesystem.readonlyPaths, MXC_FIXTURE_BOOTSTRAP] },
   };
 }

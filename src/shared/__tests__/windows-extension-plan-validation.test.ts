@@ -3,8 +3,7 @@ import { assertSandboxWindowsExtensionPlan, egressProtocolCoverageFor } from "..
 import { planWindowsExtensionHolder } from "../../permissions/mxc-extension-readiness.js";
 
 function ready() {
-  return planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-    fallback: { version: "0.0.80", ready: true } });
+  return planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
 }
 
 describe("serialized extension backend plan", () => {
@@ -16,26 +15,25 @@ describe("serialized extension backend plan", () => {
     });
   });
 
-  it("reports unknown protocol coverage for the fallback route", () => {
-    const fallback = planWindowsExtensionHolder({
+  it("reports unknown protocol coverage for an unavailable backend", () => {
+    const unavailable = planWindowsExtensionHolder({
       requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
-      fallback: { version: "0.0.80", ready: true },
     });
-    expect(fallback.selectedBackend).toBe("srt-win");
-    expect(fallback.egressProtocolCoverage).toEqual({ dns: "unknown", rawIp: "unknown" });
+    expect(unavailable.selectedBackend).toBe("none");
+    expect(unavailable.egressProtocolCoverage).toEqual({ dns: "unknown", rawIp: "unknown" });
   });
 
-  it("accepts every produced state and fallback reason", () => {
-    const input = { requested: true, fallback: { version: "0.0.80", ready: true } };
+  it("accepts every produced state", () => {
+    const input = { requested: true };
     for (const plan of [
       ready(),
       planWindowsExtensionHolder({ ...input, requested: false, mxc: { state: "available" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "checking" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "native-validation-required" } }),
       planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "readiness-deadline" } }),
-      planWindowsExtensionHolder({ ...input, fallback: { version: "0.0.80", ready: false }, mxc: { state: "unavailable", reason: "readiness-deadline" } }),
-      planWindowsExtensionHolder({ ...input, fallback: { version: "0.0.80", ready: false }, mxc: { state: "unavailable", reason: "runtime-start-failed" } }),
-      planWindowsExtensionHolder({ ...input, admittedAncestorBackend: "srt-win", mxc: { state: "unavailable", reason: "runtime-start-failed" } }),
+      planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "readiness-deadline" } }),
+      planWindowsExtensionHolder({ ...input, mxc: { state: "unavailable", reason: "runtime-start-failed" } }),
+      planWindowsExtensionHolder({ ...input, admittedAncestorBackend: "mxc", mxc: { state: "unavailable", reason: "runtime-start-failed" } }),
     ]) expect(() => assertSandboxWindowsExtensionPlan(JSON.parse(JSON.stringify(plan)))).not.toThrow();
   });
 
@@ -53,7 +51,7 @@ describe("serialized extension backend plan", () => {
     ["reason", "checking"], ["fallbackVersion", "0.0.80"], ["fallbackVersion", "0.0.81"],
     ["uiPolicy", "ui-disabled"], ["egressIdentity", "shared"], ["proxyOwnerVerified", true],
     ["hostLoopback", "closed"], ["inboundProtection", "container"],
-    ["ancestorAccess", "file-read"], ["ancestorNameExposure", false],
+    ["ancestorAccess", "query-enumerate-only"], ["ancestorAccess", "file-read"], ["ancestorNameExposure", true],
   ])("rejects an impossible %s=%s claim", (key, value) => {
     expect(() => assertSandboxWindowsExtensionPlan({ ...ready(), [key]: value })).toThrow(/Invalid Windows/);
   });
@@ -73,7 +71,7 @@ describe("serialized extension backend plan", () => {
     const none = { ...ready(), selectedBackend: "none", reason: "readiness-deadline", egressIdentity: "shared", egressProtocolCoverage: egressProtocolCoverageFor("none") };
     expect(() => assertSandboxWindowsExtensionPlan({ ...none, readiness: "unavailable" })).not.toThrow();
     expect(() => assertSandboxWindowsExtensionPlan({ ...none, readiness: "rejected" })).toThrow(/Invalid Windows/);
-    expect(planWindowsExtensionHolder({ requested: true, fallback: { version: "0.0.80", ready: false }, mxc: { state: "unavailable", reason: "readiness-deadline" } }))
+    expect(planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "readiness-deadline" } }))
       .toMatchObject({ selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" });
   });
 });

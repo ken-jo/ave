@@ -99,8 +99,6 @@ export function auditInvocationFor(owner: EgressInvocationOwner | undefined): Sa
   switch (owner.kind) {
     case "shell":
       return { kind: "shell", toolName: owner.toolName, toolUseId: owner.toolUseId ?? null };
-    case "terminal":
-      return { kind: "terminal", tabId: owner.tabId };
     case "worker":
       return { kind: "worker", role: owner.role, pluginId: owner.pluginId ?? null, instanceId: owner.instanceId ?? null };
   }

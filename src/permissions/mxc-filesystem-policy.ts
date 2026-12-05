@@ -9,14 +9,12 @@ function normalizePath(value: string): string {
   return normalized;
 }
 
-/** Query/list access resolves admitted entries without granting ancestor file contents.
- * Query grants may expose descendant names; callers must disclose that residual.
- * Inputs are canonical, admitted directory roots, never the shared account's grants.
- */
-export function synthesizeMxcAncestorQueries(
+/** Check the geometry of canonical, admitted directory roots. */
+export function assertMxcFilesystemPolicy(
   grants: MxcFilesystemGrants,
   entryDirectories: readonly string[] = [],
-): readonly string[] {
+  dataOnlyDirectory?: string,
+): void {
   const roots = [...grants.readwrite, ...grants.readonly].map(normalizePath);
   const denies = grants.denied.map(normalizePath);
   if (roots.some((root) => root.toLowerCase() === winPath.parse(root).root.toLowerCase())) {
@@ -29,21 +27,16 @@ export function synthesizeMxcAncestorQueries(
   if ([...roots, ...entries].some((entry) => denies.some((deny) => isWindowsPathAtOrUnder(entry, deny)))) {
     throw new Error("Container admitted root or entry conflicts with a denied path");
   }
-  const queries = new Map<string, string>();
-
-  for (const directory of [...roots, ...entries]) {
-    let parent = winPath.dirname(directory);
-    for (;;) {
-      if (!roots.some((root) => isWindowsPathAtOrUnder(parent, root))) {
-        if (denies.some((deny) => isWindowsPathAtOrUnder(parent, deny))) {
-          throw new Error("Container ancestor query conflicts with a denied path");
-        }
-        queries.set(parent.toLowerCase(), parent);
-      }
-      const next = winPath.dirname(parent);
-      if (next === parent) break;
-      parent = next;
+  const data = dataOnlyDirectory === undefined ? undefined : normalizePath(dataOnlyDirectory);
+  const dataParent = data === undefined ? undefined : winPath.dirname(data);
+  const sameData = (path: string): boolean => data !== undefined && path.toLowerCase() === data.toLowerCase();
+  if (dataParent !== undefined) {
+    const overlaps = (path: string): boolean => isWindowsPathAtOrUnder(path, dataParent) || isWindowsPathAtOrUnder(dataParent, path);
+    if (!grants.readonly.map(normalizePath).some(sameData)
+      || grants.readwrite.map(normalizePath).some(overlaps)
+      || roots.some((path) => !sameData(path) && overlaps(path))
+      || entries.some((path) => isWindowsPathAtOrUnder(path, dataParent))) {
+      throw new Error("Container filesystem policy conflicts with marketplace data isolation");
     }
   }
-  return [...queries.values()];
 }

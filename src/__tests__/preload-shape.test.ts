@@ -330,8 +330,6 @@ describe("preload contextBridge world shape lock", () => {
             "removeScopedRule",
             "reviewerDispatch",
             "sandboxCapability",
-            "sandboxWindowsInstall",
-            "sandboxWindowsStatus",
             "setConversationShellRoute",
             "setMode",
             "updateSecuritySettings",

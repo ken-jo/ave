@@ -686,7 +686,6 @@ export function buildInternalApiSurface() {
         ipcRenderer.removeListener(PERMISSIONS.sandboxCapabilityChanged, listener);
     },
     /** Read-only: Windows srt-win install readiness (group + WFP + instructions). */
-    sandboxWindowsStatus: async () => ipcRenderer.invoke(PERMISSIONS.sandboxWindowsStatus),
     /** Read-only: the ASRT proxy denies of the last 24 h, newest first. */
     /** Read-only: the shell egress grants for a conversation, a terminal tab, a workspace or always. */
     egressGrantsList: async () => ipcRenderer.invoke(PERMISSIONS.egressGrantsList),
@@ -709,10 +708,6 @@ export function buildInternalApiSurface() {
       resolvesNames?: boolean;
       clearCredentials?: boolean;
     }) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
-    /** MUTATING: trigger the one-time Windows srt-win install (one self-elevating UAC prompt). The ONLY user-consented privilege-escalation entry
-     * point; only ever called from an explicit "Install now" click. Auto-injects the user-keyboard intent the sender-guarded handler requires. */
-    sandboxWindowsInstall: async () =>
-      ipcRenderer.invoke(PERMISSIONS.sandboxWindowsInstall, { intent: ipcUserKeyboardIntent() }),
     homeTrustReview: async () => ipcRenderer.invoke(PERMISSIONS.homeTrustReview),
     /** MUTATING: approve rows of the served review snapshot; without keys, approve all (offered only for a clean legacy home). */
     homeTrustApprove: async (snapshotId: string, keys?: readonly string[]) =>

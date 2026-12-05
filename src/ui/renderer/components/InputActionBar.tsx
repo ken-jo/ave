@@ -586,7 +586,6 @@ const SANDBOX_CAUSE_KEYS: Record<ShellSandboxUnavailableCause, string> = {
   "windows-deny-path-unenforceable": "inputActionBar.sandboxCauseWindowsDenyPathUnenforceable",
   "init-failed": "inputActionBar.sandboxCauseInitFailed",
   "platform-unsupported": "inputActionBar.sandboxCausePlatformUnsupported",
-  "windows-shell-not-contained": "inputActionBar.sandboxCauseWindowsShellNotContained",
   "shell-not-contained": "inputActionBar.sandboxCauseShellNotContained",
 };
 

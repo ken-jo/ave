@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderApproval } from "./support/render-approval.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
@@ -10,11 +10,9 @@ import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../../../../shared/permis
 import { t } from "../../../../i18n/index.js";
 import { loadLocaleMessages } from "../../../../i18n/messages/index.js";
 import { setLocale } from "../../../../i18n/runtime.js";
-import { en } from "../../../../i18n/messages/en.js";
-import { ko } from "../../../../i18n/messages/ko.js";
 
 /** A `terminal_run` card shows the exact command and the terminal it will be typed into; the target the host
- * sealed before the card was shown; and remembers the command in that directory for this app session only. */
+ * sealed before the card was shown. */
 function terminalRunRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
   return {
     id: "terminal-run-1",
@@ -35,7 +33,7 @@ function terminalRunRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalR
     approvalMemory: {
       kind: "key",
       key: "terminal_run:command",
-      scope: { kind: "terminal-command", lane: "agent", terminalSessionId: "fixture-agent", sandboxGeneration: "0", commandSha256: "a".repeat(64), tabId: "terminal:3fa91c0e-2", cwd: "/workspace/project/app", cwdForMatch: "/workspace/project/app" },
+      scope: { kind: "terminal-command", lane: "manual", terminalSessionId: "fixture-host", sessionId: "pane", turnId: "turn-1", shell: "zsh", cwdDevice: "1", cwdInode: "2", controlGeneration: 1, commandSha256: "a".repeat(64), tabId: "terminal:3fa91c0e-2", cwd: "/workspace/project/app", physicalCwd: "/workspace/project/app", cwdForMatch: "/workspace/project/app" },
     },
     ...overrides,
   };
@@ -64,84 +62,39 @@ describe("ToolApprovalContent terminal_run card", () => {
     clearActiveSurface();
   });
 
-  it("shows the exact command, the conversation's isolated shell and its directory, never an internal terminal id", () => {
-    vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
-    // Whatever terminal the window shows, the isolated shell is not one of its tabs: no label or id of a tab names it.
-    for (const active of [{ tabId: "terminal:3fa91c0e-2", label: "Terminal 2" }, { tabId: "terminal:3fa91c0e-1", label: "Terminal 1" }]) {
-      showActiveSurface({ kind: "terminal", ...active, cwd: "/workspace/project/app" });
-      const shown = renderApproval(terminalRunRequest(), vi.fn());
-      const target = screen.getByTestId("approval-terminal-target");
-      // The exact command is on the always-visible line, not only behind the details toggle.
-      expect(target).toHaveTextContent(t("toolApprovalDialog.terminalTarget", { command: "npm test -- --watch=false", cwd: "/workspace/project/app" }));
-      expect(target).not.toHaveTextContent("terminal:3fa91c0e");
-      expect(target).not.toHaveTextContent(active.label);
-      shown.unmount();
-    }
-  });
-
-  it("states one lifetime for the session choice: the hint and the refusal both say this session, not an app restart", () => {
-    // The grant is a session approval: it is dropped when the conversation ends (dropSessionApprovals) and names the isolated shell's incarnation.
-    for (const key of ["toolApprovalDialog.rememberScopeTerminalCommand", "toolApprovalDialog.sessionOnlyRemember"] as const) {
-      expect(en[key]).toContain("this session");
-      expect(en[key]).not.toMatch(/restart/i);
-      expect(ko[key]).toContain("이번 세션");
-      expect(ko[key]).not.toContain("다시 시작");
-    }
-    expect(en["toolApprovalDialog.decisionAllowSession"]).toBe("Allow for session");
-    expect(ko["toolApprovalDialog.decisionAllowSession"]).toContain("이번 세션");
-    for (const catalog of [en, ko]) {
-      expect(catalog["toolApprovalDialog.terminalTarget"]).not.toContain("{terminal}");
-      expect(catalog["toolApprovalDialog.terminalTarget"]).toContain("{command}");
-    }
-    expect(en["toolApprovalDialog.terminalTarget"]).toContain("isolated shell");
-  });
-
   it("names a look-alike letter in a mixed-script word by code point, so it cannot pass as the letter it imitates", () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
     // A Cyrillic a in place of the Latin one.
     renderApproval(terminalRunRequest({ args: { command: "open p\u0430ypal.com" } }), vi.fn());
     const notes = screen.getAllByTestId("approval-terminal-note");
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toHaveTextContent("U+0430");
+    expect(notes.some(note => note.textContent?.includes("U+0430"))).toBe(true);
   });
 
   it("does not warn about a word written in one script, such as a Korean filename", () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
     renderApproval(terminalRunRequest({ args: { command: "cat \ubcf4\uace0\uc11c.txt" } }), vi.fn());
     expect(screen.getByTestId("approval-terminal-target")).toHaveTextContent("cat \ubcf4\uace0\uc11c.txt");
-    expect(screen.queryByTestId("approval-terminal-note")).toBeNull();
+    expect(screen.getByTestId("approval-terminal-note")).not.toHaveTextContent("U+");
   });
 
   it("says when the terminal's directory is outside the allowed folders, and only then", () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
     const { unmount } = renderApproval(terminalRunRequest({ evaluationContext: evaluationContext(["/elsewhere"]) }), vi.fn());
-    expect(screen.getByTestId("approval-terminal-note")).toHaveTextContent("/workspace/project/app");
+    expect(screen.getAllByTestId("approval-terminal-note").map(note => note.textContent)).toContain(t("toolApprovalDialog.hostTerminalOutsideAllowed", { cwd: "/workspace/project/app" }));
     unmount();
     renderApproval(terminalRunRequest({ evaluationContext: evaluationContext(["/workspace/project"]) }), vi.fn());
-    expect(screen.queryByTestId("approval-terminal-note")).toBeNull();
+    expect(screen.getByTestId("approval-terminal-note")).toHaveTextContent(t("toolApprovalDialog.hostTerminalWarning"));
   });
 
-  it("compares the directory the host resolved, so a symlinked or differently cased $PWD inside the allowed folders gets no note", () => {
+  it("compares the directory the host resolved, so a symlinked or differently cased $PWD inside the allowed folders needs no directory warning", () => {
     vi.stubGlobal("ave", { userApproval: { record: vi.fn() } });
     const request = terminalRunRequest({ evaluationContext: evaluationContext(["/private/tmp/work"]) });
     const memory = request.approvalMemory as Extract<NonNullable<ApprovalRequest["approvalMemory"]>, { kind: "key" }>;
-    renderApproval({ ...request, approvalMemory: { ...memory, scope: { kind: "terminal-command", lane: "agent", terminalSessionId: "fixture-agent", sandboxGeneration: "0", commandSha256: "a".repeat(64), tabId: "terminal:3fa91c0e-2", cwd: "/tmp/Work/app", cwdForMatch: "/private/tmp/work/app" } } }, vi.fn());
-    expect(screen.queryByTestId("approval-terminal-note")).toBeNull();
-    expect(screen.getByTestId("approval-terminal-target")).toHaveTextContent("/tmp/Work/app");
+    renderApproval({ ...request, approvalMemory: { ...memory, scope: { kind: "terminal-command", lane: "manual", terminalSessionId: "fixture-host", sessionId: "pane", turnId: "turn-1", shell: "zsh", cwdDevice: "1", cwdInode: "2", controlGeneration: 1, commandSha256: "a".repeat(64), tabId: "terminal:3fa91c0e-2", cwd: "/tmp/Work/app", physicalCwd: "/private/tmp/work/app", cwdForMatch: "/private/tmp/work/app" } } }, vi.fn());
+    expect(screen.getByTestId("approval-terminal-note")).toHaveTextContent(t("toolApprovalDialog.hostTerminalWarning"));
+    expect(screen.getByTestId("approval-terminal-target")).toHaveTextContent("/private/tmp/work/app");
   });
 
-  it("remembers the command in that directory for this session only", async () => {
-    const onDecide = vi.fn();
-    const record = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal("ave", { userApproval: { record } });
-    renderApproval(terminalRunRequest(), onDecide);
-    const remember = screen.getByTestId(TEST_IDS.allowSessionButton);
-    expect(remember).toHaveTextContent("이번 세션 동안 허용");
-    expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent("/workspace/project/app");
-    fireEvent.click(remember);
-    await waitFor(() => expect(onDecide).toHaveBeenCalledWith("allow-session", undefined));
-    expect(record).toHaveBeenCalledWith(expect.objectContaining({ scope: "session" }));
-  });
 });
 
 describe("ToolApprovalContent host terminal card", () => {
@@ -175,7 +128,6 @@ describe("ToolApprovalContent host terminal card", () => {
     const notes = screen.getAllByTestId("approval-terminal-note").map((note) => note.textContent);
     expect(notes).toContain(t("toolApprovalDialog.hostTerminalWarning"));
     expect(notes).toContain(t("toolApprovalDialog.hostTerminalOutsideAllowed", { cwd: "/Users/me/repo" }));
-    expect(notes).not.toContain(t("toolApprovalDialog.terminalOutsideAllowed", { cwd: "/Users/me/repo" }));
     expect(screen.getByTestId("approval-decision-bar")).toHaveAttribute("data-approval-variant", "one-shot");
     // Manual host cards disclose the shell target and offer no persistent rule.
     expect(screen.queryByTestId("approval-shell-outside-sandbox")).toBeNull();

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
+import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
 import {
   admitMxcExtensionStart, assertMxcReleaseGateEvidence, consumeMxcExtensionAdmission, createMxcExtensionAdmission,
   registerMxcReleaseGateEvidence, type MxcExtensionAdmission,
@@ -23,11 +24,10 @@ const RELEASE_GATE: MxcExtensionReleaseGateEvidence = {
 function identity(proxyPort = 43210) {
   return {
     holder: Object.freeze({}), executableIdentity: "a".repeat(64),
-    bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-      fallback: { version: "0.0.80", ready: false } }),
-    request: buildMxcConfinedChildRequest({ command: "C:\\runtime\\runtime.exe", args: ["D:\\work\\entry.js"],
+    bootPlan: planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } }),
+    request: buildMxcConfinedChildRequest({ bootstrap: MXC_FIXTURE_BOOTSTRAP, command: "C:\\runtime\\runtime.exe", args: ["D:\\work\\entry.js"],
       cwd: "D:\\work", home: "D:\\work\\home", temp: "D:\\work\\temp",
-      grants: { readwrite: ["D:\\work"], readonly: ["C:\\runtime", "C:\\Windows"], denied: [] },
+      grants: { readwrite: ["D:\\work"], readonly: ["C:\\runtime", "C:\\Windows", MXC_FIXTURE_BOOTSTRAP], denied: [] },
       baseEnv: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\profile\\AppData\\Local" }, proxyUrl: `http://127.0.0.1:${proxyPort}` }),
   };
 }

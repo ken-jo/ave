@@ -1,13 +1,14 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
+import { mxcFixtureBootstrapPath } from "../../__tests__/support/mxc-supervisor.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { pluginChildEntryPath } from "../../__tests__/support/plugin-child-entry.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -28,6 +29,7 @@ import { acceptHostOverLoopback, relayStdioOverLoopback } from "../../plugins/is
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { spawnMxcConfinedChild } from "../confined-child.js";
@@ -35,6 +37,7 @@ import { ExtensionStartConsentRequiredError, listPendingExtensionStarts, settleP
 import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { mxcSupervisorEnvironment } from "../mxc-extension-process.js";
 import { mxcRequestDigest } from "../mxc-extension-protocol.js";
+import { mxcHolderCommand } from "../mxc-holder-command.js";
 import { registerMxcHolderLifetime } from "../mxc-holder-lifetime.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
 import { bootstrapMxcSupervisor } from "../mxc-supervisor-bootstrap.js";
@@ -43,7 +46,6 @@ import {
   __resetSandboxRequestedAtBootForTest,
   __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan,
-  getWindowsSandboxSubstrate,
   setActiveSandboxCapability,
   setShellSandboxRequestedAtBoot,
   setWindowsSandboxSubstrate,
@@ -51,22 +53,20 @@ import {
 import { registerMxcReleaseGateEvidence } from "../windows-extension-release-gate.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
 
-const fixtureExecutable = () => process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
+const fixtureExecutable = () => realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
 
 const observed = vi.hoisted(() => ({
   events: [] as string[], next: 0, fail: false, childEntry: undefined as string | undefined,
   holder: undefined as ((label: string) => unknown) | undefined,
-  account: false,
-  childRoute: undefined as "account" | "mxc" | undefined,
+  childRoute: undefined as "mxc" | undefined,
   rankRoot: undefined as string | undefined,
   positiveMxc: false,
   mxcMcp: false,
-  accountWrapper: undefined as (() => unknown) | undefined,
   supervisorMissing: false,
   deferStart: false,
   hookEnv: undefined as NodeJS.ProcessEnv | undefined,
   stopHooks: new WeakMap<object, () => void>(),
-  hookFault: undefined as "cancel" | "timeout" | "stdin" | "invalidate" | undefined,
+  hookFault: undefined as "cancel" | "timeout" | "stdin" | undefined,
   hookDidCreate: undefined as (() => void) | undefined,
   onClose: undefined as ((scenario: string, number: number) => void) | undefined,
 }));
@@ -91,6 +91,20 @@ vi.mock("node:fs", async importActual => {
     return actual.statSync(...args);
   } };
 });
+
+function fixtureBootstrap(): string {
+  if (observed.rankRoot === undefined) throw new Error("No holder fixture root");
+  return mxcFixtureBootstrapPath(join(observed.rankRoot, "resources"));
+}
+
+function stageFixtureBootstrap(): void {
+  const bootstrap = fixtureBootstrap();
+  mkdirSync(dirname(bootstrap), { recursive: true });
+  writeFileSync(bootstrap, "holder bootstrap fixture");
+}
+
+vi.mock("../mxc-holder-bootstrap.js", async () =>
+  (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(fixtureBootstrap));
 
 vi.mock("../mxc-runtime-root.js", async importActual => {
   const actual = await importActual<typeof import("../mxc-runtime-root.js")>();
@@ -118,10 +132,14 @@ vi.mock("../mxc-extension-process.js", async importActual => {
   return { ...actual, spawnMxcExtensionProcess: async (...args: Parameters<typeof actual.spawnMxcExtensionProcess>) => {
     if (!observed.positiveMxc) return actual.spawnMxcExtensionProcess(...args);
     const [request, options] = args;
+    const bootstrap = fixtureBootstrap();
+    expect(request.command).toBe(mxcHolderCommand(bootstrap,
+      windowsCommandLine(fixtureExecutable(), [observed.mxcMcp ? "parity-mcp" : "fixture"])));
+    expect(request.filesystem?.readonlyPaths).toContain(bootstrap);
     options.beforeSupervisor();
     observed.events.push("prepare supervisor");
     const root = observed.rankRoot;
-    const footprint = options.paths.map(path => root && path.toLowerCase().startsWith(root.toLowerCase())
+    const footprint = options.paths.map(path => win32.relative(path, bootstrap) === "" ? "<bootstrap>" : root && path.toLowerCase().startsWith(root.toLowerCase())
       ? `<root>${path.slice(root.length).replace(/\b[0-9a-f]{32}\b/giu, "<staging>")}` : "<runtime>");
     observed.events.push(`footprint ${footprint.join(",")}`);
     const target = observed.mxcMcp ? makeFixtureTarget("mxc", "parity-mcp", false) : undefined;
@@ -148,54 +166,11 @@ vi.mock("../mxc-extension-process.js", async importActual => {
   } };
 });
 
-vi.mock("../windows-acl-grant-holder.js", async importActual => {
-  const actual = await importActual<typeof import("../windows-acl-grant-holder.js")>();
-  return {
-    ...actual,
-    assertWindowsPluginGrantRequests: (...args: Parameters<typeof actual.assertWindowsPluginGrantRequests>) => {
-      if (observed.childRoute !== "account") actual.assertWindowsPluginGrantRequests(...args);
-    },
-    holdWindowsFilesystemGrant: async (input: Parameters<typeof actual.holdWindowsFilesystemGrant>[0]) => {
-      if (observed.childRoute !== "account" && !observed.accountWrapper) throw new Error("Unexpected fixture grant");
-      input.assertStillValid?.();
-      observed.events.push("hold account grant");
-      let released = false;
-      return { assertAlive() {}, onLost() {}, release() {
-        if (!released) observed.events.push("release account grant");
-        released = true;
-      } };
-    },
-  };
-});
-
-vi.mock("../srt-win-integrity.js", async importActual => {
-  const actual = await importActual<typeof import("../srt-win-integrity.js")>();
-  return { ...actual, assertSrtWinSpawnIntegrity: (executable: string) => {
-    if (!observed.accountWrapper) actual.assertSrtWinSpawnIntegrity(executable);
-  } };
-});
-
 vi.mock("../confined-child.js", async importActual => {
   const actual = await importActual<typeof import("../confined-child.js")>();
   const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   return {
     ...actual,
-    spawnConfinedChild: async (input: Parameters<typeof actual.spawnConfinedChild>[0]) => {
-      if (observed.childRoute !== "account") return actual.spawnConfinedChild(input);
-      input.assertStillValid?.();
-      const create = () => {
-        observed.next += 1;
-        observed.events.push("create account plugin child");
-        return spawn(input.command, input.args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-      };
-      // Older inputs do not carry an attempt. Exercise the current owner when it is supplied.
-      const attempt = (input as typeof input & { windowsAttempt?: {
-        createChild(route: "account", callback: typeof create): ReturnType<typeof create>;
-      } }).windowsAttempt;
-      const child = attempt ? attempt.createChild("account", create) : create();
-      child.once("close", () => observed.events.push("close plugin child"));
-      return { child, confinement: "windows-srt" };
-    },
     spawnMxcConfinedChild: async (input: Parameters<typeof actual.spawnMxcConfinedChild>[0]) => {
       if (observed.childRoute !== "mxc") return actual.spawnMxcConfinedChild(input);
       input.assertStillValid?.();
@@ -220,10 +195,6 @@ vi.mock("../asrt-sandbox.js", async importActual => {
   const actual = await importActual<typeof import("../asrt-sandbox.js")>();
   return {
     ...actual,
-    isPluginWorkerConfinementActive: () => observed.account || actual.isPluginWorkerConfinementActive(),
-    wrapWorkerCommand: (...args: Parameters<typeof actual.wrapWorkerCommand>) => observed.accountWrapper
-      ? Promise.resolve({ argv: [process.execPath, "parity-account-wrapper"] }) : actual.wrapWorkerCommand(...args),
-    isWindowsUserHookAccountRouteActive: () => getWindowsSandboxSubstrate()?.srtWinReady === true,
     assertExtensionStartAllowed: (options: Parameters<typeof actual.assertExtensionStartAllowed>[0]) => {
       if (observed.deferStart) throw new ExtensionStartConsentRequiredError("no-backend");
       actual.assertExtensionStartAllowed(options);
@@ -233,8 +204,10 @@ vi.mock("../asrt-sandbox.js", async importActual => {
     admitMxcExtensionFilesystem: (...args: Parameters<typeof actual.admitMxcExtensionFilesystem>) => {
       if (!observed.rankRoot) return actual.admitMxcExtensionFilesystem(...args);
       const root = observed.rankRoot;
+      const bootstrap = fixtureBootstrap();
+      expect(args[0].allowRead).toContain(bootstrap);
       return {
-        model: mxcPolicyModel({ allowRead: observed.positiveMxc ? [dirname(fixtureExecutable())] : [],
+        model: mxcPolicyModel({ allowRead: observed.positiveMxc ? [dirname(fixtureExecutable()), bootstrap] : [],
           allowWrite: observed.positiveMxc ? args[0].allowWrite ?? [] : [join(root, "project")],
           denyRead: [], denyWrite: [], requiredWriteDenies: observed.positiveMxc ? [] : [join(root, "project", ".ave", "commands")], protectedFloor: [] }),
         configuredWriteDenies: [], assertStillValid() {},
@@ -262,15 +235,6 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async importActual => {
       if (input.egressOwner.role === "hook") observed.hookEnv = input.baseEnv;
       return observed.holder !== undefined ? observed.holder(input.label) : actual.spawnMxcBundledHolder(input);
     },
-    spawnWindowsBundledProcess: (input: Parameters<typeof actual.spawnWindowsBundledProcess>[0]) => {
-      if (observed.account && (input.egressOwner.role === "mcp-server" || input.egressOwner.role === "hook")) {
-        if (input.egressOwner.role === "hook") observed.hookEnv = input.baseEnv;
-        const child = makeFixtureTarget("account", input.egressOwner.role === "hook" ? "parity-hook" : "parity-mcp");
-        return { child, stdin: child.stdin, stdout: child.stdout, releaseHold: () => observed.events.push("release account hold") };
-      }
-      observed.events.push("account launch");
-      throw new Error("fixture account launch");
-    },
   };
 });
 
@@ -281,7 +245,6 @@ vi.mock("node:child_process", async importActual => {
     spawn: (...parameters: Parameters<typeof actual.spawn>) => {
       const argv = parameters[1];
       const scenario = Array.isArray(argv) ? argv[0] : undefined;
-      if (scenario === "parity-account-wrapper") return observed.accountWrapper?.();
       if (observed.childEntry !== undefined && scenario === observed.childEntry) {
         observed.next += 1;
         observed.events.push("create legacy plugin child");
@@ -297,7 +260,7 @@ vi.mock("node:child_process", async importActual => {
   };
 });
 
-function makeFixtureTarget(route: "legacy" | "mxc" | "account", scenario: string, recordCreate = true) {
+function makeFixtureTarget(route: "legacy" | "mxc", scenario: string, recordCreate = true) {
       const number = observed.next + 1;
       if (recordCreate) {
         observed.next = number;
@@ -322,8 +285,7 @@ function makeFixtureTarget(route: "legacy" | "mxc" | "account", scenario: string
       if (scenario === "parity-hook" && observed.hookFault) {
         observed.stopHooks.set(child, () => queueMicrotask(() => close(1)));
         if (observed.hookFault === "stdin") child.stdin.write = () => { throw new Error("Fixture stdin failed"); };
-        if (route === "account") observed.hookDidCreate?.();
-        else queueMicrotask(() => observed.hookDidCreate?.());
+        queueMicrotask(() => observed.hookDidCreate?.());
         child.stdin.resume();
         return child;
       }
@@ -382,12 +344,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     observed.fail = false;
     observed.childEntry = undefined;
     observed.holder = undefined;
-    observed.account = false;
     observed.childRoute = undefined;
     observed.rankRoot = undefined;
     observed.positiveMxc = false;
     observed.mxcMcp = false;
-    observed.accountWrapper = undefined;
     observed.supervisorMissing = false;
     observed.deferStart = false;
     observed.hookEnv = undefined;
@@ -454,7 +414,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
         forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
       });
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-        srtWinReady: false, windowsBuild: null, mxc: { state: "available" } });
+        windowsBuild: null, mxc: { state: "available" } });
       let refusal: unknown;
       const registry = new ToolRegistry();
       const client = new McpClient({ id: label, transport: "stdio", command: process.execPath, cwd, args: ["parity-mcp"] },
@@ -463,6 +423,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
         setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
         setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         if (name === "required isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
+        stageFixtureBootstrap();
         for (const path of [join(cwd, ".ave"), data, join(root, "storage"), launch.home, launch.temp]) mkdirSync(path, { recursive: true });
         await turnExtensionPolicyContext.run(policy, async () => {
           if (caller === "MCP") {
@@ -534,27 +495,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       await cleanupTmpDir(root);
     }
     expect({ route: "legacy", creates: observed.next, events: observed.events, error }).toMatchSnapshot();
-  });
-
-  it.each(["ready", "handshake failure"] as const)("user stdio account route with %s", async outcome => {
-    const command = process.execPath;
-    const id = "parity-account";
-    const registry = new ToolRegistry();
-    const client = new McpClient({ id, transport: "stdio", command, args: ["parity-mcp"] },
-      governanceWithPolicy(buildPolicy([stdioApproval(id, command)])), registry, unusedNetworkFetch);
-    observed.account = true;
-    observed.fail = outcome === "handshake failure";
-    let failure: object | undefined;
-    let tools: string[] = [];
-    try {
-      await client.connect();
-      tools = registry.listAll().map(tool => tool.name).sort();
-    } catch (error) {
-      failure = errorIdentity(error);
-    } finally {
-      await client.disconnect();
-    }
-    expect({ failure, tools, creates: observed.next, events: observed.events }).toMatchSnapshot();
   });
 
   it("MXC lost release quarantines only its runtime ID", async () => {
@@ -687,8 +627,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
     });
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: true,
-      srtWinReady: false, windowsBuild: null, mxc: { state: "available" } });
+      windowsBuild: null, mxc: { state: "available" } });
     try {
+      stageFixtureBootstrap();
       for (const path of [cwd, launch.home, launch.temp]) mkdirSync(path, { recursive: true });
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
@@ -728,47 +669,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it("ordinary account holder grants access, starts the wrapper and sends the relay request", async () => {
-    const root = mkdtempSync(join(tmpdir(), "ave-parity-account-holder-"));
-    observed.account = true;
-    const child = Object.assign(new EventEmitter(), { pid: 31001, exitCode: null, signalCode: null,
-      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
-    const serving = acceptHostOverLoopback({ announce: line => child.stdout.write(line), acceptTimeoutMs: 2_000, handshakeTimeoutMs: 2_000 });
-    void serving.catch(() => undefined);
-    observed.accountWrapper = () => { observed.events.push("create account wrapper"); return child; };
-    try {
-      const { spawnWindowsBundledProcess } = await vi.importActual<typeof import("../../sandbox/wrap-bundled-command.js")>("../../sandbox/wrap-bundled-command.js");
-      const holder = await spawnWindowsBundledProcess({
-        label: "parity account", command: process.execPath, args: ["fixture"], cwd: root, baseEnv: buildSafeChildEnv(),
-        allowRead: [], allowWrite: [root], egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "parity" },
-        assertStillValid() { observed.events.push("check caller"); },
-      });
-      const socket = await serving;
-      try {
-        holder.stdin.end("fixture input");
-        const chunks: Buffer[] = [];
-        for await (const chunk of socket) chunks.push(chunk as Buffer);
-        const received = Buffer.concat(chunks).toString();
-        const end = received.indexOf("\n");
-        const request = JSON.parse(received.slice(0, end)) as { command: string; args: string[]; cwd: string };
-        child.emit("exit", 0, null);
-        child.emit("close", 0, null);
-        holder.releaseHold();
-        await vi.waitFor(() => expect(observed.events).toContain("release account grant"));
-        expect({ command: request.command === process.execPath, args: request.args, cwd: request.cwd === root,
-          input: received.slice(end + 1), events: observed.events }).toMatchSnapshot();
-      } finally {
-        socket.destroy();
-      }
-    } finally {
-      child.stdout.destroy();
-      child.stdin.destroy();
-      child.stderr.destroy();
-      await cleanupTmpDir(root);
-    }
-  });
-
-  it.each([false, true])("ordinary account relay handles its announcement with refusal=%s", async refuse => {
+  it.each([false, true])("ordinary relay handles its announcement with refusal=%s", async refuse => {
     const announcement = new PassThrough();
     const failure = deferred<string>();
     const { stdin, stdout } = relayStdioOverLoopback({
@@ -954,7 +855,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it.each(["bundled-stdio-replacement", "bundled-stdio-start-failure", "bundled-stdio-account"])("%s", async scenario => {
+  it.each(["bundled-stdio-replacement", "bundled-stdio-start-failure"])("%s", async scenario => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
     const registry = new ToolRegistry();
     const manager = new McpManager(new McpGovernance(join(root, "policy.json")), registry,
@@ -980,7 +881,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     };
     const outcomes = [];
     try {
-      observed.account = scenario === "bundled-stdio-account";
       observed.fail = scenario === "bundled-stdio-start-failure";
       outcomes.push(await activate("first"));
       if (!observed.fail) {
@@ -1014,9 +914,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it.each(["legacy", "account", "mxc"] as const)("bundled plugin command hook with %s", async route => {
+  it.each(["legacy", "mxc"] as const)("bundled plugin command hook with %s", async route => {
     const root = mkdtempSync(join(tmpdir(), "ave-parity-hook-"));
-    observed.account = route === "account";
     if (route === "mxc") observed.holder = label => {
       const child = makeFixtureTarget("mxc", "parity-hook");
       const completion = new Promise(resolve => child.once("close", exitCode => resolve({ exitCode, timedOut: false })));
@@ -1044,22 +943,17 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   });
 
   it.each([
-    { route: "account", fault: "cancel" }, { route: "account", fault: "invalidate" },
     { route: "legacy", fault: "cancel" }, { route: "legacy", fault: "timeout" }, { route: "legacy", fault: "stdin" },
-  ] as const)("ordinary $route hook handles $fault after creation", async ({ route, fault }) => {
+  ] as const)("ordinary $route hook handles $fault after creation", async ({ fault }) => {
     const root = mkdtempSync(join(tmpdir(), "ave-parity-hook-failure-"));
     const abort = new AbortController();
-    let valid = true;
-    observed.account = route === "account";
     observed.hookFault = fault;
     observed.hookDidCreate = () => {
       if (fault === "cancel") abort.abort();
-      if (fault === "invalidate") valid = false;
     };
     const hook: RunnableHook = {
       id: "plugin-command-hook", hookType: "pre", command: [process.execPath, "parity-hook"],
-      configDir: root, hookPath: process.execPath, source: "config", timeoutMs: 25, validateTrust: () => valid,
-      ...(route === "account" ? { confinement: { kind: "bundled", pluginId: "parity", generationRoot: root, dataDir: root } } : {}),
+      configDir: root, hookPath: process.execPath, source: "config", timeoutMs: 25,
       pluginOwner: { pluginId: "parity", pluginVersion: "1", activationId: "first", generationId: "generation", localId: "pre", fingerprint: "fixture" },
     };
     try {
@@ -1072,9 +966,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it.each([false, true].flatMap(provisioned =>
-    (["missing", "refused"] as const).map(record => ({ provisioned, record })),
-  ))("user-shell-hook account=$provisioned record=$record", async ({ provisioned, record }) => {
+  it.each(["missing", "refused"] as const)("refuses a container-admitted user hook with a %s certification record", async record => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
     const unregister = record === "refused" ? registerMxcReleaseGateEvidence({
       ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
@@ -1082,7 +974,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }) : undefined;
     try {
       const { substrate } = planWindowsSandbox({
-        shellRequested: true, workerRequested: true, srtWinReady: provisioned,
+        shellRequested: true, workerRequested: true,
         windowsBuild: null, mxc: { state: "available" },
       });
       setShellSandboxRequestedAtBoot(true);
@@ -1096,7 +988,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       const { decision, reason } = await runOneHookScript(hook, payload, {
         cwd: root, authorizeCommand: async () => ({ decision: "allow", reason: "fixture", plan }),
       });
-      expect({ decision, reason, events: observed.events, creates: observed.next }).toMatchSnapshot();
+      expect(decision).toBe("deny");
+      expect(reason).toBe("sandbox unavailable: Windows container route is unavailable for the admitted hook");
+      expect(observed.next).toBe(0);
+      expect(observed.events).toEqual([]);
     } finally {
       unregister?.();
       __resetActiveSandboxCapabilityForTest();
@@ -1106,36 +1001,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     }
   });
 
-  it("ordinary user account hook handles shell policy change after creation", async () => {
-    const root = mkdtempSync(join(tmpdir(), "ave-parity-hook-policy-"));
-    const { substrate } = planWindowsSandbox({
-      shellRequested: true, workerRequested: true, srtWinReady: true, windowsBuild: null, mxc: { state: "available" },
-    });
-    observed.account = true;
-    observed.hookFault = "invalidate";
-    observed.hookDidCreate = () => __resetWindowsSandboxSubstrateForTest();
-    try {
-      setShellSandboxRequestedAtBoot(true);
-      setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
-      setWindowsSandboxSubstrate(substrate, mxcShellCapability());
-      const plan = getHostShellExecutionPlan();
-      const script = join(root, "check.ps1");
-      const { decision, reason } = await runOneHookScript({
-        id: "user-shell-policy-parity", hookType: "pre", command: ["powershell.exe", "-File", script],
-        configDir: root, hookPath: script, source: "config",
-      }, payload, { cwd: root, authorizeCommand: async () => ({ decision: "allow", reason: "fixture", plan }) });
-      expect(decision).toBe("deny");
-      expect(observed.next).toBe(1);
-      expect({ decision, reason, events: observed.events }).toMatchSnapshot();
-    } finally {
-      __resetActiveSandboxCapabilityForTest();
-      __resetSandboxRequestedAtBootForTest();
-      __resetWindowsSandboxSubstrateForTest();
-      await cleanupTmpDir(root);
-    }
-  });
-
-  it.each(["entry", "entry with account", "entry with holder", "process", "process with account", "process with holder"] as const)(
+  it.each(["entry", "entry with holder", "process", "process with holder"] as const)(
     "plugin-child %s", async kind => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
     const pluginId = "parity-child";
@@ -1147,8 +1013,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     };
     const runtimeEntry = pluginChildEntryPath();
     const entry = kind.startsWith("entry");
-    observed.childRoute = kind.endsWith("account") ? "account" : kind === "entry with holder" ? "mxc" : undefined;
-    observed.account = observed.childRoute === "account";
+    observed.childRoute = kind === "entry with holder" ? "mxc" : undefined;
     const factory = createOutOfProcessPluginFactory({
       manifest, childEntryPath: runtimeEntry,
       launch: entry ? { kind: "entry", entryPath } : { kind: "process" },

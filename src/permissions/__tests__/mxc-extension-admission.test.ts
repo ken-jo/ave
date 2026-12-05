@@ -154,7 +154,7 @@ describe("legacy adapter admission", () => {
     for (const reason of ["readiness-deadline", "runtime-start-failed"] as const) {
       const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
         mxc: { state: "available" }, extensionMxc: { state: "unavailable", reason },
-        admittedAncestorBackend: "srt-win", windowsBuild: null, srtWinReady: true });
+        admittedAncestorBackend: "mxc", windowsBuild: null });
       expect(substrate.extensionPlan?.readiness).toBe("rejected");
       setWindowsSandboxSubstrate(substrate);
       // A named, localized refusal that keeps its stable code and stays a contract error.
@@ -167,7 +167,7 @@ describe("legacy adapter admission", () => {
   it("requires native streams for selected containers and preserves the worker refusal code", () => {
     setProcessPlatform("win32");
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
-      mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null, srtWinReady: false });
+      mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null });
     setWindowsSandboxSubstrate(substrate);
     // Holder-neutral for plugin children, MCP and hooks; the D1 worker code only for a declared worker.
     expect(() => assertExtensionStartAllowed()).toThrow(expect.objectContaining({ code: "native-entry-required" }));
@@ -175,10 +175,10 @@ describe("legacy adapter admission", () => {
     expect(() => assertExtensionStartAllowed({ backend: "mxc" })).not.toThrow();
   });
 
-  it("refuses an explicit native adapter on a selected account fallback", () => {
+  it("refuses an explicit native adapter without a selected container", () => {
     setProcessPlatform("win32");
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
-      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true });
+      mxc: { state: "available" }, windowsBuild: null });
     setWindowsSandboxSubstrate(substrate);
     expect(() => assertExtensionStartAllowed({ backend: "mxc" })).toThrow(/not ready/);
   });

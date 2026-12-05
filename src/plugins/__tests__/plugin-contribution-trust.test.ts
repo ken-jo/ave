@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const roots: string[] = [];
+withSourceHostResources();
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -151,5 +153,24 @@ describe("PluginContributionTrustStore", () => {
     reopened.bindLocalGeneration(sibling, digest);
     expect(reopened.localRecord(owner)).toBeUndefined();
     expect(reopened.localRecord(sibling)).toBeDefined();
+  });
+
+  it("keeps source reconciliation evidence separate from local MCP launch approval", () => {
+    const path = trustFile({ version: 3, kind: "mcpServer", approvals: [] });
+    const owner = {
+      ...approved, pluginId: "local-agent-plugin/package",
+      localExecution: { sourceId: "linked", receiptScope: { child: "package", physicalPath: tmpdir() } },
+    };
+    const launchDigest = "c".repeat(64);
+    const declarationDigest = "d".repeat(64);
+    const store = new PluginContributionTrustStore("mcpServer", path);
+    store.approveLocal(owner, launchDigest, declarationDigest);
+
+    const reopened = new PluginContributionTrustStore("mcpServer", path);
+    reopened.reconcileLocalReceipts(receipt => receipt.declarationDigest === declarationDigest);
+    reopened.bindLocalGeneration(owner, declarationDigest);
+    expect(reopened.localRecord(owner)).toBeUndefined();
+    reopened.bindLocalGeneration(owner, launchDigest);
+    expect(reopened.localRecord(owner)?.approvalDigest).toBe(launchDigest);
   });
 });

@@ -14,6 +14,7 @@ export const MXC_RELEASE_GATE_FIELDS = Object.freeze(Object.keys(MXC_RELEASE_GAT
 export const PACKAGED_OBSERVATIONS = Object.freeze([
   "packaged-stdio-bytes-eof", "packaged-plugin-streams", "packaged-plugin-overflow-streams",
   "dispose", "main-death", "supervisor-death", "cancel-during-native-spawn",
+  "wrapped-lifetime-completion", "wrapped-lifetime-cancel",
   ...MXC_RELEASE_GATE_FIELDS.map((field) => MXC_RELEASE_GATE_ROWS[field]),
   "planted-dll-before-load",
 ]);

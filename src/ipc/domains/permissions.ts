@@ -70,10 +70,7 @@ import {
   canonicalStringify,
 } from "../../permissions/user-approval-store.js";
 import { isEgressGrantNetwork } from "../../shared/egress-grant-scopes.js";
-import { isTerminalTabId } from "../../shared/tab-id.js";
 import type {
-  SandboxWindowsStatusInfo,
-  SandboxWindowsInstallResult,
   SandboxRuntimeCapabilityInfo,
   ShellSandboxStatusInfo,
 } from "../../shared/sandbox-capability-info.js";
@@ -92,10 +89,6 @@ import {
   setSandboxStatusChangeListener,
   type SandboxCapability,
 } from "../../permissions/sandbox-capability.js";
-import {
-  installAsrtWindowsSandbox,
-  readAsrtWindowsStatus,
-} from "../../permissions/asrt-windows-support.js";
 import {
   handleGetMode,
   handleSetPermissionMode,
@@ -446,12 +439,6 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     };
   });
 
-  // read-only, sender guard optional; Windows srt-win install readiness. The ASRT package surface is intentionally hidden behind asrt-windows-support.ts because Windows support
-  // is moving quickly upstream. Non-win32 → a clean "not-applicable" shape. Non-mutating: no UAC/install; a `cannot-read` WFP enum may run ASRT's local behavioral egress verifier.
-  ipcMain.handle(PERMISSIONS.sandboxWindowsStatus, async (): Promise<SandboxWindowsStatusInfo> => {
-    return readAsrtWindowsStatus();
-  });
-
   ipcMain.handle(PERMISSIONS.windowsExtensionTrustRevoke, async (e, payload: unknown) => {
     if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.windowsExtensionTrustRevoke); return UNAUTHORIZED_FRAME; }
     const intent = requireUserKeyboardIntent(payloadRecord(payload).intent);
@@ -483,12 +470,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
-    const { scope, origin, host, port, projectRoot, sessionId, tabId, network } = body;
+    const { scope, origin, host, port, projectRoot, sessionId, network } = body;
     if (network !== undefined && !isEgressGrantNetwork(network)) {
       return { ok: false, error: "invalid-egress-grant-destination", message: "revoke: invalid network class" };
     }
-    if (scope !== "session" && scope !== "tab" && scope !== "project" && scope !== "always") {
-      return { ok: false, error: "invalid-egress-grant-scope", message: "revoke: scope must be session, tab, project or always" };
+    if (scope !== "session" && scope !== "project" && scope !== "always") {
+      return { ok: false, error: "invalid-egress-grant-scope", message: "revoke: scope must be session, project or always" };
     }
     if (typeof host !== "string" || host.length === 0 || typeof port !== "number" || !Number.isInteger(port)) {
       return { ok: false, error: "invalid-egress-grant-destination", message: "revoke: host and port are required" };
@@ -499,8 +486,8 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (scope === "session" ? typeof sessionId !== "string" || sessionId.length === 0 : sessionId !== undefined) {
       return { ok: false, error: "invalid-egress-grant-session", message: "revoke: a session grant names its sessionId, no other grant does" };
     }
-    if (scope === "tab" ? typeof tabId !== "string" || !isTerminalTabId(tabId) : tabId !== undefined) {
-      return { ok: false, error: "invalid-egress-grant-tab", message: "revoke: a tab grant names its terminal tabId, no other grant does" };
+    if (body.tabId !== undefined) {
+      return { ok: false, error: "invalid-egress-grant-tab", message: "revoke: tabId is not supported for network grants" };
     }
     const persistent = scope === "project" || scope === "always";
     if (persistent
@@ -513,7 +500,6 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     try {
       const { removed, closed, durabilitySyncFailed } = await revokeEgressGrant(
         scope === "session" ? { scope, sessionId: sessionId as string, ...destination }
-        : scope === "tab" ? { scope, tabId: tabId as string, ...destination }
         : scope === "project" ? { scope, origin: "shell", projectRoot: projectRoot as string, ...destination }
         : { scope, origin: origin as "shell" | "terminal", ...destination },
       );
@@ -650,19 +636,6 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       view: await upstreamProxyView(),
       ...(credentialsChange === "removed" ? { credentialsRemoved: true as const } : {}),
     };
-  });
-
-  // Only explicit user consent may trigger privilege elevation; reject foreign frames and synthetic gestures, with auditing.
-  // Check intent synchronously before awaits, and invoke directly from the click because a status probe can outlast activation.
-  ipcMain.handle(PERMISSIONS.sandboxWindowsInstall, async (e, payload: unknown): Promise<SandboxWindowsInstallResult | typeof UNAUTHORIZED_FRAME | { ok: false; error: string; message: string }> => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.sandboxWindowsInstall); return UNAUTHORIZED_FRAME; }
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
-    if (process.platform !== "win32") {
-      return { ok: false, error: "not-applicable", message: "Windows sandbox install is only available on win32" };
-    }
-    return installAsrtWindowsSandbox();
   });
 
   ipcMain.handle(PERMISSIONS.homeTrustReview, async (e) => {

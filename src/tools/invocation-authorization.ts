@@ -344,10 +344,9 @@ export async function authorizeToolInvocation(
   const remoteControllerOrigin = remoteControllerOriginOf(
     invocationPermissionContext.remoteControllerAuthority,
   );
-  const terminalScope = isCanonicalTerminalRunTool(tool)
+  const hostTerminalScope: HostTerminalCommandScope | undefined = isCanonicalTerminalRunTool(tool)
     ? terminalCommandScopeOf(invocationPermissionContext.approvalMemory)
     : undefined;
-  const hostTerminalScope: HostTerminalCommandScope | undefined = terminalScope?.lane === "manual" ? terminalScope : undefined;
   const otherPrincipal = invocationPermissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined;
   const floor = context.floor ?? (otherPrincipal ? {
     code: "other-principal" as const,
@@ -377,12 +376,9 @@ export async function authorizeToolInvocation(
             typeof finalInput.cwd === "string" && finalInput.cwd.length > 0 ? finalInput.cwd : undefined,
           ),
         }
-      : terminalScope !== undefined && typeof finalInput.command === "string"
-        ? terminalScope.lane === "manual"
-          // Evaluate the user's host shell in its OS-verified physical directory and its own rule namespace.
-          ? { kind: "shell" as const, dialect: "bash" as const, command: finalInput.command, cwd: terminalScope.physicalCwd,
-            hostTerminal: { shell: terminalScope.shell, cwd: terminalScope.physicalCwd } }
-          : { kind: "shell" as const, dialect: "bash" as const, command: finalInput.command, cwd: terminalScope.cwd }
+      : hostTerminalScope !== undefined && typeof finalInput.command === "string"
+        ? { kind: "shell" as const, dialect: "bash" as const, command: finalInput.command, cwd: hostTerminalScope.physicalCwd,
+            hostTerminal: { shell: hostTerminalScope.shell, cwd: hostTerminalScope.physicalCwd } }
         : undefined;
     const shellExecution = shellDialect !== undefined && hostShellExecutionPlan !== undefined
       ? {
@@ -394,9 +390,9 @@ export async function authorizeToolInvocation(
              ? { environmentSnapshot: preparedShellFacts(preparedShellInvocation).environment } : {}),
            ...(isGitBashHostPlan(hostShellExecutionPlan) && hostShellExecutionPermitBinding !== undefined
              ? { allowedDirectories: hostShellExecutionPermitBinding.allowedDirectories } : {}),
-        } : terminalScope !== undefined
-          // The user's host terminal decides on its sealed host route's relaxations (none); the isolated terminal keeps its own.
-          ? { runsSandboxed: false, ...(terminalScope.lane === "manual" ? { pathPolicyRelaxations: hostShellPathPolicyRelaxations ?? [] } : {}) }
+        } : hostTerminalScope !== undefined
+          // The user's host terminal decides on its sealed host route's relaxations.
+          ? { runsSandboxed: false, pathPolicyRelaxations: hostShellPathPolicyRelaxations ?? [] }
           : undefined;
     const scopedSubjectCandidate = scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets);
     // Guest file paths belong to the workload namespace, never to host Edit scopes.

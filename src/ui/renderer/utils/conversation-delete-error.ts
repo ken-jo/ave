@@ -4,8 +4,6 @@ export function conversationDeleteError(error: string | undefined, t: TranslateF
   switch (error) {
     case "streaming-active":
       return t("sidebar.deleteConversationBusy");
-    case "terminal-cleanup-unproven":
-      return t("sidebar.deleteTerminalCleanupUnproven");
     case "shell-cleanup-unproven":
       return t("sidebar.deleteShellCleanupUnproven");
     default:

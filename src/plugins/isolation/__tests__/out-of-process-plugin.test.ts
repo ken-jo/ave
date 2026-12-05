@@ -71,72 +71,13 @@ vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   userDenyInsidePierceNotices: pierceNotices,
 }));
 
-/** Record grant order and holder loss without changing real access lists. */
-const windowsGrant = vi.hoisted(() => ({
-  calls: [] as Array<{ label: string; allowRead: readonly string[]; allowWrite: readonly string[] }>,
-  events: [] as string[],
-  lost: [] as Array<(reason: Error) => void>,
-  own: undefined as ((release: () => void) => void) | undefined,
-  alive: true,
-  /** Labels whose turn applied a grant. */
-  granted: [] as string[],
-  /** Holds the queue on a turn ahead until it settles. */
-  ahead: undefined as Promise<void> | undefined,
-  /** Holds the turn pending after its grant was applied. */
-  applying: undefined as Promise<void> | undefined,
-  onRequest: undefined as (() => void) | undefined,
-  blockingMs: 0,
+const holdWindowsFilesystemGrant = vi.hoisted(() => vi.fn(() => { throw new Error("Unexpected Windows filesystem grant"); }));
+vi.mock("../../../permissions/windows-acl-grant-holder.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../permissions/windows-acl-grant-holder.js")>(),
+  holdWindowsFilesystemGrant,
 }));
-vi.mock("../../../permissions/windows-acl-grant-holder.js", async () => {
-  const { createSerialQueue } = await vi.importActual<typeof import("../../../lib/with-file-lock.js")>("../../../lib/with-file-lock.js");
-  const turns = createSerialQueue();
-  return {
-    // The fake holder uses host fixture directories, which may have POSIX spellings.
-    assertWindowsPluginGrantRequests: () => undefined,
-    holdWindowsFilesystemGrant: async (opts: {
-      label: string; allowRead: readonly string[]; allowWrite: readonly string[]; assertStillValid?: () => void;
-    }) => {
-      windowsGrant.onRequest?.();
-      windowsGrant.calls.push(opts);
-      const own = windowsGrant.own;
-      // FIFO turns as in the real grant queue: the check runs when the turn starts, before anything is applied.
-      return turns(async () => {
-        await windowsGrant.ahead;
-        opts.assertStillValid?.();
-        windowsGrant.granted.push(opts.label);
-        if (windowsGrant.blockingMs > 0) blockMainThread(windowsGrant.blockingMs);
-        windowsGrant.events.push("grant");
-        const listeners: Array<(reason: Error) => void> = [];
-        let released = false;
-        const release = () => {
-          if (released) return;
-          released = true;
-          for (const listener of listeners.splice(0)) {
-            const index = windowsGrant.lost.indexOf(listener);
-            if (index >= 0) windowsGrant.lost.splice(index, 1);
-          }
-          if (windowsGrant.events.at(-1) !== "release") windowsGrant.events.push("release");
-        };
-        own?.(release);
-        await windowsGrant.applying;
-        return {
-          assertAlive: () => {
-            if (!windowsGrant.alive) throw new Error("holder gone");
-          },
-          onLost: (listener: (reason: Error) => void) => {
-            if (released) return;
-            const registered = (reason: Error) => listener(reason);
-            listeners.push(registered);
-            windowsGrant.lost.push(registered);
-          },
-          release,
-        };
-      });
-    },
-  };
-});
 
-/** `on` forces a synthetic home for the Windows grant cases on every host. Otherwise the simulated-win32 factory keeps real profile creation on a native host and gives emulated Windows a host directory instead of cwd-relative profile paths. */
+/** `on` forces a synthetic home for Windows fixture launches on every host. Otherwise the simulated-win32 factory keeps real profile creation on a native host and gives emulated Windows a host directory instead of cwd-relative profile paths. */
 const fakeSandboxHome = vi.hoisted(() => ({ on: false, own: undefined as OwnResource | undefined }));
 vi.mock("../../../permissions/sandbox-process-home.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../permissions/sandbox-process-home.js")>();
@@ -157,7 +98,6 @@ vi.mock("../../../permissions/sandbox-process-home.js", async (importOriginal) =
 });
 
 const transportWarnings = vi.hoisted(() => [] as unknown[][]);
-const factoryDebug = vi.hoisted(() => [] as string[]);
 const factoryWarnings = vi.hoisted(() => [] as string[]);
 const sessionWarnings = vi.hoisted(() => [] as unknown[][]);
 vi.mock("../../../lib/logger.js", async (importOriginal) => {
@@ -173,7 +113,6 @@ vi.mock("../../../lib/logger.js", async (importOriginal) => {
       }
       if (name === "out-of-process-plugin" || name === "plugin-runtime") {
         return Object.assign(Object.create(logger) as typeof logger, {
-          debug: (...args: unknown[]) => void factoryDebug.push(args.map(String).join(" ")),
           warn: (...args: unknown[]) => void factoryWarnings.push(args.map(String).join(" ")),
         });
       }
@@ -185,10 +124,10 @@ vi.mock("../../../lib/logger.js", async (importOriginal) => {
   };
 });
 import { EventEmitter } from "node:events";
-import { Server, type Socket } from "node:net";
+import type { Socket } from "node:net";
 import { type ChildProcess, spawn as spawnProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { resolvePluginSocketDir } from "../../plugin-storage-layout.js";
@@ -200,9 +139,9 @@ import type {
 } from "../../types.js";
 import { servePluginChild } from "../plugin-child-main.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../../../permissions/windows-extension-lifecycle.js";
-import { createOutOfProcessPluginFactory, PluginSandboxGrantError, pluginFactoryDeadlineMs, spawnConfinedPluginChild } from "../out-of-process-plugin.js";
-import { TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../../shared/tool-timeout-policy.js";
-import { setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { createOutOfProcessPluginFactory, PluginSandboxGrantError, spawnConfinedPluginChild } from "../out-of-process-plugin.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
+import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { approvedExtensionStart } from "../../../__tests__/support/approved-extension-start.js";
 import { EXTENSION_START_CONSENT_REQUIRED_CODE, isExtensionStartConsentRequired, pluginChildStartKey, type ExtensionStartAuthority } from "../../../permissions/extension-start-consent.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
@@ -213,11 +152,9 @@ import { prepareSandboxTargetLaunch } from "../../../permissions/launcher-enviro
 import { getManagedChildProcessCount, trackManagedChildProcess } from "../../../main/managed-child-processes.js";
 import { createBoundHostApiDispatchTable } from "../bound-host-api-table.js";
 import {
-  acceptHostOverLoopback,
   CHILD_LOOPBACK_TRANSPORT_ARG,
   connectToAnnouncedChild,
   encodeChildEnv,
-  parseChildLaunchArgs,
 } from "../child-loopback-link.js";
 import { pacePluginChildInput } from "../plugin-child-credit.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
@@ -238,12 +175,9 @@ import { isContainerHolderRouteEnabled } from "../../../shared/container-platfor
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
 import { MxcNativeEntryRequiredError, MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
-import { queryDriveIdentity } from "../../../shared/windows-drive-locality.js";
-import { holdWindowsFilesystemGrant } from "../../../permissions/windows-acl-grant-holder.js";
 import { PluginRuntime, createNoopHostApiForTests } from "../../runtime.js";
 import { runPluginFactoryWithTimeout } from "../../runtime/index.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
-import { blockMainThread } from "../../../__tests__/support/block-main-thread.js";
 
 const PLUGIN_ID = "sampleassistant";
 const EMPTY_SCHEMA = { type: "object", properties: {} } as const;
@@ -1250,7 +1184,7 @@ describe.skipIf(process.platform !== "win32")("container backend selection chang
     const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
     const { dir, entryPath } = writePluginModule();
     const select = (): void => setWindowsSandboxSubstrate(planWindowsSandbox({ shellRequested: false, workerRequested: true,
-      mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null, srtWinReady: false }).substrate);
+      mxc: { state: "available" }, extensionMxc: { state: "available" }, windowsBuild: null }).substrate);
     const start = (factory: ReturnType<typeof createOutOfProcessPluginFactory>) =>
       Promise.resolve().then(() => factory(hostContext(fakeHostApi(), roots.context)));
     spawnNativeChild.mockReset();
@@ -2059,7 +1993,7 @@ it.each(["explicit stop", "clean EOF", "PGID reuse"])("stops a confined POSIX gr
 });
 
 /** Hold Windows grants against the holder process and record ordering; this suite does not measure effective ACLs. */
-describe("on Windows a confined child holds a grant on its own directories for exactly its lifetime", () => {
+describe("Windows plugin-child host routing", () => {
   type FakeChild = EventEmitter & {
     pid: number | undefined;
     stdin: null;
@@ -2133,33 +2067,19 @@ describe("on Windows a confined child holds a grant on its own directories for e
   ): Promise<void> {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     const previousHome = process.env.AVE_HOME;
-    const grants: Array<() => void> = [];
     const restore = () => {
       Object.defineProperty(process, "platform", platform);
       if (previousHome === undefined) delete process.env.AVE_HOME;
       else process.env.AVE_HOME = previousHome;
       fakeSandboxHome.on = false;
       fakeSandboxHome.own = undefined;
-      windowsGrant.own = undefined;
-      windowsGrant.blockingMs = 0;
       sandbox.active = false;
       spawnConfinedChild.mockReset();
     };
     opts.own?.("Windows fixture state", restore);
-    windowsGrant.own = (release) => {
-      if (opts.own) opts.own("Windows filesystem grant", release);
-      else grants.push(release);
-    };
     fakeSandboxHome.own = opts.own;
-    windowsGrant.calls.length = 0;
-    windowsGrant.events.length = 0;
-    windowsGrant.alive = true;
-    windowsGrant.granted.length = 0;
-    windowsGrant.ahead = undefined;
-    windowsGrant.applying = undefined;
-    windowsGrant.blockingMs = 0;
-    factoryDebug.length = 0;
     spawnConfinedChild.mockReset();
+    holdWindowsFilesystemGrant.mockClear();
     sandbox.active = opts.sandboxActive ?? true;
     fakeSandboxHome.on = true;
     process.env.AVE_HOME = layout.home;
@@ -2168,7 +2088,6 @@ describe("on Windows a confined child holds a grant on its own directories for e
       await run();
     } finally {
       if (!opts.own) {
-        for (const release of grants) release();
         restore();
         rmSync(layout.home, { recursive: true, force: true });
       }
@@ -2209,298 +2128,21 @@ describe("on Windows a confined child holds a grant on its own directories for e
     }, { sandboxActive: false });
   });
 
-  it("uses the simulated grant boundary for POSIX fixture spellings", async () => {
+  it("refuses a Windows child that requires confinement without a container holder", async () => {
     const layout = aveLayout();
     await asWindows(layout, async () => {
-      const authority = await import("../../../shared/ave-home-authority.js");
-      const reachedAdmission = new Error("Reached home admission");
-      const admit = vi.spyOn(authority, "bindAveHomeAuthority").mockImplementation(() => { throw reachedAdmission; });
-      try {
-        await expect(spawnConfinedPluginChild({
-          pluginId: PLUGIN_ID,
-          envelope: { read: ["/tmp/plugin-fixture/g1"], write: ["/tmp/plugin-fixture/data"] },
-          socketDir: join(layout.own, "sockets"),
-          launch: { kind: "entry", childEntryPath: join(layout.home, "entry.mjs") },
-        })).rejects.toBe(reachedAdmission);
-        expect(windowsGrant.calls).toHaveLength(0);
-      } finally {
-        admit.mockRestore();
-      }
-    });
-  });
-
-  it("grants the envelope and the throwaway HOME before the spawn, and releases it when the child exits", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async () => {
-        windowsGrant.events.push("spawn");
-        const child = fakeChild();
-        setImmediate(() => end(child, 1, null));
-        return { child, confinement: "windows-srt" };
-      });
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect(windowsGrant.calls).toHaveLength(1);
-      const grant = windowsGrant.calls[0]!;
-      expect(grant.label).toBe(`plugin-child:${PLUGIN_ID}:asrt-win-acl`);
-      const { pluginRoot, pluginDataDir } = layout.context;
-      const sockets = join(layout.own, "sockets");
-      const home = grant.allowRead.at(-1)!;
-      expect(home).toContain("oop-fake-sandbox-home-");
-      // No run/ root: workers speak stdio since host protocol 5.
-      expect([...grant.allowRead].sort()).toEqual([pluginRoot, pluginDataDir, sockets, home].sort());
-      // Write grants cover the envelope and home, never generation or host worker roots.
-      expect([...grant.allowWrite].sort()).toEqual([pluginDataDir, sockets, home].sort());
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-      // srt-win starts only in a directory the sandbox account is granted: the granted HOME, not the host's `<AVE_HOME>\workspace`.
-      expect(spawnConfinedChild.mock.calls[0]![0]).toMatchObject({ cwd: home });
-      expect(existsSync(home)).toBe(false);
-    });
-  });
-
-  it.runIf(process.platform === "win32")("queries each drive once for plugin child grant selection", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      const root = layout.context.pluginDataDir;
-      if (root === undefined) throw new Error("Plugin data directory is unavailable");
-      const nested = join(root, "nested");
-      const paths = [root, nested, join(nested, "child")];
-      const drive = root.slice(0, 2).toUpperCase();
-      const child = fakeChild();
-      spawnConfinedChild.mockImplementation(async () => {
-        setImmediate(() => end(child, 1, null));
-        return { child, confinement: "windows-srt" };
-      });
-      vi.mocked(queryDriveIdentity).mockClear();
-      let grantQueries: unknown;
-      windowsGrant.onRequest = () => { grantQueries = [...vi.mocked(queryDriveIdentity).mock.calls]; };
-      try {
-        await expect(spawnConfinedPluginChild({
-          pluginId: PLUGIN_ID,
-          envelope: { read: paths, write: paths.slice(0, 2) },
-          socketDir: join(layout.own, "sockets"),
-          launch: { kind: "entry", childEntryPath: join(root, "entry.mjs") },
-        })).rejects.toBeInstanceOf(Error);
-        expect(windowsGrant.calls[0]?.allowRead[0]).toBe(root);
-        expect(windowsGrant.calls[0]?.allowWrite[0]).toBe(root);
-        expect(grantQueries).toEqual([[drive]]);
-      } finally {
-        windowsGrant.onRequest = undefined;
-      }
-    });
-  });
-
-  it("grants only the outermost envelope roots: a root nested in another is never named to the ACL", async () => {
-    // Inherited root grants must not be restamped on child-writable descendants that may have been replaced.
-    const layout = aveLayout((pluginsRoot) => join(pluginsRoot, PLUGIN_ID));
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async () => {
-        const child = fakeChild();
-        setImmediate(() => end(child, 1, null));
-        return { child, confinement: "windows-srt" };
-      });
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect(windowsGrant.calls).toHaveLength(1);
-      const grant = windowsGrant.calls[0]!;
-      const home = grant.allowRead.at(-1)!;
-      expect(home).toContain("oop-fake-sandbox-home-");
-      expect(grant.allowRead).toEqual([layout.own, home]);
-      expect(grant.allowWrite).toEqual([layout.context.pluginDataDir, join(layout.own, "sockets"), home]);
-    });
-  });
-
-  it("releases the grant when the spawn fails after it was taken, and the spawn is gated on the holder", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async (spec: { assertStillValid?: () => void }) => {
-        windowsGrant.events.push("spawn");
-        spec.assertStillValid?.();
-        windowsGrant.alive = false;
-        spec.assertStillValid?.();
-        throw new Error("unreachable: the holder check above throws");
-      });
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect((outcome as Error).message).toBe("holder gone");
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-      expect(existsSync(windowsGrant.calls[0]!.allowRead.at(-1)!)).toBe(false);
-    });
-  });
-
-  function constructUnderDeadline(layout: ReturnType<typeof aveLayout>): ReturnType<typeof underFactoryDeadline> {
-    const factory = createOutOfProcessPluginFactory({
-      manifest: MANIFEST,
-      launch: { kind: "entry", entryPath: join(tmpdir(), "never-imported.mjs") },
-      registerSandboxEnvelope: envelopeRegistration(layout.home),
-    });
-    return underFactoryDeadline(() => Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))));
-  }
-
-  it("refuses a queued plugin grant if Windows home admission changes before the turn", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      windowsGrant.onRequest = () => setAveHomeConfigurationRefusedAtBoot(layout.home);
-      spawnConfinedChild.mockRejectedValue(new Error("unexpected child spawn"));
-      try {
-        const outcome = await construct(layout);
-        expect.soft(windowsGrant.granted).toEqual([]);
-        expect.soft(spawnConfinedChild).not.toHaveBeenCalled();
-        expect(outcome).toMatchObject({ reason: "permissions" });
-      } finally {
-        _resetAveHomePrivacyForTest();
-      }
-    });
-  });
-
-  it("applies no grant when the factory deadline passes while the grant turn is queued, and the next turn still runs", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      let settleAhead = (): void => {};
-      windowsGrant.ahead = new Promise((resolve) => { settleAhead = resolve; });
-      spawnConfinedChild.mockImplementation(async () => {
-        windowsGrant.events.push("spawn");
-        throw new Error("spawned past the factory deadline");
-      });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const { deadline, late } = constructUnderDeadline(layout);
-        await until(() => windowsGrant.calls.length === 1);
-        await vi.advanceTimersByTimeAsync(FACTORY_DEADLINE_MS + 1);
-        expect(await deadline).toMatchObject(FACTORY_TIMEOUT);
-        const next = holdWindowsFilesystemGrant({ label: "next-turn", allowRead: [], allowWrite: [] });
-        settleAhead();
-        expect(await late()).toMatchObject(DEADLINE_PASSED);
-        await next;
-        expect(windowsGrant.granted).toEqual(["next-turn"]);
-        expect(spawnConfinedChild).not.toHaveBeenCalled();
-        expect(existsSync(windowsGrant.calls[0]!.allowRead.at(-1)!)).toBe(false);
-      } finally {
-        settleAhead();
-        vi.useRealTimers();
-      }
-    });
-  });
-
-  it("spawns nothing when the factory deadline passes during the grant turn, and releases the grant and HOME", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      let settleTurn = (): void => {};
-      windowsGrant.applying = new Promise((resolve) => { settleTurn = resolve; });
-      spawnConfinedChild.mockImplementation(async () => {
-        windowsGrant.events.push("spawn");
-        throw new Error("spawned past the factory deadline");
-      });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const { deadline, late } = constructUnderDeadline(layout);
-        await until(() => windowsGrant.events.length === 1);
-        await vi.advanceTimersByTimeAsync(FACTORY_DEADLINE_MS + 1);
-        expect(await deadline).toMatchObject(FACTORY_TIMEOUT);
-        settleTurn();
-        expect(await late()).toMatchObject(DEADLINE_PASSED);
-        expect(spawnConfinedChild).not.toHaveBeenCalled();
-        expect(windowsGrant.events).toEqual(["grant", "release"]);
-        expect(existsSync(windowsGrant.calls[0]!.allowRead.at(-1)!)).toBe(false);
-      } finally {
-        settleTurn();
-        vi.useRealTimers();
-      }
-    });
-  });
-
-  it("spawns nothing when the factory deadline passes after the grant resolved, and releases the grant", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      // Stands for the wrap's own await, after which the spawn re-checks the registration.
-      let finishWrap = (): void => {};
-      const wrapped = new Promise<void>((resolve) => { finishWrap = resolve; });
-      spawnConfinedChild.mockImplementation(async (spec: { assertStillValid?: () => void }) => {
-        await wrapped;
-        spec.assertStillValid?.();
-        windowsGrant.events.push("spawn");
-        throw new Error("spawned past the factory deadline");
-      });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const { deadline, late } = constructUnderDeadline(layout);
-        await until(() => spawnConfinedChild.mock.calls.length === 1);
-        await vi.advanceTimersByTimeAsync(FACTORY_DEADLINE_MS + 1);
-        expect(await deadline).toMatchObject(FACTORY_TIMEOUT);
-        finishWrap();
-        expect(await late()).toMatchObject(DEADLINE_PASSED);
-        expect(windowsGrant.events).toEqual(["grant", "release"]);
-        expect(existsSync(windowsGrant.calls[0]!.allowRead.at(-1)!)).toBe(false);
-      } finally {
-        finishWrap();
-        vi.useRealTimers();
-      }
-    });
-  });
-
-  it("spawns within the factory deadline under the runtime's registration", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async (spec: { assertStillValid?: () => void }) => {
-        spec.assertStillValid?.();
-        windowsGrant.events.push("spawn");
-        const child = fakeChild();
-        setImmediate(() => end(child, 1, null));
-        return { child, confinement: "windows-srt" };
-      });
-      const { deadline } = constructUnderDeadline(layout);
-      expect(await deadline).toMatchObject({ message: expect.stringContaining("child exited code=1") });
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-    });
-  });
-
-  it("releases the grant when the spawn produced no process", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async () => {
-        windowsGrant.events.push("spawn");
-        const child = fakeChild({});
-        setImmediate(() => child.emit("error", new Error("spawn ENOENT")));
-        return { child, confinement: "windows-srt" };
-      });
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-    });
-  });
-
-  it("stops the child when its holder is lost, and the exit then releases the grant", async () => {
-    const layout = aveLayout();
-    let spawned: FakeChild | undefined;
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async () => {
-        windowsGrant.events.push("spawn");
-        spawned = fakeChild();
-        setImmediate(() => {
-          for (const listener of [...windowsGrant.lost]) listener(new Error("holder exited"));
-        });
-        return { child: spawned, confinement: "windows-srt" };
-      });
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect(spawned!.kill).toHaveBeenCalledWith("SIGTERM");
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-    });
-  });
-
-  it("refuses a grant that reaches a neighbour's directory, before anything is granted or spawned", async () => {
-    const layout = aveLayout((pluginsRoot) => join(pluginsRoot, "neighbour"));
-    await asWindows(layout, async () => {
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect((outcome as Error).message).toContain("refusing a Windows grant beyond the plugin's own roots");
-      expect((outcome as Error).message).toContain(join(layout.pluginsRoot, "neighbour"));
-      expect(windowsGrant.calls).toHaveLength(0);
+      await expect(spawnConfinedPluginChild({
+        pluginId: PLUGIN_ID,
+        envelope: { read: [], write: [] },
+        socketDir: join(layout.own, "sockets"),
+        launch: { kind: "entry", childEntryPath: join(tmpdir(), "refused-entry.mjs") },
+      })).rejects.toThrow("Windows plugin confinement requires a container holder");
       expect(spawnConfinedChild).not.toHaveBeenCalled();
+      expect(holdWindowsFilesystemGrant).not.toHaveBeenCalled();
     });
   });
 
-  it("makes no grant with the sandbox off: the child is not confined, so there is no account to grant", async () => {
+  it("starts a host child with confinement off and no filesystem grant", async () => {
     const layout = aveLayout();
     await asWindows(
       layout,
@@ -2512,326 +2154,33 @@ describe("on Windows a confined child holds a grant on its own directories for e
         });
         await construct(layout);
         expect(spawnConfinedChild).toHaveBeenCalledTimes(1);
-        expect(windowsGrant.calls).toHaveLength(0);
+        expect(holdWindowsFilesystemGrant).not.toHaveBeenCalled();
         expect(spawnConfinedChild.mock.calls[0]![0]).not.toHaveProperty("cwd");
       },
       { sandboxActive: false },
     );
   });
 
-  function serveOwnedLoopback(
-    own: OwnResource,
-    opts: Parameters<typeof acceptHostOverLoopback>[0],
-    onAccepted: (socket: Socket) => void,
-    onRejected: () => void,
-  ): Server {
-    let server: Server | undefined;
-    let serving: Promise<void> | undefined;
-    const listen = Server.prototype.listen;
-    // The loopback API hands out the socket only after authentication. Capture the
-    // listener and pending peers while the real acceptor sets them up.
-    const spy = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args) {
-      server = this;
-      const { promise, resolve } = deferred<void>();
-      const onConnection = (socket: Socket) => ownStream(own, socket);
-      own("loopback connection listener", () => this.off("connection", onConnection));
-      this.prependListener("connection", onConnection);
-      let closed = false;
-      const onClose = () => {
-        closed = true;
-        resolve();
-      };
-      own("loopback close listener", () => this.off("close", onClose));
-      this.on("close", onClose);
-      own("loopback server", async () => {
-        // Run the acceptor's own failure path to clear its pending accept timer.
-        if (!closed) this.emit("error", new Error("test finished accepting loopback"));
-        await promise;
-        await serving;
-      });
-      return Reflect.apply(listen, this, args) as Server;
-    });
-    try {
-      serving = acceptHostOverLoopback(opts).then(onAccepted, onRejected);
-      void serving.catch(() => undefined);
-    } finally {
-      spy.mockRestore();
-    }
-    if (!server) throw new Error("Expected a loopback server");
-    return server;
-  }
-
-  /** Use the real child loopback implementation to exercise the host handshake; this test does not prove OS sandbox admission. */
-  function loopbackChild(own: OwnResource, opts: {
-    readonly onAnnounce?: (server: Server, port: number) => void;
-    readonly onAccepted?: (socket: Socket) => void;
-    readonly ignoresEof?: boolean;
-  } = {}) {
-    return async (spec: { args: string[] }) => {
-      windowsGrant.events.push("spawn");
-      const child = fakeChild(undefined, own);
-      if (opts.ignoresEof) child.kill.mockImplementation((signal: NodeJS.Signals) => {
-        const timer = setTimeout(() => end(child, null, signal), 50);
-        own("fake child exit timer", () => clearTimeout(timer));
-        return true;
-      });
-      const entryAt = spec.args.indexOf(spec.args.find((arg) => !arg.startsWith("--"))!);
-      const mode = parseChildLaunchArgs(spec.args.slice(entryAt + 1));
-      if (mode.transport !== "loopback") throw new Error("expected the loopback launch");
-      const server = serveOwnedLoopback(own, {
-        announce: (line) => {
-          opts.onAnnounce?.(server, Number(line.split(" ")[1]));
-          child.stdout.write(line);
-        },
-        acceptTimeoutMs: 5_000,
-        handshakeTimeoutMs: 5_000,
-      }, (socket) => {
-        opts.onAccepted?.(socket);
-        if (opts.ignoresEof) socket.allowHalfOpen = true;
-        const service = servePluginChild(consumePluginChildInput(socket, socket), socket);
-        const onClose = own("loopback child service", () => service.hostGone());
-        const socketClosed = () => {
-          void onClose().catch(() => undefined);
-          if (!opts.ignoresEof) end(child, 0, null);
-        };
-        own("loopback child close listener", () => socket.off("close", socketClosed));
-        socket.on("close", socketClosed);
-        socket.resume();
-      }, () => end(child, 1, null));
-      return { child, confinement: "windows-srt" };
-    };
-  }
-
-  it("names the factory deadline when it passes between spawn and the post-spawn check", async ({ onTestFinished }) => {
-    const own = testResources(onTestFinished);
-    const layout = aveLayout(undefined, own);
-    const { entryPath } = writePluginModule(own);
-    await asWindows(layout, async () => {
-      let releaseAnnounce = (): void => {};
-      const announceGate = new Promise<void>((resolve) => { releaseAnnounce = resolve; });
-      own("announce gate", releaseAnnounce);
-      const serve = loopbackChild(own);
-      spawnConfinedChild.mockImplementation(async (spec: { args: string[]; assertStillValid?: () => void }) => {
-        spec.assertStillValid?.();
-        const spawned = await serve(spec);
-        const write = spawned.child.stdout.write.bind(spawned.child.stdout);
-        spawned.child.stdout.write = ((line: string) => {
-          void announceGate.then(() => write(line));
-          return true;
-        }) as typeof spawned.child.stdout.write;
-        return spawned;
-      });
-      const factory = createOutOfProcessPluginFactory({
-        manifest: MANIFEST,
-        launch: { kind: "entry", entryPath },
-        registerSandboxEnvelope: envelopeRegistration(layout.home),
-      });
-      own("fake clock", () => vi.useRealTimers());
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const { deadline, late } = underFactoryDeadline(() => Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))));
-        await until(() => spawnConfinedChild.mock.calls.length === 1);
-        await vi.advanceTimersByTimeAsync(FACTORY_DEADLINE_MS + 1);
-        expect(await deadline).toMatchObject(FACTORY_TIMEOUT);
-        releaseAnnounce();
-        expect(await vi.waitFor(late, { message: "Waiting for the late factory result" })).toMatchObject(DEADLINE_PASSED);
-        await until(() => windowsGrant.events.includes("release"));
-        expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-        const termination = factoryDebug.find((line) => line.includes("terminating child"));
-        expect(termination).toContain("refused after spawn: plugin-factory-deadline-passed");
-        await until(() => factoryDebug.some((line) => line.includes("plugin factory rejected after timeout")));
-        expect(factoryDebug.find((line) => line.includes("plugin factory rejected after timeout"))).toContain("plugin-factory-deadline-passed");
-      } finally {
-        releaseAnnounce();
-        vi.useRealTimers();
-      }
-    }, { own });
-  });
-
-  it("spawns nothing when a synchronous grant turn outlasts the factory deadline", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async (spec: { assertStillValid?: () => void }) => {
-        spec.assertStillValid?.();
-        windowsGrant.events.push("spawn");
-        const child = fakeChild();
-        setImmediate(() => end(child, 1, null));
-        return { child, confinement: "windows-srt" };
-      });
-      windowsGrant.blockingMs = FACTORY_DEADLINE_MS + 100;
-      const { deadline, late } = constructUnderDeadline(layout);
-      expect(await deadline).toMatchObject(DEADLINE_PASSED);
-      expect(await late()).toMatchObject(DEADLINE_PASSED);
-      expect(windowsGrant.events).toEqual(["grant", "release"]);
-      expect(spawnConfinedChild).not.toHaveBeenCalled();
-      const sandboxHome = windowsGrant.calls[0]?.allowRead.at(-1);
-      expect(sandboxHome).toBeDefined();
-      expect(existsSync(sandboxHome ?? "")).toBe(false);
-    });
-  });
-
-  it("launches through cmd with ELECTRON_RUN_AS_NODE on the line, the symlink flags, and its environment as one argument", async () => {
-    const layout = aveLayout();
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async () => {
-        const child = fakeChild();
-        setImmediate(() => end(child, 1, null));
-        return { child, confinement: "windows-srt" };
-      });
-      await construct(layout);
-      const spec = spawnConfinedChild.mock.calls[0]![0] as {
-        command: string;
-        args: string[];
-        windowsShell?: string;
-        windowsCommandLineEnv?: Record<string, string>;
-        extraEnv: Record<string, string>;
-      };
-      expect(spec.command).toBe(process.execPath);
-      expect(spec.windowsShell).toBe("cmd");
-      expect(spec.windowsCommandLineEnv).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
-      expect(spec.args.slice(0, 2)).toEqual(["--preserve-symlinks", "--preserve-symlinks-main"]);
-      expect(spec.args[3]).toBe(CHILD_LOOPBACK_TRANSPORT_ARG);
-      const mode = parseChildLaunchArgs(spec.args.slice(3));
-      if (mode.transport !== "loopback") throw new Error("expected the loopback launch");
-      // Pass the intended temporary home through the child argument because the wrapper does not inherit it.
-      expect(mode.env.HOME).toBe(spec.extraEnv.HOME);
-      for (const name of ["PATH", "PATHEXT", "TMPDIR", "ELECTRON_RUN_AS_NODE"]) {
-        expect(mode.env).not.toHaveProperty(name);
-      }
-    });
-  });
-
-  it("serves a tool call over the authenticated loopback channel, then stops, releases, and leaves no listener", async ({ onTestFinished }) => {
-    const own = testResources(onTestFinished);
-    const layout = aveLayout(undefined, own);
-    const { entryPath } = writePluginModule(own);
-    let port = 0;
-    let server: Server | undefined;
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(loopbackChild(own, {
-        onAnnounce: (listening, announced) => {
-          server = listening;
-          port = announced;
-        },
-      }));
-      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, launch: { kind: "entry", entryPath } });
-      const instance = await factory(hostContext(fakeHostApi(), layout.context));
-      const stop = own("loopback session", () => instance.stop?.());
-      const echoed = (await instance.handlers.pilot_echo!({ text: "over loopback" })) as { payload: unknown };
-      expect(echoed.payload).toEqual({ text: "over loopback" });
-      await stop();
-      // Stop resolves only after the child's exit released the grant: no release may trail the reported stop.
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-      expect(port).toBeGreaterThan(0);
-      expect(server?.listening).toBe(false);
-    }, { own });
-  });
-
-  it("finishes releasing the grant before stop returns when the child ignores socket EOF", async ({ onTestFinished }) => {
-    const own = testResources(onTestFinished);
-    const layout = aveLayout(undefined, own);
-    const { entryPath } = writePluginModule(own);
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(loopbackChild(own, { ignoresEof: true }));
-      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, launch: { kind: "entry", entryPath } });
-      const instance = await factory(hostContext(fakeHostApi(), layout.context));
-      const stop = own("loopback session", () => instance.stop?.());
-      await stop();
-      expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]);
-    }, { own });
-  });
-
-  it.for([false, true])("uses one deadline after a clean wrapped socket close, with session stop: %s", async (stopDuringGrace, { onTestFinished }) => {
-    const own = testResources(onTestFinished);
-    const layout = aveLayout(undefined, own);
-    const { entryPath } = writePluginModule(own);
-    await asWindows(layout, async () => {
-      let peer: Socket | undefined;
-      let wrapper: FakeChild | undefined;
-      const spawnLoopback = loopbackChild(own, {
-        ignoresEof: true,
-        onAccepted: (socket) => { peer = socket; },
-      });
-      spawnConfinedChild.mockImplementation(async (spec: { args: string[] }) => {
-        const result = await spawnLoopback(spec);
-        wrapper = result.child;
-        wrapper.kill.mockReset().mockReturnValue(true);
-        return result;
-      });
-      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, launch: { kind: "entry", entryPath } });
-      const instance = await factory(hostContext(fakeHostApi(), layout.context));
-      if (!peer || !wrapper) throw new Error("missing wrapped child or peer");
-      const socket = peer;
-      const child = wrapper;
-      vi.useFakeTimers();
-      try {
-        const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
-        socket.end();
-        await closed;
-        const { pluginShutdownKillGraceMs: grace, pluginChildForceKillMs: force } = TOOL_TIMEOUT_POLICY;
-        await vi.advanceTimersByTimeAsync(grace - 1);
-        const stop = stopDuringGrace ? Promise.resolve(instance.stop?.()).catch((error: unknown) => error) : undefined;
-        await vi.advanceTimersByTimeAsync(0);
-        expect(child.kill.mock.calls).toEqual([]);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
-        await vi.advanceTimersByTimeAsync(force - 1);
-        expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
-        end(child, 0, null);
-        expect(await stop).toBeUndefined();
-      } finally {
-        end(child, 0, null);
-        vi.useRealTimers();
-      }
-    }, { own });
-  });
-
-  it("refuses a child whose stdout says anything before its announce, ends it, and releases the grant", async ({ onTestFinished }) => {
-    const own = testResources(onTestFinished);
-    const layout = aveLayout(undefined, own);
-    await asWindows(layout, async () => {
-      let spawned: FakeChild | undefined;
-      spawnConfinedChild.mockImplementation(async () => {
-        windowsGrant.events.push("spawn");
-        spawned = fakeChild(undefined, own);
-        const announce = setImmediate(() => spawned!.stdout.write("AVE-CHILD-LISTEN 1 not-a-nonce\n"));
-        own("invalid announce immediate", () => clearImmediate(announce));
-        return { child: spawned, confinement: "windows-srt" };
-      });
-      const outcome = await construct(layout);
-      expect(outcome).toBeInstanceOf(Error);
-      expect((outcome as Error).message).toContain("something other than its announce");
-      expect(spawned!.kill).toHaveBeenCalledWith("SIGTERM");
-      await vi.waitFor(() => expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]));
-      // A start that failed leaves no throwaway HOME behind.
-      expect(existsSync(windowsGrant.calls[0]!.allowRead.at(-1)!)).toBe(false);
-    }, { own });
-  });
-
-  it.for(["account", "legacy"] as const)("blocks a host successor after a failed %s start until the direct child closes", async (route, { onTestFinished }) => {
+  it("blocks a host successor after failed IPC startup until the direct child closes", async ({ onTestFinished }) => {
     const own = testResources(onTestFinished);
     const layout = aveLayout(undefined, own);
     const principal = MANIFEST.id;
     await asWindows(layout, async () => {
       const child = fakeChild(undefined, own);
       child.kill.mockReset().mockReturnValue(true);
-      const confinement = route === "account" ? "windows-srt" : "unconfined";
+      const confinement = "unconfined";
       spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
         spec.assertStillValid?.("create", confinement);
         const announce = setImmediate(() => {
-          if (route === "account") child.stdout.write("not an announcement\n");
-          else child.emit("error", new Error("Fixture child failed during IPC startup"));
+          child.emit("error", new Error("Fixture child failed during IPC startup"));
         });
-        own("malformed announce immediate", () => clearImmediate(announce));
-        spec.windowsAttempt?.createChild(route, () => child as unknown as import("node:child_process").ChildProcess);
+        own("startup failure immediate", () => clearImmediate(announce));
+        spec.windowsAttempt?.createChild("legacy", () => child as unknown as import("node:child_process").ChildProcess);
         return { child, confinement };
       });
       const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, principal,
         launch: { kind: "entry", entryPath: process.execPath } });
-      await expect(factory(hostContext(fakeHostApi(), layout.context))).rejects.toThrow(route === "account"
-        ? "something other than its announce" : "Fixture child failed during IPC startup");
+      await expect(factory(hostContext(fakeHostApi(), layout.context))).rejects.toThrow("Fixture child failed during IPC startup");
       expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
       const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
       try {
@@ -2845,10 +2194,10 @@ describe("on Windows a confined child holds a grant on its own directories for e
       } finally {
         successor.abandon();
       }
-    }, { sandboxActive: route === "account", own });
+    }, { sandboxActive: false, own });
   });
 
-  it.for(["account", "legacy"] as const)("blocks a host successor after %s child invalidation until direct-child close", async (route, { onTestFinished }) => {
+  it("blocks a host successor after child invalidation until the direct child closes", async ({ onTestFinished }) => {
     const own = testResources(onTestFinished);
     const layout = aveLayout(undefined, own);
     const principal = MANIFEST.id;
@@ -2857,15 +2206,10 @@ describe("on Windows a confined child holds a grant on its own directories for e
       const stopping = deferred<void>();
       child.kill.mockImplementation(() => { stopping.resolve(); return true; });
       let valid = true;
-      const confinement = route === "account" ? "windows-srt" : "unconfined";
+      const confinement = "unconfined";
       spawnConfinedChild.mockImplementation(async (spec: import("../../../permissions/confined-child.js").ConfinedChildSpec) => {
         spec.assertStillValid?.("create", confinement);
-        spec.windowsAttempt?.createChild(route, () => child as unknown as import("node:child_process").ChildProcess);
-        if (route === "account") {
-          serveOwnedLoopback(own, {
-            announce: line => child.stdout.write(line), acceptTimeoutMs: 5_000, handshakeTimeoutMs: 5_000,
-          }, socket => { socket.resume(); }, () => undefined);
-        }
+        spec.windowsAttempt?.createChild("legacy", () => child as unknown as import("node:child_process").ChildProcess);
         valid = false;
         return { child, confinement };
       });
@@ -2896,74 +2240,7 @@ describe("on Windows a confined child holds a grant on its own directories for e
         successor.abandon();
         await result;
       }
-    }, { sandboxActive: route === "account", own });
-  });
-
-  /** Simulate process death before return or at acceptance while descendant listener and channel remain alive. */
-  function deadLoopbackChild(own: OwnResource, when: "before-return" | "at-accept") {
-    const { promise: exited, resolve: observeExit } = deferred<number | null>();
-    let exitAtAccept: (() => Promise<void>) | undefined;
-    const spawn = async (spec: { args: string[] }) => {
-      windowsGrant.events.push("spawn");
-      const child = fakeChild(undefined, own);
-      child.once("exit", observeExit);
-      own("fake child exit listener", () => child.off("exit", observeExit));
-      const entryAt = spec.args.indexOf(spec.args.find((arg) => !arg.startsWith("--"))!);
-      const mode = parseChildLaunchArgs(spec.args.slice(entryAt + 1));
-      if (mode.transport !== "loopback") throw new Error("expected the loopback launch");
-      serveOwnedLoopback(own, {
-        announce: (line) => child.stdout.write(line),
-        acceptTimeoutMs: 5_000,
-        handshakeTimeoutMs: 5_000,
-      }, (socket) => {
-        if (when === "at-accept") {
-          child.exitCode = 3;
-          exitAtAccept = own("pending fake child exit", () => {
-            child.exitCode = null;
-            end(child, 3, null);
-          });
-        }
-        const service = servePluginChild(socket, socket);
-        own("dead loopback child service", () => service.hostGone());
-        socket.resume();
-      }, () => undefined);
-      if (when === "before-return") end(child, 3, null);
-      return { child, confinement: "windows-srt" };
-    };
-    return { spawn, exited, exit: () => exitAtAccept?.() };
-  }
-
-  it.for(["before-return", "at-accept"] as const)(
-    "does not serve a plugin from a child that is already dead (%s): the load fails with its exit and the grant is released",
-    async (when, { onTestFinished }) => {
-      const own = testResources(onTestFinished);
-      const layout = aveLayout(undefined, own);
-      const { entryPath } = writePluginModule(own);
-      const child = deadLoopbackChild(own, when);
-      await asWindows(layout, async () => {
-        spawnConfinedChild.mockImplementation(child.spawn);
-        const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, launch: { kind: "entry", entryPath } });
-        const outcome = await Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))).then(
-          () => "constructed",
-          (error: unknown) => error,
-        );
-        expect(outcome).toBeInstanceOf(Error);
-        expect((outcome as Error).message).toContain(`${PLUGIN_ID}: child exited code=3`);
-        await child.exit();
-        await expect(withRealTimeout(child.exited, CHILD_EXIT_TIMEOUT_MS, "Fake child did not emit exit")).resolves.toBe(3);
-        await vi.waitFor(() => expect(windowsGrant.events).toEqual(["grant", "spawn", "release"]));
-      }, { own });
-    },
-  );
-
-  it("refuses a sandboxed Windows launch that came back unwrapped", async ({ onTestFinished }) => {
-    const own = testResources(onTestFinished);
-    const layout = aveLayout(undefined, own);
-    await asWindows(layout, async () => {
-      spawnConfinedChild.mockImplementation(async () => ({ child: fakeChild(undefined, own), confinement: "unconfined" }));
-      const outcome = await construct(layout);
-      expect((outcome as Error).message).toContain("came back 'unconfined', not 'windows-srt'");
-    }, { own });
+    }, { sandboxActive: false, own });
   });
 
   it("runs the real child entry over loopback: the argument's environment applies, stdin's end is not the host leaving, and the channel's end is", async ({ onTestFinished }) => {
@@ -3012,8 +2289,8 @@ describe("on Windows a confined child holds a grant on its own directories for e
   it.skipIf(process.platform === "win32")("makes no ACL grant off Windows, where the wrap carries the allow-list", async () => {
     const layout = aveLayout();
     const previousHome = process.env.AVE_HOME;
-    windowsGrant.calls.length = 0;
     spawnConfinedChild.mockReset();
+    holdWindowsFilesystemGrant.mockClear();
     spawnConfinedChild.mockImplementation(async () => {
       const child = fakeChild();
       setImmediate(() => end(child, 1, null));
@@ -3024,7 +2301,7 @@ describe("on Windows a confined child holds a grant on its own directories for e
     try {
       await construct(layout);
       expect(spawnConfinedChild).toHaveBeenCalledTimes(1);
-      expect(windowsGrant.calls).toHaveLength(0);
+      expect(holdWindowsFilesystemGrant).not.toHaveBeenCalled();
     } finally {
       sandbox.active = false;
       if (previousHome === undefined) delete process.env.AVE_HOME;
@@ -3034,21 +2311,7 @@ describe("on Windows a confined child holds a grant on its own directories for e
     }
   });
 
-  it("budgets a sandboxed child's factory for its setup, connect and construct, and leaves an unsandboxed one at the fallback", async () => {
-    const factory = createOutOfProcessPluginFactory({
-      manifest: MANIFEST,
-      launch: { kind: "entry", entryPath: join(tmpdir(), "never-imported.mjs") },
-    });
-    const fallbackMs = TOOL_TIMEOUT_POLICY.pluginFactoryMs;
-    await asWindows(aveLayout(), async () => {
-      expect(pluginFactoryDeadlineMs(factory, fallbackMs)).toBe(windowsSrtPluginChildFactoryBudgetMs());
-      // Only the factory this module built gets the budget, under the same platform and confinement.
-      expect(pluginFactoryDeadlineMs(async () => ({ handlers: {} }), fallbackMs)).toBe(fallbackMs);
-    });
-    await asWindows(aveLayout(), async () => {
-      expect(pluginFactoryDeadlineMs(factory, fallbackMs)).toBe(fallbackMs);
-    }, { sandboxActive: false });
-  });
+
 });
 
 /** Stored ~/ paths are refused at spawn; clearing the value or approving an absolute directory permits a fresh incarnation. */

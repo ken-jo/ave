@@ -14,10 +14,10 @@ const homePrivacyError = {
   extraPrincipals: [{ sid: "S-1-5-11", account: "NT AUTHORITY\\Authenticated Users" }],
 };
 const extensionPlan: SandboxWindowsExtensionPlan = {
-  requestedBackend: "mxc", selectedBackend: "none", fallbackVersion: null, uiPolicy: "ui-enabled", egressIdentity: "shared",
+  requestedBackend: "mxc", selectedBackend: "none", uiPolicy: "ui-enabled", egressIdentity: "shared",
   proxyOwnerVerified: false, hostLoopback: "bidirectional", inboundProtection: "host-firewall",
   egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" },
-  ancestorAccess: "query-enumerate-only", ancestorNameExposure: true, readiness: "unavailable", reason: "native-validation-required",
+  ancestorAccess: "none", ancestorNameExposure: false, readiness: "unavailable", reason: "native-validation-required",
 };
 const snapshot = {
   platform: "win32", enabled: true, available: true, kind: "partial", reason: "r", potentialReason: "r",
@@ -27,7 +27,7 @@ const snapshot = {
   boot: { action: "degrade", reason: "degrade-ave-home-privacy-failed", onSignal: "default-settings", causes: ["ave-home-privacy-failed"] },
   shell: { state: "unavailable", setting: true, envForced: true, causes: ["ave-home-privacy-failed"] },
   windowsSubstrate: {
-        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711", srtWinReady: false,
+        mxc: { state: "available" }, windowsBuild: "10.0.26300.9711",
     shells: "none", extensions: "none", shellEgressIdentity: "shared", extensionEgressIdentity: "shared", extensionPlan,
   },
 };
@@ -43,8 +43,6 @@ async function openPermissions(opts: { directories?: Reply; reviewer?: unknown }
   const dirList = { ok: true, verb: "list", defaults: [], userAdditions: [], effective: [] };
   Object.assign(ns.permission, {
     sandboxCapability: vi.fn(async () => snapshot),
-    sandboxWindowsStatus: vi.fn(async () => ({ applicable: true, userState: "absent", wfpState: "absent", ready: false, instructions: "", homePrivacyError })),
-    sandboxWindowsInstall: vi.fn(async () => ({ cancelled: true })),
     hookTrustList: vi.fn(async () => ({ ok: true, active: [], disabled: [], totalDisabled: 0 })),
     // Panel reads the OS sandbox section does not use; before the fix one failure left the tab with no section at all.
     dirDispatch: vi.fn(() => reply(opts.directories ?? "resolve", dirList, "directory policy unavailable")),
@@ -84,6 +82,7 @@ describe("Settings → Permissions with an AVE_HOME privacy degrade (native peer
     const container = await openPermissions();
     await waitFor(() => expect(q(container, '[data-testid="os-sandbox-toggle"]')).toBeTruthy());
     await expectDisclosure(container);
+    expect(q(container, '[data-testid="os-sandbox-windows-install"]')).toBeNull();
     expect(q(container, anyLoadError)).toBeNull();
     expect(errors.mock.calls.filter((call) => String(call[0]).includes("render error in boundary"))).toEqual([]);
   });

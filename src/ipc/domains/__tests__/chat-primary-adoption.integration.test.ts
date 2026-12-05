@@ -97,7 +97,7 @@ describe("cached primary conversation adoption", () => {
     const manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("default");
 
-    const gate = new ApprovalGate((sessionId, tabId) => approvalSurfaceRegistry.resolve(sessionId, tabId), undefined, undefined);
+    const gate = new ApprovalGate(approvalSurfaceRegistry.resolve, undefined, undefined);
     const memory = new MemoryManager({ aveDir: join(root, "memory") });
     memory.load();
     const rounds: StreamEvent[][] = [

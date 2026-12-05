@@ -3,54 +3,18 @@ vi.mock("../../../shared/windows-path-facts.js", async original => (await import
 vi.mock("../../../shared/windows-configuration-handles.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
-import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
+import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
-import { UNAUTHORIZED_FRAME } from "../../gated.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import * as containerPlatform from "../../../shared/container-platform.js";
-import * as srtIntegrity from "../../../permissions/srt-win-integrity.js";
 import * as asrtSandbox from "../../../permissions/asrt-sandbox.js";
 import {
-  foreignFrameEvent,
   hostFrameEvent,
   makeRegisteredHandlerInvoker,
 } from "../../../__tests__/test-helpers.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
-const USER_INTENT = { inputOrigin: "user-keyboard", userActivation: true };
-
-const asrtState = vi.hoisted(() => ({
-  userStatus: {} as {
-    provisioned?: boolean;
-    sid?: string;
-    groupExists?: boolean;
-    inBuiltinUsers?: boolean;
-    inSandboxGroup?: boolean;
-    hiddenFromLogon?: boolean;
-    credPresent?: boolean;
-  },
-  wfpState: "absent" as "absent" | "installed" | "cannot-read",
-  installResult: null as
-    | { cancelled: true }
-    | {
-        user: {
-          provisioned?: boolean;
-          sid?: string;
-          groupExists?: boolean;
-          inBuiltinUsers?: boolean;
-          inSandboxGroup?: boolean;
-          hiddenFromLogon?: boolean;
-          credPresent?: boolean;
-        };
-        wfp: { state: string };
-      }
-    | null,
-  installCalls: [] as Array<{ proxyPortRange?: readonly [number, number] }>,
-  verifyCalls: [] as Array<{ proxyPortRange?: readonly [number, number] }>,
-  verifyRejects: false,
-  instructions: "INSTRUCTIONS_TEXT",
-}));
 
 vi.mock("electron", () => ({
   ipcMain: {
@@ -59,57 +23,6 @@ vi.mock("electron", () => ({
     }),
   },
 }));
-
-// Use the exported status/install surface and real error class so descriptor changes fail the test.
-class MockWindowsSandboxError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-vi.mock("@anthropic-ai/sandbox-runtime", () => ({
-  WindowsSandboxError: MockWindowsSandboxError,
-  resolveSrtWin: vi.fn((cfg?: { path: string }) => ({
-    exe: cfg?.path ?? "srt-win.exe",
-    prependArgs: ["--srt-win"],
-  })),
-  checkWindowsSandboxStatusAsync: vi.fn(async () => ({
-    user: asrtState.userStatus,
-    wfp: { state: asrtState.wfpState, filters: 2 },
-  })),
-  windowsInstallInstructions: vi.fn((_sublayer?: string) => asrtState.instructions),
-  verifyWindowsWfpEgress: vi.fn(
-    (opts?: { proxyPortRange?: readonly [number, number] }) => {
-      asrtState.verifyCalls.push(opts ?? {});
-      if (asrtState.verifyRejects) {
-        throw new Error("WFP egress verification failed");
-      }
-      return Promise.resolve({ target: "127.0.0.1:49152", stderr: "BLOCKED" });
-    },
-  ),
-  installWindowsSandboxAsync: vi.fn(
-    async (opts?: { proxyPortRange?: readonly [number, number] }) => {
-      asrtState.installCalls.push(opts ?? {});
-      return asrtState.installResult;
-    },
-  ),
-  DEFAULT_WINDOWS_PROXY_PORT_RANGE: [60080, 60089] as readonly [number, number],
-}));
-
-vi.mock("../../../permissions/asrt-windows-support.js", async (importOriginal) => {
-  const actual = await importOriginal<
-    typeof import("../../../permissions/asrt-windows-support.js")
-  >();
-  return {
-    ...actual,
-    installAsrtWindowsSandbox: () =>
-      actual.installAsrtWindowsSandbox({
-        grantBackendAcl: async () => undefined,
-      }),
-  };
-});
 
 const invoke = makeRegisteredHandlerInvoker(handlers);
 
@@ -134,218 +47,31 @@ async function setup(features: FeatureFixture = { osToolSandbox: false }) {
 
 const ORIGINAL_PLATFORM = process.platform;
 
-beforeEach(() => {
-  asrtState.userStatus = {};
-  asrtState.wfpState = "absent";
-  asrtState.installResult = null;
-  asrtState.installCalls = [];
-  asrtState.verifyCalls = [];
-  asrtState.verifyRejects = false;
-});
-
 afterEach(() => {
   _resetAveHomePrivacyForTest();
   setProcessPlatform(ORIGINAL_PLATFORM);
 });
 
-function readyUserStatus(): typeof asrtState.userStatus {
-  return {
-    provisioned: true,
-    sid: "S-1-5-21-1",
-    groupExists: true,
-    inBuiltinUsers: true,
-    inSandboxGroup: true,
-    hiddenFromLogon: true,
-    credPresent: true,
-  };
-}
+describe("sandboxCapability platform reconciliation", () => {
+  it("registers no account setup or status channel", async () => {
+    await setup();
+    expect(handlers.has("ave:permissions:sandbox-windows-status")).toBe(false);
+    expect(handlers.has("ave:permissions:sandbox-windows-install")).toBe(false);
+  });
 
-describe("sandboxWindowsStatus", () => {
-  it("includes readable and unverified profile rows in both status surfaces", async () => {
+  it("includes readable and unverified profile rows in the capability snapshot", async () => {
     setProcessPlatform("win32");
     const warnings = [{ path: String.raw`D:\Users\tester\.ssh`, principals: ["Users", "INTERACTIVE"] as const },
       { path: String.raw`D:\Users\tester\.aws` }];
     const readWarnings = vi.spyOn(asrtSandbox, "getWindowsProfileReadDenyWarnings").mockReturnValue(warnings);
     try {
       await setup();
-      expect(await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())).toMatchObject({ profileReadDenyWarnings: warnings });
       expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({ profileReadDenyWarnings: warnings });
     } finally {
       readWarnings.mockRestore();
     }
   });
 
-  it("surfaces an integrity failure without reporting ready or missing", async () => {
-    setProcessPlatform("win32");
-    await setup();
-    const prepare = vi.spyOn(srtIntegrity, "prepareSrtWinExecutable").mockImplementationOnce(() => {
-      throw new srtIntegrity.SrtWinIntegrityError("srt-win-integrity-mismatch");
-    });
-    try {
-      expect(await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())).toMatchObject({
-        applicable: true, ready: false, helperError: "srt-win-integrity-mismatch",
-      });
-    } finally { prepare.mockRestore(); }
-  });
-  it("returns a not-applicable shape off win32 (no ASRT call)", async () => {
-    setProcessPlatform("darwin");
-    await setup();
-    const result = await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent());
-    expect(result).toEqual({
-      applicable: false,
-      userState: null,
-      wfpState: null,
-      ready: false,
-      instructions: "",
-    });
-  });
-
-  it("incomplete user + WFP absent → ready:false with verbatim instructions", async () => {
-    setProcessPlatform("win32");
-    asrtState.userStatus = { provisioned: true, sid: "S-1-5-21-1" };
-    asrtState.wfpState = "absent";
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())) as Record<string, unknown>;
-    expect(result.applicable).toBe(true);
-    expect(result.userState).toBe("incomplete");
-    expect(result.wfpState).toBe("absent");
-    expect(result.ready).toBe(false);
-    expect(result.instructions).toBe("INSTRUCTIONS_TEXT");
-  });
-
-  it("user ready + WFP installed → ready:true", async () => {
-    setProcessPlatform("win32");
-    asrtState.userStatus = readyUserStatus();
-    asrtState.wfpState = "installed";
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())) as Record<string, unknown>;
-    expect(result.ready).toBe(true);
-    expect(result.userState).toBe("ready");
-    expect(result.wfpState).toBe("installed");
-  });
-
-  it("user ready but WFP absent → ready:false (both conditions required)", async () => {
-    setProcessPlatform("win32");
-    asrtState.userStatus = readyUserStatus();
-    asrtState.wfpState = "absent";
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())) as Record<string, unknown>;
-    expect(result.ready).toBe(false);
-  });
-
-  it("WFP cannot-read is surfaced and treated as ready when verifier proves egress is blocked", async () => {
-    setProcessPlatform("win32");
-    asrtState.userStatus = readyUserStatus();
-    asrtState.wfpState = "cannot-read";
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())) as Record<string, unknown>;
-    expect(result.wfpState).toBe("cannot-read");
-    expect(result.ready).toBe(true);
-    expect(asrtState.verifyCalls).toHaveLength(1);
-    expect(asrtState.verifyCalls[0].proxyPortRange).toEqual([60080, 60089]);
-  });
-
-  it("WFP cannot-read fails closed when behavioral verification fails", async () => {
-    setProcessPlatform("win32");
-    asrtState.userStatus = readyUserStatus();
-    asrtState.wfpState = "cannot-read";
-    asrtState.verifyRejects = true;
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsStatus, hostFrameEvent())) as Record<string, unknown>;
-    expect(result.wfpState).toBe("cannot-read");
-    expect(result.ready).toBe(false);
-    expect(asrtState.verifyCalls).toHaveLength(1);
-  });
-});
-
-describe("sandboxWindowsInstall", () => {
-  it("rejects a foreign frame with UNAUTHORIZED_FRAME (sender guard)", async () => {
-    setProcessPlatform("win32");
-    await setup();
-    const foreignEvent = foreignFrameEvent("https://evil.example");
-    const result = await invoke(PERMISSIONS.sandboxWindowsInstall, foreignEvent, { intent: USER_INTENT });
-    expect(result).toEqual(UNAUTHORIZED_FRAME);
-  });
-
-  it("rejects a submission without user-keyboard intent", async () => {
-    setProcessPlatform("win32");
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), {})) as Record<string, unknown>;
-    expect(result.ok).toBe(false);
-    expect(result.error).toBe("user-keyboard-required");
-  });
-
-  it("returns {cancelled:true} when the user dismisses UAC (not an error)", async () => {
-    setProcessPlatform("win32");
-    asrtState.installResult = { cancelled: true };
-    await setup();
-    const result = await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), { intent: USER_INTENT });
-    expect(result).toEqual({ outcome: "cancelled", cancelled: true });
-    expect(asrtState.installCalls).toHaveLength(1);
-    expect(asrtState.installCalls[0].proxyPortRange).toEqual([60080, 60089]);
-  });
-
-  it("returns post-install user + WFP state on success", async () => {
-    setProcessPlatform("win32");
-    asrtState.installResult = {
-      user: { provisioned: true, sid: "S-1-5-21-1" },
-      wfp: { state: "installed" },
-    };
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), { intent: USER_INTENT })) as Record<string, unknown>;
-    expect(result.outcome).toBe("installed-unverified");
-    expect(result.userState).toBe("incomplete");
-    expect(result.wfpState).toBe("installed");
-    expect(result.ready).toBe(false);
-  });
-
-  it("answers already-ready without a UAC prompt when the sandbox is already provisioned (#1608)", async () => {
-    setProcessPlatform("win32");
-    asrtState.userStatus = readyUserStatus();
-    asrtState.wfpState = "installed";
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), { intent: USER_INTENT })) as Record<string, unknown>;
-    expect(result.outcome).toBe("already-ready");
-    expect(result.ready).toBe(true);
-    expect(asrtState.installCalls).toHaveLength(0);
-  });
-
-  it("reports ready:true when install lands user ready + WFP installed", async () => {
-    setProcessPlatform("win32");
-    asrtState.installResult = {
-      user: readyUserStatus(),
-      wfp: { state: "installed" },
-    };
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), { intent: USER_INTENT })) as Record<string, unknown>;
-    expect(result.outcome).toBe("ready");
-    expect(result.ready).toBe(true);
-  });
-
-  it("reports ready:true when install returns WFP cannot-read but verifier proves egress is blocked", async () => {
-    setProcessPlatform("win32");
-    asrtState.installResult = {
-      user: readyUserStatus(),
-      wfp: { state: "cannot-read" },
-    };
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), { intent: USER_INTENT })) as Record<string, unknown>;
-    expect(result.wfpState).toBe("cannot-read");
-    expect(result.ready).toBe(true);
-    expect(asrtState.verifyCalls).toHaveLength(1);
-    expect(asrtState.verifyCalls[0].proxyPortRange).toEqual([60080, 60089]);
-  });
-
-  it("refuses off win32 (not-applicable)", async () => {
-    setProcessPlatform("linux");
-    await setup();
-    const result = (await invoke(PERMISSIONS.sandboxWindowsInstall, hostFrameEvent(), { intent: USER_INTENT })) as Record<string, unknown>;
-    expect(result.ok).toBe(false);
-    expect(result.error).toBe("not-applicable");
-  });
-});
-
-describe("sandboxCapability platform reconciliation", () => {
   it("reports win32 as available with fs+network partial confines (matches boot SOT)", async () => {
     setProcessPlatform("win32");
     await setup();

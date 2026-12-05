@@ -1744,7 +1744,6 @@ describe("installer smoke and packaging discipline", () => {
         "sandbox-control-writes.integration.test.ts",
         "sandbox-shell-sockets.integration.test.ts",
         "sandbox-git-controls.integration.test.ts",
-        "egress-terminal-background.integration.test.ts",
       ]) {
         expect(tests, `${job} omits ${suite}`).toContain(`src/permissions/__tests__/${suite}`);
       }

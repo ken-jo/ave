@@ -1,7 +1,7 @@
 /** Bundle test entries through the shipped build boundary; importing another suite would register its tests twice. */
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, type Plugin } from "esbuild";
+import { build, type Metafile, type Plugin } from "esbuild";
 // Use the shipped external dependency boundary.
 import { MAIN_BUNDLE_EXTERNALS } from "../../../../scripts/lib/main-bundle-externals.mjs";
 
@@ -20,8 +20,9 @@ export async function buildMainBoundaryBundle(options: {
   readonly outdir: string;
   readonly splitting: boolean;
   readonly plugins?: Plugin[];
-}): Promise<void> {
-  await build({
+  readonly write?: boolean;
+}): Promise<Metafile> {
+  const result = await build({
     absWorkingDir: repositoryRoot(),
     entryPoints: options.entryPoints,
     outdir: options.outdir,
@@ -30,6 +31,8 @@ export async function buildMainBoundaryBundle(options: {
     outExtension: { ".js": ".mjs" },
     chunkNames: "chunks/[name]-[hash]",
     bundle: true,
+    metafile: true,
+    write: options.write,
     format: "esm",
     splitting: options.splitting,
     plugins: options.plugins,
@@ -46,6 +49,7 @@ export async function buildMainBoundaryBundle(options: {
         + "const require = __r(import.meta.url);\n",
     },
   });
+  return result.metafile;
 }
 
 export async function buildChildEntry(cacheName: string): Promise<string> {

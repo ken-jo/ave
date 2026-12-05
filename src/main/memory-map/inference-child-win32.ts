@@ -1,29 +1,25 @@
-import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { NODE_PRESERVE_SYMLINK_FLAGS, spawnConfinedChild, srtWinTargetEnv } from '../../permissions/confined-child.js';
 import { MxcProcessCleanupError, MxcProcessContractError } from '../../permissions/mxc-extension-errors.js';
 import { isSandboxHomeUnavailable } from '../../permissions/sandbox-process-home.js';
-import { CHILD_LOOPBACK_TRANSPORT_ARG, connectToAnnouncedChild, encodeChildEnv } from '../../plugins/isolation/child-loopback-link.js';
 import { prepareManagedWindowsProcessHome, spawnMxcBundledHolder } from '../../sandbox/wrap-bundled-command.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
-import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
 import { win32SystemBinary } from '../../shared/windows-system-path.js';
 import { buildSafeChildEnv } from '../../tools/safe-env.js';
 import { mainDir } from '../main-paths.js';
 import { ManagedExitUnconfirmedError, spawnManaged } from '../managed-child-processes.js';
 import { MemoryMapHostError } from './errors.js';
-import { checkedInferenceFrameBytes, INFERENCE_ACCOUNT_EXIT_RECEIPT, INFERENCE_ACCOUNT_RELAY_ARG, INFERENCE_FILES, INFERENCE_PREFIX_BYTES } from './inference-request.js';
+import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES } from './inference-request.js';
 import { assertLocalEmbeddingRuntime, bindLocalEmbeddingRuntime, refreshLocalInferenceAdmission, type LocalInferenceRoute } from './local-runtime-win32.js';
 import type { ModelFile } from './model-manifest.js';
 import type { MemoryInferenceTask } from './worker-client.js';
 import type { OnInferenceAdmission } from './worker-client-win32.js';
-import type { BeginMemoryWorker, MemoryWorkerExit } from './build-registry-win32.js';
+import type { BeginMemoryWorker } from './build-registry-win32.js';
 
 // Set in the process environment at creation, where the native runtime reads it; the network block is the boundary, this is defense in depth.
 const TELEMETRY_OPT_OUT = { ORT_DISABLE_TELEMETRY: '1' } as const;
@@ -85,9 +81,9 @@ async function writeRequest(output: Writable, folder: string, taskJson: string, 
   } finally { await Promise.all(handles.map(handle => handle.close())); }
 }
 
-function sandboxHomeOrRefusal(requireTreeExit: boolean, onExitConfirmed: () => void, onExitLost: () => void): ReturnType<typeof prepareManagedWindowsProcessHome> {
+function sandboxHomeOrRefusal(onExitConfirmed: () => void, onExitLost: () => void): ReturnType<typeof prepareManagedWindowsProcessHome> {
   try {
-    return prepareManagedWindowsProcessHome(INFERENCE_CHILD_LABEL, requireTreeExit ? INFERENCE_ACCOUNT_EXIT_RECEIPT : undefined, onExitConfirmed, onExitLost);
+    return prepareManagedWindowsProcessHome(INFERENCE_CHILD_LABEL, undefined, onExitConfirmed, onExitLost);
   } catch (error) {
     if (isSandboxHomeUnavailable(error)) throw new MemoryMapHostError('sandbox-home-unavailable');
     throw error;
@@ -146,56 +142,21 @@ async function spawnInferenceChild(readRoute: () => LocalInferenceRoute, signal:
     }
   }
 
-  let exit: MemoryWorkerExit | undefined;
-  const account = route === 'offline-sandbox';
-  const home = sandboxHomeOrRefusal(account, () => exit?.confirmed(), () => exit?.lost());
+  const exit = beginWorker?.('unconfined');
+  const home = sandboxHomeOrRefusal(() => exit?.confirmed(), () => exit?.lost());
   try {
-    let running: ChildProcess;
     const cwd = win32SystemBinary('');
-    const extraEnv = { ...home.env, ...TELEMETRY_OPT_OUT };
+    if (!isAbsolute(entry)) throw new Error('Inference child entry must be absolute');
     assertStillValid();
-    exit = beginWorker?.(account ? 'account' : 'unconfined');
-    if (route === 'unconfined') {
-      if (!isAbsolute(entry)) throw new Error('Inference child entry must be absolute');
-      running = spawnManaged(process.execPath, [entry], {
-        cwd, env: { ...baseEnv, ...extraEnv, ELECTRON_RUN_AS_NODE: '1' }, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
-      }, { label: INFERENCE_CHILD_LABEL }, home.onSpawn);
-    } else {
-      // The account backend delivers no spawn environment or stdin, so it uses authenticated loopback.
-      ({ child: running } = await spawnConfinedChild({
-        command: process.execPath,
-        args: [...NODE_PRESERVE_SYMLINK_FLAGS, entry, INFERENCE_ACCOUNT_RELAY_ARG, CHILD_LOOPBACK_TRANSPORT_ARG, encodeChildEnv(srtWinTargetEnv(baseEnv, extraEnv))],
-        windowsShell: 'cmd',
-        windowsCommandLineEnv: { ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT },
-        cwd,
-        label: INFERENCE_CHILD_LABEL,
-        egressOwner: INFERENCE_EGRESS_OWNER,
-        grantMode: 'deny-only',
-        baseEnv,
-        extraEnv,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        assertStillValid,
-        onWrapped: home.onWrapped,
-        onSpawn: home.onSpawn,
-      }));
-    }
+    const running = spawnManaged(process.execPath, [entry], {
+      cwd, env: { ...baseEnv, ...home.env, ...TELEMETRY_OPT_OUT }, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
+    }, { label: INFERENCE_CHILD_LABEL }, home.onSpawn);
     running.stderr?.resume();
     const { stdout, stdin } = running;
     if (!stdout || !stdin) throw new Error('[memory-map-inference] the child has no pipes');
-    if (route === 'unconfined') return { input: stdout, output: stdin, stop: home.stop, assertStillValid };
-    const exited = new Promise<string>(resolve => {
-      running.once('exit', (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
-      running.once('error', error => resolve(error.message));
-    });
-    const socket = await connectToAnnouncedChild({ stdout, exited, timeoutMs: TOOL_TIMEOUT_POLICY.windowsInferenceChildConnectMs, assertStillValid: assertRoute });
-    if (signal.aborted) socket.end();
-    const stop = async () => {
-      socket.end();
-      try { await home.stop(); } finally { socket.destroy(); }
-    };
-    return { input: socket, output: socket, stop, assertStillValid, drainOutput: true };
+    return { input: stdout, output: stdin, stop: home.stop, assertStillValid };
   } catch (error) {
-    await home.stop(account ? TOOL_TIMEOUT_POLICY.windowsInferenceChildAcceptMs + TOOL_TIMEOUT_POLICY.windowsInferenceChildHandshakeMs : 0);
+    await home.stop();
     throw error;
   }
 }
@@ -218,7 +179,7 @@ export async function runInferenceChild<T>(folder: string, task: MemoryInference
       if (settled) return; settled = true;
       signal.removeEventListener('abort', abort);
       lines.close();
-      // The holder drains its terminal frame. The account relay observes socket EOF.
+      // The holder drains its terminal frame.
       if (error && !drainOutput) {
         output.destroy();
         input.destroy();

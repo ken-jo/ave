@@ -31,11 +31,6 @@ let nativeApprovalEvent: ReturnType<typeof hostFrameEvent> | null = null;
 const recordApprovalMock = vi.hoisted(() => vi.fn(async () => undefined));
 
 const resolveProxyMock = vi.hoisted(() => vi.fn(async (_url: string) => "DIRECT"));
-const readWindowsStatusMock = vi.hoisted(() => vi.fn());
-vi.mock("../../../permissions/asrt-windows-support.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../permissions/asrt-windows-support.js")>();
-  return { ...actual, readAsrtWindowsStatus: readWindowsStatusMock };
-});
 vi.mock("electron", () => ({
   ipcMain: {
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => unknown) => {
@@ -103,7 +98,7 @@ function makeDeps(options: {
   snapshotSessionId?: string | null;
   shellRule?: import("../../../shared/permissions-events.js").ShellRuleApproval;
   shellRuleProjectRoot?: ProjectRuleRootBinding;
-  egress?: { host: string; port: number; network: "public" | "local" | "unverified"; rule: string | null; projectCwd?: string; scopes: readonly ("once" | "session" | "tab" | "project" | "always")[]; terminalTabId?: string };
+  egress?: { host: string; port: number; network: "public" | "local" | "unverified"; rule: string | null; projectCwd?: string; scopes: readonly ("once" | "session" | "project" | "always")[] };
   mayRecord?: boolean;
   snapshotVerdict?: "low" | "medium" | "high";
   snapshotApprovalCacheKey?: string;
@@ -265,7 +260,6 @@ beforeEach(() => {
   migrateAveHomeConfiguration(aveHome(), ensureAveHomePrivate(aveHome()));
   handlers.clear();
   recordApprovalMock.mockClear();
-  readWindowsStatusMock.mockReset();
   savePolicyMock.mockReset();
 });
 
@@ -305,20 +299,6 @@ describe("policy patch validation and failure kinds", () => {
 });
 
 describe("permissions IPC handlers", () => {
-  it("returns a typed Windows helper diagnostic unchanged and propagates internal status errors", async () => {
-    await setup();
-    const diagnostic = {
-      applicable: true, userState: null, wfpState: null, ready: false,
-      helperError: "srt-win-not-found", instructions: "",
-    };
-    readWindowsStatusMock.mockResolvedValueOnce(diagnostic);
-    await expect(invoke(PERMISSIONS.sandboxWindowsStatus)).resolves.toEqual(diagnostic);
-
-    const error = new Error("status invariant failed");
-    readWindowsStatusMock.mockRejectedValueOnce(error);
-    await expect(invoke(PERMISSIONS.sandboxWindowsStatus)).rejects.toBe(error);
-  });
-
   it("setMode persists internal durable mode changes with a log event but no approval prompt", async () => {
     useOwnedAveHome();
     const { deps, permissionManager, events } = await setup({ approvalChoice: "allow-once" });
@@ -1530,13 +1510,6 @@ describe("rules recorded from live approval cards", () => {
       expect(pm(deps).addRulePersist).not.toHaveBeenCalled();
     });
 
-    // Host rules are shell-origin, as shell grants are: a terminal tab's card saves none, deny or allow.
-    it("refuses every host rule from a terminal tab's card", async () => {
-      const { deps } = await setup({ egress: { ...egress, scopes: ["once", "tab", "always"], terminalTabId: "tab-1", rule: null } });
-      expect(await invoke(PERMISSIONS.userApprovalRecord, { ...networkBody, rule: { action: "deny", scope: "always", pattern: "Network(api.example.com)" } })).toMatchObject({ ok: false, error: "scope-not-offered" });
-      expect(await invoke(PERMISSIONS.userApprovalRecord, { ...body, rule: { action: "allow", scope: "always", pattern: "Network(api.example.com)" } })).toMatchObject({ ok: false, error: "scope-not-offered" });
-      expect(pm(deps).addRulePersist).not.toHaveBeenCalled();
-    });
 
     it("refuses an IP-literal host rule with the grammar's error", async () => {
       const { deps } = await setup({ egress: { ...egress, scopes: [...egress.scopes] } });
@@ -1544,11 +1517,6 @@ describe("rules recorded from live approval cards", () => {
       expect(pm(deps).addRulePersist).not.toHaveBeenCalled();
     });
 
-    it("records a terminal tab's host rule only from the window that owns the tab", async () => {
-      const { deps } = await setup({ egress: { ...egress, scopes: ["once", "tab", "always"], terminalTabId: "tab-1" }, mayRecord: false });
-      expect(await invoke(PERMISSIONS.userApprovalRecord, networkBody)).toMatchObject({ ok: false, error: "not-request-owner" });
-      expect(pm(deps).addRulePersist).not.toHaveBeenCalled();
-    });
   });
 });
 
@@ -1677,10 +1645,6 @@ describe("shell egress grants in Settings", () => {
       scope: "session", sessionId: "session-1", host: "pypi.org", port: 443, intent: USER_INTENT,
     })).toEqual({ ok: true });
     expect(egressRuntimeMock.revokeEgressGrant).toHaveBeenLastCalledWith({ scope: "session", sessionId: "session-1", host: "pypi.org", port: 443 });
-    expect(await invoke(PERMISSIONS.egressGrantRevoke, {
-      scope: "tab", tabId: "terminal:0a1b2c3d-1", host: "pypi.org", port: 443, intent: USER_INTENT,
-    })).toEqual({ ok: true });
-    expect(egressRuntimeMock.revokeEgressGrant).toHaveBeenLastCalledWith({ scope: "tab", tabId: "terminal:0a1b2c3d-1", host: "pypi.org", port: 443 });
     egressRuntimeMock.revokeEgressGrant.mockResolvedValueOnce({ removed: false, closed: 0 });
     expect(await invoke(PERMISSIONS.egressGrantRevoke, { scope: "always", origin: "shell", host: "pypi.org", port: 443, intent: USER_INTENT }))
       .toMatchObject({ ok: false, error: "not-found" });
@@ -1718,8 +1682,8 @@ describe("shell egress grants in Settings", () => {
       [{ scope: "always", origin: "worker", host: "pypi.org", port: 443 }, "invalid-egress-grant-origin"],
       [{ scope: "project", origin: "terminal", projectRoot: "/w", host: "pypi.org", port: 443 }, "invalid-egress-grant-origin"],
       [{ scope: "session", origin: "shell", sessionId: "s", host: "pypi.org", port: 443 }, "invalid-egress-grant-origin"],
-      [{ scope: "tab", host: "pypi.org", port: 443 }, "invalid-egress-grant-tab"],
-      [{ scope: "tab", tabId: "browser:0a1b2c3d-1", host: "pypi.org", port: 443 }, "invalid-egress-grant-tab"],
+      [{ scope: "tab", host: "pypi.org", port: 443 }, "invalid-egress-grant-scope"],
+      [{ scope: "tab", tabId: "browser:0a1b2c3d-1", host: "pypi.org", port: 443 }, "invalid-egress-grant-scope"],
       [{ scope: "always", origin: "terminal", tabId: "terminal:0a1b2c3d-1", host: "pypi.org", port: 443 }, "invalid-egress-grant-tab"],
     ] as const) {
       expect(await invoke(PERMISSIONS.egressGrantRevoke, { ...payload, intent: USER_INTENT })).toMatchObject({ ok: false, error });

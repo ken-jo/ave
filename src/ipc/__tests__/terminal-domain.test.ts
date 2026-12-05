@@ -2,7 +2,6 @@ import { terminalSessionFixture } from "../../__tests__/support/terminal-session
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
 import type { TerminalEmit } from "../../main/terminal/pty-manager.js";
-import { approvalSurfaceRegistry, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 
 const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
 const fromWebContents = vi.fn();
@@ -21,7 +20,6 @@ vi.mock("../window-fanout.js", () => ({ fanOutToAllWindows: fanOut }));
 
 let emitter: TerminalEmit = () => {};
 const owners = new Map<string, number | null>();
-const internalIds = new Set<string>();
 const writeTerminal = vi.fn(() => ({ ok: true }));
 const killTerminal = vi.fn();
 const keepTerminalOutput = vi.fn(() => ({ ok: true }));
@@ -52,7 +50,7 @@ vi.mock("../../main/terminal/pty-manager.js", () => ({
   setManualShellPreference: (read: () => string) => { shellPreference.read = read; },
   setTerminalScrollbackStore: scrollback.install,
   forgetTerminalScrollback: (tabId: string) => { scrollback.forgotten.push(tabId); },
-  spawnTerminal: vi.fn(async ({ tabId, lane, ...rest }: { tabId: string; lane: "manual" | "agent"; replay?: boolean }) => {
+  spawnTerminal: vi.fn(async ({ tabId, lane, ...rest }: { tabId: string; lane: "manual"; replay?: boolean }) => {
     spawnRequests.push({ tabId, lane, ...rest });
     return { ok: true, tabId, replayed: false, session: terminalSessionFixture(tabId, lane), blockMarkerToken: "view-token" };
   }),
@@ -60,7 +58,7 @@ vi.mock("../../main/terminal/pty-manager.js", () => ({
   resizeTerminal: vi.fn(() => ({ ok: true })),
   keepTerminalOutput,
   killTerminal,
-  terminalOwnedBy: (tabId: string, ownerWindowId: number | null) => !internalIds.has(tabId) && (!owners.has(tabId) || owners.get(tabId) === ownerWindowId),
+  terminalOwnedBy: (tabId: string, ownerWindowId: number | null) => (!owners.has(tabId) || owners.get(tabId) === ownerWindowId),
 }));
 
 const { TerminalBlockTracker, registerTerminalBlockTracker, __resetTerminalBlocksForTest } = await import("../../main/terminal/terminal-blocks.js");
@@ -88,7 +86,6 @@ beforeEach(() => {
   __resetTerminalBlocksForTest();
   handlers.clear();
   owners.clear();
-  internalIds.clear();
   fanOut.mockClear();
   writeTerminal.mockClear();
   killTerminal.mockClear();
@@ -125,23 +122,19 @@ describe("terminal IPC between two windows", () => {
     expect(keepTerminalOutput).toHaveBeenLastCalledWith("terminal:0000000a-1", 1, null);
   });
 
-  it("registers the exact native terminal owner before spawn and refuses ownership theft", async () => {
+  it("refuses a spawn for another window's terminal", async () => {
     const tabId = "terminal:0000000a-1";
     const spawn = handlers.get(CHANNELS.terminal.spawn)!;
     expect(await spawn(from(windowOne), { tabId, lane: "manual", purpose: "workspace" })).toMatchObject({ ok: true });
-    expect(approvalSurfaceRegistry.resolve(undefined, tabId)).toBe(windowOne.webContents);
     owners.set(tabId, 1);
     expect(await spawn(from(windowTwo), { tabId, lane: "manual", purpose: "workspace" })).toMatchObject({ ok: false, reason: "not-owner" });
-    expect(approvalSurfaceRegistry.resolve(undefined, tabId)).toBe(windowOne.webContents);
-    updateApprovalSurface({ kind: "release-terminal", tabId });
   });
 
-  it("never registers a terminal approval owner from a trusted-URL subframe", async () => {
+  it("refuses terminal spawn from a trusted-URL subframe", async () => {
     const tabId = "terminal:0000000a-2";
     const event = { ...from(windowOne), senderFrame: { url: "file:///Applications/Ave.app/dist/index.html" } };
     expect(await handlers.get(CHANNELS.terminal.spawn)!(event as IpcMainInvokeEvent, { tabId, lane: "manual", purpose: "workspace" }))
       .toMatchObject({ ok: false, reason: "unauthorized-frame" });
-    expect(approvalSurfaceRegistry.resolve(undefined, tabId)).toBeNull();
   });
   it("sends a terminal's output and exit to its owning window only", () => {
     emitter("data", { ...terminalSessionFixture("terminal:0000000a-1", "manual"), chunk: "hi" }, 2);
@@ -224,16 +217,14 @@ describe("terminal IPC lane validation", () => {
 });
 
 
-describe("conversation terminal privacy boundary", () => {
+describe("retired terminal lane validation", () => {
   it("refuses renderer agent requests and never forwards their data or exit", async () => {
-    const ref = terminalSessionFixture("terminal:0000000a-9", "agent");
+    const ref = { ...terminalSessionFixture("terminal:0000000a-9"), lane: "agent" } as unknown as ReturnType<typeof terminalSessionFixture>;
     expect(await handlers.get(CHANNELS.terminal.spawn)!(from(windowOne), { tabId: ref.tabId, lane: "agent" })).toMatchObject({ ok: false, reason: "bad-request" });
     for (const channel of [CHANNELS.terminal.input, CHANNELS.terminal.resize, CHANNELS.terminal.blocks, CHANNELS.terminal.block, CHANNELS.terminal.fileReviews]) {
       expect(await handlers.get(channel)!(from(windowOne), { ...ref, data: "bad", cols: 80, rows: 24, blockId: 1 })).toEqual({ ok: false, error: "invalid-params" });
     }
     expect(await handlers.get(CHANNELS.terminal.kill)!(from(windowOne), ref)).toEqual({ ok: false, error: "invalid-params" });
-    internalIds.add(ref.tabId);
-    expect(await handlers.get(CHANNELS.terminal.kill)!(from(windowOne), { tabId: ref.tabId })).toEqual({ ok: false, error: "not-owner" });
     emitter("data", { ...ref, chunk: "private" }, 1);
     emitter("exit", { ...ref, exitCode: 0 }, 1);
     expect(fanOut).not.toHaveBeenCalled();
@@ -253,11 +244,11 @@ describe("terminal preview display boundary", () => {
     const preview = handlers.get(CHANNELS.terminal.preview)!;
     expect(await preview(from(windowOne), { tabId })).toEqual({ ok: true, command: "make build" });
     expect(await preview(from(windowTwo), { tabId })).toEqual({ ok: false, error: "not-owner" });
-    const tool = createTerminalReadTool({ windowIdForHostedSession: () => 1, liveOriginSessionId: () => undefined, conversationTerminalRef: () => undefined, hostDisclosure: () => undefined });
+    const tool = createTerminalReadTool({ windowIdForHostedSession: () => 1, liveOriginSessionId: () => undefined, hostDisclosure: () => undefined });
     const result = await tool.execute({}, { metadata: { sessionId: "conversation" } } as never);
     expect(result.output).not.toContain("make build");
     expect(result.output).not.toContain("private output");
-    const targeted = await tool.execute({ tabId, terminalSessionId: `${tabId}/manual` }, { metadata: { sessionId: "conversation" } } as never);
+    const targeted = await tool.execute({ tabId, terminalSessionId: `${tabId}/manual`, blockId: 1 }, { metadata: { sessionId: "conversation" } } as never);
     expect(targeted.isError).toBe(true);
     expect(targeted.output).not.toContain("make build");
     expect(fanOut).not.toHaveBeenCalled();

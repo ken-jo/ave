@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { PassThrough } from "node:stream";
+import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
@@ -23,7 +24,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
-import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
+import { mxcPolicyModel as buildFixturePolicy } from "../../__tests__/support/mxc-policy-rows.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { t } from "../../i18n/index.js";
@@ -40,9 +41,16 @@ import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.j
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 
 const FIXTURE_RESOURCES = join(process.cwd(), "fixture-ave", "resources");
+const BOOTSTRAP = "C:\\host\\resources\\windows-job\\x64\\ave-job.exe";
+
+function mxcPolicyModel(lists: Parameters<typeof buildFixturePolicy>[0]) {
+  return buildFixturePolicy({ ...lists, allowRead: [...new Set([...lists.allowRead ?? [], BOOTSTRAP])] });
+}
 const PREFLIGHT_PROTECTED_NAME = "D:\\work\\.ave\\commands";
 
 const state = vi.hoisted(() => ({
+  verifyBootstrap: vi.fn(),
+  bootstrapReadPath: undefined as string | undefined,
   plan: { selectedBackend: "mxc", readiness: "ready" },
   realPlan: false,
   executableStamp: 1n,
@@ -118,6 +126,36 @@ vi.mock("../sandbox-capability.js", async (original) => {
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
+vi.mock("../mxc-holder-bootstrap.js", () => ({
+  resolveMxcHolderBootstrap: () => {
+    state.verifyBootstrap();
+    return { path: BOOTSTRAP, sha256: "a".repeat(64) };
+  },
+  assertMxcBootstrapDigest: () => {},
+}));
+
+it.each([
+  { scenario: "digest mismatch", digest: "a".repeat(64) },
+  { scenario: "missing record entry", digest: undefined },
+])("refuses a tampered or uncertified ave-job.exe ($scenario) without creating a child", async ({ digest }) => {
+  const { getConfiguredHostResources } = await import("../../main/host-resources.js");
+  const previous = getConfiguredHostResources();
+  const bootstrap = await vi.importActual<typeof import("../mxc-holder-bootstrap.js")>("../mxc-holder-bootstrap.js");
+  unregisterReleaseGate?.();
+  unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, digest);
+  configureHostResources({ resourcePath: FIXTURE_RESOURCES, isPackaged: true });
+  try {
+    state.bootstrapReadPath = win32.join(FIXTURE_RESOURCES, "windows-job", process.arch, "ave-job.exe");
+    state.verifyBootstrap.mockImplementationOnce(bootstrap.resolveMxcHolderBootstrap);
+    await expect(spawnMxcConfinedChild(spec())).rejects.toBeInstanceOf(MxcImagePathUnverifiedError);
+    expect(state.verifyBootstrap).toHaveBeenCalledOnce();
+    expect(state.lease).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+  } finally {
+    state.bootstrapReadPath = undefined;
+    configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+  }
+});
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
   assertMxcExtensionSupervisorArtifacts: () => {},
@@ -149,10 +187,13 @@ vi.mock("../shell-working-directory-identity.js", async (original) => {
   return { ...actual, pinShellWorkingDirectory: vi.fn(async () => ({ isHeld: () => true, release: async () => {} })) };
 });
 vi.mock("../../main/managed-child-processes.js", () => ({ assertManagedChildProcessAdmissionOpen: state.assertManagedAdmissionOpen }));
-vi.mock("../mxc-holder-lifetime.js", async original => ({
-  ...await original<typeof import("../mxc-holder-lifetime.js")>(),
-  assertMxcHolderLifetimeAdmissionOpen: state.assertHolderAdmissionOpen,
-}));
+vi.mock("../mxc-holder-lifetime.js", async original => {
+  const actual = await original<typeof import("../mxc-holder-lifetime.js")>();
+  return { ...actual, assertMxcHolderLifetimeAdmissionOpen: (scope?: string) => {
+    state.assertHolderAdmissionOpen();
+    actual.assertMxcHolderLifetimeAdmissionOpen(scope);
+  } };
+});
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
   // Synthetic Windows paths: canonical spelling is the lexical one, and the executable's file identity is a fixture stamp.
@@ -190,7 +231,7 @@ vi.mock("node:fs", async (original) => {
       return actual.statSync(path, options);
     },
     readFileSync: (...args: Parameters<typeof actual.readFileSync>) => args[0] === "C:\\runtime\\runtime.exe" || args[0] === "C:\\runtime\\node.exe"
-      || args[0] === "D:\\work\\entry.js" ? Buffer.from("fixture executable") : actual.readFileSync(...args),
+      || args[0] === "D:\\work\\entry.js" || args[0] === state.bootstrapReadPath ? Buffer.from("fixture executable") : actual.readFileSync(...args),
   };
 });
 
@@ -229,6 +270,7 @@ import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, 
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
 import { mxcShellCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import * as quarantine from "../sandbox-quarantine.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import * as watchedRows from "../windows-watched-rows.js";
 import { hasWatchedWork, sweepWatchedRows, WatchedQuarantineError, watchedProtectedRows } from "../windows-watched-rows.js";
 
@@ -323,8 +365,7 @@ beforeEach(() => {
   state.supervisorStateObstructed = false;
   state.supervisorArtifactMissing = false;
   state.useRealConsent = false;
-  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
-    fallback: { version: "0.0.80", ready: false } });
+  state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
   // Contract fields 8-13: the install's release-gate record, which no start gathers.
   unregisterReleaseGate = registerMxcReleaseGateEvidence({ ownProxySucceeded: true, otherListenerRefused: true,
     directEgressRefused: true, forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true });
@@ -352,6 +393,19 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it("passes one helper leaf through ranked admission without adding its directory", async () => {
+    const input = spec();
+    const holder = await spawnMxcConfinedChild(input);
+    try {
+      if (input.allowRead === undefined) throw new Error("Expected fixture read grants");
+      expect(state.admit.mock.calls[0]?.[0].allowRead).toEqual([...input.allowRead, BOOTSTRAP]);
+      const request = state.spawn.mock.calls[0]?.[0];
+      const helperDirectory = win32.dirname(BOOTSTRAP);
+      expect(request.filesystem.readonlyPaths.filter((path: string) => path.startsWith(helperDirectory))).toEqual([BOOTSTRAP]);
+      expect(request.containment.config.filesystem.enumeratePaths).toEqual([]);
+    } finally { await holder.release(); }
+  });
+
   it.runIf(ORIGINAL_PLATFORM === "win32").each((["mcp", "hook"] as const).flatMap(caller => [
     { caller, mode: "attended", policy: {} },
     { caller, mode: "headless", policy: { headless: true } },
@@ -383,6 +437,7 @@ describe("native confined holder admission", () => {
         allowExternalImageLimitation: holder.allowExternalImageLimitation && holder.command === command,
       }));
     vi.stubEnv("Path", "C:\\runtime");
+    vi.stubEnv("PATH", "C:\\runtime");
     try {
       const result = await runWithWindowsExtensionDesktopOwner("fixture", undefined, () =>
         turnExtensionPolicyContext.run({ allowExternalHooks: true, ...policy }, async () => {
@@ -975,6 +1030,7 @@ describe("native confined holder admission", () => {
       floors: [policyFloorRow(deny, "ro", "protected-name", true), requiredWriteDenyRow(deny)],
       userGrants: [], launchGrants: [],
       extensionManifests: [policyGrantRow(work, "rw", "extension-manifest", true),
+        policyGrantRow(BOOTSTRAP, "ro", "extension-manifest", true),
         policyGrantRow("C:\\runtime", "ro", "extension-manifest", true),
         policyGrantRow("C:\\Windows", "ro", "extension-manifest", true)],
     }), assertStillValid: state.validate });
@@ -1566,7 +1622,7 @@ describe("live holder writable roots for adapters", () => {
 
 describe("plan identity across substrate republication", () => {
   const inputs: WindowsSandboxPlanInputs = { shellRequested: true, workerRequested: true, mxc: { state: "checking" },
-    extensionMxc: { state: "available" }, windowsBuild: "26100", srtWinReady: false };
+    extensionMxc: { state: "available" }, windowsBuild: "26100" };
 
   it.each(["available", "unavailable"] as const)("lets a live MXC parent admit children after the shell probe settles %s", async (settledState) => {
     state.realPlan = true;
@@ -1772,6 +1828,103 @@ describe("co-holder nesting and executable identity", () => {
       claim.mockRestore();
     }
     await expect(sweepWatchedRows({ commandId: "next-command" })).resolves.toBe(`[fixture] holder quarantine ${kind === "failure" ? "failed" : "receipt"}`);
+  });
+
+  it("bounds hook startup cancellation while the registry still owns native cleanup", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const stopping = deferred<void>();
+    const nativeStop = deferred<void>();
+    const releaseStaging = vi.fn(async () => {});
+    const dispose = vi.fn(() => { stopping.resolve(); return nativeStop.promise; });
+    const stdin = new PassThrough();
+    const write = vi.spyOn(stdin, "write");
+    let nativeStarted = false;
+    const freshSpec = () => ({ ...spec(), replacementScope: "hook:startup", releaseStaging });
+    state.spawn.mockImplementationOnce(async (request, options) => {
+      options.beforeSpawn();
+      const child = { id: 47, stdin, stdout: new PassThrough(), stderr: new PassThrough(),
+        completion: new Promise(() => {}), startEvidence: started(request), dispose };
+      options.onOwned(child);
+      nativeStarted = true;
+      return child;
+    });
+    const startup = spawnMxcConfinedChild({
+      ...freshSpec(), signal: controller.signal,
+      assertStillValid: () => { if (nativeStarted) controller.abort(); },
+    });
+    let settled = false;
+    const denial = startup.then((holder) => holder.process.stdin.write("hook input"), (error: unknown) => error)
+      .finally(() => { settled = true; });
+    try {
+      await stopping.promise;
+      const budget = TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs;
+      await vi.advanceTimersByTimeAsync(budget - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      const refusal = await denial;
+      expect(refusal).toMatchObject({
+        message: "Extension holder cleanup remains owned by shutdown",
+        cause: { errors: [expect.objectContaining({ message: "Extension start was cancelled" }),
+          expect.objectContaining({ message: "Extension startup cleanup deadline exceeded" })] },
+      });
+      expect(write).not.toHaveBeenCalled();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(releaseStaging).not.toHaveBeenCalled();
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(state.spawn).toHaveBeenCalledOnce();
+      nativeStop.resolve();
+      await drainMxcHolderLifetimes();
+      expect(releaseStaging).toHaveBeenCalledOnce();
+      const replacement = await spawnMxcConfinedChild(freshSpec());
+      await replacement.release();
+    } finally {
+      nativeStop.resolve();
+      await denial;
+    }
+  });
+
+  it.runIf(process.platform === "win32")("blocks a fresh hook incarnation until native stop, watched sweep and staging settle", async () => {
+    const children = ["D:\\work\\.ave\\commands", "D:\\work\\.ave\\hooks"];
+    state.missing.add("D:\\work\\.ave");
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"],
+      allowWrite: ["D:\\work"], denyRead: [], denyWrite: children, requiredWriteDenies: children, protectedFloor: [] }), assertStillValid: state.validate });
+    const stop = deferred<void>();
+    const sweep = deferred<void>();
+    const staging = deferred<void>();
+    const releaseWatch = vi.fn(async () => { await sweep.promise; return undefined; });
+    const releaseStaging = vi.fn(() => staging.promise);
+    const claim = vi.spyOn(watchedRows, "claimMxcWatchedRows").mockReturnValue({
+      start: (assertStillValid) => assertStillValid?.(), release: releaseWatch,
+    });
+    const freshSpec = () => ({ ...spec(), replacementScope: "hook:fixture", releaseStaging });
+    const first = await spawnMxcConfinedChild(freshSpec());
+    vi.mocked(first.process.dispose).mockReturnValue(stop.promise);
+    const cleanup = first.release();
+    try {
+      expect(first.release()).toBe(cleanup);
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(releaseWatch).not.toHaveBeenCalled();
+      stop.resolve();
+      await vi.waitFor(() => expect(releaseWatch).toHaveBeenCalledOnce());
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(releaseStaging).not.toHaveBeenCalled();
+      sweep.resolve();
+      await vi.waitFor(() => expect(releaseStaging).toHaveBeenCalledOnce());
+      await expect(spawnMxcConfinedChild(freshSpec())).rejects.toThrow("scope is still owned");
+      expect(state.spawn).toHaveBeenCalledOnce();
+      staging.resolve();
+      await cleanup;
+      const replacement = await spawnMxcConfinedChild(freshSpec());
+      await replacement.release();
+      expect(state.spawn).toHaveBeenCalledTimes(2);
+      expect(first.process.dispose).toHaveBeenCalledOnce();
+    } finally {
+      stop.resolve(); sweep.resolve(); staging.resolve();
+      await cleanup;
+      claim.mockRestore();
+    }
   });
 
   it("binds ranked write grants, HOME and temp to the captured write roots and the staging layout", async () => {

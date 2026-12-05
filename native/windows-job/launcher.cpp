@@ -10,6 +10,7 @@
 #include <memory>
 
 [[noreturn]] static void endHeld(const char* record, DWORD code, HANDLE jobToClose = nullptr);
+constexpr DWORD HOST_MODE_REFUSED = 126;
 static const char kLost[] = "AVJ1 lost\n";
 static const char kUnconfirmed[] = "AVJ1 unconfirmed\n";
 static SRWLOCK startupLock = SRWLOCK_INIT;
@@ -275,7 +276,161 @@ static bool reportExtensionJob(HANDLE pipe, DWORD kind, DWORD pid, DWORD code) {
   return WriteFile(pipe, &report, sizeof(report), &written, nullptr) && written == sizeof(report);
 }
 
+// The MXC holder already owns the job. This mode inherits it and retains only
+// the workload streams, leaving the supervisor's control handles isolated.
+static DWORD runMxcHolder() {
+  const HANDLE stderrHandle = GetStdHandle(STD_ERROR_HANDLE);
+  const auto report = [stderrHandle](DWORD error) {
+    struct StartupRecord {
+      char magic[8];
+      DWORD error;
+    } record{{'A', 'V', 'E', 'M', 'X', 'C', '0', '1'}, error};
+    static_assert(sizeof(record) == 12);
+    DWORD written = 0;
+    return WriteFile(stderrHandle, &record, sizeof(record), &written, nullptr) && written == sizeof(record);
+  };
+  const auto failStart = [&report](DWORD error) -> DWORD {
+    report(error ? error : ERROR_GEN_FAILURE);
+    return 125;
+  };
+  BOOL inJob = FALSE;
+  if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob)) return failStart(GetLastError());
+  if (!inJob) return failStart(ERROR_ACCESS_DENIED);
+  const auto tokenEnd = [](const wchar_t* start) -> const wchar_t* {
+    if (*start == L'"') {
+      const wchar_t* end = wcschr(start + 1, L'"');
+      return end == nullptr || (end[1] != L' ' && end[1] != L'\0') ? nullptr : end + 1;
+    }
+    const wchar_t* end = start + wcscspn(start, L" \t\"");
+    return end == start || (*end && *end != L' ') ? nullptr : end;
+  };
+  const wchar_t* command = GetCommandLineW();
+  constexpr wchar_t mode[] = L" --mxc-holder ";
+  const wchar_t* prefix = tokenEnd(command);
+  if (prefix == nullptr || wcsncmp(prefix, mode, _countof(mode) - 1) != 0 ||
+      wcslen(command) >= 32767 || wcspbrk(command, L"\r\n") != nullptr) {
+    return failStart(ERROR_INVALID_PARAMETER);
+  }
+  const wchar_t* original = prefix + _countof(mode) - 1;
+  const wchar_t* end = tokenEnd(original);
+  if (end == nullptr) return failStart(ERROR_INVALID_PARAMETER);
+  const bool quoted = *original == L'"';
+  const std::wstring image(original + quoted, end - quoted);
+  const auto absolutePath = [](const std::wstring& path) {
+    if (path.size() < 4 || !((path[0] >= L'A' && path[0] <= L'Z') ||
+        (path[0] >= L'a' && path[0] <= L'z')) || path[1] != L':' || path[2] != L'\\' ||
+        path.find_first_of(L"<>:\"/|?*", 3) != std::wstring::npos) return false;
+    size_t start = 3;
+    while (start < path.size()) {
+      const size_t delimiter = path.find(L'\\', start);
+      const size_t end = delimiter == std::wstring::npos ? path.size() : delimiter;
+      if (end == start || path[end - 1] == L'.' || path[end - 1] == L' ') return false;
+      for (size_t index = start; index < end; ++index) if (path[index] < L' ') return false;
+      if (end == path.size()) return true;
+      start = end + 1;
+    }
+    return false;
+  };
+  if (!absolutePath(image) || image.size() < 4 || _wcsicmp(image.c_str() + image.size() - 4, L".exe") != 0) {
+    return failStart(ERROR_INVALID_NAME);
+  }
+  const auto readDirectory = [&absolutePath](const wchar_t* key) {
+    const DWORD units = GetEnvironmentVariableW(key, nullptr, 0);
+    if (!units || units > 32767) return std::wstring{};
+    std::wstring value(units, L'\0');
+    if (GetEnvironmentVariableW(key, value.data(), units) != units - 1) return std::wstring{};
+    value.resize(units - 1);
+    if (!absolutePath(value)) return std::wstring{};
+    const DWORD attributes = GetFileAttributesW(value.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return std::wstring{};
+    return value;
+  };
+  const std::wstring home = readDirectory(L"HOME");
+  const std::wstring temp = readDirectory(L"TMPDIR");
+  const size_t leaf = home.find_last_of(L'\\');
+  if (home.empty() || temp.empty() || home.substr(leaf + 1) != L"home" ||
+      temp != home.substr(0, leaf + 1) + L"temp") return failStart(ERROR_INVALID_ENVIRONMENT);
+  for (const wchar_t* key : {L"TEMP", L"TMP", L"TMPDIR"}) {
+    if (!SetEnvironmentVariableW(key, temp.c_str())) return failStart(GetLastError());
+  }
+  if (!SetEnvironmentVariableW(L"LOCALAPPDATA", home.c_str())) return failStart(GetLastError());
+
+  const HANDLE streams[] = {GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), stderrHandle};
+  HANDLE inherited[3]{};
+  const auto closeInherited = [&inherited]() {
+    for (HANDLE stream : inherited) if (stream) CloseHandle(stream);
+  };
+  for (size_t index = 0; index < _countof(streams); ++index) {
+    if (GetFileType(streams[index]) != FILE_TYPE_PIPE) {
+      closeInherited();
+      return failStart(ERROR_INVALID_HANDLE);
+    }
+    if (!DuplicateHandle(GetCurrentProcess(), streams[index], GetCurrentProcess(), &inherited[index], 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+      const DWORD error = GetLastError();
+      closeInherited();
+      return failStart(error);
+    }
+  }
+  SIZE_T bytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+  std::vector<unsigned char> storage(bytes);
+  auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &bytes)) {
+    const DWORD error = GetLastError();
+    closeInherited();
+    return failStart(error);
+  }
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdInput = inherited[0];
+  startup.StartupInfo.hStdOutput = inherited[1];
+  startup.StartupInfo.hStdError = inherited[2];
+  startup.lpAttributeList = attributes;
+  PROCESS_INFORMATION child{};
+  std::wstring mutableCommand(original);
+  const BOOL created = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+      inherited, sizeof(inherited), nullptr, nullptr) &&
+    CreateProcessW(image.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+      EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr, &startup.StartupInfo, &child);
+  const DWORD error = created ? ERROR_SUCCESS : GetLastError();
+  DeleteProcThreadAttributeList(attributes);
+  closeInherited();
+  if (!created) return failStart(error);
+  const BOOL queried = IsProcessInJob(child.hProcess, nullptr, &inJob);
+  if (!queried || !inJob) {
+    const DWORD jobError = queried ? ERROR_ACCESS_DENIED : GetLastError();
+    TerminateProcess(child.hProcess, 125);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    return failStart(jobError);
+  }
+  const bool reported = report(ERROR_SUCCESS);
+  for (size_t index = 0; index < _countof(streams); ++index) {
+    bool duplicate = false;
+    for (size_t previous = 0; previous < index; ++previous) duplicate |= streams[index] == streams[previous];
+    if (!duplicate) CloseHandle(streams[index]);
+  }
+  if (!reported || ResumeThread(child.hThread) == static_cast<DWORD>(-1)) {
+    TerminateProcess(child.hProcess, 125);
+  }
+  CloseHandle(child.hThread);
+  DWORD exitCode = 125;
+  if (WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(child.hProcess, &exitCode);
+  CloseHandle(child.hProcess);
+  return exitCode;
+}
+
 int wmain(int argc, wchar_t** argv) {
+  if (argc >= 2 && wcscmp(argv[1], L"--mxc-holder") == 0) ExitProcess(runMxcHolder());
+  // Only the holder bootstrap may run with a container token. Gate host dispatch
+  // before interpreting arguments, accepting inherited handles, or opening paths.
+  DWORD isAppContainer = 0;
+  DWORD returned = 0;
+  if (!GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer,
+                           &isAppContainer, sizeof(isAppContainer), &returned) ||
+      returned != sizeof(isAppContainer) || isAppContainer) ExitProcess(HOST_MODE_REFUSED);
 #ifdef AVE_TEST_POLICY_READER
   if (argc == 3 && wcscmp(argv[1], L"--test-policy-reader") == 0) ExitProcess(policyBytes(argv[2]));
 #endif

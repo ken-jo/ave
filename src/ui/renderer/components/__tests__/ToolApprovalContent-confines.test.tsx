@@ -199,13 +199,13 @@ describe("ToolApprovalContent sandbox confines label", () => {
     // only from the safe projection and displays none of the extra host-only fields if such a value reaches it.
     request.executionPlan = {
       version: "host-shell-execution-plan/v4",
-      identity: "host-shell-execution-plan/v4:win32:windows-partial-shell-acl-unsafe",
+      identity: "host-shell-execution-plan/v4:win32:active-sandbox-not-shell-contained",
       platform: "win32",
       requestedSandbox: true,
       executionRequest: "default",
       mode: "plain",
       sandboxed: false,
-      fallbackReason: "windows-partial-shell-acl-unsafe",
+      fallbackReason: "active-sandbox-not-shell-contained",
       requiresExplicitUserApproval: true,
       capability: {
         kind: "none",

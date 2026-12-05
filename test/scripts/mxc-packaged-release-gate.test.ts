@@ -54,7 +54,7 @@ describe("packaged release-gate rows", () => {
 
   it("lists the six rows among the packaged probe's expected observations", () => {
     for (const field of MXC_RELEASE_GATE_FIELDS) expect(PACKAGED_OBSERVATIONS.filter((name: string) => name === MXC_RELEASE_GATE_ROWS[field])).toHaveLength(1);
-    expect(PACKAGED_OBSERVATIONS).toHaveLength(14);
+    expect(PACKAGED_OBSERVATIONS).toHaveLength(16);
   });
 
   it.each([
@@ -74,6 +74,7 @@ describe("packaged release-gate rows", () => {
     ["a fixture has no restoration receipt", (r: Receipts) => { delete r.cleanup.fixtures.cwd; }],
     ["a lease failed to close", (r: Receipts) => { r.cleanup.leasesClosed = false; }],
     ["holder B's container death was not verified", (r: Receipts) => { r.cleanup.roles["container-b"] = false; }],
+    ["holder B's workload death was not verified", (r: Receipts) => { r.cleanup.roles["workload-b"] = false; }],
     ["holder B's supervisor has no death receipt", (r: Receipts) => { delete r.cleanup.roles["supervisor-b"]; }],
     ["holder A's supervisor death was not verified", (r: Receipts) => { r.cleanup.roles.supervisor = false; }],
   ])("fails every row when %s", (_name, mutate) => {

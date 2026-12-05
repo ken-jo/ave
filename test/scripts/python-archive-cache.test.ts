@@ -26,8 +26,8 @@ describe("managed interpreter archive cache", () => {
     expect(cache.with).toEqual({ path: `${expr("runner.temp")}/python-archives`, key: expr("steps.python-archive.outputs.key") });
     expect(steps.indexOf(cache)).toBeLessThan(steps.indexOf(tests));
     expect(tests.env.UV_PYTHON_CACHE_DIR).toBe(cache.with.path);
-    expect(windowsRegressionSuites(read(".github/workflows/ci.yml"), resolve("."))).toContain("src/sandbox/__tests__/runtime-grant-native.test.ts");
-    const native = read("src/sandbox/__tests__/runtime-grant-native.test.ts");
+    expect(windowsRegressionSuites(read(".github/workflows/ci.yml"), resolve("."))).toContain("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
+    const native = read("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
     expect(native).toContain('UV_PYTHON_INSTALL_DIR: join(env, "python")');
     expect(native).toContain('UV_CACHE_DIR: join(env, "uv-cache")');
     expect(native).toContain('UV_PYTHON_CACHE_DIR: process.env.UV_PYTHON_CACHE_DIR ?? join(env, "python-archives")');

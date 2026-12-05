@@ -1,28 +1,91 @@
 import { describe, expect, it } from "vitest";
 import { buildMxcConfinedChildRequest, type MxcConfinedChildRequestInput } from "../mxc-confined-child-request.js";
+import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
+import { requireMxcHolderRequest } from "../mxc-extension-request.js";
+import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLine } from "../../shared/windows-command-line.js";
 
 function input(): MxcConfinedChildRequestInput {
   return {
+    bootstrap: MXC_FIXTURE_BOOTSTRAP,
     command: "C:\\runtime\\runtime.exe", args: ["D:\\staging\\entry.js", "", "a b", 'a"b', "tail\\"],
     cwd: "D:\\staging", home: "D:\\staging\\home", temp: "D:\\staging\\temp",
-    grants: { readwrite: ["D:\\staging"], readonly: ["C:\\runtime", "C:\\Windows"], denied: ["D:\\staging\\private"] },
+    grants: { readwrite: ["D:\\staging"], readonly: ["C:\\runtime", "C:\\Windows", MXC_FIXTURE_BOOTSTRAP], denied: ["D:\\staging\\private"] },
     baseEnv: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\profile\\AppData\\Local", ELECTRON_RUN_AS_NODE: "1" },
     proxyUrl: "http://127.0.0.1:43210",
   };
 }
 
 describe("per-holder native request", () => {
-  it("keeps UI enabled and endpoint scoping with query-only volume ancestors", () => {
+
+  it("keeps cross-volume content grants without granting enumeration", () => {
+    const spec = input();
+    const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
+    const request = buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory,
+      grants: { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] } });
+    expect(request.filesystem).toEqual({
+      readonlyPaths: [...spec.grants.readonly, dataOnlyDirectory],
+      readwritePaths: spec.grants.readwrite,
+      deniedPaths: spec.grants.denied,
+      clearPolicyOnExit: true,
+    });
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
+  });
+
+  it.each([
+    ["readonly", "E:\\profile"],
+    ["readonly", "E:\\profile\\mcp-data"],
+    ["readonly", "E:\\profile\\mcp-data\\sibling"],
+    ["readwrite", "E:\\profile\\mcp-data\\own"],
+  ] as const)("refuses overlapping %s policy for %s", (rank, path) => {
+    const spec = input();
+    const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
+    const grants = { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] };
+    const overlapping = { ...grants, [rank]: [...grants[rank], path] };
+    expect(() => buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory, grants: overlapping })).toThrow(/marketplace data isolation/);
+  });
+
+  it("keeps UI enabled and endpoint scoping with an empty enumeration policy", () => {
     const request = buildMxcConfinedChildRequest(input());
     expect(request.ui).toEqual({ disable: false, clipboard: "none", allowInputInjection: false });
     expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" },
       runtimeConfig: { networkProxy: input().proxyUrl } });
-    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: ["D:\\", "C:\\"] } } });
+    expect(request.containment).toEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
     expect(request.filesystem?.readonlyPaths).toEqual(input().grants.readonly);
     expect(request.filesystem?.clearPolicyOnExit).toBe(true);
-    expect(request.command).toBe('C:\\runtime\\runtime.exe D:\\staging\\entry.js "" "a b" "a\\"b" tail\\');
+    expect(requireMxcHolderRequest(request)).toEqual({
+      bootstrap: MXC_FIXTURE_BOOTSTRAP, originalImage: input().command,
+      originalLine: 'C:\\runtime\\runtime.exe D:\\staging\\entry.js "" "a b" "a\\"b" tail\\',
+    });
     expect(request).not.toHaveProperty("telemetry");
     expect(request).not.toHaveProperty("timeoutMs");
+  });
+
+  it("keeps the original argument string verbatim inside the exact bootstrap wrapper", () => {
+    const spec = { ...input(), command: "C:\\runtime\\runtime with spaces.exe", args: ["", "a b\\", 'a\\"b', "한글", "&|<>^%"] };
+    const request = buildMxcConfinedChildRequest(spec);
+    const original = windowsCommandLine(spec.command, spec.args);
+    expect(request.command).toBe(`${windowsCommandLine(MXC_FIXTURE_BOOTSTRAP, ["--mxc-holder"])} ${original}`);
+    expect(requireMxcHolderRequest(request).originalLine).toBe(original);
+    request.command = request.command.replace(" --mxc-holder ", "  --mxc-holder ");
+    expect(() => requireMxcHolderRequest(request)).toThrow(/bootstrap request/);
+  });
+
+  it("requires the exact helper leaf and refuses a hard deny over it", () => {
+    const spec = input();
+    const parent = MXC_FIXTURE_BOOTSTRAP.slice(0, MXC_FIXTURE_BOOTSTRAP.lastIndexOf("\\"));
+    const request = buildMxcConfinedChildRequest(spec);
+    expect(request.filesystem?.readonlyPaths?.filter(path => path.startsWith(parent))).toEqual([MXC_FIXTURE_BOOTSTRAP]);
+    const readonly = spec.grants.readonly.filter(path => path !== MXC_FIXTURE_BOOTSTRAP);
+    expect(() => buildMxcConfinedChildRequest({ ...spec, grants: { ...spec.grants, readonly: [...readonly, parent] } })).toThrow(/bootstrap request/);
+    expect(() => buildMxcConfinedChildRequest({ ...spec, grants: { ...spec.grants, denied: [parent] } })).toThrow(/denied path/);
+  });
+
+  it("counts the complete wrapper against the UTF-16 command-line limit", () => {
+    const spec = input();
+    const prefix = buildMxcConfinedChildRequest({ ...spec, args: [] }).command.length;
+    const arg = "x".repeat(WINDOWS_COMMAND_LINE_LIMIT - prefix - 2);
+    expect(buildMxcConfinedChildRequest({ ...spec, args: [arg] }).command.length + 1).toBe(WINDOWS_COMMAND_LINE_LIMIT);
+    expect(() => buildMxcConfinedChildRequest({ ...spec, args: [`${arg}x`] })).toThrow(/process limit/);
   });
 
   it("strips secrets and proxy overrides and gives the holder its own home and temp", () => {

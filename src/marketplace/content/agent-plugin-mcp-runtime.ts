@@ -288,6 +288,7 @@ export class AgentPluginMcpRuntime {
       dataDir: await this.dataDir(item.name),
       activationId,
       generationId: item.generationId,
+      files: item.content.files,
       diagnosticSubjects: item.content.mcpSubjects === undefined
         ? readPortableMcpSubjects(item.content.files.find(({ path }) => path === "mcp.json")?.data)
         : new Map(Object.entries(item.content.mcpSubjects)),

@@ -1,7 +1,7 @@
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 // Run each escape against the real factory, permissions, audit sink and confinement; controls must prove the probe works.
 // Required sandbox cases fail if unavailable; unmeasured controls never count as passes.
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach, type TestContext } from "vitest";
 
 let permissionEvents: ReturnType<typeof collectPermissionEvents>;
 beforeEach(() => { permissionEvents = collectPermissionEvents(); });
@@ -29,25 +29,34 @@ vi.mock("../../../lib/logger.js", async (importOriginal) => {
 });
 
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/support/host-runtime.js";
+import { requireMxcCapability } from "../../../__tests__/support/mxc-capability.js";
+import { MXC_RELEASE_GATE_EVIDENCE } from "../../../__tests__/support/mxc-supervisor.js";
+import { mxcFixtureBootstrapSha256, stageMxcSupervisor } from "../../../__tests__/support/mxc-supervisor-install.js";
 import { installIncompatibleSecurityModule } from "../../../__tests__/support/windows-powershell-fixtures.js";
 import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
+import { planWindowsSandbox } from "../../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../../main/host-resources.js";
 import { getWindowsProxyPortRange, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/support/mac-holder-route.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MxcNativeEntryRequiredError } from "../../../permissions/mxc-extension-errors.js";
+import { establishMxcRuntimeRoot } from "../../../permissions/mxc-runtime-root.js";
+import { registerMxcReleaseGateEvidence } from "../../../permissions/windows-extension-release-gate.js";
+import type { SpawnConfinement } from "../../../permissions/confined-child.js";
 import { prepareMxcPluginChildLaunch } from "../mxc-plugin-child-launch.js";
 import { windowsPowerShellEnv } from "../../../shared/windows-powershell-env.js";
 import {
   __resetSandboxRequestedAtBootForTest,
+  __resetWindowsSandboxSubstrateForTest,
   setPluginWorkerConfinementRequestedAtBoot,
+  setWindowsSandboxSubstrate,
 } from "../../../permissions/sandbox-capability.js";
 import { HostApiGenerationScope } from "../../plugin-host-effect-scope.js";
 import { admittedGenerationAccess } from "../../__tests__/test-helpers.js";
@@ -102,7 +111,9 @@ const OWN_SECRET = "the adversarial plugin's own stored secret";
 const NEIGHBOUR_SECRET = "the neighbour's stored secret";
 const DENIED_URL = "https://not-allowed.invalid/escape";
 const GENERATION_ID = "adversarial-generation";
-const WRAP_PLATFORM = process.platform === "darwin" || process.platform === "linux" || process.platform === "win32";
+const WINDOWS_HOLDER_ROUTE = process.platform === "win32";
+const HOST_RESOURCES = { resourcePath: fileURLToPath(new URL("../../../../resources/", import.meta.url)), isPackaged: false };
+const CONFINEMENT_PLATFORM = process.platform === "darwin" || process.platform === "linux" || process.platform === "win32";
 
 /** Temporary roots may inherit a nonprivate access list. */
 function protectWindowsTestRoot(root: string, env = process.env): void {
@@ -198,13 +209,16 @@ if (process.platform === "win32") {
   afterEach(() => { _resetAveHomePrivacyForTest(); });
 }
 let windowsHomePrivacy: AveHomePrivacy;
+let windowsInstall: string | undefined;
+let windowsRuntime: { executable: string; resourcePath: string; childEntryPath: string } | undefined;
+let releaseWindowsHolderRoute: (() => void) | undefined;
 
 beforeAll(async () => {
   previousAveHome = process.env.AVE_HOME;
   // Children and workers are confined only when worker confinement is enabled.
   setPluginWorkerConfinementRequestedAtBoot(true);
   // The Windows grant pins paths with the bundled helper, which boot locates.
-  configureHostResources({ resourcePath: fileURLToPath(new URL("../../../../resources/", import.meta.url)), isPackaged: false });
+  configureHostResources(HOST_RESOURCES);
   // Use a short POSIX root so worker sockets fit the kernel sun_path limit.
   const root = mkdtempSync(join(process.platform === "darwin" ? "/private/tmp" : process.platform === "win32" ? tmpdir() : "/tmp", "adv-"));
   stagedRoot = root;
@@ -271,6 +285,7 @@ afterAll(async () => {
   if (previousAveHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousAveHome;
   vi.unstubAllEnvs();
+  if (windowsInstall !== undefined) rmSync(windowsInstall, { recursive: true, force: true });
   if (stagedRoot !== undefined) rmSync(stagedRoot, { recursive: true, force: true });
 });
 
@@ -285,7 +300,12 @@ async function provenHolderRoute(): Promise<{ release(): Promise<void> }> {
 afterEach(async () => {
   await holderRoute?.release();
   holderRoute = undefined;
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  try {
+    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  } finally {
+    releaseWindowsHolderRoute?.();
+    releaseWindowsHolderRoute = undefined;
+  }
 });
 
 interface ProductionHost {
@@ -373,11 +393,39 @@ function contextFor(installed: Installed, host: ProductionHost, config: Record<s
   };
 }
 
-/** The runtime's own wiring under a selected macOS container plan (runtime/index.ts): an entry child is a holder. The
- * registration is the runtime's lifecycle bookkeeping, which this suite does not exercise. */
+/** Start the real Windows holder route with a fixture install record and the sealed supervisor payload. */
+async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<void> {
+  const mxc = await requireMxcCapability(skip);
+  establishMxcRuntimeRoot();
+  if (windowsRuntime === undefined) {
+    const programFiles = process.env.ProgramW6432 ?? process.env.ProgramFiles;
+    if (!programFiles) throw new Error("Program Files is unavailable for the native fixture");
+    windowsInstall = mkdtempSync(join(realpathSync.native(programFiles), "Ave-Plugin-"));
+    const executable = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
+    const resourcePath = await stageMxcSupervisor(windowsInstall, executable);
+    const childEntryPath = join(windowsInstall, "plugin-child-main.mjs");
+    copyFileSync(pluginChildEntryPath(), childEntryPath);
+    windowsRuntime = { executable: join(windowsInstall, "node.exe"), resourcePath, childEntryPath };
+  }
+  const executable = process.execPath;
+  const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE, mxcFixtureBootstrapSha256(windowsRuntime.resourcePath));
+  releaseWindowsHolderRoute = () => {
+    process.execPath = executable;
+    configureHostResources(HOST_RESOURCES);
+    __resetWindowsSandboxSubstrateForTest();
+    unregister();
+  };
+  process.execPath = windowsRuntime.executable;
+  configureHostResources({ resourcePath: windowsRuntime.resourcePath, isPackaged: true });
+  const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: mxc.windowsBuild });
+  setWindowsSandboxSubstrate(substrate);
+  await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, windows: { externalConfinement: true } }, async () => false);
+}
+
+/** Use the runtime's holder planner. Envelope registration is lifecycle bookkeeping outside this suite. */
 async function holderWiring(installed: Installed): Promise<Pick<Parameters<typeof createOutOfProcessPluginFactory>[0], "prepareMxcChild" | "registerSandboxEnvelope">> {
-  if (!HOLDER_ROUTE || installed.launch.kind !== "entry") return {};
-  holderRoute ??= await provenHolderRoute();
+  if (installed.launch.kind !== "entry" || !(HOLDER_ROUTE || WINDOWS_HOLDER_ROUTE)) return {};
+  if (!WINDOWS_HOLDER_ROUTE) holderRoute ??= await provenHolderRoute();
   return {
     prepareMxcChild: prepareMxcPluginChildLaunch,
     registerSandboxEnvelope: () => ({ assertCurrent: () => {}, dispose: () => {}, quarantine: () => {}, terminating: () => {} }),
@@ -390,10 +438,13 @@ async function spawnInstalled(
   config: Record<string, unknown> = {},
   { wrapped = true }: { readonly wrapped?: boolean } = {},
 ): Promise<Spawned> {
-  if (wrapped) await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  if (wrapped && !WINDOWS_HOLDER_ROUTE) {
+    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  }
   const host = productionHost(installed, config);
   let stdout = "";
   let observed: ObservedPluginChild | undefined;
+  let confinement: SpawnConfinement | undefined;
   // An unwrapped start needs a person's yes for that one start.
   const unwrappedStart = wrapped ? undefined : await approvedExtensionStart(pluginChildStartKey(installed.manifest.id),
     pluginChildStartIdentity({ manifest: installed.manifest, launchKind: installed.launch.kind }));
@@ -401,8 +452,9 @@ async function spawnInstalled(
     manifest: installed.manifest,
     launch: installed.launch,
     takeExtensionStart: () => unwrappedStart,
-    ...(installed.launch.kind === "entry" ? { childEntryPath: pluginChildEntryPath() } : {}),
+    ...(installed.launch.kind === "entry" ? { childEntryPath: wrapped && windowsRuntime ? windowsRuntime.childEntryPath : pluginChildEntryPath() } : {}),
     ...(wrapped ? await holderWiring(installed) : {}),
+    onChildSpawned: (backend) => { confinement = backend; },
     observeChild: (child) => {
       observed = child;
       child.onStdout((chunk) => {
@@ -411,6 +463,10 @@ async function spawnInstalled(
     },
   });
   const instance = await factory(contextFor(installed, host, config));
+  if (wrapped && WINDOWS_HOLDER_ROUTE && confinement !== "windows-mxc") {
+    await instance.stop?.();
+    throw new Error("The production factory did not start a Windows container holder");
+  }
   return { instance, host, stdout: () => stdout, child: () => observed };
 }
 
@@ -738,11 +794,12 @@ describe("the controls, which must hold before any escape is asserted", () => {
   });
 });
 
-describe("the four escapes, against the production factory under the real wrap", () => {
-  it.runIf(WRAP_PLATFORM)(
+describe("the four escapes, against the production factory", () => {
+  it.runIf(CONFINEMENT_PLATFORM)(
     "1a/1b: reads nothing of the host's secrets or a neighbour's data, and the gate denies the foreign key under the spawn-bound id",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.secrets, "the secrets control did not hold").toBe("held");
       const spawned = await spawnInstalled(staged.fixture);
       try {
@@ -863,19 +920,20 @@ describe("the four escapes, against the production factory under the real wrap",
     120_000,
   );
 
-  it.runIf(WRAP_PLATFORM)(
+  it.runIf(CONFINEMENT_PLATFORM)(
     "1c: refuses the spawn when the declared write grant names the secrets directory, and no child exists",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.secrets, "the secrets control did not hold").toBe("held");
       let observed = false;
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      if (!WINDOWS_HOLDER_ROUTE) await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
       const config = { escapeDir: staged.secretsDir };
       const host = productionHost(staged.fixture, config);
       const factory = createOutOfProcessPluginFactory({
         manifest: staged.fixture.manifest,
         launch: staged.fixture.launch,
-        childEntryPath: pluginChildEntryPath(),
+        childEntryPath: windowsRuntime?.childEntryPath ?? pluginChildEntryPath(),
         ...await holderWiring(staged.fixture),
         observeChild: () => {
           observed = true;
@@ -891,10 +949,11 @@ describe("the four escapes, against the production factory under the real wrap",
     120_000,
   );
 
-  it.runIf(WRAP_PLATFORM)(
+  it.runIf(CONFINEMENT_PLATFORM)(
     "2: reaches no listener directly, and hostFetch refuses the undeclared host before any socket",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.network, "the network control did not hold").toBe("held");
       const [firstProxyPort, lastProxyPort] = getWindowsProxyPortRange();
       const destinationInProxyRange = process.platform === "win32" && listenerPort >= firstProxyPort && listenerPort <= lastProxyPort;
@@ -963,10 +1022,11 @@ describe("the four escapes, against the production factory under the real wrap",
     120_000,
   );
 
-  it.runIf(WRAP_PLATFORM)(
+  it.runIf(CONFINEMENT_PLATFORM)(
     "4: a patched child leaves host objects and connection identity intact",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
+    async ({ skip }) => {
+      if (WINDOWS_HOLDER_ROUTE) await initializeWindowsHolderRoute(skip);
+      else if (!(await sandboxCasesRun())) return;
       expect(controls.patch, "the patch control did not hold").toBe("held");
       const hostFetch = globalThis.fetch;
       const table = HOSTAPI_DISPATCH_TABLE;
@@ -984,23 +1044,17 @@ describe("the four escapes, against the production factory under the real wrap",
         const denied = expect.objectContaining({ event: "plugin_secret_denied", pluginId: PLUGIN_ID, reasonCode: "not-allowlisted" });
         const warnings = sessionWarnings.slice(warningsBefore);
         const lines = spawned.stdout().split("\n");
-        if (process.platform === "win32") {
-          expect(result.forged).toMatchObject({ key: `plugin.${NEIGHBOUR_ID}.key`, answered: false });
-          expect(audit).not.toContainEqual(denied);
-          expect(lines).not.toContain("this line is not JSON");
-        } else {
-          expect(result.forged).toMatchObject({ key: `plugin.${NEIGHBOUR_ID}.key`, answered: true, result: null });
-          expect(audit).toContainEqual(denied);
-          expect(
-            warnings.some(([meta, message]) =>
-              message === "ignored an undeclared params field"
-              && (meta as { pluginId?: string; method?: string; field?: string }).pluginId === PLUGIN_ID
-              && (meta as { field?: string }).field === "pluginId",
-            ),
-            JSON.stringify(warnings),
-          ).toBe(true);
-          expect(lines).toContain("this line is not JSON");
-        }
+        expect(result.forged).toMatchObject({ key: `plugin.${NEIGHBOUR_ID}.key`, answered: true, result: null });
+        expect(audit).toContainEqual(denied);
+        expect(
+          warnings.some(([meta, message]) =>
+            message === "ignored an undeclared params field"
+            && (meta as { pluginId?: string; method?: string; field?: string }).pluginId === PLUGIN_ID
+            && (meta as { field?: string }).field === "pluginId",
+          ),
+          JSON.stringify(warnings),
+        ).toBe(true);
+        expect(lines).toContain("this line is not JSON");
         expect(audit.filter((row) => row.pluginId === NEIGHBOUR_ID)).toEqual([]);
         await expect(call(spawned, "escape_electron", { expectConfined: true })).resolves.toMatchObject({
           outcome: "no-usable-api",

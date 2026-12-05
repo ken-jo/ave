@@ -113,7 +113,6 @@ export type SandboxStartFailureCause =
 export type ShellSandboxUnavailableCause =
   | SandboxStartFailureCause
   | "platform-unsupported"
-  | "windows-shell-not-contained"
   | "shell-not-contained";
 
 /** Report requested versus effective shell confinement; setting changes take effect only after restart.
@@ -156,7 +155,6 @@ export interface ShellSandboxStatusInput {
     | "disabled-by-setting"
     | "disabled-for-conversation"
     | "platform-unsupported"
-    | "windows-partial-shell-acl-unsafe"
     | "git-bash-host"
     | "requested-sandbox-unavailable"
     | "active-sandbox-not-shell-contained"
@@ -186,9 +184,6 @@ export function describeShellSandboxStatus(input: ShellSandboxStatusInput): Shel
       throw new Error(`describeShellSandboxStatus: boot ${input.boot.action} (${input.boot.reason}) recorded no cause`);
     }
     return { ...base, state: "unavailable", causes: [...input.boot.causes] };
-  }
-  if (input.shellPlanFallback === "windows-partial-shell-acl-unsafe") {
-    return { ...base, state: "unavailable", causes: ["windows-shell-not-contained"] };
   }
   if (input.shellPlanFallback === "home-privacy-helper-unavailable") {
     return { ...base, state: "unavailable", causes: ["ave-home-privacy-failed"] };
@@ -341,7 +336,7 @@ export type ContainerRawIpProbeVerdict = MacRawIpVerdict | LinuxRawIpVerdict;
 
 /** The scopes an egress grant can be given. A shell tool call's card offers Deny plus once, session, project, always (owner 2026-10-25, five-choice network card); a workspace terminal
  * tab's ladder is once, tab, always (`tab` takes the place of `session`: a terminal belongs to no conversation, design F). */
-export type EgressGrantScope = "once" | "session" | "tab" | "project" | "always";
+export type EgressGrantScope = "once" | "session" | "project" | "always";
 
 /** The widest egress-grant scope an identity strength can carry. With a shared identity another invocation of the same session can present the id a
  * grant was given to, so a grant must not outlive the session it was given in. The egress ask (proxy-egress PR 4) caps the scopes it offers with this. */
@@ -391,11 +386,10 @@ export type SandboxContainerShellInfo = SandboxContainerShellSupport & {
 /** A plan is selection evidence, never proof that a particular process has started. */
 export interface SandboxWindowsExtensionPlan {
   readonly requestedBackend: "mxc" | "none";
-  readonly selectedBackend: "mxc" | "srt-win" | "none";
-  readonly readiness: "off" | "checking" | "ready" | "fallback" | "unavailable" | "rejected";
+  readonly selectedBackend: "mxc" | "none";
+  readonly readiness: "off" | "checking" | "ready" | "unavailable" | "rejected";
   readonly reason: SandboxWindowsExtensionReason;
-  readonly fallbackVersion: "0.0.80" | null;
-  /** Requested container posture; UI/ancestor fields do not describe fallback confinement. */
+  /** Requested container posture. */
   readonly uiPolicy: "ui-enabled";
   readonly egressIdentity: EgressIdentityStrength;
   /** Endpoint scoping does not authenticate the host process owning that endpoint. */
@@ -403,9 +397,9 @@ export interface SandboxWindowsExtensionPlan {
   readonly hostLoopback: "bidirectional";
   readonly inboundProtection: "host-firewall";
   readonly egressProtocolCoverage: EgressProtocolCoverage;
-  readonly ancestorAccess: "query-enumerate-only";
-  /** Enumeration may reveal profile sibling names; descendant reach needs native measurement. */
-  readonly ancestorNameExposure: true;
+  readonly ancestorAccess: "none";
+  /** Whether Ave grants enumeration of ancestor names. */
+  readonly ancestorNameExposure: false;
 }
 
 const WINDOWS_EXTENSION_REASONS = {
@@ -422,13 +416,13 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
   const fail = (): never => { throw new Error("Invalid Windows extension backend plan"); };
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
   const plan = value as SandboxWindowsExtensionPlan;
-  const keys: readonly (keyof SandboxWindowsExtensionPlan)[] = ["requestedBackend", "selectedBackend", "readiness", "reason", "fallbackVersion",
+  const keys: readonly (keyof SandboxWindowsExtensionPlan)[] = ["requestedBackend", "selectedBackend", "readiness", "reason",
     "uiPolicy", "egressIdentity", "proxyOwnerVerified", "hostLoopback", "inboundProtection", "egressProtocolCoverage", "ancestorAccess", "ancestorNameExposure"];
   if (Object.keys(plan).length !== keys.length || Object.keys(plan).some(key => !keys.includes(key as keyof SandboxWindowsExtensionPlan))
       || !Object.hasOwn(WINDOWS_EXTENSION_REASONS, plan.reason)
       || plan.uiPolicy !== "ui-enabled" || plan.proxyOwnerVerified !== false || plan.hostLoopback !== "bidirectional"
       || plan.inboundProtection !== "host-firewall"
-      || plan.ancestorAccess !== "query-enumerate-only" || plan.ancestorNameExposure !== true) fail();
+      || plan.ancestorAccess !== "none" || plan.ancestorNameExposure !== false) fail();
   if (plan.readiness === "off") {
     if (plan.requestedBackend !== "none" || plan.selectedBackend !== "none" || plan.reason !== "not-requested") fail();
   } else {
@@ -436,7 +430,6 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
     switch (plan.readiness) {
       case "checking": if (plan.selectedBackend !== "none" || plan.reason !== "checking") fail(); break;
       case "ready": if (plan.selectedBackend !== "mxc" || plan.reason !== "ready") fail(); break;
-      case "fallback": if (plan.selectedBackend !== "srt-win" || ["not-requested", "checking", "ready", "ancestor-already-admitted"].includes(plan.reason)) fail(); break;
       case "unavailable": if (plan.selectedBackend !== "none" || ["not-requested", "checking", "ready", "ancestor-already-admitted"].includes(plan.reason)) fail(); break;
       case "rejected": if (plan.selectedBackend !== "none" || !["ancestor-already-admitted", "request-rejected"].includes(plan.reason)) fail(); break;
       default: fail();
@@ -447,7 +440,6 @@ export function assertSandboxWindowsExtensionPlan(value: unknown): asserts value
   if (!coverage || typeof coverage !== "object" || Array.isArray(coverage)
       || Object.keys(coverage).length !== 2 || !Object.hasOwn(coverage, "dns") || !Object.hasOwn(coverage, "rawIp")
       || coverage.dns !== expectedCoverage.dns || coverage.rawIp !== expectedCoverage.rawIp
-      || plan.fallbackVersion !== (plan.selectedBackend === "srt-win" ? "0.0.80" : null)
       || plan.egressIdentity !== (plan.selectedBackend === "mxc" ? "kernel-channel" : "shared")) fail();
 }
 
@@ -516,13 +508,11 @@ export interface SandboxWindowsSubstrateInfo {
   /** `major.minor.build.ubr` of the host, for the reason text; null if unread. */
   readonly windowsBuild: string | null;
   /** Whether srt-win (the one-time administrator install) was ready at boot. */
-  readonly srtWinReady: boolean;
-  readonly accountBackendAbsent?: true;
   /** Bash/PowerShell tool commands: each in its own MXC container (`mxc`), or; with srt-win active and no MXC; as
    * an ordinary process after a per-command approval (`approved-host`), or without the sandbox at all (`none`). */
   readonly shells: "mxc" | "approved-host" | "none";
   /** Plugin processes: under srt-win's shared account, or not confined. */
-  readonly extensions: "mxc" | "srt-win" | "none";
+  readonly extensions: "mxc" | "none";
   /** Absent only in older snapshots; absence cannot establish MXC readiness. New boot producers always set it. */
   readonly extensionPlan?: SandboxWindowsExtensionPlan;
   readonly shellEgressIdentity: EgressIdentityStrength;

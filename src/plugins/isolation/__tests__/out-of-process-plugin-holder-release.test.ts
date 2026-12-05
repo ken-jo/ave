@@ -1,12 +1,11 @@
 import { getWindowsContainerBackendLossEpoch } from "../../../permissions/windows-confinement-evidence.js";
 /** Stop-path holder ordering: a stopped child's grant holders are released only after its process has really exited.
  * The child process, its loopback channel and the grant holder are in-memory stand-ins; no socket, process or wall-clock wait. */
-import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Duplex, PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** One ordered log: holder acquire/release, signals sent, the exit, and how stop settled. */
 const events = vi.hoisted(() => [] as string[]);
@@ -91,7 +90,7 @@ import { consumePluginChildInput } from "../../../__tests__/support/plugin-child
 import { frameMessage, StdioFrameDecoder } from "../../../mcp/stdio-framing.js";
 import { MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
-import type { PluginHostApi, PluginManifest, PluginRuntimeContext, RuntimePlugin } from "../../types.js";
+import type { PluginHostApi, PluginManifest, PluginRuntimeContext } from "../../types.js";
 import { FRAME_BYTES_MAX, HOST_PROTOCOL_VERSION } from "../host-api-wire.js";
 import { createOutOfProcessPluginFactory, type OutOfProcessPluginSpec } from "../out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../plugin-child-transport.js";
@@ -126,56 +125,6 @@ function childPipes(): { hostToChild: PassThrough; childToHost: PassThrough } {
   return { hostToChild, childToHost };
 }
 
-/** The host end of the loopback channel. Half-open like a socket: ending the host's writes does not close it. */
-function hostChannel(pipes: ReturnType<typeof childPipes>): Duplex {
-  const channel = new Duplex({
-    read() {},
-    write(chunk, _encoding, callback) {
-      pipes.hostToChild.write(chunk, callback);
-    },
-    final(callback) {
-      pipes.hostToChild.end();
-      callback();
-    },
-  });
-  pipes.childToHost.on("data", (chunk: Buffer) => channel.push(chunk));
-  return channel;
-}
-
-type FakeChild = EventEmitter & {
-  readonly pid: number;
-  readonly stdin: PassThrough;
-  readonly stdout: PassThrough;
-  readonly stderr: PassThrough;
-  exitCode: number | null;
-  signalCode: NodeJS.Signals | null;
-  readonly kill: Mock<(signal: NodeJS.Signals) => boolean>;
-};
-
-/** Records every signal and never exits on one: only {@link exit} ends it. */
-function fakeChild(): FakeChild {
-  return Object.assign(new EventEmitter(), {
-    pid: 4242,
-    stdin: new PassThrough(),
-    stdout: new PassThrough(),
-    stderr: new PassThrough(),
-    exitCode: null as number | null,
-    signalCode: null as NodeJS.Signals | null,
-    kill: vi.fn((signal: NodeJS.Signals) => {
-      events.push(signal);
-      return true;
-    }),
-  });
-}
-
-function exit(child: FakeChild, code: number | null, signal: NodeJS.Signals | null): void {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.exitCode = code;
-  child.signalCode = signal;
-  events.push("exit");
-  child.emit("exit", code, signal);
-}
-
 function registration() {
   const holder = {
     assertCurrent: vi.fn(),
@@ -203,13 +152,6 @@ function track(stopping: unknown): { readonly settled: () => boolean; readonly o
     settled = true;
   });
   return { settled: () => settled, outcome };
-}
-
-async function finishChild(child: FakeChild, stop: ReturnType<typeof track> | undefined): Promise<void> {
-  exit(child, null, "SIGKILL");
-  child.emit("close", child.exitCode, child.signalCode);
-  await stop?.outcome;
-  await afterQueuedCallbacks();
 }
 
 /** Let stop arm its EOF grace, run it out, and let the teardown it starts settle as far as it can. */
@@ -268,90 +210,11 @@ afterEach(() => {
 });
 
 /** The sandboxed Windows launch holds a filesystem grant for the child's lifetime; only Windows takes that path. */
-describe.runIf(process.platform === "win32")("a stopped Windows child keeps its grant holders until it has exited", () => {
-  async function confinedInstance(child: FakeChild, register: ReturnType<typeof registration>["register"]): Promise<RuntimePlugin> {
-    const home = join(root, "ave");
-    mkdirSync(home);
-    process.env.AVE_HOME = home;
-    sandboxHome.path = join(root, "sandbox-home");
-    sandbox.active = true;
-    loopback.channel = hostChannel(childPipes());
-    spawnConfinedChild.mockResolvedValue({ child, confinement: "windows-srt" });
-    const pluginsRoot = join(home, "plugins");
-    const factory = createOutOfProcessPluginFactory(spec({ registerSandboxEnvelope: register }));
-    return await factory(runtimeContext({
-      pluginRoot: join(pluginsRoot, ".cache", PLUGIN_ID, "g1"),
-      pluginDataDir: join(pluginsRoot, PLUGIN_ID, "data"),
-      pluginSocketDir: join(pluginsRoot, PLUGIN_ID, "sockets"),
-    }));
-  }
-
-  it("releases each holder once, only after the terminated child exits, and only then resolves stop", async () => {
-    const child = fakeChild();
-    const { holder, register } = registration();
-    let stop: ReturnType<typeof track> | undefined;
-    try {
-      const instance = await confinedInstance(child, register);
-      expect(events).toEqual(["registration acquired", "grant acquired"]);
-
-      stop = track(instance.stop?.());
-      await runOutStopGrace();
-      expect(child.kill.mock.calls).toEqual([["SIGTERM"]]);
-      expect(stop.settled()).toBe(false);
-      expect(grant.released).toBe(0);
-      expect(holder.dispose).not.toHaveBeenCalled();
-
-      await vi.advanceTimersToNextTimerAsync();
-      await afterQueuedCallbacks();
-      expect(child.kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
-      expect(stop.settled()).toBe(false);
-      expect(grant.released).toBe(0);
-      expect(holder.dispose).not.toHaveBeenCalled();
-
-      exit(child, null, "SIGKILL");
-      await afterQueuedCallbacks();
-      expect(stop.settled()).toBe(true);
-      expect(await stop.outcome).toBeUndefined();
-      expect(events).toEqual([
-        "registration acquired", "grant acquired", "SIGTERM", "SIGKILL",
-        "exit", "grant released", "registration released", "stop resolved",
-      ]);
-    } finally {
-      await finishChild(child, stop);
-    }
-    expect(grant).toEqual({ acquired: 1, released: 1 });
-    expect(holder.dispose).toHaveBeenCalledOnce();
-    expect(holder.quarantine).not.toHaveBeenCalled();
-  });
-
-  it("releases once when the child exits on its own, and a stop that follows signals and releases nothing", async () => {
-    const child = fakeChild();
-    const { holder, register } = registration();
-    let stop: ReturnType<typeof track> | undefined;
-    try {
-      const instance = await confinedInstance(child, register);
-      exit(child, 0, null);
-      await afterQueuedCallbacks();
-      expect(events).toEqual(["registration acquired", "grant acquired", "exit", "grant released", "registration released"]);
-
-      stop = track(instance.stop?.());
-      expect(await stop.outcome).toBeUndefined();
-    } finally {
-      await finishChild(child, stop);
-    }
-    expect(child.kill).not.toHaveBeenCalled();
-    expect(events.slice(-2)).toEqual(["registration released", "stop resolved"]);
-    expect(grant).toEqual({ acquired: 1, released: 1 });
-    expect(holder.dispose).toHaveBeenCalledOnce();
-    expect(holder.quarantine).not.toHaveBeenCalled();
-  });
-});
-
 it.runIf(process.platform === "win32")("keeps ordinary plugin entry consent with typed container absence and missing release evidence", async () => {
   setPluginWorkerConfinementRequestedAtBoot(true);
   setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: root, sid: "S-1-5-21-1000" });
   setWindowsSandboxSubstrate(windowsSubstrateFor({
-    shellRequested: false, workerRequested: true, srtWinReady: false, windowsBuild: null,
+    shellRequested: false, workerRequested: true, windowsBuild: null,
     mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
   }, "none"));
   const takeExtensionStart = vi.fn(() => undefined);

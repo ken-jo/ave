@@ -35,7 +35,7 @@ export function mxcRequestDigest(request: ContainerRequest): string {
 
 type StreamFrame = { type: "stdin" | "stdout" | "stderr"; data: string };
 type ControlFrame = { type: "stdin-end" | "stop" | "spawning" };
-type CreatingFrame = { type: "creating"; imageChain?: readonly MxcHeldImageEntry[] };
+type CreatingFrame = { type: "creating"; imageChain?: readonly MxcHeldImageEntry[]; originalImageChain?: readonly MxcHeldImageEntry[] };
 type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: string; releaseDigest?: string };
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
@@ -79,15 +79,17 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["data"];
       break;
     case "stdin-end": case "stop": case "spawning": fields = []; break;
-    case "creating":
+    case "creating": {
       fields = [];
       if (protocol !== "windows-extension") break;
-      if (!Array.isArray(frame.imageChain) || frame.imageChain.length < 2
-        || frame.imageChain.some(entry => !entry || typeof entry !== "object" || Object.keys(entry).length !== 2
+      const validChain = (chain: unknown): boolean => Array.isArray(chain) && chain.length >= 2
+        && !chain.some(entry => !entry || typeof entry !== "object" || Object.keys(entry).length !== 2
           || typeof entry.path !== "string" || !/^[a-z]:\\/iu.test(entry.path) || entry.path.includes("\0")
-          || typeof entry.identity !== "string" || !/^[a-f0-9]{48}$/u.test(entry.identity))) fail();
-      fields = ["imageChain"];
+          || typeof entry.identity !== "string" || !/^[a-f0-9]{48}$/u.test(entry.identity));
+      if (!validChain(frame.imageChain) || (frame.originalImageChain !== undefined && !validChain(frame.originalImageChain))) fail();
+      fields = ["imageChain", "originalImageChain"];
       break;
+    }
     case "spawn-authorized":
       fields = [];
       if (protocol !== "windows-extension") break;

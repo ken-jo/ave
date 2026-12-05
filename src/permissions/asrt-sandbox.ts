@@ -1484,7 +1484,7 @@ function requireWindowsSandboxUserSid(user: ReturnType<WindowsAccountRuntime["ge
   return user.sid;
 }
 
-/** The background gate must account for a live account runtime or a live container proxy. */
+/** Published Windows confinement requires the relay to remain active. */
 export function isWindowsBackgroundConfinementRuntimeActive(): boolean {
   return active;
 }
@@ -1532,23 +1532,10 @@ export function isShellSandboxActive(): boolean {
   return active && isShellSandboxRequestedAtBoot();
 }
 
-/** The provisioned account may still carry a user hook during the transition to certified holders. */
-export function isWindowsUserHookAccountRouteActive(): boolean {
-  return process.platform === "win32" && sandboxSession?.windowsAccountRuntime !== undefined
-    && active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal
-    && getAveHomePrivacyFailure() === undefined;
-}
-
 // The extension scope follows its own boot request and the Windows no-record policy.
 export function isPluginWorkerConfinementActive(): boolean {
   if (getWindowsNoRecordPolicy() !== undefined || getAveHomePrivacyFailure() !== undefined) return false;
   return active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal;
-}
-
-export function isWindowsExtensionAccountConfinementActive(): boolean {
-  const plan = getExtensionBackendPlan();
-  return process.platform === "win32" && plan?.selectedBackend === "srt-win" && plan.readiness === "fallback"
-    && isPluginWorkerConfinementActive();
 }
 
 /** What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it. */

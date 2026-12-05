@@ -28,8 +28,7 @@ export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
     case "disabled-by-setting": return { kind: "host", reason: "sandbox-off" };
     case "platform-unsupported": return { kind: "host", reason: "platform-unsupported" };
     case "active-sandbox-not-shell-contained":
-    case "requested-sandbox-unavailable":
-    case "windows-partial-shell-acl-unsafe": return { kind: "host", reason: "no-confinement" };
+    case "requested-sandbox-unavailable": return { kind: "host", reason: "no-confinement" };
     default: throw new Error("Host shell route has no reason.");
   }
 }
@@ -81,7 +80,7 @@ export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, optio
       // A shell-scope-off plan requires approval only while boot cannot establish Ave home privacy (any category but helper-unavailable, whose plan is blocked).
       : plan.requiresExplicitUserApproval && (plan.fallbackReason === "disabled-by-setting" || plan.fallbackReason === "disabled-for-conversation" || plan.fallbackReason === "platform-unsupported")
         ? [t(options?.sessionOffered === false ? "shellExecution.boundaryUnverifiedOneTime" : "shellExecution.boundaryUnverifiedAsk")]
-        : plan.fallbackReason === "active-sandbox-not-shell-contained" || plan.fallbackReason === "windows-partial-shell-acl-unsafe"
+        : plan.fallbackReason === "active-sandbox-not-shell-contained"
           ? [t(options?.sessionOffered === false ? "shellExecution.shellNotContainedOneTime" : "shellExecution.shellNotContainedAsk")] : []),
     ...(plan.fallbackReason === "disabled-for-conversation" ? [t("shellExecution.conversationHostEgress")] : []),
     t("shellExecution.location", { platform: plan.platform }),

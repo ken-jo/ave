@@ -173,22 +173,22 @@ describe("SandboxStatusBadge", () => {
 describe("SandboxStatusBadge — extension backend", () => {
   beforeEach(() => setLocale("en"));
   function withExtensionPlan(readiness: SandboxWindowsExtensionPlan["readiness"], requested = true): SandboxCapabilityInfo {
-    const selectedBackend = readiness === "ready" ? "mxc" : readiness === "fallback" ? "srt-win" : "none";
+    const selectedBackend = readiness === "ready" ? "mxc" : "none";
     const extensionPlan: SandboxWindowsExtensionPlan = {
       requestedBackend: requested ? "mxc" : "none", selectedBackend, readiness,
       reason: readiness === "off" ? "not-requested" : readiness === "ready" ? "ready" : readiness === "checking" ? "checking"
         : readiness === "rejected" ? "ancestor-already-admitted" : "native-validation-required",
-      fallbackVersion: selectedBackend === "srt-win" ? "0.0.80" : null, uiPolicy: "ui-enabled",
+      uiPolicy: "ui-enabled",
       egressIdentity: selectedBackend === "mxc" ? "kernel-channel" : "shared", proxyOwnerVerified: false,
       hostLoopback: "bidirectional", inboundProtection: "host-firewall",
       egressProtocolCoverage: { dns: selectedBackend === "mxc" ? "host-resolver" : "unknown", rawIp: "unknown" },
-      ancestorAccess: "query-enumerate-only", ancestorNameExposure: true,
+      ancestorAccess: "none", ancestorNameExposure: false,
     };
     // The shell route is contained while the extension plan varies.
     return {
       ...capability({ active: true }),
       windowsSubstrate: {
-      mxc: { state: "available" }, windowsBuild: "10.0.26300", srtWinReady: selectedBackend === "srt-win", shells: "mxc",
+      mxc: { state: "available" }, windowsBuild: "10.0.26300", shells: "mxc",
         extensions: selectedBackend, extensionPlan, shellEgressIdentity: "kernel-channel", extensionEgressIdentity: extensionPlan.egressIdentity,
       },
     };
@@ -205,7 +205,7 @@ describe("SandboxStatusBadge — extension backend", () => {
     };
     const extensionLabels = {
       off: labels.limited, ready: null, checking: labels.checking, rejected: labels.limited,
-      fallback: labels.limited, unavailable: labels.limited,
+      unavailable: labels.limited,
     };
     const shellCases = [
       { label: "off", snapshot: capability({ requestedSandbox: false }) },
@@ -220,7 +220,7 @@ describe("SandboxStatusBadge — extension backend", () => {
         egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } } } },
     ] as const;
     for (const { label, snapshot } of shellCases) {
-      for (const readiness of [undefined, "off", "ready", "checking", "rejected", "fallback", "unavailable"] as const) {
+      for (const readiness of [undefined, "off", "ready", "checking", "rejected", "unavailable"] as const) {
         const substrate = withExtensionPlan(readiness ?? "off", readiness !== "off").windowsSubstrate;
         assert(substrate);
         const extensionPlan = readiness === undefined ? undefined : substrate.extensionPlan;
@@ -257,7 +257,6 @@ describe("SandboxStatusBadge — extension backend", () => {
   it.each([
     ["checking", "Sandbox checking", "sandboxStatus.extensionsChecking"],
     ["rejected", "Sandbox limited", "sandboxStatus.extensionsRejected"],
-    ["fallback", "Sandbox limited", "sandboxStatus.extensionsFallback"],
     ["unavailable", "Sandbox limited", "sandboxStatus.extensionsUnavailable"],
   ] as const)("warns about a requested %s extension plan while shells are healthy", (readiness, label, key) => {
     render(<SandboxStatusBadge capability={withExtensionPlan(readiness)} />);
@@ -324,7 +323,7 @@ describe("SandboxStatusBadge — extension backend", () => {
 describe("SandboxStatusBadge — Windows MXC check settling after boot", () => {
   beforeEach(() => setLocale("ko"));
   const substrate = (mxc: "checking" | "available") => ({
-      mxc: { state: mxc }, windowsBuild: "10.0.26300", srtWinReady: false,
+      mxc: { state: mxc }, windowsBuild: "10.0.26300",
     shells: mxc === "available" ? "mxc" : "approved-host", extensions: "none",
     shellEgressIdentity: mxc === "available" ? "kernel-channel" : "shared", extensionEgressIdentity: "shared",
   }) as NonNullable<SandboxCapabilityInfo["windowsSubstrate"]>;

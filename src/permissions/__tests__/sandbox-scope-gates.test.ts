@@ -170,9 +170,6 @@ describe("each spawn path reads only its own scope's gate", () => {
     "ipc/domains/plugin-studio.ts",
     "marketplace/app/service.ts",
   ];
-  // Host shells outside the execution plan (the plan itself reads `detectShellSandboxCapability`).
-  const shellPaths = ["main/terminal/pty-manager.ts"];
-
   it.each(workerPaths)("%s gates on plugin-worker confinement, never the raw or shell gate", (file) => {
     const text = source(file);
     expect(text).toMatch(/\bisPluginWorkerConfinementActive\(\)/);
@@ -186,11 +183,10 @@ describe("each spawn path reads only its own scope's gate", () => {
     expect(text).toMatch(/confinement\s*\?\s*isPluginWorkerConfinementActive\(\)\s*:\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "asrt"/);
   });
 
-  it.each(shellPaths)("%s gates on the shell sandbox, never the raw or worker gate", (file) => {
-    const text = source(file);
-    expect(text).toMatch(/\bisShellSandboxActive\(\)/);
-    expect(text).not.toMatch(/\bisAsrtSandboxActive\b/);
-    expect(text).not.toMatch(/\bisPluginWorkerConfinementActive\b/);
+  it("the host PTY manager does not read any sandbox gate", () => {
+    const text = source("main/terminal/pty-manager.ts");
+    expect(text).not.toMatch(/\b(?:asrt-sandbox|sandbox-capability|host-shell-execution-plan)\b/u);
+    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isAsrtSandboxActive|isPluginWorkerConfinementActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
   });
 
   it("no source outside the ASRT runtime and its boot steps reads the raw gate", () => {

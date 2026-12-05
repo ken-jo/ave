@@ -81,13 +81,6 @@ function installApi(boot: unknown, sandboxOn = true, shell: unknown = undefined)
         ...(shell === undefined ? {} : { shell }),
         confines: { filesystem: true, process: false, network: true },
       })),
-      sandboxWindowsStatus: vi.fn(async () => ({
-        applicable: false,
-        userState: null,
-        wfpState: null,
-        ready: false,
-        instructions: "",
-      })),
       onManifestViolation: vi.fn(() => () => undefined),
       auditShow: vi.fn(async () => ({
         ok: true as const,

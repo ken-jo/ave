@@ -513,7 +513,8 @@ describe("release-gate record file", () => {
     host.resources = { resourcePath: dir, isPackaged: true };
     const packaged = { platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
     const load = () => loadPackagedMxcReleaseGateRecord(packaged, fakeRead(), PRODUCTION);
-    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
+    const admitted = { ok: true, evidence: EVIDENCE, bootstrapSha256: payload["windows-job/x64/ave-job.exe"] };
+    expect(await load()).toEqual(admitted);
     plainFs.writeFileSync(join(dir, "app.asar"), asarFixture("other-relay.js"));
     expect(await load()).toEqual({ ok: false, reason: "build-mismatch" });
     plainFs.writeFileSync(join(dir, "app.asar"), asarFixture("relay.js"));
@@ -523,7 +524,7 @@ describe("release-gate record file", () => {
     // Boot reads sizes and the archive header only: a same-size byte change passes here and is caught by the full
     // comparison after packaging and at installer re-verify.
     plainFs.writeFileSync(join(dir, "mxc", "x64", "wxc-exec.exe"), "BYTES of mxc/x64/wxc-exec.exe");
-    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
+    expect(await load()).toEqual(admitted);
     rmSync(join(dir, "app.asar.unpacked", "node_modules", "koffi"), { recursive: true });
     expect(await load()).toEqual({ ok: false, reason: "unreadable" });
   });

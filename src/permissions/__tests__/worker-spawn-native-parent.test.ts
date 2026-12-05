@@ -1,30 +1,38 @@
-// A contained worker under a real row-2 plugin child parent: the plugin child adapter, the worker route, the holder
-// adapter and row 2 run for real; only admission ranking input, the egress lease and the native process are mocked.
+// A contained worker under a live plugin child parent, with the egress lease and native process simulated.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
 
-const state = vi.hoisted(() => ({ plan: undefined as unknown, holdCompletion: false, denyRead: [] as string[],
+const state = vi.hoisted(() => ({ plan: undefined as unknown, holdCompletion: false, denyRead: [] as string[], realAdmission: false,
+  openLease: vi.fn(async () => ({ url: "http://127.0.0.1:43210", port: 43210, close: async () => {} })),
   natives: [] as Array<{ label: string; filesystem: ContainerRequest["filesystem"]; dispose: ReturnType<typeof vi.fn> }> }));
 // A real staging parent of this suite's own: the runtime root's is shared by every suite of a run.
 vi.mock("../mxc-runtime-root.js", async (original) => ({
   ...await original<typeof import("../mxc-runtime-root.js")>(),
   mxcStagingParent: (await import("../../__tests__/support/mxc-staging-parent.js")).suiteMxcStagingParent,
 }));
+vi.mock("../mxc-holder-bootstrap.js", async () =>
+  (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(() => fixtureBootstrap()));
 vi.mock("../asrt-sandbox.js", async (original) => {
+  const actual = await original<typeof import("../asrt-sandbox.js")>();
   const { mxcPolicyModel } = await import("../../__tests__/support/mxc-policy-rows.js");
   return {
-  ...await original<typeof import("../asrt-sandbox.js")>(),
+  ...actual,
   assertExtensionStartAllowed: () => {},
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
   getDefaultSensitiveReadDenyPaths: () => [], getDefaultSensitiveWriteDenyEntries: () => [],
-  admitMxcExtensionFilesystem: (request: { allowRead: string[]; allowWrite: string[] }) => ({
-    model: mxcPolicyModel({ allowRead: request.allowRead, allowWrite: request.allowWrite, denyRead: state.denyRead, denyWrite: [], protectedFloor: [] }),
-    assertStillValid: () => {},
-  }),
+  admitMxcExtensionFilesystem: (...args: Parameters<typeof actual.admitMxcExtensionFilesystem>) => {
+    if (state.realAdmission) return actual.admitMxcExtensionFilesystem(...args);
+    const [request] = args;
+    return {
+      model: mxcPolicyModel({ allowRead: request.allowRead ?? [], allowWrite: request.allowWrite ?? [],
+        denyRead: state.denyRead, denyWrite: [], protectedFloor: [] }),
+      assertStillValid: () => {},
+    };
+  },
   };
 });
 vi.mock("../sandbox-capability.js", async (original) => ({
@@ -33,7 +41,7 @@ vi.mock("../sandbox-capability.js", async (original) => ({
 }));
 vi.mock("../workspace-authorized-roots.js", () => ({ listAuthorizedWorkspaceRoots: () => [] }));
 vi.mock("../egress-host-listener.js", () => ({
-  openMxcEgressLease: async () => ({ url: "http://127.0.0.1:43210", port: 43210, close: async () => {} }),
+  openMxcEgressLease: state.openLease,
 }));
 vi.mock("../../main/managed-child-processes.js", () => ({
   assertManagedChildProcessAdmissionOpen: () => {},
@@ -65,7 +73,7 @@ const { planWindowsExtensionHolder } = await import("../mxc-extension-readiness.
 const { MxcWritableDenyAncestorError } = await import("../mxc-extension-errors.js");
 const { drainMxcHolderLifetimes, liveMxcPluginChildHolder } = await import("../mxc-holder-lifetime.js");
 const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
-const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-supervisor.js");
+const { MXC_RELEASE_GATE_EVIDENCE, mxcFixtureBootstrapPath } = await import("../../__tests__/support/mxc-supervisor.js");
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { spawnMxcPluginChild } = await import("../../plugins/isolation/mxc-plugin-child.js");
 const { resolvePluginPaths } = await import("../../plugins/plugin-paths.js");
@@ -76,6 +84,8 @@ const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { __resetActiveWrappedWorkersForTest, spawnWorker } = await import("../worker-spawn.js");
 
 const PLUGIN = "example-plugin";
+const bootstrapRoot = (): string => join(aveHome(), "..", "native-parent-bootstrap");
+const fixtureBootstrap = (): string => mxcFixtureBootstrapPath(bootstrapRoot());
 
 // Windows path admission runs through the shipped path-kind helper; boot configures its resources first.
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
@@ -90,12 +100,16 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
   };
 
   beforeEach(() => {
-    state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
+    state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" } });
     state.natives.length = 0;
     state.holdCompletion = false;
     state.denyRead = [];
+    state.realAdmission = false;
+    state.openLease.mockClear();
     __resetActiveWrappedWorkersForTest();
     unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
+    mkdirSync(dirname(fixtureBootstrap()), { recursive: true });
+    writeFileSync(fixtureBootstrap(), "holder bootstrap fixture");
     for (const dir of [join(pluginRoot(), "gen"), join(dataDir(), "cache"), join(dataDir(), "models"), join(pluginRoot(), "socket"), work()]) {
       mkdirSync(dir, { recursive: true });
     }
@@ -104,20 +118,58 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     await drainMxcHolderLifetimes();
     unregisterReleaseGate();
     rmSync(work(), { recursive: true, force: true });
+    rmSync(bootstrapRoot(), { recursive: true, force: true });
+    vi.unstubAllEnvs();
   });
 
-  const startPluginChild = async () => {
+  const startPluginChild = async (grants: { read?: string[]; write?: string[] } = {}) => {
     const gen = join(pluginRoot(), "gen");
     const intent = { pluginId: PLUGIN, command: process.execPath, args: [join(gen, "entry.js")], cwd: gen, pluginDataDir: dataDir(),
       baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }),
       envelope: { read: [gen, dataDir(), join(pluginRoot(), "socket")], write: [dataDir(), join(pluginRoot(), "socket")] } };
     const launch = await prepareMxcPluginChildLaunch(intent);
-    return spawnMxcPluginChild(launch, { ...intent, floorPierces: [] });
+    // Exercise holder admission even if an invalid grant reaches it after the planner's checks.
+    return spawnMxcPluginChild({ ...launch,
+      filesystemOwnership: { ...launch.filesystemOwnership, writeRoots: [...launch.filesystemOwnership.writeRoots, ...(grants.write ?? [])] },
+    }, { ...intent, floorPierces: [], envelope: {
+      read: [...intent.envelope.read, ...(grants.read ?? [])], write: [...intent.envelope.write, ...(grants.write ?? [])],
+    } });
   };
   const startWorker = (grants: { read?: string[]; write?: string[]; stateDirectory?: boolean } = {}, workerId = "indexer") => spawnWorker({
     pluginId: PLUGIN, workerId, command: process.execPath, control: "output-only-v1",
     allowReadPaths: grants.read ?? [work()], allowWritePaths: grants.write ?? [work()],
     ...(grants.stateDirectory === true ? { stateDirectory: true } : {}),
+  });
+
+  it.each(["plugin", "worker"] as const)("refuses machine-root writes at container admission for the %s", async producer => {
+    const parent = producer === "worker" ? await startPluginChild() : undefined;
+    const nativeCount = state.natives.length;
+    state.openLease.mockClear();
+    const machine = join(work(), "machine");
+    mkdirSync(machine);
+    vi.stubEnv("CommonProgramW6432", machine);
+    state.realAdmission = true;
+    try {
+      const start = producer === "worker" ? startWorker({ write: [machine] }) : startPluginChild({ write: [machine] });
+      await expect(start).rejects.toThrow(/contains machine root/);
+      expect(state.openLease).not.toHaveBeenCalled();
+      expect(state.natives).toHaveLength(nativeCount);
+    } finally {
+      parent?.link.terminate("stop");
+      await parent?.waitForExit();
+    }
+  });
+
+  it.each([
+    "\\\\?\\C:\\fixture",
+    "\\\\localhost\\C$\\fixture",
+    "\\\\fixture.invalid\\share\\data",
+    "\\\\.\\pipe\\fixture",
+  ])("refuses a nonlocal grant at plugin holder admission (%s)", async grant => {
+    state.realAdmission = true;
+    await expect(startPluginChild({ read: [grant] })).rejects.toThrow(/literal local absolute path/);
+    expect(state.openLease).not.toHaveBeenCalled();
+    expect(state.natives).toHaveLength(0);
   });
 
   it("refuses a worker whose declared grants nest with its parent's writable roots, before anything is created", async () => {

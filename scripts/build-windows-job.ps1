@@ -45,7 +45,7 @@ $compilerArgs = @("/nologo", "/std:c++17", "/O2", "/MT", "/W4", "/WX", "/EHsc")
 if ($FailureFixture) { $compilerArgs += "/DAVE_TEST_INVALID_JOB" }
 if ($QueryFailureFixture) { $compilerArgs += "/DAVE_TEST_UNQUERYABLE_JOB" }
 if ($PolicyReaderFixture) { $compilerArgs += "/DAVE_TEST_POLICY_READER" }
-$compilerArgs += @($source, "/Fo:$out/$object", "/Fe:$out/$name", "/link", "/INCREMENTAL:NO", "/Brepro")
+$compilerArgs += @($source, "/Fo:$out/$object", "/Fe:$out/$name", "/link", "advapi32.lib", "/INCREMENTAL:NO", "/Brepro")
 # Direct argument passing preserves Unicode, spaces, and literal percent signs.
 & cl.exe @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw "Windows job helper build failed ($LASTEXITCODE)" }

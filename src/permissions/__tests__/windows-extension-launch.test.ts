@@ -9,6 +9,7 @@ import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -37,6 +38,7 @@ import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins
 import type { ConfinedChildSpec, MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
+import { expandPluginStdioValue } from "../../mcp/portable-stdio.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plugin-mcp-projection.js";
@@ -53,11 +55,11 @@ import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { probeExtensionStart } from "../asrt-sandbox.js";
-import { MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { MxcExtensionReadinessRefusedError, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import * as mxcExtensionProcess from "../mxc-extension-process.js";
-import { isMcpServerWrapped } from "../sandbox-capability.js";
+import { isMcpServerWrapped, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import { getWindowsContainerBackendLossEpoch, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
+import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
@@ -96,7 +98,7 @@ const runtime = vi.hoisted(() => {
     resourcePath: undefined as string | undefined,
     revisions: new Map<string, string>(), deniedPaths: [] as string[], deniedWritePaths: [] as string[],
     verifySdk: vi.fn<(nodeModules: string) => void>(), verifySupervisor: vi.fn(),
-    accountSelected: false, accountSpawn: vi.fn(), accountGrant: vi.fn(),
+    manualBeforeCreate: false, accountSelected: false, accountSpawn: vi.fn(), accountGrant: vi.fn(),
   };
 });
 vi.mock("../../../scripts/lib/mxc-sdk-integrity.mjs", async original => ({
@@ -247,7 +249,10 @@ async function mockHostStart(input: Parameters<typeof startWindowsExtensionJob>[
     route: "host", create: () => {}, authorize: input.assertCreate, bindExit: () => exited.promise,
   });
   try {
-    const started = await runtime.spawn({ ...input, assertCreate: authorizeCreate }) as Awaited<ReturnType<typeof startWindowsExtensionJob>>;
+    let beforeCreate: Promise<void> | undefined;
+    const prepare = () => beforeCreate ??= Promise.resolve(input.beforeCreate?.());
+    if (!runtime.manualBeforeCreate) await prepare();
+    const started = await runtime.spawn({ ...input, beforeCreate: prepare, assertCreate: authorizeCreate }) as Awaited<ReturnType<typeof startWindowsExtensionJob>>;
     void started?.exit?.then(outcome => exited.resolve(outcome.kind === "verified" ? "verified" : "unconfirmed"));
     return started;
   } catch (error) {
@@ -346,6 +351,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => policyEpoch });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.manualBeforeCreate = false;
     runtime.accountSelected = false;
     runtime.accountSpawn.mockReset();
     runtime.accountGrant.mockReset();
@@ -441,7 +447,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
     const client = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch,
       undefined, undefined, undefined, undefined, { id: cwd, root: cwd }, {
-        root: tree, digest,
+        root: tree, dataDirectory: join(cwd, "mcp-data", id), digest,
         assertCurrent: () => {
           if (readAveHomeTreeDigestSync(tree) !== digest) throw new Error("Package files changed");
         },
@@ -478,6 +484,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   it.each(["failed preflight", "denied"] as const)(
     "does not retire the incumbent after %s",
     async outcome => {
+      runtime.manualBeforeCreate = true;
       const calls: string[] = [];
       const retireIncumbent = vi.fn(async () => { calls.push("stop"); });
       answer(outcome === "denied" ? "no" : "yes", () => calls.push("decision"));
@@ -582,6 +589,42 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(connect()).rejects.toMatchObject({ code: "mcp-entry-script-unidentified" });
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again when the expanded MCP definition changes before host creation", async () => {
+    const firstData = join(cwd, "first data");
+    const nextData = join(cwd, "next data");
+    mkdirSync(firstData);
+    mkdirSync(nextData);
+    const launchValues = (data: string) => ({
+      args: [expandPluginStdioValue(`--data=\${PLUGIN_DATA}`, cwd, data), "", `\${UNKNOWN}`],
+      env: { PLUGIN_ROOT: cwd, PLUGIN_DATA: data },
+      pluginDataDir: data,
+    });
+    const config = {
+      id: "expanded-definition", transport: "stdio" as const, command, cwd, bundledPayloadRoot: cwd,
+      ...launchValues(firstData),
+    };
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(config.id, command)]));
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "yes"]]))
+      .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "no"]]));
+    const create = vi.fn();
+    setExtensionStartAsker({ ask, notify: () => {} });
+    runtime.spawn.mockImplementationOnce(async (admission: { args: readonly string[]; environment: Record<string, string>; assertCreate(): void }) => {
+      expect(admission.args).toEqual(launchValues(firstData).args);
+      expect(admission.environment).toMatchObject(launchValues(firstData).env);
+      Object.assign(config, launchValues(nextData));
+      admission.assertCreate();
+      create();
+      throw new Error("Unexpected target creation");
+    });
+    const client = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch);
+    await expect(runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect())).rejects.toThrow();
+    expect(ask.mock.calls.map(([requests]) => requests[0]?.trustedWindows?.argv))
+      .toEqual([launchValues(firstData).args, launchValues(nextData).args]);
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
   });
 
   function pluginChildFixture(pluginId: string) {
@@ -1283,50 +1326,47 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     },
   );
 
-  it.each(["stdio MCP", "plugin hook"] as const)("holds a failed account %s attempt until direct-child close", async kind => {
-    const child = Object.assign(new EventEmitter(), {
-      pid: 1500, exitCode: null, signalCode: null, kill: vi.fn(),
-    }) as unknown as ChildProcess;
-    const id = "failed-account-start";
-    const { run } = pluginHookFixture(id);
-    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
-    const start = () => kind === "plugin hook" ? run("local") : runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
-      new McpClient({ id, transport: "stdio", command, cwd }, governance, new ToolRegistry(), unusedNetworkFetch)
-        .connect().catch((error: Error) => ({ reason: error.message })));
-    runtime.accountSelected = true;
+  it.each(["unchanged", "checking"] as const)("rechecks an approved ordinary plugin hook at creation (%s)", async readiness => {
     runtime.typedPlatformAbsence = false;
-    runtime.accountGrant.mockImplementationOnce(async () => {
-      runtime.accountSelected = false;
-      return { assertAlive: () => {}, release: async () => {} };
-    });
-    runtime.accountSpawn.mockImplementationOnce(async (spec: ConfinedChildSpec) => {
-      spec.assertStillValid?.("create");
-      spec.windowsAttempt?.createChild("account", () => child);
-      spec.onSpawn?.(child);
-      return { child, confinement: runtime.accountSelected ? "windows-srt" : "unconfined" };
+    runtime.legacyTarget = command;
+    const reachedSpawn = "Fixture reached hook spawn";
+    runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error(reachedSpawn); });
+    setPluginWorkerConfinementRequestedAtBoot(true);
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: cwd, sid: "S-1-5-21-1000" });
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(
+      async starts => new Map(starts.map(start => [start.key, "yes"])),
+    );
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const refreshAllowed = vi.fn(async () => {
+      await Promise.resolve();
+      expect(ask).toHaveBeenCalledOnce();
+      if (readiness === "checking") runtime.readiness = "checking";
     });
     try {
-      expect(await start()).toMatchObject({ reason: expect.stringContaining("came back unconfined") });
-      runtime.typedPlatformAbsence = true;
-      answer("yes");
-      const create = vi.fn();
-      runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-        admission.assertCreate();
-        create();
-        throw new Error("Fixture reached create");
-      });
-      expect(await start()).toMatchObject({ reason: expect.any(String) });
-      expect(create).not.toHaveBeenCalled();
-      child.emit("exit", 0, null);
-      expect(await start()).toMatchObject({ reason: expect.any(String) });
-      expect(create).not.toHaveBeenCalled();
-      child.emit("close", 0, null);
-      await Promise.resolve();
-      expect(await start()).toMatchObject({ reason: expect.stringContaining("Fixture reached create") });
-      expect(create).toHaveBeenCalledOnce();
+      const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true }, () => runOneHookScript({
+        id: "ordinary-hook", hookType: "pre", command: [command], hookPath: command, configDir: cwd,
+        pluginOwner: { pluginId: "fixture", pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture",
+          activationId: "active", generationId: "installed" },
+        isPluginActivationCurrent: () => true,
+      }, { hookType: "pre", toolName: "fs_write", source: "builtin", category: "write", input: {},
+        sessionId: "ordinary-hook", trustOrigin: "user-keyboard" },
+      { cwd, authorizeCommand: async () => ({ decision: "allow", reason: "fixture approval", refreshAllowed }) }));
+
+      expect(ask).toHaveBeenCalledOnce();
+      expect(refreshAllowed).toHaveBeenCalledOnce();
+      expect(runtime.spawnHolder).not.toHaveBeenCalled();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect(runtime.legacySpawn).toHaveBeenCalledTimes(readiness === "checking" ? 0 : 1);
+      expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining(
+        readiness === "checking" ? new MxcExtensionReadinessRefusedError().message : reachedSpawn,
+      ) });
     } finally {
-      child.emit("close", 0, null);
+      runtime.legacyTarget = undefined;
       runtime.typedPlatformAbsence = true;
+      runtime.legacySpawn.mockReset();
+      setPluginWorkerConfinementRequestedAtBoot(false);
+      _resetAveHomePrivacyForTest();
+      __resetExtensionStartsForTest();
     }
   });
 
@@ -1592,6 +1632,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     { route: "mxc", successor: "trusted", closing: false, verified: true, backendChanged: true },
   ])("gates bundled MCP handoff across activations from $route to $successor (closing=$closing, verified=$verified, backendChanged=$backendChanged)", async ({ route, successor, closing, verified, backendChanged }) => {
     runtime.realEvidence = true;
+    runtime.manualBeforeCreate = true;
     const pluginId = `mcp-handoff-${route}-${successor}-${closing}-${verified}`;
     const project = (activationId: string) => prepareBundledMcpProjection({
       pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId, localId: "notes", fingerprint: "b".repeat(64),
@@ -2081,31 +2122,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledOnce();
   });
 
-  it.each(["disabled", "permitted"] as const)("honors the extension plan when an installed account backend is %s", async mode => {
-    const disabled = mode === "disabled";
-    runtime.extensionPlan = planWindowsExtensionHolder({
-      requested: !disabled, mxc: { state: "unavailable", reason: "container-unavailable" },
-      fallback: { version: "0.0.80", ready: true },
-    });
-    runtime.account.refresh.mockResolvedValue({ epoch: 1, state: "operational" });
-    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
-      .mockImplementation(async ([request]) => new Map([[approvalKey(request), "yes"]]));
-    setExtensionStartAsker({ ask, notify: () => {} });
-    const create = vi.fn();
-    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
-      create();
-      throw new Error("Fixture reached create");
-    });
-
-    expect(runtime.extensionPlan.selectedBackend).toBe(disabled ? "none" : "srt-win");
-    expect(windowsExtensionPlatformCandidate()).toBe(false);
-    await expect(begin()).rejects.toThrow("Trusted Windows extension start was refused");
-    expect(create).not.toHaveBeenCalled();
-    expect(ask).not.toHaveBeenCalled();
-    expect(runtime.account.refresh).not.toHaveBeenCalled();
-  });
-
   it.each<{ kind: string; policy: TurnExtensionPolicy }>([
     { kind: "headless", policy: { allowExternalHooks: true, headless: true } },
     { kind: "remote", policy: { allowExternalHooks: true,
@@ -2114,7 +2130,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   ])("keeps isolation-off stdio MCP on the ordinary route for $kind", async ({ kind, policy }) => {
     runtime.extensionPlan = planWindowsExtensionHolder({
       requested: false, mxc: { state: "unavailable", reason: "container-unavailable" },
-      fallback: { version: "0.0.80", ready: true },
     });
     runtime.legacyTarget = command;
     const legacyReached = new Error("Fixture reached plain spawn");
@@ -2176,8 +2191,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     setExtensionStartAsker({ ask, notify: () => {} });
 
     await expect(begin(launch)).rejects.toThrow();
-    expect(ask).toHaveBeenCalledTimes(prerequisite === "all prerequisites" ? 1 : 0);
-    if (prerequisite === "all prerequisites") {
+    const offersTrustedHost = prerequisite === "all prerequisites" || prerequisite === "residual account state";
+    expect(ask).toHaveBeenCalledTimes(offersTrustedHost ? 1 : 0);
+    if (offersTrustedHost) {
       expect(ask).toHaveBeenCalledWith([expect.objectContaining({
         trustedWindows: {
           source: launch.source,
@@ -2190,7 +2206,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       expect(startMxc).not.toHaveBeenCalled();
       expect(runtime.accountSpawn).not.toHaveBeenCalled();
     }
-    if (prerequisite === "residual account state") expect(runtime.probeAccount).toHaveBeenCalledOnce();
+    expect(runtime.probeAccount).not.toHaveBeenCalled();
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
@@ -2235,7 +2251,36 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
-  it("uses the admission finding when release availability changes after approval", async () => {
+  it("refuses a container-admitted descendant before either Windows spawn", async () => {
+    const ordinary = vi.fn();
+    const managed = vi.fn();
+    const start = input();
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey(start.kind, null, start.componentId));
+    try {
+      await expect(startWindowsExtension({ ...start, confinedAncestor: true, attempt }, {
+        mxcSelected: () => false, ordinary, managed,
+      })).rejects.toThrow("Trusted Windows extension start was refused");
+    } finally {
+      attempt.abandon();
+    }
+    expect(ordinary).not.toHaveBeenCalled();
+    expect(managed).not.toHaveBeenCalled();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(runtime.spawnHolder).not.toHaveBeenCalled();
+  });
+
+  it("uses typed absence for exact trust even with a residual account", async () => {
+    runtime.account.refresh.mockResolvedValue({ epoch: 1, state: "operational" });
+    answer("yes");
+    runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      throw new Error("Reached approved create");
+    });
+    await expect(begin()).rejects.toThrow("Reached approved create");
+    expect(runtime.account.refresh).not.toHaveBeenCalled();
+  });
+
+  it("withdraws a host start when release availability changes before creation", async () => {
     const createTarget = vi.fn();
     answer("yes");
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
@@ -2244,9 +2289,36 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       createTarget();
       throw new Error("Fixture received create instruction");
     });
-    await expect(begin()).rejects.toThrow("Fixture received create instruction");
-    expect(runtime.account.refresh).toHaveBeenCalledOnce();
-    expect(createTarget).toHaveBeenCalledOnce();
+    await expect(begin()).rejects.toThrow("Trusted Windows extension start was refused");
+    expect(runtime.account.refresh).not.toHaveBeenCalled();
+    expect(createTarget).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed probe", "superseded receipt"] as const)("refuses a host start after approval with a %s", async loss => {
+    runtime.realEvidence = true;
+    const createTarget = vi.fn();
+    const onApproval = vi.fn(() => {
+      if (loss === "failed probe") runtime.probeContainer.mockRejectedValueOnce(new Error("Fixture probe failed"));
+    });
+    answer("yes", onApproval);
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      expect(runtime.probeContainer).toHaveBeenCalledTimes(2);
+      if (loss === "superseded receipt") {
+        const replacement = await WINDOWS_BACKEND_EVIDENCE.container.refresh();
+        expect(replacement).toMatchObject({ state: "absent", platformIncompatibility: "mxc-base-container-unavailable" });
+        expect(replacement && WINDOWS_BACKEND_EVIDENCE.container.isCurrent(replacement)).toBe(true);
+      }
+      expect(windowsExtensionPlatformCandidate()).toBe(true);
+      admission.assertCreate();
+      createTarget();
+      throw new Error("Fixture received create instruction");
+    });
+
+    await expect(begin()).rejects.toThrow("Trusted Windows extension start was refused");
+    expect(onApproval).toHaveBeenCalledOnce();
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(runtime.probeContainer).toHaveBeenCalledTimes(loss === "failed probe" ? 2 : 3);
+    expect(createTarget).not.toHaveBeenCalled();
   });
 
   it("reviews a packaged bootstrap and refuses a change to its member bytes", async () => {

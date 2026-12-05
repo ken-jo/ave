@@ -1,11 +1,6 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import {
-  checkAsrtDependencies,
-  getWindowsAccountConfinementHelperIdentity,
-  getWindowsConfinementRoute,
-  isWindowsAccountConfinementOperational,
-} from "./asrt-sandbox.js";
+import { getWindowsConfinementRoute } from "./asrt-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 
@@ -131,20 +126,6 @@ export class WindowsBackendEvidenceOwner {
   }
 }
 
-/** Clean inventory evidence that no account backend is installed. Errors and warnings cannot supply it. */
-export function isWindowsAccountBackendAbsent(dependencies: Awaited<ReturnType<typeof checkAsrtDependencies>>): boolean {
-  return dependencies.accountBackendAbsent === true && dependencies.errors.length === 0
-    && dependencies.dependencyFailure === undefined && dependencies.warnings.length === 0;
-}
-
-const accountBackend = new WindowsBackendEvidenceOwner({
-  route: () => [getSandboxGeneration(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(), getWindowsAccountConfinementHelperIdentity()],
-  probeRoute: () => isWindowsAccountConfinementOperational(),
-  probeAbsence: async () => isWindowsAccountBackendAbsent(await checkAsrtDependencies()),
-  isRoutePublished: (substrate) => substrate.srtWinReady && substrate.accountBackendAbsent !== true,
-  isAbsentAtBoot: (substrate) => substrate.accountBackendAbsent === true && !substrate.srtWinReady,
-});
-
 async function probeContainerPowerShellStart() {
   const launcher = getHostWxcExecIdentity();
   await resolveHostWxcExecPath(launcher);
@@ -185,7 +166,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
 }, containerEvidenceChanged);
 
 /** Every backend that can confine background work on Windows. Removing a backend removes its entry. */
-export const WINDOWS_BACKEND_EVIDENCE = { account: accountBackend, container: containerBackend } as const;
+export const WINDOWS_BACKEND_EVIDENCE = { container: containerBackend } as const;
 export type WindowsBackend = keyof typeof WINDOWS_BACKEND_EVIDENCE;
 
 /** A failed launch or a withdrawn route: nothing gathered before it may admit work. */
@@ -194,12 +175,9 @@ let containerBackendLossEpoch = 0;
 export function getWindowsContainerBackendLossEpoch(): number { return containerBackendLossEpoch; }
 
 /** Voids the named evidence now. Asynchronous failure observers report through `reportWindowsBackendLoss` instead. */
-export function invalidateWindowsBackendEvidence(backend?: WindowsBackend): void {
-  if (backend !== "account") {
-    containerBackendLossEpoch += 1;
-    containerBackend.invalidate();
-  }
-  if (backend !== "container") accountBackend.invalidate();
+export function invalidateWindowsBackendEvidence(_backend?: WindowsBackend): void {
+  containerBackendLossEpoch += 1;
+  containerBackend.invalidate();
 }
 
 declare const WINDOWS_BACKEND_OBSERVATION: unique symbol;
@@ -227,11 +205,6 @@ export function observeWindowsBackend(backend: WindowsBackend, scope: ContainerO
 export function reportWindowsBackendLoss(observation: WindowsBackendObservation): boolean {
   const observed = observations.get(observation);
   if (!observed) return false;
-  if (observation.backend === "account") {
-    if (!accountBackend.isObserved(observed.measured)) return false;
-    accountBackend.invalidate();
-    return true;
-  }
   const shellLost = observed.scope !== "extension" && containerBackend.isObserved(observed.measured);
   const extensionLost = observed.scope !== "shell" && containerBackendLossEpoch === observed.extensionEpoch
     && sameRoute(observed.extensionRoute, extensionRoute());

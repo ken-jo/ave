@@ -686,7 +686,6 @@ describe("sandbox-capability — Windows MXC substrate", () => {
       workerRequested: true,
       mxc: { state: "available" },
       windowsBuild: "10.0.26300.9711",
-      srtWinReady: false,
     });
     setActiveSandboxCapability(windowsProxyOnlyCapability());
     setWindowsSandboxSubstrate(plan.substrate, mxcShellCapability());
@@ -744,7 +743,6 @@ describe("sandbox-capability — Windows MXC substrate", () => {
       workerRequested: false,
       mxc: { state: "unavailable", reason: "container-unavailable" },
       windowsBuild: null,
-      srtWinReady: true,
     });
     expect(() => setWindowsSandboxSubstrate(substrate, mxcShellCapability())).toThrow(/needs shells/);
     expect(() => setWindowsSandboxSubstrate({ ...substrate, shells: "mxc" })).toThrow(/no MXC shell capability/);
@@ -765,7 +763,6 @@ describe("sandbox-capability — Windows MXC substrate", () => {
       workerRequested: false,
       mxc: { state: "unavailable", reason: "request-rejected" },
       windowsBuild: "10.0.22631.1",
-      srtWinReady: true,
     });
     setWindowsSandboxSubstrate(substrate);
     const plan = getHostShellExecutionPlan();
@@ -787,7 +784,7 @@ describe("extension selection is not per-process confinement evidence", () => {
       reason: "account backend active", confines: { filesystem: true, process: false, network: true } });
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
       mxc: { state: "available" }, extensionMxc: { state: "available" },
-      windowsBuild: null, srtWinReady: true });
+      windowsBuild: null });
     setWindowsSandboxSubstrate(substrate);
     expect(detectPluginWorkerSandboxCapability()).toMatchObject({ kind: "none", confines: { filesystem: false, process: false, network: false } });
     markPluginWorkerWrapped("sample", "worker");
@@ -798,7 +795,7 @@ describe("extension selection is not per-process confinement evidence", () => {
 
   it("keeps an identical extension plan's identity when the shell probe settles, and replaces it on a content change", () => {
     const inputs = { shellRequested: true, workerRequested: true, mxc: { state: "checking" },
-      extensionMxc: { state: "available" }, windowsBuild: null, srtWinReady: false } as const;
+      extensionMxc: { state: "available" }, windowsBuild: null } as const;
     setWindowsSandboxSubstrate(windowsSubstrateFor(inputs, "proxy-only"));
     const recorded = getWindowsSandboxSubstrate();
     const plan = getExtensionBackendPlan();
@@ -813,7 +810,7 @@ describe("extension selection is not per-process confinement evidence", () => {
 
   it("rejects a container extension claim without dedicated ready evidence", () => {
     const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
-      mxc: { state: "available" }, windowsBuild: null, srtWinReady: true });
+      mxc: { state: "available" }, windowsBuild: null });
     expect(() => setWindowsSandboxSubstrate({ ...substrate, extensions: "mxc" })).toThrow(/dedicated ready request evidence/);
   });
 });
@@ -821,7 +818,7 @@ describe("extension selection is not per-process confinement evidence", () => {
 it("rejects serialized extension posture and outer egress contradictions at publication", () => {
   const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true,
     mxc: { state: "available" }, extensionMxc: { state: "available" },
-    windowsBuild: null, srtWinReady: false });
+    windowsBuild: null });
   expect(() => setWindowsSandboxSubstrate({ ...substrate, extensionEgressIdentity: "shared" })).toThrow(/extension egress identity/);
   expect(() => setWindowsSandboxSubstrate({ ...substrate, shellEgressIdentity: "kernel-channel" })).toThrow(/shell egress identity/);
   const malformed = JSON.parse(JSON.stringify(substrate)) as typeof substrate;

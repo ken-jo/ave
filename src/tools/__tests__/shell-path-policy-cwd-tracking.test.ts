@@ -457,7 +457,7 @@ describe("shell path policy — working directory tracking", () => {
       expect(continues("default", "platform-unsupported")).toBe(true);
       expect(continues("host", "none")).toBe(false);
       expect(continues("default", "requested-sandbox-unavailable")).toBe(false);
-      expect(continues("default", "windows-partial-shell-acl-unsafe")).toBe(false);
+      expect(continues("default", "active-sandbox-not-shell-contained")).toBe(false);
       expect(hostShellAnalysisFacts(undefined, { substrate: "asrt", executionRequest: "default", fallbackReason: "none" })).toBeUndefined();
     });
   });

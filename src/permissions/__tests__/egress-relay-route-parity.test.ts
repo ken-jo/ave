@@ -87,7 +87,7 @@ describe.skipIf(process.platform !== "win32").each(["shell", "extension"] as con
     setActiveSandboxCapability(windowsProxyOnlyCapability());
     const { substrate } = planWindowsSandbox({
       shellRequested: true, workerRequested: false,
-      mxc: { state: "available" }, windowsBuild: "10.0.26300", srtWinReady: false,
+      mxc: { state: "available" }, windowsBuild: "10.0.26300",
     });
     setWindowsSandboxSubstrate(substrate, mxcShellCapability());
     await initializeAsrtSandbox({

@@ -66,7 +66,7 @@
     src/tools/__tests__/mxc-shell-launch.test.ts
     src/tools/__tests__/mxc-link-traversal.integration.test.ts
     src/tools/__tests__/mxc-pipe-lifetime.integration.test.ts
-    src/sandbox/__tests__/runtime-grant-native.test.ts
+    src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts
     src/permissions/__tests__/sandbox-control-writes-mxc.integration.test.ts
     src/main/terminal/__tests__/host-shell-integration.test.ts
     src/permissions/__tests__/host-shell-execution-permit.test.ts
@@ -292,9 +292,7 @@
     src/main/terminal/__tests__/pty-manager.test.ts
     src/main/terminal/__tests__/pty-native-binding.test.ts
     src/main/terminal/__tests__/shell-integration.test.ts
-    src/main/terminal/__tests__/terminal-sandbox-policy.test.ts
     src/main/terminal/__tests__/terminal-scrollback.test.ts
-    src/main/terminal/__tests__/terminal-tty-handoff.test.ts
     src/marketplace/app/__tests__/service.test.ts
     src/marketplace/git/__tests__/askpass.test.ts
     src/marketplace/git/__tests__/detect.test.ts

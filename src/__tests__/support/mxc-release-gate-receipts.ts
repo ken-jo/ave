@@ -60,7 +60,7 @@ export function passingReleaseGateReceipts(payload: Record<string, string> = { "
     diagnosticMain: { exit: { code: 0, signal: null as string | null, transportClean: true } },
     cleanup: { processDeathVerified: true, holdersLiveBeforeDispose: true, serversClosed: true, leasesClosed: true,
       fixtures: { grant: true, cwd: true, deny: true, denyProbe: true, executable: true, ancestorRename: true } as Record<string, boolean>,
-      roles: { supervisor: true, container: true, "supervisor-b": true, "container-b": true } as Record<string, boolean> },
+      roles: { supervisor: true, container: true, workload: true, "supervisor-b": true, "container-b": true, "workload-b": true } as Record<string, boolean> },
     holder: {
       nonce: nonces.stdio,
       ownHttp: { status: 200, body: nonces.httpA },

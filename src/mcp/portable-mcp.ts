@@ -9,6 +9,7 @@ import { isSafeMcpEnvironmentName, HTTP_HEADER_NAME_RE, MAX_NAME_LEN, RESERVED_H
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import type { AjvCtor } from "../plugins/config-schema.js";
 import { portableLauncherLiteralIndexes } from "./portable-launcher.js";
+import { portableStdioCwd, portableStdioOperand } from "./portable-stdio.js";
 import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
 import { isHostMcpHttpHeader } from "./agent-plugin-http.js";
 
@@ -124,14 +125,6 @@ function relativePath(path: string, label: string): void {
   }
 }
 
-function validateCwd(cwd: string, label: string): void {
-  if (cwd === "${PLUGIN_ROOT}" || cwd === "${PLUGIN_DATA}") return;
-  const prefixes = ["./", "${PLUGIN_ROOT}/", "${PLUGIN_DATA}/"];
-  const prefix = prefixes.find((candidate) => cwd.startsWith(candidate));
-  if (!prefix) throw new Error(`${label}.cwd must be plugin-relative or rooted in PLUGIN_ROOT or PLUGIN_DATA`);
-  relativePath(cwd.slice(prefix.length), `${label}.cwd`);
-}
-
 function validateServer(name: string, server: PortableMcpDeclaration): void {
   const label = `mcpServers.${name}`;
   if (!SERVER_NAME.test(name) || name.trim() !== name) throw new Error(`${label} has an invalid server name`);
@@ -141,18 +134,16 @@ function validateServer(name: string, server: PortableMcpDeclaration): void {
       throw new Error(`${label}.command must be one bare executable or a ./ package path without placeholders`);
     }
     if (server.command.startsWith("./")) relativePath(server.command.slice(2), `${label}.command`);
-    const launcherLiterals = new Set(portableLauncherLiteralIndexes(name, server.command, server.args ?? []));
-    for (const [index, arg] of (server.args ?? []).entries()) {
-      if (launcherLiterals.has(index + 1)) continue;
-      const prefix = ["${PLUGIN_ROOT}/", "${PLUGIN_DATA}/", "./"].find((candidate) => arg.startsWith(candidate));
-      if (prefix) relativePath(arg.slice(prefix.length), `${label}.args[${index}]`);
-      else if (arg.includes("${")) throw new Error(`${label}.args[${index}] has an unsupported placeholder`);
+    portableLauncherLiteralIndexes(name, server.command, server.args ?? []);
+    const cwd = portableStdioCwd(server.cwd);
+    if ((server.command === "node" || server.command === "bun")
+      && (server.args?.[0]?.startsWith(`\${PLUGIN_ROOT}/`) || (cwd.root === "package" && !cwd.expands))) {
+      portableStdioOperand(server);
     }
     for (const [key, value] of Object.entries(server.env ?? {})) {
       if (!isSafeMcpEnvironmentName(key) || value.includes("\0")) throw new Error(`${label}.env.${key} is not allowed`);
     }
     for (const arg of server.args ?? []) if (arg.includes("\0")) throw new Error(`${label}.args contains NUL`);
-    if (server.cwd !== undefined) validateCwd(server.cwd, label);
   } else {
     const url = parseBundledMcpUrl(server.url, `${label}.url`);
     const streamable = server.type === "streamable-http";

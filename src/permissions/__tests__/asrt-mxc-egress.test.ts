@@ -64,7 +64,6 @@ describe.skipIf(process.platform !== "win32")("contained shell egress identity",
       workerRequested: false,
       mxc: { state },
       windowsBuild: "10.0.26300",
-      srtWinReady: false,
     });
     setWindowsSandboxSubstrate(substrate, state === "available" ? mxcShellCapability() : undefined);
   }

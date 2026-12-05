@@ -126,37 +126,21 @@ describe("resolveReviewerSandboxCapability — execution-substrate awareness", (
     expect(isWeakSandbox(cap)).toBe(true);
   });
 
-  it("reports the active asrt capability for terminal_run only while the sandbox contains shells", () => {
-    // A workspace terminal exists only under a shell-containing sandbox and keeps its wrap for life, so a command typed into it lands confined.
-    setShellSandboxRequestedAtBoot(true);
+  it.each([true, false])("terminal_run has no confinement with the shell sandbox requested at boot: %s", (requested) => {
+    setShellSandboxRequestedAtBoot(requested);
     setActiveSandboxCapability({
       kind: "asrt",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active",
+      reason: "Shell confinement active",
       confines: { filesystem: true, process: true, network: true },
     });
-    const contained = resolveReviewerSandboxCapability("builtin", "terminal_run");
-    expect(contained.kind).toBe("asrt");
-    expect(contained.reason).toMatch(/workspace terminal shell ASRT-wrapped/);
-    expect(isWeakSandbox(contained)).toBe(false);
-    // Only the builtin: a plugin or MCP tool of the same name is not the terminal.
-    expect(resolveReviewerSandboxCapability("plugin", "terminal_run").kind).toBe("none");
-    expect(resolveReviewerSandboxCapability("mcp", "terminal_run").kind).toBe("none");
-
-    // A sandbox that no longer confines processes proves nothing about the terminal now.
-    setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "win32",
-      reason: "ASRT partial",
-      confines: { filesystem: true, process: false, network: true },
-    });
-    expect(resolveReviewerSandboxCapability("builtin", "terminal_run").kind).toBe("none");
-    __resetActiveSandboxCapabilityForTest();
-    setShellSandboxRequestedAtBoot(false);
-    expect(resolveReviewerSandboxCapability("builtin", "terminal_run").kind).toBe("none");
+    for (const source of ["builtin", "plugin", "mcp"] as const) {
+      const capability = resolveReviewerSandboxCapability(source, "terminal_run");
+      expect(capability.kind).toBe("none");
+      expect(capability.confines).toEqual({ filesystem: false, process: false, network: false });
+      expect(isWeakSandbox(capability)).toBe(true);
+    }
   });
 
   it("host-shell tools stay none when the gate is OFF (no over-grant)", () => {

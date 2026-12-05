@@ -54,8 +54,6 @@ const LAUNCH_FILES = [
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
   "main/terminal/shell-process.ts",
-  "main/terminal/terminal-inner-pty.ts",
-  "main/terminal/terminal-tty-handoff.ts",
   "main/windows-job-launcher.ts",
   "main/windows-path-kind-launcher.ts",
   "marketplace/git/global-config.ts",
@@ -119,6 +117,14 @@ describe("host program launch source guard", () => {
   const files = productFiles(SRC)
     .map((path) => ({ path: relative(SRC, path).replaceAll("\\", "/"), text: readFileSync(path, "utf8") }))
     .filter(({ path }) => path !== RESOLVER);
+
+  it("B3′ exposes no isolated terminal lane or sandbox wrapper in the PTY source", () => {
+    const terminal = files.filter(({ path }) => path.startsWith("main/terminal/") || path === "shared/terminal-session.ts");
+    expect(terminal.some(({ path }) => path.endsWith("/pty-manager.ts"))).toBe(true);
+    for (const { path, text } of terminal) {
+      expect(text, path).not.toMatch(/lane:\s*"agent"|substrate:\s*"asrt"|\b(?:wrapTerminalCommand|wrapWorkerCommand|isShellSandboxActive|cleanupAsrtSandboxAfterCommand)\b/u);
+    }
+  });
 
   it("finds no literal bare program name in a launch call", () => {
     expect(bareLiteralLaunches(files)).toEqual([]);

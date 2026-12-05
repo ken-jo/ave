@@ -77,10 +77,9 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   "src/boot/steps/marketplace-setup.ts": ["src/permissions/asrt-sandbox.ts:*"],
   "src/main/app-shutdown.ts": ["releaseAsrtSandboxForExit"],
   "src/main/memory-map/inference-child.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
-  "src/main/terminal/pty-manager.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
   "src/mcp/mcp-client.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome", "wrapBundledCommand"],
   "src/permissions/worker-spawn.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
-  "src/plugins/isolation/out-of-process-plugin.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome", "holdWindowsFilesystemGrant"],
+  "src/plugins/isolation/out-of-process-plugin.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
   "src/tools/powershell-launch.ts": ["createSandboxProcessHome"],
   "src/tools/prepared-shell-invocation.ts": ["createSandboxProcessHome"],
   "src/tools/shell-egress-admission.ts": ["releaseEgressInvocation"],
@@ -245,62 +244,68 @@ const engine = readRepoFile("src/observation/libreoffice-process.ts");
 
 const hookStop = section(hook, "const stopHookChild =", "const hookInvocation =");
 const hookRefresh = section(hook, "let refreshError: unknown", "const startHook =");
-const windowsHook = section(hook, "return await new Promise<ScriptHookInvocationResult>", "function stopPreparedHolder");
+const windowsHook = section(hook, "return await new Promise<ScriptHookInvocationResult>", "async function observeHookRelease");
+const hookReleaseObserver = section(hook, "async function observeHookRelease", "async function stopPreparedHolder");
+const preparedHolderRelease = section(hook, "async function stopPreparedHolder", "type HookResultForensics");
 const posixHook = section(hook, "async function runPosixHook", "async function runContainedHook");
 const windowsGrant = section(grant, "export async function spawnWindowsBundledProcess", "export function hostRuntimeReads");
 const managedExit = section(managed, "async function waitForManagedProcessGroupExit", "export function observeManagedProcessGroup");
 const managedEngineStop = "const proof = await running.exit.confirmExit(reason);";
-const earlyWindowsRelease = 'if (windowsSpawn) await stopHookChild(windowsSpawn.child, "hook caller aborted");';
+const preparedHolderStop = "if (contained) await stopPreparedHolder(contained, runnable.id);";
 
 function hookStopsAfterAuthorityRefresh(source: string): boolean {
-  const flow = section(source, "let refreshError: unknown", "if (contained)");
-  return !flow.includes("windowsSpawn?.releaseHold();")
-    && appearsInOrder(flow, "await refreshCommandAllowed?.();", "if (abortSignal?.aborted)", earlyWindowsRelease,
-      'settlePreparedResources();', 'return deny("Hook execution cancelled");',
-      "if (admittedPlan && !isHookShellPlanCurrent(admittedPlan))",
-      'if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook shell policy changed");',
-      "settlePreparedResources();", "if (refreshError !== undefined) throw refreshError;", "assertHookStillAdmitted();",
-      'if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook command permission changed");',
-      "settlePreparedResources();");
+  return appearsInOrder(source, "await refreshCommandAllowed?.();", "if (abortSignal?.aborted)", preparedHolderStop,
+    "settlePreparedResources();", 'return deny("Hook execution cancelled");',
+    "if (admittedPlan && !isHookShellPlanCurrent(admittedPlan))", preparedHolderStop,
+    "settlePreparedResources();", "if (refreshError !== undefined) throw refreshError;", "assertHookStillAdmitted();",
+    "} catch (error) {", preparedHolderStop, "settlePreparedResources();", "return deny(");
+}
+
+function hookReleaseObservationIsBounded(source: string): boolean {
+  return appearsInOrder(source, 'return await Promise.race([release.then(() => "released" as const)', 'new Promise<"pending">',
+    'timer = setTimeout(() => resolvePending("pending"), containerHolderStopMs());', "finally { clearTimeout(timer); }");
 }
 
 function directHookStopsAndSettles(source: string): boolean {
   const abort = section(source, "const onAbort =", "abortSignal?.addEventListener");
-  const output = section(source, "const outputDrained", "const stdoutChunks");
   const finish = section(source, "const finish =", "    timer = setTimeout");
   const timeout = section(source, "    timer = setTimeout", 'child.on("close"');
   const close = section(source, 'child.on("close"', 'child.on("error"');
-  const error = section(source, 'child.on("error"', "hookStdin?.write(stdinJson)");
-  const write = source.slice(source.indexOf("hookStdin?.write(stdinJson)"));
+  const error = section(source, 'child.on("error"', "child.stdin?.write(stdinJson)");
+  const write = source.slice(source.indexOf("child.stdin?.write(stdinJson)"));
   return appearsInOrder(abort, "cancelled = true", "clearTimeout(timeoutFallback)",
     'void stopHookChild(child, "hook caller aborted")')
     && source.includes('abortSignal?.addEventListener("abort", onAbort')
-    && appearsInOrder(output, 'stdout.once("end", done)', 'stdout.once("close", done)', "setTimeout(done, 1_000).unref()")
     && appearsInOrder(finish, "if (settled) return", "settlePreparedResources();", "resolve(hookOutcome(")
     && statements(timeout) === statements(
       'timer = setTimeout(() => { timedOut = true; void stopHookChild(child, "hook timeout"); '
       + "timeoutFallback = setTimeout(() => { finish(child.exitCode); }, 1000); }, timeoutMs);",
     )
-    && close.includes("void outputDrained.then(() => finish(code, signal))")
+    && close.includes("void Promise.resolve().then(() => finish(code, signal))")
     && appearsInOrder(error, "if (settled) return", "settlePreparedResources();", "resolve({")
     && appearsInOrder(write, 'void stopHookChild(child, "hook stdin write failed")', "settlePreparedResources();", "resolve({");
 }
 
 function containedHookAwaitsRelease(source: string): boolean {
-  return appearsInOrder(source, "const stop = (): void => { void holder.release().catch",
-    "timedOut = true; stop();", "cancelled = true; stop();", 'input.abortSignal?.addEventListener("abort", onAbort',
+  return appearsInOrder(source, "const releaseOnce = () => releasing ??= holder.release();",
+    "const stop = (): void => { void releaseOnce().catch", "timedOut = true; stop();",
+    'cancelled = true; stop(); settleCancelled("cancelled");', 'input.abortSignal?.addEventListener("abort", onAbort',
     "if (input.abortSignal?.aborted) onAbort()", "writeError = error as Error;\n    stop();",
     "input.timeoutMs + containerHolderStopMs()", "settleTimer = setTimeout(",
-    "await Promise.race([owned.completion, unsettled])", 'if (result === "unsettled")', 'stop();',
+    "await Promise.race([owned.completion, unsettled, cancellation])", 'if (result === "cancelled")',
+    "await observeHookRelease(releaseOnce()).catch(() => {});", 'return deny("Hook execution cancelled");',
+    'if (result === "unsettled")', 'stop();',
     'return deny(t("be_scriptHookRunner.containedSettleDeadline"', "await Promise.race([stdoutEnded,",
-    "await holder.release();", 'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
+    'if (await observeHookRelease(releaseOnce()) === "pending")',
+    'return deny(t("be_scriptHookRunner.containedSettleDeadline"',
+    'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
 }
 
 function relayWatchesExitAndStopsOnFailure(source: string): boolean {
   const noteSpawn = section(source, "const noteSpawn =", "if (spec.refreshStillValid)");
   return noteSpawn.includes("spec.onSpawn?.(running);")
     && appearsInOrder(source, 'assertStillValid(process.platform === "win32" ? "create" : undefined);',
-      "const create = () => spawn(program, args, options);", "spec.windowsAttempt?.createChild(",
+      "const create = () => {", "return spawn(program, args, options);", "spec.windowsAttempt?.createChild(",
     "noteSpawn(child)", "trackManagedChildProcess(child", "const exited = new Promise", 'child.once("exit", (code, signal) => resolve(',
     'child.once("error", (error) => resolve(error.message))', "relayStdioOverLoopback(", "    exited,",
     "timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS", "onFailure: (error)", "child.kill();", "stdin: relayed.stdin");
@@ -355,13 +360,20 @@ const WINDOWS_RELEASE_PATHS = [
   ["Windows relay handshake", section(confined, "export async function spawnConfinedChild", "function assertRelayableSpec"),
     relayWatchesExitAndStopsOnFailure, "child.kill();"],
   ["Windows hook authority refresh", hookRefresh, hookStopsAfterAuthorityRefresh,
-    earlyWindowsRelease],
+    preparedHolderStop],
+  ["prepared Windows hook release", preparedHolderRelease,
+    (source: string) => appearsInOrder(source, "await observeHookRelease(holder.release())", '=== "pending"', "} catch (error) {"),
+    "await observeHookRelease(holder.release())"],
+  ["hook release observation deadline", hookReleaseObserver, hookReleaseObservationIsBounded,
+    'timer = setTimeout(() => resolvePending("pending"), containerHolderStopMs());'],
   ["Windows hook stop delegation", hookStop,
     (source: string) => appearsInOrder(source, "const stop = () => forceKillManagedChildProcess(child, reason);",
       "return attempt ? attempt.stop(stop) : stop();"), "attempt.stop(stop)"],
-  ["direct Windows hook settlement", windowsHook, directHookStopsAndSettles, "void outputDrained.then(() => finish(code, signal));"],
+  ["direct Windows hook settlement", windowsHook, directHookStopsAndSettles, "void Promise.resolve().then(() => finish(code, signal));"],
   ["contained Windows hook settlement", section(hook, "async function runContainedHook", "function normalizeRunnable"),
-    containedHookAwaitsRelease, "await holder.release();"],
+    containedHookAwaitsRelease, 'if (await observeHookRelease(releaseOnce()) === "pending")'],
+  ["contained Windows hook completion", section(hook, "async function runContainedHook", "function normalizeRunnable"),
+    containedHookAwaitsRelease, "await Promise.race([owned.completion, unsettled, cancellation])"],
   ["Windows grant teardown", windowsGrant, grantStopsBeforeCleanup, "if (child !== undefined) terminateChildBestEffort(child);"],
 ] as const;
 

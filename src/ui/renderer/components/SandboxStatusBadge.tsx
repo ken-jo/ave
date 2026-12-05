@@ -9,7 +9,6 @@ const EXTENSION_STATUS = {
   ready: { label: null, detail: "sandboxStatus.extensionsOn" },
   checking: { label: "sandboxStatus.checking", detail: "sandboxStatus.extensionsChecking" },
   rejected: { label: "sandboxStatus.limited", detail: "sandboxStatus.extensionsRejected" },
-  fallback: { label: "sandboxStatus.limited", detail: "sandboxStatus.extensionsFallback" },
   unavailable: { label: "sandboxStatus.limited", detail: "sandboxStatus.extensionsUnavailable" },
   partial: { label: null, detail: "sandboxStatus.extensionsPartial" },
   unknown: { label: null, detail: "sandboxStatus.extensionsUnknown" },
@@ -58,7 +57,7 @@ export function SandboxStatusBadge({
     : plan?.fallbackReason === "platform-unsupported" ? t("sandboxStatus.unsupported")
     : plan?.fallbackReason === "disabled-for-conversation" ? t("commandRoute.reason.conversation-off")
     : plan?.fallbackReason === "disabled-by-setting" ? t("sandboxStatus.disabled")
-    : plan?.fallbackReason === "windows-partial-shell-acl-unsafe" || plan?.fallbackReason === "active-sandbox-not-shell-contained"
+    : plan?.fallbackReason === "active-sandbox-not-shell-contained"
       ? t("sandboxStatus.shellUnavailable")
       : t("sandboxStatus.unavailable");
   const shellDetail = statusQueryFailed ? t("sandboxStatus.queryFailed")

@@ -1,14 +1,14 @@
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { SandboxManager, type SandboxAskCallback } from "@anthropic-ai/sandbox-runtime";
 import { setDestinationResolverForTesting } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js";
 import { connect, createServer, Server, Socket, type AddressInfo } from "node:net";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { type EgressApprovalAnswer, type EgressApprovalRequest } from "../egress-ask.js";
 import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
-import { EgressGrantStore, type EgressGrantSubject } from "../egress-grants.js";
+import { EgressGrantStore } from "../egress-grants.js";
 import { openEgressInvocation, type EgressInvocationOwner } from "../egress-invocations.js";
 import { egressIdentityStrength } from "../egress-identity.js";
 import { startEgressDenyMonitor } from "../egress-deny-monitor.js";
@@ -46,19 +46,15 @@ const SHELL: EgressInvocationOwner = {
   toolUseId: "egress-tool",
   context: { sessionId: "egress-session", workspaceRoot: "/work/egress", approvalSurface: "interactive" },
 };
-const TERMINAL: EgressInvocationOwner = { kind: "terminal", tabId: "egress-tab" };
 const GRANT_CASES = [
   { origin: "shell", scope: "once" },
   { origin: "shell", scope: "session" },
   { origin: "shell", scope: "always" },
-  { origin: "terminal", scope: "once" },
-  { origin: "terminal", scope: "tab" },
-  { origin: "terminal", scope: "always" },
 ] as const;
 
 const directories: string[] = [];
 
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 beforeEach(async (context) => {
   if (process.platform !== "win32" && !(await sandboxCasesRun())) context.skip("sandbox backend is unavailable");
 });
@@ -69,7 +65,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => cleanupTmpDir(directory)));
 });
 
-function approvalFixture(origin: "shell" | "terminal", invocationToken = TOKEN) {
+function approvalFixture(invocationToken = TOKEN) {
   const directory = mkdtempSync(join(tmpdir(), "egress-class-routing-"));
   directories.push(directory);
   const grants = new EgressGrantStore(join(directory, "grants.json"));
@@ -79,7 +75,7 @@ function approvalFixture(origin: "shell" | "terminal", invocationToken = TOKEN) 
   let answer = async (_request: EgressApprovalRequest): Promise<EgressApprovalAnswer> => ({ allow: false, reason: "destination refused" });
   const callback = createEgressAskCallback({
     identityStrength: egressIdentityStrength,
-    ownerOf: (token) => token === invocationToken ? (origin === "shell" ? SHELL : TERMINAL) : undefined,
+    ownerOf: (token) => token === invocationToken ? SHELL : undefined,
     abortSignalOf: () => undefined,
     workerAllowedDomains: () => [],
     grants,
@@ -260,7 +256,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
   }
 
   it("approves and attributes the invocation through its host-owned listener", async () => {
-    const approval = approvalFixture("shell");
+    const approval = approvalFixture();
     const upstream = await recordingUpstream();
     approval.answer = async () => ({ allow: true, scope: "once" });
     await initializeProxy(approval.callback);
@@ -284,7 +280,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
 
   it("records a listener refusal in invocation output and network denials", async () => {
     const invocation = openEgressInvocation({ ...SHELL, requiresListener: true });
-    const approval = approvalFixture("shell", invocation.token);
+    const approval = approvalFixture(invocation.token);
     const rows: (SandboxEgressDenyAuditEntry | SandboxEgressDecisionAuditEntry | SandboxEgressFailureAuditEntry)[] = [];
     await initializeProxy(approval.callback);
     const stop = await startEgressDenyMonitor({
@@ -325,7 +321,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
   });
 
   it("refuses a credential the relay did not issue without asking", async () => {
-    const approval = approvalFixture("shell");
+    const approval = approvalFixture();
     await initializeProxy(approval.callback);
     const relay = await openHostEgressListener(TOKEN);
     try {
@@ -345,7 +341,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
     { host: "relay.egress.example", rebind: false },
     { host: "relay.egress.example", rebind: true },
   ])("refuses a route chaining listener A to listener B by $host (rebind: $rebind)", async ({ host, rebind }) => {
-    const approval = approvalFixture("shell");
+    const approval = approvalFixture();
     approval.answer = async () => ({ allow: true, scope: "once" });
     await initializeProxy(approval.callback);
     const first = await launchFor(TOKEN);
@@ -368,7 +364,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
   });
 
   it("re-asks when the route changes from public to unverified before the dial", async () => {
-    const approval = approvalFixture("shell");
+    const approval = approvalFixture();
     const upstream = await recordingUpstream();
     const routing = routingFixture(upstream.port);
     approval.answer = async (request) => request.network === "public"
@@ -397,8 +393,8 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
 });
 
 describe.runIf(process.platform !== "win32")("egress grant class across route replanning", () => {
-  it.each(GRANT_CASES)("asks the requester before $origin $scope becomes unverified", async ({ origin, scope }) => {
-    const approval = approvalFixture(origin);
+  it.each(GRANT_CASES)("asks the requester before $origin $scope becomes unverified", async ({ scope }) => {
+    const approval = approvalFixture();
     const upstream = await recordingUpstream();
     const routing = routingFixture(upstream.port);
     approval.answer = async (request) => request.network === "public"
@@ -426,8 +422,8 @@ describe.runIf(process.platform !== "win32")("egress grant class across route re
     }
   });
 
-  it.each(GRANT_CASES)("asks about local addresses after a pending $origin $scope public answer", async ({ origin, scope }) => {
-    const approval = approvalFixture(origin);
+  it.each(GRANT_CASES)("asks about local addresses after a pending $origin $scope public answer", async ({ scope }) => {
+    const approval = approvalFixture();
     const upstream = await recordingUpstream();
     const routing = routingFixture(upstream.port);
     const entered = latch<void>();
@@ -479,8 +475,8 @@ describe.runIf(process.platform !== "win32")("egress grant class across route re
     }
   });
 
-  it.each(GRANT_CASES)("retains same-class $origin $scope behavior on the wire", async ({ origin, scope }) => {
-    const approval = approvalFixture(origin);
+  it.each(GRANT_CASES)("retains same-class $origin $scope behavior on the wire", async ({ scope }) => {
+    const approval = approvalFixture();
     const upstream = await recordingUpstream();
     const routing = routingFixture(upstream.port, "manual");
     approval.answer = async () => ({ allow: true, scope });
@@ -492,7 +488,7 @@ describe.runIf(process.platform !== "win32")("egress grant class across route re
       routing.useUpstream();
       expect(await wireRequest(lane)).toMatch(/^HTTP\/1\.1 200/u);
       expect(approval.requests.map((request) => request.network)).toEqual(
-        origin === "terminal" && scope === "once" ? ["public", "public"] : ["public"],
+        ["public"],
       );
       expect(upstream.requests).toEqual([
         "CONNECT 203.0.113.10:443 HTTP/1.1",
@@ -504,32 +500,4 @@ describe.runIf(process.platform !== "win32")("egress grant class across route re
     }
   });
 
-  it.each(["shell", "terminal"] as const)("does not borrow a persistent %s grant for the other origin", async (grantedOrigin) => {
-    const requestingOrigin = grantedOrigin === "shell" ? "terminal" : "shell";
-    const approval = approvalFixture(requestingOrigin);
-    const upstream = await recordingUpstream();
-    const routing = routingFixture(upstream.port, "manual");
-    const subject: EgressGrantSubject = {
-      token: "fedcba9876543210fedcba9876543210",
-      sessionId: undefined,
-      tabId: undefined,
-      projectRoot: undefined,
-      origin: grantedOrigin,
-    };
-    await approval.grants.grant("always", ["always"], subject, DESTINATION);
-    try {
-      const lane = await startProxy(approval.callback);
-      setDestinationResolverForTesting(async () => [{ address: "203.0.113.10", family: 4 }]);
-      SandboxManager.setParentProxyRouter(routing.router);
-      expect(await wireRequest(lane)).toMatch(/^HTTP\/1\.1 403/u);
-      expect(approval.requests.map((request) => ({ origin: request.origin, network: request.network }))).toEqual([
-        { origin: requestingOrigin, network: "public" },
-      ]);
-      expect(upstream.bytesReceived).toBe(0);
-      expect(upstream.requests).toEqual([]);
-    } finally {
-      await SandboxManager.reset();
-      await upstream.close();
-    }
-  });
 });

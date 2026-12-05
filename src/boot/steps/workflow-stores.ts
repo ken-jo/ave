@@ -31,8 +31,8 @@ import type { MemoryManager } from "../../memory/memory-manager.js";
 import { fanOutToAllWindows } from "../../ipc/window-fanout.js";
 import { browserTabRegistry } from "../../main/browser/browser-tab-registry.js";
 import {
-  conversationTerminalRef, ensureConversationTerminal, hostTerminalControlState, hostTerminalDisclosure, hostTerminalSession, hostTerminalShellName,
-  revokeUnboundHostTerminalLeases, typeAgentTerminalCommand, typeHostTerminalCommand, verifyAgentTerminalShell, verifyHostTerminalShell,
+  hostTerminalControlState, hostTerminalDisclosure, hostTerminalSession, hostTerminalShellName,
+  revokeUnboundHostTerminalLeases, typeHostTerminalCommand, verifyHostTerminalShell,
   waitForHostTerminalDisclosure,
 } from "../../main/terminal/pty-manager.js";
 import { findSessionMainWindowContents, mainWindowForContents, sideChatOwnerWindow } from "../../main/app-state.js";
@@ -219,7 +219,6 @@ export async function setupWorkflowStores(
           terminalRead: {
             windowIdForHostedSession,
             liveOriginSessionId,
-            conversationTerminalRef,
             hostDisclosure: hostTerminalDisclosure,
           },
           terminalRun: {
@@ -227,9 +226,6 @@ export async function setupWorkflowStores(
             liveOriginSessionId,
             boundSurface: (windowId: number, hostSessionId: string) =>
               browserTabRegistry.conversationSurface(windowId, hostSessionId),
-            ensureConversationTerminal,
-            typeCommand: typeAgentTerminalCommand,
-            verifyShell: verifyAgentTerminalShell,
             host: {
               session: hostTerminalSession,
               placement: (windowId: number, tabId: string) => browserTabRegistry.surfacePlacement(windowId, tabId),

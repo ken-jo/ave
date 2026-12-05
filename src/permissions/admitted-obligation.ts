@@ -123,10 +123,6 @@ function obligationRefusalOf(error: unknown): ObligationRefusedError | undefined
   return undefined;
 }
 
-export function isObligationRefusal(error: unknown): boolean {
-  return obligationRefusalOf(error) !== undefined;
-}
-
 /** Which question a refusal asks: only rows that name, or route to, a network location are reported as network rows. */
 export type DenyUnenforceableKind = "network" | "path";
 const NETWORK_REASONS: ReadonlySet<UnresolvedReason> = new Set(["share", "mapped-drive", "link-to-remote"]);

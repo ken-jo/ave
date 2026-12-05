@@ -3,22 +3,18 @@ import type { TerminalFileReviewSnapshot } from "./terminal-file-review.js";
 
 export type TerminalIntegrationUnavailableReason = "unsupported-shell" | "missing-home" | "custom-launch" | "setup-failed";
 
-export type TerminalLane = "manual" | "agent";
-/** Agent tabId is an opaque main-owned identity, never a workspace tab or renderer authority. */
+export type TerminalLane = "manual";
 export interface TerminalRef { readonly tabId: string; readonly lane: TerminalLane }
 export interface TerminalSessionRef extends TerminalRef { readonly terminalSessionId: string }
 
-interface TerminalSessionDetails extends TerminalSessionRef {
+export interface TerminalSessionInfo extends TerminalSessionRef {
+  readonly substrate: "host";
   readonly initialCwd: string;
   readonly currentCwd: string | null;
   readonly cwdSource: "shell-marker" | "unavailable";
   readonly shellIntegration: boolean;
   readonly integrationUnavailableReason?: TerminalIntegrationUnavailableReason;
 }
-export type TerminalSessionInfo = TerminalSessionDetails & (
-  | { readonly lane: "manual"; readonly substrate: "host" }
-  | { readonly lane: "agent"; readonly substrate: "asrt"; readonly sandboxGeneration: string }
-);
 /** Where a host terminal is mounted. Only a workspace pane's terminal can take approved agent commands from its own pane chat; a side
  * panel terminal never can. The trusted host renderer declares it on every mount, since one tab can move between the two. */
 export type TerminalPurpose = "workspace" | "side-panel";
@@ -72,7 +68,7 @@ export type TerminalSpawnResult =
        * restart, or a running shell's output so far for a view that was reloaded. Display bytes only; it never reaches a tool, and the view
        * answers none of the terminal queries in it. */
       readonly scrollback?: string }
-  | { readonly ok: false; readonly reason: "not-shell-contained" | "bad-request" | "spawn-failed" | "sandbox-unavailable" | "too-many-terminals" | "still-closing" | "no-terminal" | "unauthorized-frame"; readonly message: string };
+  | { readonly ok: false; readonly reason: "bad-request" | "spawn-failed" | "too-many-terminals" | "still-closing" | "no-terminal" | "unauthorized-frame"; readonly message: string };
 export type TerminalDataEvent = TerminalSessionRef & { readonly chunk: string };
 export type TerminalExitEvent = TerminalSessionRef & { readonly exitCode: number; readonly signal?: number };
 
@@ -108,8 +104,8 @@ export interface TerminalApi {
   onControl(handler: (event: TerminalControlEvent) => void): () => void;
 }
 
-export function isTerminalLane(value: unknown): value is TerminalLane {
-  return value === "manual" || value === "agent";
+function isTerminalLane(value: unknown): value is TerminalLane {
+  return value === "manual";
 }
 
 export function isTerminalSessionRef(value: unknown): value is TerminalSessionRef {

@@ -17,7 +17,7 @@ export async function writeProbeJson(directory, name, value) {
 
 export function packagedMainArguments(argv) {
   const [runDirectory, mode, token, observerExecutable] = argv;
-  if (argv.length !== 4 || !path.isAbsolute(runDirectory) || !["echo", "lifetime", "cancel", "plugin", "plugin-overflow", "release-gate", "substitution"].includes(mode)
+  if (argv.length !== 4 || !path.isAbsolute(runDirectory) || !["echo", "lifetime", "wrapped-lifetime", "cancel", "plugin", "plugin-overflow", "release-gate", "substitution"].includes(mode)
     || !/^[a-f0-9]{32}$/.test(token) || !path.isAbsolute(observerExecutable ?? "") || !/\.exe$/i.test(observerExecutable)) {
     throw new Error("Invalid packaged probe arguments");
   }
@@ -50,7 +50,7 @@ export async function finishPackagedMain(run, output, exit) {
   exit(outputFailed || flushError ? 2 : code);
 }
 
-export async function finishPackagedLifetime(owned, command, finishManaged, timeoutMs, emit) {
+export async function finishPackagedLifetime(owned, command, finishManaged, timeoutMs, emit, allowNormalExit = false) {
   const terminated = owned.completion.then(() => "exited", () => "lost");
   owned.stdout.resume(); owned.stderr.resume();
   const action = await Promise.race([command("dispose").then(() => "dispose"), terminated]);
@@ -58,6 +58,10 @@ export async function finishPackagedLifetime(owned, command, finishManaged, time
   const result = await finishManaged(timeoutMs, (error) => action === "lost" && error.name === "MxcSupervisorLostError");
   if (result?.exitCode === LIFETIME_FIXTURE_FAILURE_EXIT_CODE) throw new Error("Lifetime grandchild exited unexpectedly");
   if (action === "lost") return;
+  if (allowNormalExit && action === "exited" && result?.exitCode === 37) {
+    emit({ event: "lifetime-completion", exitCode: result.exitCode });
+    return;
+  }
   if (action !== "dispose" || !Number.isInteger(result?.exitCode)) throw new Error("Missing native lifetime teardown receipt");
   emit({ event: "lifetime-teardown", exitCode: result.exitCode });
 }

@@ -225,7 +225,7 @@ export function setWindowsSandboxSubstrate(
     throw new Error("setWindowsSandboxSubstrate: measured egress requires available MXC shells");
   }
   if (info.extensionPlan !== undefined) assertSandboxWindowsExtensionPlan(info.extensionPlan);
-  if (!["mxc", "approved-host", "none"].includes(info.shells) || !["mxc", "srt-win", "none"].includes(info.extensions)
+  if (!["mxc", "approved-host", "none"].includes(info.shells) || !["mxc", "none"].includes(info.extensions)
       || info.shellEgressIdentity !== (info.shells === "mxc" ? "kernel-channel" : "shared")) {
     throw new Error("setWindowsSandboxSubstrate: invalid substrate or shell egress identity");
   }
@@ -261,7 +261,7 @@ export function setWindowsSandboxSubstrate(
   const coverageOnly = coverage !== previous?.shellEgressProtocolCoverage && previous?.shells === "mxc"
     && info.shells === "mxc" && info.mxc.state === "available" && previous.mxc.state === "available"
     && previous.extensions === info.extensions && previousPlan === extensionPlan
-    && previous.windowsBuild === info.windowsBuild && previous.srtWinReady === info.srtWinReady
+    && previous.windowsBuild === info.windowsBuild
     && _mxcShellCapability !== undefined && mxcShellCapability !== undefined
     && sameShellCapability(_mxcShellCapability, mxcShellCapability);
   _windowsSubstrate = Object.freeze({ ...substrate, mxc: Object.freeze({ ...info.mxc }),
@@ -721,13 +721,6 @@ export function resolveReviewerSandboxCapability(
   if (source === "builtin" && ASRT_WRAPPED_SHELL_TOOLS.has(toolName)) {
     // The executor seals this plan before any reviewer/cache path. Never recompute a host-shell substrate after it has been selected for an invocation; an ASRT teardown must become a fail-closed execution error, not a reviewer verdict for a different late fallback.
     return hostShellExecutionPlan?.capability ?? getHostShellExecutionPlan().capability;
-  }
-  // Terminal commands qualify only while live shell capability proves confinement. Their policy was fixed at PTY spawn: later directory/network changes do not update the running jail even when capability kind remains the same.
-  if (source === "builtin" && toolName === "terminal_run" && isActiveSandboxShellContained()) {
-    const active = detectSandboxCapability();
-    if (active.kind === "asrt") {
-      return { ...active, reason: `workspace terminal shell ASRT-wrapped — ${active.reason}` };
-    }
   }
   // Worker relaxation needs both its own successful local wrap marker and the still-live verified capability; failure/exit/teardown must return none.
   if (
