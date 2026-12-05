@@ -278,8 +278,15 @@ export function compactSandboxWriteDenies(entries: readonly FilesystemPathEntry[
   return nativeWriteDenyEntries(compacted);
 }
 
+function inspectSandboxControlPath(path: string, cwd: string) {
+  // Seatbelt holds the links found by the walk. Existing directories do not
+  // spend either the missing-ancestor budget or the symlink-hop budget.
+  const maxRoutingComponents = process.platform === "darwin" ? Number.POSITIVE_INFINITY : MAX_MISSING_PATH_ANCESTORS;
+  return inspectPhysicalFilesystemPath(path, cwd, MAX_MISSING_PATH_ANCESTORS, { maxRoutingComponents });
+}
+
 function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, routingPins: Set<string>, discovery?: GitControlDiscovery): string {
-  const resolved = inspectPhysicalFilesystemPath(path, cwd, MAX_MISSING_PATH_ANCESTORS);
+  const resolved = inspectSandboxControlPath(path, cwd);
   if (resolved.unresolvedParentTraversal) {
     throw new Error("Sandbox Git control metadata has unresolved parent traversal");
   }
@@ -294,7 +301,7 @@ function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, rou
 
 function addProtectedRoutingPins(path: string, routingPins: Set<string>, deniedPaths?: ReadonlySet<string>): void {
   try {
-    const resolved = inspectPhysicalFilesystemPath(path, process.cwd(), MAX_MISSING_PATH_ANCESTORS);
+    const resolved = inspectSandboxControlPath(path, process.cwd());
     if (resolved.firstMissingPath !== undefined && lstatSync(dirname(resolved.firstMissingPath), { throwIfNoEntry: false })?.isFile()) {
       // Some native APIs report a child below a regular file as missing. The
       // existing ancestor proof must still establish that the blocker is denied.

@@ -97,10 +97,11 @@ export function inspectPhysicalFilesystemPath(
   path: string,
   cwd: string,
   maxMissingAncestors: number,
+  { maxRoutingComponents = maxMissingAncestors } = {},
 ): PhysicalFilesystemPathResolution {
   return withLocalityDecision(() => ({
     ...resolveFilesystemPath(path, cwd, maxMissingAncestors),
-    routingSymlinkPaths: inspectRoutingSymlinks(path, cwd, maxMissingAncestors),
+    routingSymlinkPaths: inspectRoutingSymlinks(path, cwd, maxRoutingComponents),
   }));
 }
 

@@ -1088,6 +1088,14 @@ describe("mandatory sandbox control-file writes", () => {
       .toThrow("component limit");
   });
 
+  it.runIf(process.platform === "darwin")("admits a workspace with 66 existing directory components", () => {
+    const project = join(root, ...Array<string>(66).fill("d"));
+    mkdirSync(project, { recursive: true });
+    expect(buildSeatbeltSandboxWritePolicy([project]).allowWrite).toEqual([project]);
+    const missing = join(project, ...Array<string>(65).fill("d"));
+    expect(() => buildSeatbeltSandboxWritePolicy([missing])).toThrow("missing ancestor limit");
+  });
+
   it("denies linked gitdir, common metadata and their pointer files beyond the admitted root", () => {
     const checkout = join(root, "checkout");
     const gitDir = join(root, "metadata", "worktree");
