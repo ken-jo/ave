@@ -87,10 +87,11 @@ async function startSandbox(deps: Partial<UpstreamProxyRouterDeps> & { settings:
   await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: false, upstreamRouter: upstream.router }, async () => true);
 }
 
-async function runSandboxed(command: string): Promise<string> {
+async function runSandboxed(command: string, beforeStart?: (proxyPort: number) => void): Promise<string> {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "upstream-proxy-native-")));
   try {
-    const result = await runNativePosixShell({ cwd, command, toolUseId: "toolu_upstream_fixture" });
+    const result = await runNativePosixShell({ cwd, command, toolUseId: "toolu_upstream_fixture", beforeStart });
+    expect(result.status, result.output).toBe(0);
     return result.output;
   } finally {
     await cleanupTmpDir(cwd);
@@ -105,8 +106,10 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       process.env.HTTP_PROXY = `http://user:${SECRET}@127.0.0.1:${upstream.port}`;
       process.env.https_proxy = `http://user:${SECRET}@127.0.0.1:${upstream.port}`;
       await startSandbox({ settings: () => ({ ...DEFAULT_UPSTREAM_PROXY }) });
+      let invocationPort: number | undefined;
       const output = await runSandboxed(
         `${CURL} -sS -m 10 http://203.0.113.10/plain ; ${CURL} -sS -m 10 -o /dev/null https://203.0.113.10/ ; env | grep -i '_proxy=' ; echo run-done`,
+        port => { invocationPort = port; },
       );
       expect(output).toContain("UPSTREAM-OK");
       expect(output).toContain("run-done");
@@ -118,7 +121,11 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       // The child sees Ave's per-invocation proxy only.
       expect(output).not.toContain(SECRET);
       expect(output).not.toContain(`127.0.0.1:${upstream.port}`);
-      expect(output).toMatch(/HTTPS_PROXY=http:\/\/[^\s]*localhost:\d+/u);
+      const httpProxy = output.match(/^http_proxy=(\S+)$/imu)?.[1];
+      const httpsProxy = output.match(/^https_proxy=(\S+)$/imu)?.[1];
+      expect(httpsProxy).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u);
+      expect(httpProxy).toBe(httpsProxy);
+      if (process.platform === "darwin") expect(httpsProxy).toBe(`http://127.0.0.1:${invocationPort}`);
     } finally {
       await upstream.close();
     }

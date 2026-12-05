@@ -1,13 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { t } from "../../i18n/index.js";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { mxcRuntimeRootFloorPath } from "../mxc-runtime-root.js";
-import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
-import { spawnWithSandbox } from "../../tools/shell-tools.js";
+import { BashTool } from "../../tools/shell-tools.js";
 
 describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())("native typed repository markers", () => {
   let root: string;
@@ -331,7 +330,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     for (const path of planted) expect(existsSync(path)).toBe(false);
   });
 
-  // The shell tool's own path: its read policy re-opens the command's HOME, which is created under the Ave home.
+  // The shell tool's read policy re-opens the command's issued private HOME.
   it("leaves the bash tool's own HOME and temp fully usable under an ancestor working directory", async () => {
     const victim = join(aveHomeDirectory, "runtime", "layout");
     mkdirSync(join(aveHomeDirectory, "runtime"), { recursive: true });
@@ -341,14 +340,20 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
       `printf x > "$HOME/file" && mv "$HOME/file" "$HOME/moved" && rm "$HOME/moved"; echo "own-home=$?"`,
       `made=$(mktemp "$TMPDIR/probe.XXXXXX") && printf x > "$made" && rm "$made"; echo "own-temp=$?"`,
       `cat <<'TEXT' > "$HOME/heredoc" && rm "$HOME/heredoc"; echo "heredoc=$?"\nline\nTEXT`,
-      `case "$HOME" in '${aveHomeDirectory}'/*) echo "home-under-ave-home=0";; *) echo "home-under-ave-home=1";; esac`,
+      `printf 'issued-home:%s\\n' "$HOME"`,
       `printf x > ordinary; echo "account=$?"`,
     ].join("\n");
     writeFileSync(join(account, "probe.sh"), script);
-    const command = "bash ./probe.sh";
-    const result = await spawnWithSandbox(command, account, [account], 30, prepareSandboxFixture(command, account));
+    const result = await new BashTool().execute({ command: "bash ./probe.sh", timeoutSeconds: 30 }, {
+      cwd: account, extraAllowedDirectories: [], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
+    expect(result.isError, result.output).toBe(false);
+    expect(result.metadata?.sandboxed).toBe(true);
+    const childHome = result.output.match(/^issued-home:([^\r\n]+)$/mu)?.[1];
+    expect(childHome).toBeDefined();
+    expect(childHome && dirname(childHome)).toBe(realpathSync(appOwnedSandboxHomeRoot()));
     expect(statuses(result.output)).toEqual({
-      "home-state": "1", "own-home": "0", "own-temp": "0", heredoc: "0", "home-under-ave-home": "0", account: "0",
+      "home-state": "1", "own-home": "0", "own-temp": "0", heredoc: "0", account: "0",
     });
     expect(readFileSync(victim, "utf8")).toBe("host");
   });
