@@ -2827,9 +2827,15 @@ identities. This boundary is covered by
 On macOS and Linux, boot checks the requested shell and extension routes
 before starting the invocation egress relay. Each proven shell or holder runs
 in its own container. The relay can serve one proven scope while the other
-scope remains unavailable and follows its existing approval floor. The
-process-wide relay status carries zero confinement dimensions. Shell plans
-and live holder evidence supply confinement for individual invocations.
+scope remains unavailable. When a requested shell route is unavailable,
+shells follow the no-confinement approval floor. When extension isolation is
+requested through Settings and its route is unavailable, extension starts
+follow per-start consent. With `AVE_PLUGIN_WORKER_CONFINEMENT=1`, Ave starts
+and refuses affected extension starts without prompting. The refusal names
+the forced setting. Settings and home trust display extension isolation only
+while the holder route is ready. Shell plans and live holder evidence supply
+confinement for individual invocations. The relay records no process-wide
+confinement dimensions.
 Windows retains its separate container and account plans.
 
 `features.osToolSandbox` defaults to `true` on macOS, Linux and Windows.
@@ -3681,9 +3687,11 @@ arm64 host.
 ### Linux extensions and hooks in containers
 
 **Status: on** (`holderRoute: true` in `src/shared/container-platform.ts`). No Linux extension or hook runs on the
-existing sandbox: unproven, a start asks once under the permission decision tree. A process-kind
-extension requires a proven holder and its own artifact admission. A user hook admitted under a container
-shell plan is a holder of its own.
+legacy wrapper. With confinement requested through Settings, an unproven
+extension start follows per-start consent. Forced extension confinement refuses the
+start when its holder is unavailable. A process-kind extension requires a proven
+holder and its own artifact admission. A user hook admitted under a container shell
+plan is a holder of its own.
 
 Extension processes (plugin children, MCP
 stdio servers, the worker parent and workers) and hooks run as holders: each its

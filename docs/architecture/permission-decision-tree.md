@@ -266,8 +266,7 @@ Notes that are part of the contract:
 - Windows shell confinement withholds the configured saved-session read exception on every Windows confinement backend.
 - A user's own deny beats a host pierce (owner decision 2026-11-26): a pierce the host needs for a confined launch re-opens only
   host floor rows, never a deny the user configured. When a user's read deny covers a path the host needs, the launch fails
-  and names that user rule; the path is never opened silently. A deny whose cover cannot be decided (a character class in the
-  package wrap) refuses too, and says it cannot tell; a deny that cannot reach the path leaves the launch alone.
+  and names that user rule; the path is never opened silently. A deny whose cover cannot be decided (it holds a character class) refuses too, and says it cannot tell; a deny that cannot reach the path leaves the launch alone.
   A user's read deny strictly inside a pierce keeps the pierce: the launch starts, cannot read what the deny matches, and is
   told once per session and owner, after the launch is admitted. A deny that holds a character class is named as one Ave
   cannot tell about, since what it withholds is not exact.

@@ -1613,7 +1613,7 @@ The Docker broker independently binds and revalidates the exact container cgroup
 `memory.events` for OOM evidence.
 
 Execution location, configuration, authentication and OS identity are separate
-properties. ASRT launches processes on the current host with a temporary HOME
+properties. A contained shell on macOS or Linux launches with a temporary HOME
 and configuration profile for each invocation. It does not inherit the user's
 terminal login state. Plain execution uses the host HOME and filtered child
 environment. Both run as the current OS user; selecting host execution grants
