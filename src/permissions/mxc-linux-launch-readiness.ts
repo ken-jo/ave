@@ -1,13 +1,13 @@
 import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
 import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
-import { isOfflineHolderConfinementActive } from "./asrt-sandbox.js";
+import { assertForcedPosixExtensionStartAllowed, isOfflineHolderConfinementActive } from "./asrt-sandbox.js";
 import { assertEgressRelayServiceStarted } from "./egress-relay/relay.js";
 import { provenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import { assertMxcHolderLifetimeAdmissionOpen } from "./mxc-holder-lifetime.js";
 import { assertLinuxCaptureFolder, assertLinuxHolderBwrapIdentity } from "./mxc-linux-holder-launch.js";
 import {
-  checkLinuxSocketNamespace, assertMxcPosixStagingParentReady, assertMxcRunStagingOwnerAvailable, requireMxcContainerStartRoot,
+  checkLinuxSocketNamespace, checkLinuxSocketNamespaceForMask, assertMxcPosixStagingParentReady, assertMxcRunStagingOwnerAvailable, requireMxcContainerStartRoot,
 } from "./mxc-runtime-root.js";
 import { detectMxcShellCapability } from "./sandbox-capability.js";
 
@@ -34,7 +34,7 @@ export function requireLinuxShellLaunchReadiness() {
   const runtimeRoot = requireMxcContainerStartRoot();
   assertEgressRelayServiceStarted();
   programs.validate();
-  checkLinuxSocketNamespace("mask");
+  checkLinuxSocketNamespaceForMask();
   return { capability, programs, runtimeRoot };
 }
 
@@ -45,6 +45,7 @@ function assertLinuxHolderPrograms(route: ProvenLinuxHolderRoute): void {
 }
 
 export function requireLinuxOnlineHolderLaunchReadiness() {
+  assertForcedPosixExtensionStartAllowed();
   const route = provenLinuxHolderRoute();
   if (process.platform !== "linux" || !isContainerHolderRouteEnabled("linux") || route === undefined) {
     throw new MxcProcessContractError("Extension container backend is not ready");
@@ -67,7 +68,7 @@ export function requireLinuxOfflineHolderLaunchReadiness() {
   const runtimeRoot = requireMxcContainerStartRoot();
   assertLinuxHolderPrograms(route);
   assertMxcPosixStagingParentReady(runtimeRoot);
-  checkLinuxSocketNamespace("mask");
+  checkLinuxSocketNamespaceForMask();
   assertManagedChildProcessAdmissionOpen("Linux offline holder");
   assertMxcRunStagingOwnerAvailable();
   return { route, runtimeRoot };

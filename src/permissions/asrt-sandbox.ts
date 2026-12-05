@@ -1480,6 +1480,12 @@ export function probeExtensionStart(holder?: "worker"): ExtensionStartRecheck {
   }
 }
 
+export function assertForcedPosixExtensionStartAllowed(): void {
+  if (isPosixExtensionConfinementForcedAtBoot() && getExtensionHolderReadiness() !== "ready") {
+    throw new MxcProcessContractError("Extension start refused: AVE_PLUGIN_WORKER_CONFINEMENT=1 requires an available extension container");
+  }
+}
+
 // Refuse an extension start that nothing would confine unless a person consented to this one start.
 // `backend: "mxc"` is the native entry. A legacy adapter may declare `holder: "worker"` so a selected container backend refuses it with the worker transport code (D1); every other legacy holder gets the holder-neutral native-entry refusal.
 // `start` carries the per-start consent. `hostOwned` is a host process (the inference child): outside this floor, so it has no consent route and keeps its own gate.
@@ -1494,10 +1500,8 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   const plan = containerPlatform ? getExtensionBackendPlan() : undefined;
   const nativeEntry = options !== undefined && "backend" in options;
   const legacy = nativeEntry ? undefined : options;
-  if (isPosixExtensionConfinementForcedAtBoot()
-    && legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)
-    && getExtensionHolderReadiness() !== "ready") {
-    throw new MxcProcessContractError("Extension start refused: AVE_PLUGIN_WORKER_CONFINEMENT=1 requires an available extension container");
+  if (legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)) {
+    assertForcedPosixExtensionStartAllowed();
   }
   // A macOS user hook follows the shell setting: its native entry needs this run's holder route, not the extension plan.
   if (nativeEntry && options.userHook === true && process.platform === "darwin") {
