@@ -12,10 +12,10 @@ describe("held image identity", () => {
   });
 
   it("does not use the big-endian FileId spelling", () => {
-    expect(mxcHeldImageIdentity(volumeSerial, fileId)).not.toBe("d6c55bbcd75bbc40" + fileId.slice(2));
+    expect(mxcHeldImageIdentity(volumeSerial, fileId)).not.toBe(`d6c55bbcd75bbc40${fileId.slice(2)}`);
   });
 
   it("pads a short FileId to 16 bytes", () => {
-    expect(mxcHeldImageIdentity("0x1", "0x2")).toBe("0100000000000000" + "02" + "00".repeat(15));
+    expect(mxcHeldImageIdentity("0x1", "0x2")).toBe(`010000000000000002${"00".repeat(15)}`);
   });
 });
