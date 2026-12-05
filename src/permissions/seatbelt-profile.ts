@@ -1,6 +1,6 @@
 import { posix } from "node:path";
-import { escapeSeatbeltRegex, GIT_METADATA_RULES, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules, seatbeltQuotedString, seatbeltRegexArgument } from "./macos-sandbox-wrap.js";
-import { atOrUnder, canonicalPath, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
+import { escapeSeatbeltRegex, GIT_METADATA_RULES, inspectMacWriteRootNamedLinks, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules, seatbeltQuotedString, seatbeltRegexArgument } from "./macos-sandbox-wrap.js";
+import { atOrUnder, canonicalPath, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { isPolicyFloorRow, isPolicyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 
 interface SuffixLookups {
@@ -42,6 +42,11 @@ export function splitSeatbeltPolicyRows(model: PolicyModel): {
     }
   }
   return { literalModel: { ...model, rows: literalRows }, patternRows };
+}
+
+export function rankSeatbeltPolicy(model: PolicyModel, lookups: PosixPolicyLookups): PosixFilesystemGrants {
+  const { literalModel } = splitSeatbeltPolicyRows(model);
+  return rankPosixContainerRows(literalModel, "seatbelt", lookups, inspectMacWriteRootNamedLinks);
 }
 
 function undecidable(pattern: string): never {

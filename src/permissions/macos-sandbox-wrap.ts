@@ -184,21 +184,31 @@ export function macLinkedNameTargetRules(targets: readonly string[], visited: re
 // Where a named entry is reached through a link, the resolved path and every name on the way are held too. A target that is a
 // work folder, or holds one, cannot be denied without taking the work folder with it, so that wrap is refused by name.
 export function macWriteRootLinkedNameRules(physicalRoots: readonly string[], literalRoots = false): string {
-  const fold = (path: string): string => path.normalize("NFC").toLowerCase();
   const targets = new Set<string>();
   const visited = new Set<string>();
-  for (const root of physicalRoots) for (const entry of SANDBOX_NAMED_ENTRIES) {
-    const followed = followNamedEntry(root, entry);
-    if (!followed.linked) continue;
-    if (physicalRoots.some(held => fold(held) === fold(followed.physical) || fold(held).startsWith(`${fold(followed.physical).replace(/\/$/u, "")}/`))) {
-      throw new Error(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry }));
-    }
+  for (const followed of inspectMacWriteRootNamedLinks(physicalRoots)) {
+    const { root } = followed;
     targets.add(followed.physical);
     for (const path of followed.visited) visited.add(path);
     // The walk starts at the root; where another write root holds this one, the names down to it are part of the walk as well.
     for (let above = dirname(root); physicalRoots.some(held => above.startsWith(`${held.replace(/\/$/u, "")}/`)); above = dirname(above)) visited.add(above);
   }
   return macLinkedNameTargetRules([...targets], [...visited], physicalRoots, literalRoots);
+}
+
+/** Inspect the admitted work roots before a later rank can demote or carve them. */
+export function inspectMacWriteRootNamedLinks(physicalRoots: readonly string[]) {
+  const fold = (path: string): string => path.normalize("NFC").toLowerCase();
+  const links: { root: string; physical: string; visited: string[] }[] = [];
+  for (const root of physicalRoots) for (const entry of SANDBOX_NAMED_ENTRIES) {
+    const followed = followNamedEntry(root, entry);
+    if (!followed.linked) continue;
+    if (physicalRoots.some(held => fold(held) === fold(followed.physical) || fold(held).startsWith(`${fold(followed.physical).replace(/\/$/u, "")}/`))) {
+      throw new Error(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry }));
+    }
+    links.push({ root, physical: followed.physical, visited: followed.visited });
+  }
+  return links;
 }
 
 // The default macOS volume folds case and normalization, so two spellings that differ only there name one directory. On a volume that

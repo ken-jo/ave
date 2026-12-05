@@ -16,9 +16,9 @@ import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelpe
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./asrt-sandbox.js";
 import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from "./launcher-environment.js";
-import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
-import { buildSeatbeltHolderProfile, splitSeatbeltPolicyRows, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
+import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
 import { buildSeatbeltSandboxWritePolicy } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
@@ -161,7 +161,7 @@ export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, ho
       policyGrantRow(HOLDER_READ_BASE, "ro", "launch-grant", true),
     ],
   });
-  const grants = rankPosixContainerRows(splitSeatbeltPolicyRows(model).literalModel, "seatbelt", lookups);
+  const grants = rankSeatbeltPolicy(model, lookups);
   const cwd = canonicalPath(input.cwd, true, lookups);
   const coversCwd = (root: string) => atOrUnder(cwd, root, lookups.foldsCase);
   const inChain = grants.chainFolders.some(root => coversCwd(root) && atOrUnder(root, cwd, lookups.foldsCase));

@@ -14,11 +14,11 @@ import { openMxcRawIpUdpListener, type MxcRawIpUdpSend } from "./mxc-raw-ip-udp.
 import {
   parseRawIpProbeOutput, RAW_IP_PROBE_BUDGET_S, RAW_IP_PROBER, rawIpProbeShellLines, RAW_IP_TARGET_DEADLINE_S, rawIpVerdict,
 } from "./mxc-macos-raw-ip.js";
-import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, posixPolicyLookups, type PosixPolicyLookups } from "./mxc-posix.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "./mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "./policy-model.js";
-import { buildSeatbeltShellProfile, seatbeltProfileAllowsOnlyProxyIpEgress, splitSeatbeltPolicyRows } from "./seatbelt-profile.js";
+import { buildSeatbeltShellProfile, seatbeltProfileAllowsOnlyProxyIpEgress, rankSeatbeltPolicy } from "./seatbelt-profile.js";
 import { quoteSandboxWrappedWord } from "./sandbox-wrapped-command.js";
 
 const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]);
@@ -53,7 +53,7 @@ export function buildSeatbeltShellRequest(input: {
   if (!Number.isInteger(proxyPort) || proxyPort > 65535) {
     throw new SeatbeltShellRequestError("proxy-invalid", "Container proxy must be an IPv4 loopback listener");
   }
-  const grants = rankPosixContainerRows(splitSeatbeltPolicyRows(model).literalModel, "seatbelt", lookups);
+  const grants = rankSeatbeltPolicy(model, lookups);
   const cwd = canonicalPath(input.cwd, true, lookups);
   const coversCwd = (root: string) => atOrUnder(cwd, root, lookups.foldsCase);
   const inChain = grants.chainFolders.some(root => coversCwd(root) && atOrUnder(root, cwd, lookups.foldsCase));

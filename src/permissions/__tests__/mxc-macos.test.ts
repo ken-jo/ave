@@ -1,10 +1,13 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, mapSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
+import { posixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
+import { t } from "../../i18n/index.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import type { MacRawIpVerdict } from "../../shared/sandbox-capability-info.js";
 
@@ -132,6 +135,21 @@ describe("macOS container shell request", () => {
   it("refuses a malformed lexical routing pin before walking its parents", () => {
     expect(() => buildSeatbeltShellRequest({ ...input, routingPins: ["relative/entry"] }))
       .toThrow(expect.objectContaining({ code: "relative-row" }));
+  });
+
+  it("refuses a named link to an admitted shell root even if the write floor demotes it", () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "named-link-work-")));
+    try {
+      const lookups = posixPolicyLookups(cwd, true);
+      const floors = [policyFloorRow(cwd, "ro", "protected-name", true)];
+      const lists = { allowRead: [cwd], allowWrite: [cwd], protectedFloor: [], denyRead: [], denyWrite: [] };
+      const model = shellPolicyModel(lists, floors, true);
+      expect(buildSeatbeltShellRequest({ ...input, cwd, lookups, model }).grants.readonly).toContain(cwd);
+      symlinkSync(cwd, join(cwd, ".agents"), "dir");
+      expect(() => buildSeatbeltShellRequest({ ...input, cwd, lookups, model })).toThrow(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry: ".agents" }));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   const documentedProcessDefaults = {
