@@ -533,7 +533,8 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => (
   ...await importOriginal<typeof import("../../permissions/sandbox-process-home.js")>(),
   warmSandboxHomeOwner: vi.fn(),
 }));
-vi.mock("../../permissions/sandbox-capability.js", () => ({
+vi.mock("../../permissions/sandbox-capability.js", async original => ({
+  ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   detectSandboxCapability: vi.fn(() => ({
     kind: "none",
     confidence: "verified",
