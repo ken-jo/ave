@@ -17,7 +17,7 @@ describe.skipIf(process.platform === "win32")("native shell termination observat
     ["plain", "exit 7", "Shell command exited with code 7 without output.", 7, null],
     ["plain", 'kill -TERM "$$"', "Shell command terminated by signal SIGTERM without output.", null, "SIGTERM"],
     ["container", "exit 137", "Shell command exited with code 137 without output.", 137, null],
-    ["container", 'kill -TERM "$$"', t("sandboxPolicy.containerShellNoExitCode"), null, "SIGTERM"],
+    ["container", 'kill -TERM "$$"', `(no output)\n${t("sandboxPolicy.containerShellNoExitCode")}`, null, "SIGTERM"],
   ])("reports %s %s from an actual child", async (route, command, expected, code, signal) => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-shell-close-")));
     try {
