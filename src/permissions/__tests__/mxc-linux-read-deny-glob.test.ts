@@ -1,10 +1,14 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", () => {
   throw new Error("Linux container planning reached the wrap runtime glob module");
+});
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, readdirSync: vi.fn(fs.readdirSync) };
 });
 
 describe("Linux read-deny glob expansion", () => {
@@ -62,6 +66,46 @@ describe("Linux read-deny glob expansion", () => {
       expect(plan.userDenyRead).toEqual([]);
       expect(plan.rows).toEqual([expect.objectContaining({ path: profile, access: "denied", reason: "user-deny", literal: true })]);
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.runIf(process.platform !== "win32")("projects a root-anchored user deny inside and outside saved sessions", async () => {
+    const { projectLinuxSavedSessionDenies } = await import("../mxc-linux.js");
+    const { posixPolicyLookups } = await import("../mxc-posix.js");
+    const profile = join(root, "profile");
+    const session = join(profile, "sessions", "first");
+    const elsewhere = join(root, "elsewhere");
+    for (const dir of [session, elsewhere]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "history.json"), "");
+      writeFileSync(join(dir, "visible.json"), "");
+    }
+    // Expose only the fixture's branch of the real filesystem to the glob walk.
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const listings = vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
+      const entries = fs.readdirSync(dir, opts);
+      if (dir === root || !root.startsWith(dir === "/" ? dir : `${dir}/`)) return entries;
+      const branch = posix.relative(dir, root).split("/")[0];
+      return entries.filter(entry => entry.name === branch);
+    }) as typeof readdirSync);
+    vi.stubEnv("AVE_HOME", profile);
+    try {
+      const rule = "/**/history.json";
+      const project = () => projectLinuxSavedSessionDenies({
+        denyRead: [rule], userDenyRead: [rule], grants: ["/", session, elsewhere],
+        lookups: posixPolicyLookups(root, false), signal: new AbortController().signal,
+      });
+      const plan = await project();
+      expect(plan.denyRead).toEqual([]);
+      expect(plan.userDenyRead).toEqual([]);
+      expect(plan.rows).toEqual([elsewhere, session].map(dir => expect.objectContaining({
+        path: join(dir, "history.json"), access: "denied", reason: "user-deny", literal: true,
+      })));
+      listings.mockImplementationOnce(() => { throw Object.assign(new Error("Unreadable root"), { code: "EACCES" }); });
+      await expect(project()).rejects.toThrow("Cannot resolve Linux container read deny from /");
+    } finally {
+      listings.mockRestore();
       vi.unstubAllEnvs();
     }
   });

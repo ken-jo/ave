@@ -34,6 +34,7 @@ export type GlobWalkListings = Map<string, GlobWalkEntry[] | Error>;
 type GlobWalkOptions = ExpandGlobOptions & {
   withDirectoryForm?: boolean;
   followSymlinkedDirectories?: boolean;
+  walkFromRoot?: boolean;
   /** Handed to every walk of one configuration, so that patterns with a
    *  base in common list each directory once between them. */
   listings?: GlobWalkListings;
@@ -287,13 +288,17 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
   }
   const patternBaseDir = globPatternBaseDir(normalizedPattern);
   const baseDirBelowAnchor = patternBaseDir === "/" ? "" : patternBaseDir;
-  const baseDir = anchor === undefined ? patternBaseDir : anchor + baseDirBelowAnchor;
-  if (baseDir === "" || baseDir === "/") {
+  const baseDir = anchor === undefined ? patternBaseDir || (opts.walkFromRoot ? "/" : "") : anchor + baseDirBelowAnchor;
+  const fromRoot = opts.walkFromRoot === true && baseDir === "/";
+  if (baseDir === "" || (baseDir === "/" && !fromRoot)) {
     log.debug(`[Sandbox] Glob pattern has no literal directory below the root to start from, skipping: ${globPath}`);
     return walk;
   }
   // `s`: a name may hold a line terminator, which `.` alone does not match.
   const positions = globPositions(normalizedPattern, "s");
+  if (fromRoot && (!positions.splits || new RegExp(globToRegex(removeTrailingGlobSuffix(normalizedPattern)), "s").test("/"))) {
+    throw new Error(`Cannot resolve Linux container read deny from /: ${globPath}`);
+  }
   if (opts.followSymlinkedDirectories && !positions.splits) {
     log.debug(
       `[Sandbox] Glob pattern ${globPath} cannot be followed one path component at a time, so it is matched against real paths only and not through symlinked directories`,
@@ -434,7 +439,7 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
     dir: baseSpelling,
     real: baseReal,
     short: baseSpelling.length < baseReal.length ? baseSpelling : baseReal,
-    positions: (anchor === undefined ? baseDir : baseDirBelowAnchor).split("/").reduce(positions.next, positions.start),
+    positions: (fromRoot ? [""] : (anchor === undefined ? baseDir : baseDirBelowAnchor).split("/")).reduce(positions.next, positions.start),
   });
   for (let frame = pending.pop(); frame !== undefined; frame = pending.pop()) {
     const { dir, real } = frame;
@@ -553,6 +558,9 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
       const target = linkTargetOf(shortPath, realPath);
       if (target === "absent") continue;
       const unread = target === "uninspectable" || target.unread;
+      if (fromRoot && (unread || (target.real === "/" && (isMatch || isDirectoryFormCandidate)))) {
+        throw new Error(`Cannot resolve Linux container read deny through: ${fullPath}`);
+      }
       if (unread) {
         // Where it leads is unknown, or known from the short name alone, so it
         // gets no real location — but it is still a match, and a deny
@@ -577,7 +585,9 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
       // A link that leads up — to this directory or above it, or to the
       // walk's base or above it — is not listed through: beneath it is a tree
       // the pattern was never aimed at (`/`, a home directory).
-      if (isAtOrUnder(real, target.real) || isAtOrUnder(baseReal, target.real)) {
+      // From the root every directory is already in scope. Distinct glob positions may still reach different matches
+      // through an ancestor link. The records above visit each real directory and position only once, including cycles.
+      if (!fromRoot && (isAtOrUnder(real, target.real) || isAtOrUnder(baseReal, target.real))) {
         log.debug(
           `[Sandbox] Not following symlink ${fullPath} -> ${target.real} for glob pattern ${globPath}: it leads back up the tree`,
         );
@@ -639,14 +649,18 @@ export function* expandReadDenyGlobLinuxSteps(
   globPattern: string,
   reExposedPaths: readonly string[],
   unlistableDirs: Set<string>,
-  opts: Pick<GlobWalkOptions, "anchor" | "listings"> = {},
+  opts: Pick<GlobWalkOptions, "anchor" | "listings" | "walkFromRoot"> = {},
 ): Steps<string[]> {
   const walk = yield* walkGlobPatternSteps(globPattern, {
     withDirectoryForm: true,
     followSymlinkedDirectories: true,
     anchor: opts.anchor,
     listings: opts.listings,
+    walkFromRoot: opts.walkFromRoot,
   });
+  if (opts.walkFromRoot && walk.unlisted.includes("/")) {
+    throw new Error(`Cannot resolve Linux container read deny from /: ${globPattern}`);
+  }
   // Where a path the walk reported really lives: the denyRead loop mounts an
   // entry there, whatever spelling named it.
   const locationOf = (p: string) => walk.realOf.get(p) ?? p;

@@ -121,25 +121,26 @@ export async function projectLinuxSavedSessionDenies(input: {
   const root = session.allowRead[0];
   const generated = new Set(session.denyRead);
   const configured = new Set(userDenyRead);
-  const projected = new Map<string, { pattern: string; user: boolean }>();
+  const projected = new Map<string, { pattern: string; user: boolean; walkFromRoot: boolean }>();
   for (const entry of new Set([...denyRead, ...userDenyRead])) {
     if (root === undefined || !containsGlobChars(entry)) continue;
     const user = configured.has(entry);
     const pattern = entry.startsWith("~/") ? lookups.home + entry.slice(1) : entry;
     const base = globPatternBaseDir(pattern);
-    const canonicalBase = posix.isAbsolute(base) ? canonicalPath(base, true, lookups) : undefined;
+    const walkFromRoot = user && posix.isAbsolute(pattern) && (base === "" || base === "/");
+    const canonicalBase = walkFromRoot ? "/" : posix.isAbsolute(base) ? canonicalPath(base, true, lookups) : undefined;
     const overlapsSessionRoot = canonicalBase !== undefined
       && (atOrUnder(canonicalBase, root, false) || atOrUnder(root, canonicalBase, false));
-    if ((user && overlapsSessionRoot) || (generated.has(entry) && !user)) projected.set(entry, { pattern, user });
+    if ((user && overlapsSessionRoot) || (generated.has(entry) && !user)) projected.set(entry, { pattern, user, walkFromRoot });
   }
   const grants = input.grants.map(path => canonicalPath(path, false, lookups));
   const listings: GlobWalkListings = new Map();
   const unlistable = new Set<string>();
   const rows = await finishInTurns((function* () {
     const rows: ReturnType<typeof policyFloorRow>[] = [];
-    for (const { pattern, user } of projected.values()) {
+    for (const { pattern, user, walkFromRoot } of projected.values()) {
       const matches = yield* expandReadDenyGlobLinuxSteps(pattern, grants, unlistable, {
-        listings, ...(root !== undefined && pattern.startsWith(`${root}/`) ? { anchor: root } : {}),
+        listings, walkFromRoot, ...(root !== undefined && pattern.startsWith(`${root}/`) ? { anchor: root } : {}),
       });
       rows.push(...matches.map(path => policyFloorRow(path, "denied", user ? "user-deny" : "read-boundary", true)));
     }
