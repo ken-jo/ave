@@ -151,6 +151,7 @@ function oneLine(text: string): string {
 }
 
 function addViolation(line: string, encodedCommand: string | undefined): void {
+  // Preserve retained record identities when notifying so observers can audit each record once.
   violations = [...violations, { line: oneLine(line), ...(encodedCommand !== undefined ? { encodedCommand } : {}), timestamp: new Date() }]
     .slice(-MAX_RETAINED_VIOLATIONS);
   for (const listener of violationListeners) {

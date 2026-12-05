@@ -313,7 +313,7 @@ function refreshTailnetPortDenies(manager: Awaited<ReturnType<typeof loadSandbox
 onTailnetListenerPortsChanged(() => refreshTailnetPortDenies(loadedSandboxManagerForRelease));
 // Configuration and identity of the live relay-only session.
 let containerOnlyConfig: SandboxRuntimeConfig | undefined;
-const posixViolationSubscriptions = new Set<() => void>();
+const violationSubscriptions = new Set<() => void>();
 
 function wrapRuntimeAbsent(): boolean {
   return process.platform !== "win32" || containerOnlyConfig !== undefined;
@@ -1405,6 +1405,7 @@ async function loadWindowsSandboxRuntime() {
 // Whether initializeAsrtSandbox has run to completion in this process. This is the host-tool spawn path's gate: tool code (bash.ts/powershell.ts) asks THIS module — not the settings service — whether to route through ASRT, so the gate is decided once at boot and cannot be re-evaluated mid-run. That preserves the seal-after-boot security property the registry had: there is no runtime channel to flip the sandbox on/off after boot. Set to `true` only on a successful `initialize`; stays `false` after resetAsrtSandbox.
 let active = false;
 let sandboxInitializationPending = false;
+let windowsWrapResetRequired = false;
 let sandboxResetPending: Promise<void> | undefined;
 // Set with `active` when extensions run in containers and the wrap is only the egress proxy (and, on macOS, the
 // terminal's sandbox): Windows under its container plan, macOS once its holder route is on. The wrap then never counts
@@ -3102,6 +3103,7 @@ async function discardFailedAsrtInitialization(
   if (SandboxManager === undefined) return;
   try {
     logResetRows(await SandboxManager.reset());
+    windowsWrapResetRequired = false;
     markSrtWinRuntimeReleased();
   } catch (error) {
     logResetRows(failedResetReport(error));
@@ -3235,6 +3237,7 @@ async function initializeSandboxRuntime(
   const runtime = trustedSettings.windows?.externalConfinement !== true ? await loadWindowsSandboxRuntime() : undefined;
   const SandboxManager = runtime?.SandboxManager;
   startupSignal?.throwIfAborted();
+  if (SandboxManager !== undefined) windowsWrapResetRequired = true;
   const backgroundInitialization = process.platform === "win32"
     && trustedSettings.windows?.backgroundInitialization === true
     && trustedSettings.windows.externalConfinement !== true;
@@ -4287,9 +4290,8 @@ async function resetSandboxRuntime(): Promise<void> {
   active = false;
   loadedSandboxManagerForRelease = undefined;
   holderConfinementIsExternal = false;
-  const containerOnly = wrapRuntimeAbsent();
   clearPosixRelayCapability();
-  for (const unsubscribe of posixViolationSubscriptions) unsubscribe();
+  for (const unsubscribe of violationSubscriptions) unsubscribe();
   containerOnlyConfig = undefined;
   // Reset base settings and live socket holders so reinitialization cannot inherit stale allowances.
   _baseTrustedSettings = undefined;
@@ -4309,7 +4311,7 @@ async function resetSandboxRuntime(): Promise<void> {
     try {
       await stopEgressRelayService();
     } finally {
-      if (!containerOnly) await resetWrapRuntime();
+      if (windowsWrapResetRequired) await resetWrapRuntime();
     }
   } finally {
     // The runtime release ended every grant; what a writer left at a watched name is moved before the watches are dropped.
@@ -4333,6 +4335,7 @@ async function resetWrapRuntime(): Promise<void> {
   const SandboxManager = await loadSandboxManager();
   try {
     logResetRows(await SandboxManager.reset());
+    windowsWrapResetRequired = false;
     markSrtWinRuntimeReleased();
   } catch (error) {
     logResetRows(failedResetReport(error));
@@ -4344,7 +4347,7 @@ async function resetWrapRuntime(): Promise<void> {
 // Windows the session's ACEs are revoked and restored now rather than by the next boot's recovery. A failure propagates to the caller's shutdown outcome.
 export async function releaseAsrtSandboxForExit(): Promise<void> {
   // An initializing owner can already hold proxies or bridges without an active capability.
-  if (active || sandboxInitializationPending || sandboxResetPending !== undefined || posixViolationSubscriptions.size > 0) {
+  if (active || sandboxInitializationPending || sandboxResetPending !== undefined || violationSubscriptions.size > 0) {
     await resetAsrtSandbox();
   }
 }
@@ -4401,23 +4404,14 @@ export interface AsrtViolationRecord {
   readonly timestamp: Date;
 }
 
-// Subscribe to ASRT's violation store. The listener receives the store's whole retained tail on every change (and once at subscription), not only the new entries; the caller tells new ones apart by identity, since the store keeps the same objects while they are retained.
+// Replay the relay's retained tail on subscribe and on every change, preserving record identity.
 export async function subscribeAsrtViolations(
   listener: (violations: readonly AsrtViolationRecord[]) => void,
 ): Promise<() => void> {
   const offRelay = subscribeEgressRelayViolations(listener);
-  if (process.platform !== "win32") {
-    const unsubscribe = () => {
-      posixViolationSubscriptions.delete(unsubscribe);
-      offRelay();
-    };
-    posixViolationSubscriptions.add(unsubscribe);
-    return unsubscribe;
-  }
-  const SandboxManager = await loadSandboxManager();
-  const offStore = SandboxManager.getSandboxViolationStore().subscribe(listener);
-  return () => {
-    offRelay();
-    offStore();
+  const unsubscribe = () => {
+    if (violationSubscriptions.delete(unsubscribe)) offRelay();
   };
+  violationSubscriptions.add(unsubscribe);
+  return unsubscribe;
 }
