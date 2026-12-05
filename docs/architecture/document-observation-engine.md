@@ -73,19 +73,25 @@ for the app only at the platform's standard locations, never on PATH:
 - macOS: `/Applications/LibreOffice.app`, then `~/Applications/LibreOffice.app`.
 - Windows remains unsupported. The session readiness check uses the POSIX single-instance pipe.
 - Linux: `/usr/lib/libreoffice` or `/usr/lib64/libreoffice`, with `soffice` and
-  `unopkg` under `program`. The owner picked “조건부로 켬” (2026-11-28) and
-  described the installed app as “크롬을 설치하는 것처럼”. Ave starts the
-  system-installed app unconfined, as on macOS. It offers the engine and starts
-  it only while this boot’s ASRT Linux runtime probe confirms that the pinned
-  AF_UNIX seccomp helper (`apply-seccomp`) is present and working. Ave hashes
-  the opened helper and takes its file identity from the same descriptor.
-  Before and after the probe, at engine decisions, and before spawn, Ave
-  checks that the live wrapper configuration still names that file identity.
-  The wrapper executes the helper by path inside its namespace and has no
-  interface for executing the verified descriptor. A same-user replacement
-  between the last check and execution is a known limit. If the proof fails
-  or stops matching, the status is `unsupported` with
-  `linux-socket-filter-unavailable`, and Ave refuses installation and launch.
+  `unopkg` under `program`. Ave starts the system-installed app unconfined, as
+  on macOS. It offers and starts the engine only with current MXC filter
+  proof for every applicable route. At least one route must qualify.
+  Requesting shell confinement requires the agent-shell proof. Requesting
+  extension confinement or having an active offline inference holder requires
+  the holder proof. A requested route without proof blocks the engine even
+  when another route has passed.
+
+  The shell and holder boot checks exercise the pinned AF_UNIX seccomp helper
+  (`apply-seccomp`). Ave binds the launcher and helper to their pins and file
+  identities at boot and rechecks those identities at each engine decision
+  and before a confined launch. The launcher executes the helper by path.
+  A same-user replacement between the launch check and execution is a known
+  limit. Missing proof or changed programs result in `unsupported` with
+  `linux-socket-filter-unavailable` and prevent installation and launch.
+
+An approved command running on the host route can reach the office pipe.
+This includes a [host-route command block](architecture.md#host-terminals-and-conversation-shells)
+(G2) and an explicit `executionMode: "host"` command.
 
 On aarch64 with LibreOffice 24.2.7, the live
 `/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_*` socket was refused with `EPERM` at
@@ -96,7 +102,7 @@ unavailable. Bubblewrap namespaces alone allowed the connection, so seccomp
 provides the pipe boundary. x64 relies on the same filter with its own binary
 pin. The office pipe was measured on aarch64.
 
-The old Linux x64 payload remains removable, including when the boot probe
+The old Linux x64 payload remains removable, including when the filter proof
 fails. Its schema 2 receipt must match the earlier release identity, slot name,
 and digests. The slot must be a plain private directory in the namespace.
 The status carries `legacyPayload` and the card offers "Uninstall engine".

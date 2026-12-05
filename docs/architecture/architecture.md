@@ -3581,8 +3581,9 @@ a carved folder until they restart (the tree's disclosed limit).
 
 ### Linux agent shells in containers
 
-Bash and PowerShell use the pinned Linux container launcher. Hooks,
-extensions, MCP servers and the workspace terminal use the existing wrap.
+Bash and PowerShell use the pinned Linux container launcher when the shell
+route is proven. Confined hooks, extensions and MCP servers use the Linux
+holder route. The user-owned workspace terminal runs on the host.
 Each tool invocation gives the launcher a private request under the verified
 runtime root. The launcher builds the bubblewrap arguments, sets up the
 network namespace and proxy firewall, and owns its child processes. Ave
@@ -3858,10 +3859,13 @@ needs the control through the bridge, `ENETUNREACH` for IPv4 (and IPv6 or
 structural absence), no TCP or UDP arrival at the host's address with the
 arrival control passed, and only `lo`; anything less is `unknown`.
 
+Local inference uses the proven offline Linux holder. Until that route is
+proven, inference is refused with `local-runtime-unavailable`.
+
 **Limits.** A file deny binds the file present at spawn (above). A revocation
 between the gate and the ready byte is caught by the post-start recheck, which
-stops the holder. Local inference stays on the existing offline sandbox on
-Linux. Known limits, recorded rather than closed:
+stops the holder. Linux holder limits include the following.
+
 - **Write-deny globs (R3/A5).** bwrap binds literal paths, so a user write-deny
   glob cannot rank as a row: while one is set every Linux shell command and every
   holder start is refused (`pattern-row`), never asked. A literal deny works.
@@ -3874,9 +3878,10 @@ Linux. Known limits, recorded rather than closed:
   `/usr/bin/timeout` and `/usr/bin/unshare` by absolute path. A host without
   them there (NixOS) reports `tools-missing` and every extension start asks,
   as on any host where the route is unproven.
-- **Document engine.** LibreOffice runs as the app the user installed.
-  The [document engine design](document-observation-engine.md#optional-installation)
-  records the Linux boot gate and the measurements of the office pipe boundary.
+- **Document engine.** The system-installed app runs unconfined. Before
+  offering or starting it, Ave requires current proof of the pinned filter
+  from every applicable Linux confinement route. See the
+  [document engine design](document-observation-engine.md#optional-installation).
 
 ### Windows agent shells in Microsoft Execution Containers
 
