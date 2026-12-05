@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import * as vendor from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sand
 import * as ave from "../windows-fs-policy.js";
 import type { WindowsAdmission } from "../sandbox-config-types.js";
 import { normalizeCaseForComparison } from "../sandbox-path-spelling.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
 
 function outcome(call: () => unknown) {
   try {
@@ -180,6 +182,8 @@ describe("Windows filesystem policy parity", () => {
   });
 });
 describe.runIf(process.platform === "win32")("Windows filesystem-backed path policy parity", () => {
+  const requireNativeCases = process.env.AVE_REQUIRE_SANDBOX_CASES === "1"
+    || (process.env.GITHUB_ACTIONS === "true" && Boolean(process.env.AVE_WINDOWS_TEST_SHARD));
   let root: string;
   const at = (...parts: string[]) => join(root, ...parts);
   beforeAll(() => {
@@ -220,6 +224,76 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
         () => vendor.expandWindowsFsPaths(input, { mode }),
       ).value,
     ).toEqual(expected());
+  });
+
+  it("expands and ranks a real Windows short-name alias", ({ skip }) => {
+    const longName = "LongDirectoryForPolicy";
+    const longDir = at(longName);
+    const target = join(longDir, "match.txt");
+    mkdirSync(longDir);
+    writeFileSync(target, "");
+    if (requireNativeCases) execFileSync(win32SystemBinary("fsutil"), ["file", "setshortname", longDir, "LONGDI~1"]);
+
+    const listing = execFileSync(win32SystemBinary("cmd"), ["/d", "/c", "dir /a:d /x"], { cwd: root, encoding: "utf8" });
+    const row = listing.split(/\r?\n/u).find((line) => line.trimEnd().endsWith(` ${longName}`));
+    expect(row, "The native directory listing must contain the fixture").toBeDefined();
+    const alias = row?.trim().split(/\s+/u).at(-2);
+    if (requireNativeCases) expect(alias).toBe("LONGDI~1");
+    if (alias === undefined || alias === "<DIR>") {
+      return skip(`8.3 name generation is disabled for newly created directories on ${win32.parse(root).root}`);
+    }
+    const shortDir = at(alias);
+    expect(realpathSync.native(shortDir)).toBe(longDir);
+    const expanded = expectParity(
+      () => ave.expandWindowsFsPaths([join(shortDir, "*.txt")], { mode: "deny" }),
+      () => vendor.expandWindowsFsPaths([join(shortDir, "*.txt")], { mode: "deny" }),
+    ).value;
+    expect(expanded).toEqual([join(shortDir, "match.txt")]);
+    const lists = { allowRead: [], allowWrite: [target], denyRead: [], denyWrite: [shortDir], credentialDeny: [] };
+    expect(expectParity(() => ave.rankWindowsFsAccess(lists), () => vendor.rankWindowsFsAccess(lists)).value)
+      .toMatchObject({ grantRead: [target], grantWrite: [], denyWrite: [shortDir] });
+  });
+
+  it("expands a native UNC deny glob over the loopback admin share", ({ skip }) => {
+    const { root: drive } = win32.parse(root);
+    const uncShare = `\\\\localhost\\${drive[0]}$\\`;
+    if (requireNativeCases) expect(drive.toUpperCase()).toBe("C:\\");
+    if (!existsSync(uncShare)) {
+      const reason = `Admin share ${uncShare} is unreachable`;
+      if (requireNativeCases) throw new Error(reason);
+      return skip(reason);
+    }
+    const uncRoot = win32.join(uncShare, root.slice(drive.length));
+    const paths = [win32.join(uncRoot, "*.txt")];
+    expect(expectParity(
+      () => ave.expandWindowsFsPaths(paths, { mode: "deny" }),
+      () => vendor.expandWindowsFsPaths(paths, { mode: "deny" }),
+    ).value).toEqual([win32.join(uncRoot, "Top.TXT")]);
+  });
+
+  it("expands an existing extended-length drive path", () => {
+    const target = at("nested", "Second.txt");
+    const extended = `\\\\?\\${target}`;
+    expect(existsSync(extended)).toBe(true);
+    expect(expectParity(
+      () => ave.expandWindowsFsPaths([extended], { mode: "grant" }),
+      () => vendor.expandWindowsFsPaths([extended], { mode: "grant" }),
+    ).value).toEqual([target]);
+  });
+
+  it("preserves dollar sequences in the profile path as an intentional parity divergence", () => {
+    const profile = at("A$&B$1C$$D");
+    const target = join(profile, "data");
+    mkdirSync(target, { recursive: true });
+    vi.stubEnv("USERPROFILE", profile);
+    try {
+      const paths = ["%USERPROFILE%\\data"];
+      expect(ave.expandWindowsFsPaths(paths, { mode: "deny" })).toEqual([target]);
+      // String replacement interprets dollar sequences in the profile path as substitution syntax.
+      expect(vendor.expandWindowsFsPaths(paths, { mode: "deny" })).toEqual([at("A%USERPROFILE%B$1C$D", "data")]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("matches case-differing duplicate behavior", () => {

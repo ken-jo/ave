@@ -1,4 +1,4 @@
-// Sandbox runtime package types stay here on purpose: this module builds or feeds a package config. They go when the package dependency goes.
+// Resolve Windows stamp targets from the host-owned filesystem policy.
 import type { AdmittedWindowsEntry, FilesystemConfig, FilesystemPathEntry } from "./sandbox-config-types.js";
 import { admittedWindowsEntry, expandWindowsFsPaths } from "./windows-fs-policy.js";
 import { win32 } from "node:path";

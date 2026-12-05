@@ -341,11 +341,12 @@ describe("hosted write policy spellings", () => {
       const grantedWrites = (target: string, denies: readonly string[]): string[] => rankWindowsFsAccess({
         allowRead: [], allowWrite: [driveFixture.toHost(target)], denyRead: [], denyWrite: denies, credentialDeny: [],
       }).grantWrite;
-      const patternDeny = expandWindowsFsPaths([driveFixture.toHost(join(root, "pattern*"))], { mode: "deny" });
-      expect(patternDeny.length).toBeGreaterThan(0);
+      // The mocked filesystem translates the drive path when the walker reads it.
+      const patternDeny = expandWindowsFsPaths([join(root, "pattern*")], { mode: "deny" }).map(driveFixture.toHost);
+      expect(patternDeny).toContain(driveFixture.toHost(join(root, "pattern-files")));
       const patternProbe = join(root, "pattern-files", "key");
       expect(grantedWrites(patternProbe, patternDeny), JSON.stringify({ patternDeny, probe: driveFixture.toHost(patternProbe) })).toEqual([]);
-      const literalDeny = expandWindowsFsPaths([{ path: driveFixture.toHost(join(literalRoot, ".vscode")), literal: true }], { mode: "deny" });
+      const literalDeny = expandWindowsFsPaths([{ path: join(literalRoot, ".vscode"), literal: true }], { mode: "deny" }).map(driveFixture.toHost);
       expect(grantedWrites(join(literalRoot, ".vscode"), literalDeny)).toEqual([]);
       const bracketSibling = join(root, "literal1", "temp-directory", ".vscode");
       expect(grantedWrites(bracketSibling, literalDeny)).toEqual([driveFixture.toHost(bracketSibling)]);

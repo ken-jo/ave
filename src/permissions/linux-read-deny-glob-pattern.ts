@@ -3,7 +3,7 @@ import { createLogger } from "../lib/logger.js";
 
 const log = createLogger("linux-read-deny-glob");
 
-export enum GlobTokenKind {
+enum GlobTokenKind {
   /** Characters that stand for themselves, none of them a separator. */
   Text = "text",
   /** `/` */
@@ -19,7 +19,7 @@ export enum GlobTokenKind {
   /** `[abc]`, `[a-z]`: one character of a set. */
   Set = "set",
 }
-export type GlobToken =
+type GlobToken =
   | {
       kind: GlobTokenKind.Text;
       text: string;
@@ -69,7 +69,7 @@ const SEPARATOR = "/".charCodeAt(0);
  * - Of a run of `*`, the last two go with a `/` that follows. Two or more of
  *   the rest are a `**`.
  */
-export function parseGlob(pattern: string): GlobToken[] {
+function parseGlob(pattern: string): GlobToken[] {
   const tokens: GlobToken[] = [];
   let textStart = 0;
   const endText = (at: number) => {
@@ -175,7 +175,7 @@ function escapeRegexLiteral(text: string) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 /** The regular expression for what `token` matches. */
-export function globTokenToRegex(token: GlobToken) {
+function globTokenToRegex(token: GlobToken) {
   switch (token.kind) {
     case GlobTokenKind.Text:
       return escapeRegexLiteral(token.text);

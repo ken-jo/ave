@@ -118,6 +118,26 @@ describe.each(["win32", "linux"] as const)("relay violation subscription on %s",
     ]);
   });
 
+  it("rolls back a failed replay before reset and re-init", async () => {
+    const first = await startRelay();
+    first.recordRefusal("before-reset.example", 443, "blocked");
+    const failed = vi.fn<(tail: ViolationTail) => void>(() => { throw new Error("replay failed"); });
+    await expect(subscribeAsrtViolations(failed)).rejects.toThrow("replay failed");
+    expect(failed).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ line: "deny network-outbound before-reset.example:443 (blocked)" }),
+    ]);
+    await resetAsrtSandbox();
+
+    const fresh = vi.fn<(tail: ViolationTail) => void>();
+    await subscribeAsrtViolations(fresh);
+    const retry = await startRelay();
+    retry.recordRefusal("after-reset.example", 443, "blocked");
+    expect(fresh).toHaveBeenLastCalledWith([
+      expect.objectContaining({ line: "deny network-outbound after-reset.example:443 (blocked)" }),
+    ]);
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
   it("tears down a live subscription on exit before sandbox initialization", async () => {
     const listener = vi.fn<(tail: ViolationTail) => void>();
     await subscribeAsrtViolations(listener);

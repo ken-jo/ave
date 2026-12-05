@@ -33,6 +33,8 @@ describe.skipIf(shouldSkipNativeSandboxTests())("sandbox control-file write boun
     root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-control-writes-")));
     userData = join(root, "desktop-data");
     vi.stubEnv("AVE_HOME", join(root, "ave"));
+    // The runtime root established in beforeAll must use the same base in every case.
+    vi.stubEnv("AVE_TEST_SANDBOX_BASE", root);
     mkdirSync(join(root, "ave", "config"), { recursive: true, mode: 0o700 });
     await initializeRequiredPosixShell({ allowedDomains: [], userDataDir: userData });
   });
