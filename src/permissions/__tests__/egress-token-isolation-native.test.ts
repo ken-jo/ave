@@ -79,7 +79,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       const first = runNativePosixShell({
         cwd, toolUseId: "first-shell",
         beforeStart: port => { firstPort = port; },
-        command: `${ownRoute("first.invalid")}; for ((i=0; i<30; i++)); do [ ! -f release-first ] || exit 0; sleep 1; done; exit 1`,
+        command: `${ownRoute("first.invalid")}; i=0; while [ "$i" -lt 30 ]; do [ ! -f release-first ] || exit 0; sleep 1; i=$((i + 1)); done; exit 1`,
       });
       try {
         await Promise.race([
