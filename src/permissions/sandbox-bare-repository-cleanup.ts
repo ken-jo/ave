@@ -3,7 +3,7 @@ import { dirname, join, sep } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { createSandboxQuarantine } from "./sandbox-quarantine.js";
-import { isGrantPathWithin, restrictSandboxGitControlSnapshot, SANDBOX_BARE_REPOSITORY_ENTRIES, SandboxGitWriteRootChangedError, snapshotSandboxGitControls, type SandboxGitControlSnapshot } from "./sandbox-write-policy.js";
+import { isGrantPathWithin, rescanSandboxGitControls, restrictSandboxGitControlSnapshot, SANDBOX_BARE_REPOSITORY_ENTRIES, SandboxGitWriteRootChangedError, snapshotSandboxGitControls, type SandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 
 const log = createLogger("sandbox-bare-repository-cleanup");
 
@@ -15,15 +15,27 @@ function entryAt(path: string): ReturnType<typeof lstatSync> | undefined {
   }
 }
 
-/** Give each holder write root its own cleanup outcome. An overlapping root must also retain its identity: traversing
- * a replaced descendant or sweeping through a replaced ancestor would cross the admitted boundary. */
+function pathsOverlap(left: string, right: string): boolean {
+  return isGrantPathWithin(left, right) || isGrantPathWithin(right, left);
+}
+
+/** Assign sweeps by physical write scope and retain the dependencies from the joint admission snapshot. */
 export async function prepareHolderGitCleanup(writeRoots: readonly string[], commandId: string, initial: SandboxGitControlSnapshot) {
   const { roots } = initial;
   return Promise.all(writeRoots.map(async root => {
-    const overlapping = [...roots].filter(([path]) => isGrantPathWithin(root, path) || isGrantPathWithin(path, root));
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], commandId, initial);
+    const before = restrictSandboxGitControlSnapshot(initial, [root], undefined, { includeInboundStores: true });
+    const localStores = [...before.stores.keys()].filter(store => !before.isPathExcluded?.(store) && pathsOverlap(root, store));
+    // A scan may traverse overlapping grants, including through a metadata store above this root.
+    const overlapping = [...roots].filter(([path]) => pathsOverlap(root, path)
+      || localStores.some(store => pathsOverlap(store, path)));
+    const linkedStores = [...initial.markerStores].flatMap(([marker, stores]) =>
+      isGrantPathWithin(root, marker) ? stores.filter(store => !initial.isPathExcluded?.(store)) : []);
+    const requiredRoots = [...roots.keys()].filter(path => path !== root
+      && linkedStores.some(store => pathsOverlap(path, store)));
+    const cleanup = await prepareGitControlSweep(before, commandId);
     return {
       root,
+      requiredRoots,
       sweep(): string | undefined {
         for (const [path, identity] of overlapping) {
           const current = entryAt(path);
@@ -42,14 +54,18 @@ export async function prepareHolderGitCleanup(writeRoots: readonly string[], com
 export async function prepareSandboxBareRepositoryCleanup(
   writeRoots: readonly string[], commandId: string, initial?: SandboxGitControlSnapshot,
 ): Promise<() => string | undefined> {
+  if (writeRoots.length === 0) return () => undefined;
   const before = initial ? restrictSandboxGitControlSnapshot(initial, writeRoots) : snapshotSandboxGitControls(writeRoots);
+  return prepareGitControlSweep(before, commandId);
+}
+
+async function prepareGitControlSweep(before: SandboxGitControlSnapshot, commandId: string): Promise<() => string | undefined> {
   const roots = [...before.bareRoots].flatMap(root => {
     const identity = before.roots.get(root);
     if (identity?.kind !== "directory") return [];
     const names = [...SANDBOX_BARE_REPOSITORY_ENTRIES, "hooks"];
     return [{ root, identity, absent: names.filter(name => before.entries.get(join(root, name)) === undefined) }];
   });
-  if (writeRoots.length === 0) return () => undefined;
   const quarantine = await createSandboxQuarantine(commandId);
   let swept = false;
   return () => {
@@ -76,7 +92,7 @@ export async function prepareSandboxBareRepositoryCleanup(
       }
     }
     try {
-      const after = snapshotSandboxGitControls(writeRoots, before);
+      const after = rescanSandboxGitControls(before);
       for (const [path, identity] of after.entries) {
         if (before.isPathExcluded?.(path)) continue;
         const replacedControl = after.replacedMarkers.has(path) && (after.markers.has(path) || after.stores.has(path));

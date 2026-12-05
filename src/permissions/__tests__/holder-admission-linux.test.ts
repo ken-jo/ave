@@ -156,6 +156,52 @@ describe("a Linux holder start that fails after its ready byte", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["unchanged", "directory", "symlink"] as const)(
+    "sweeps cross-root Git metadata before releasing holds when the store root is %s", async (storeRootState) => {
+      vi.stubEnv("AVE_HOME", join(folder, "host"));
+      const checkout = join(folder, "checkout");
+      const storage = join(folder, "storage");
+      const store = join(storage, "metadata");
+      mkdirSync(checkout);
+      mkdirSync(store, { recursive: true });
+      const marker = join(checkout, ".git");
+      writeFileSync(marker, `gitdir: ${store}\n`);
+      writeFileSync(join(store, "HEAD"), "ref: refs/heads/main\n");
+      fake.writeRoots.push(checkout, storage);
+      const holder = await start();
+      expect(isHostGitWorkspaceAvailable(checkout)).toBe(false);
+      expect(isHostGitWorkspaceAvailable(storage)).toBe(false);
+
+      const storeControl = join(store, "config.worktree");
+      writeFileSync(storeControl, "new store control");
+      const nestedMarker = join(checkout, "nested", ".git");
+      mkdirSync(nestedMarker, { recursive: true });
+      const retired = join(folder, "retired");
+      if (storeRootState !== "unchanged") {
+        renameSync(storage, retired);
+        const replacement = storeRootState === "directory" ? storage : join(folder, "replacement");
+        mkdirSync(join(replacement, "metadata"), { recursive: true });
+        writeFileSync(join(replacement, "metadata", "config.worktree"), "replacement control");
+        if (storeRootState === "symlink") symlinkSync(replacement, storage, "dir");
+      }
+
+      await expect(holder.dispose()).resolves.toEqual({ code: 0, signal: null });
+      expect(fake.release).toHaveBeenCalledOnce();
+      expect(existsSync(nestedMarker)).toBe(false);
+      expect(readFileSync(marker, "utf8")).toBe(`gitdir: ${store}\n`);
+      if (storeRootState === "unchanged") {
+        expect(existsSync(storeControl)).toBe(false);
+        expect(isHostGitWorkspaceAvailable(checkout)).toBe(true);
+        expect(isHostGitWorkspaceAvailable(storage)).toBe(true);
+      } else {
+        expect(readFileSync(storeControl, "utf8")).toBe("replacement control");
+        expect(readFileSync(join(retired, "metadata", "config.worktree"), "utf8")).toBe("new store control");
+        expect(isHostGitWorkspaceAvailable(checkout)).toBe(false);
+        expect(isHostGitWorkspaceAvailable(storage)).toBe(false);
+      }
+    },
+  );
+
   it.skipIf(process.platform === "win32")("keeps an unchanged root held if its quarantine fails after verified exit", async () => {
     vi.stubEnv("AVE_HOME", join(folder, "host"));
     const root = join(folder, "write");
