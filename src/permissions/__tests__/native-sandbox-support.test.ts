@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
 const runtime = vi.hoisted(() => ({ initialize: vi.fn(), active: false }));
 const detector = vi.hoisted(() => ({ support: { state: "available" }, entry: "" }));
@@ -19,12 +20,30 @@ vi.mock("../mxc-macos.js", () => ({
   },
 }));
 vi.mock("../mxc-runtime-root.js", () => ({ establishMxcRuntimeRoot: vi.fn() }));
+vi.mock("../mxc-linux.js", () => ({ detectHostMxcLinuxShellSupport: async () => ({ state: "available" }) }));
 
 import { detectNativePosixShellSupport, initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { sandboxCasesRun } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { mxcShellSupervisorLocation } from "../mxc-shell-supervisor-client.js";
 
 describe("native sandbox enforcement prerequisites", () => {
+  const runBase = process.env.AVE_TEST_SANDBOX_BASE;
+
+  it("uses the Linux scratch base during a native case", async () => {
+    const platform = process.platform;
+    setProcessPlatform("linux");
+    try {
+      await expect(detectNativePosixShellSupport()).resolves.toMatchObject({ platform: "linux", support: { state: "available" } });
+      expect(process.env.AVE_TEST_SANDBOX_BASE).not.toBe(runBase);
+    } finally {
+      setProcessPlatform(platform);
+    }
+  });
+
+  it("restores the run base for the following case in the same file", () => {
+    expect(process.env.AVE_TEST_SANDBOX_BASE).toBe(runBase);
+  });
+
   it.each(["darwin", "linux"] as const)("requires %s enforcement by default and in CI", (platform) => {
     expect(shouldSkipNativeSandboxTests(platform, {})).toBe(false);
     expect(shouldSkipNativeSandboxTests(platform, { AVE_SKIP_NATIVE_SANDBOX_TESTS: "1" })).toBe(true);
