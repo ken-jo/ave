@@ -75,6 +75,7 @@ import type { ExtensionStartPresentation } from "./extension-start-consent.js";
 import type { PluginWorkerControl } from "../plugins/public-contract.js";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { assertMxcHolderLifetimeAdmissionOpen, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
+import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
@@ -735,9 +736,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (failures.length) throw new MxcProcessCleanupError("Extension tree cleanup is unverified", { cause: new AggregateError(failures) });
       await cwdHold?.release();
       await dataHold?.release();
-      await lease?.close();
-      // Guarded, not optional-chained: elsewhere the release below runs in the same turn as on main.
-      if (linuxStaging) await linuxStaging.remove();
+      const staging = linuxStaging;
+      if (staging) await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), staging.remove]);
+      else await lease?.close();
       egress.release();
       // Holder release is a detection point. A holder has no command result: the next sandboxed command's result carries the receipt.
       try {
@@ -785,7 +786,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     // A macOS or Linux holder whose stop is unverified keeps its port or socket bound and refusing until quit.
     let proxyUrl = "";
     if (linuxAdmission !== undefined) {
-      // The proxy socket lives in the holder's own staging folder under the runtime root (design 2.2).
+      // The holder owns its staging folder and a separate short path for its proxy socket.
       linuxStaging = await linuxAdmission.createLinuxHolderStaging();
       lease = await openMxcEgressSocketLease(egress.token, () => withLocalityDecision(assertHolder),
         { holdPortAfterRelease: true, socketPath: linuxStaging.socketPath });
@@ -817,7 +818,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         label: spec.label, route: linuxRoute, rows: linuxRows, staging,
         argv: [spec.command, ...spec.args], cwd: spec.cwd,
         env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
-        proxySocket: staging.socketPath, commandId: egress.token,
+        proxySocket: "staging", commandId: egress.token,
         assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
         recheck: () => withLocalityDecision(() => {
           recheck("before native creation");

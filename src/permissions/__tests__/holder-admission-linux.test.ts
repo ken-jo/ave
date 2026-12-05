@@ -1,8 +1,8 @@
 // What a Linux holder start does when a step after its ready byte fails (review #764 P2-3): the holder is stopped
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
@@ -10,8 +10,14 @@ const fake = vi.hoisted(() => ({
   releaseForeignClaims: vi.fn(async (): Promise<void> => {}),
   release: vi.fn(async (): Promise<void> => {}),
   dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
+  runtimeRoot: vi.fn<() => string>(),
+  built: vi.fn<(proxySocket: unknown) => void>(),
 }));
 
+vi.mock("../mxc-runtime-root.js", async (actual) => ({
+  ...await actual<typeof import("../mxc-runtime-root.js")>(),
+  requireMxcContainerStartRoot: fake.runtimeRoot,
+}));
 vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-placeholders.js")>(),
   holdMxcLinuxPlaceholders: async () => ({
@@ -22,7 +28,7 @@ vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
 }));
 vi.mock("../mxc-linux.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux.js")>(),
-  buildBubblewrapHolderRequest: () => ({ process: { cwd: "/" } }),
+  buildBubblewrapHolderRequest: (input: { proxySocket: unknown }) => { fake.built(input.proxySocket); return { process: { cwd: "/" } }; },
 }));
 vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-holder-launch.js")>(),
@@ -31,8 +37,54 @@ vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   startLinuxHolder: async () => ({ process: { pid: 1 }, confinement: "linux-container", dispose: fake.dispose }),
 }));
 
-const { startLinuxContainerHolder } = await import("../holder-admission-linux.js");
+const { createLinuxHolderStaging, startLinuxContainerHolder } = await import("../holder-admission-linux.js");
 const { ContainerPlaceholderChangedError } = await import("../mxc-linux-placeholders.js");
+
+it.skipIf(process.platform === "win32")("removes holder staging even if the short socket directory cannot be removed", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ave-admission-linux-"));
+  fake.runtimeRoot.mockReturnValue(base);
+  const run = await createLinuxHolderStaging();
+  const socketDir = dirname(run.socketPath);
+  const leftover = join(socketDir, "leftover");
+  try {
+    writeFileSync(leftover, "");
+    await expect(run.remove()).rejects.toMatchObject({
+      name: "AggregateError", errors: [expect.objectContaining({ code: "ENOTEMPTY" })],
+    });
+    expect(existsSync(run.folder)).toBe(false);
+    expect(existsSync(leftover)).toBe(true);
+  } finally {
+    rmSync(leftover, { force: true });
+    await run.remove();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")("keeps an online holder's proxy path within budget with a long runtime root", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ave-admission-linux-"));
+  const runtime = join(base, "deep-cache-".repeat(12));
+  mkdirSync(runtime);
+  fake.runtimeRoot.mockReturnValue(runtime);
+  const runs: Awaited<ReturnType<typeof createLinuxHolderStaging>>[] = [];
+  try {
+    const first = await createLinuxHolderStaging();
+    runs.push(first);
+    const second = await createLinuxHolderStaging();
+    runs.push(second);
+    expect(first.socketPath).not.toBe(second.socketPath);
+    for (const run of runs) {
+      expect(dirname(run.folder)).toBe(runtime);
+      expect(Buffer.byteLength(run.socketPath)).toBeLessThanOrEqual(103);
+      expect(statSync(dirname(run.socketPath)).mode & 0o777).toBe(0o700);
+    }
+    await first.remove();
+    expect(existsSync(dirname(second.socketPath))).toBe(true);
+  } finally {
+    for (const run of runs) await run.remove();
+    rmSync(base, { recursive: true, force: true });
+  }
+  for (const run of runs) expect(existsSync(dirname(run.socketPath))).toBe(false);
+});
 
 describe("a Linux holder start that fails after its ready byte", () => {
   let folder: string;
@@ -48,7 +100,7 @@ describe("a Linux holder start that fails after its ready byte", () => {
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
     rows: { model: {} as never, lookups: {} as never, gitControlSnapshot: undefined, writeRoots: [] },
-    staging: { folder, socketPath: join(folder, "proxy.sock"), remove: async () => {} },
+    staging: { folder },
     argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
   });
@@ -71,6 +123,34 @@ describe("a Linux holder start that fails after its ready byte", () => {
     fake.validate.mockImplementation(() => { throw new ContainerPlaceholderChangedError("/w/.vscode"); });
     await expect(start()).rejects.toMatchObject({ reason: "integrity" });
     expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  // Row O-01 (round 10): the online endpoint is read from the staging, so only what was created together is paired.
+  it.skipIf(process.platform === "win32")("O-01 takes an online holder's proxy socket from its own staging, and refuses a staging paired with another's socket", async () => {
+    fake.runtimeRoot.mockReturnValue(folder);
+    const own = await createLinuxHolderStaging();
+    const other = await createLinuxHolderStaging();
+    const online = (staging: Parameters<typeof startLinuxContainerHolder>[0]["staging"]) => startLinuxContainerHolder({
+      label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
+        bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
+      rows: { model: {} as never, lookups: {} as never, gitControlSnapshot: undefined, writeRoots: [] },
+      staging, argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "staging", commandId: "c", assertGrants: () => {}, recheck: () => {},
+      signal: new AbortController().signal,
+    });
+    try {
+      const refusal = "the holder's staging is not one this process created with a proxy socket";
+      // A genuine, live allocation of another staging, beside this staging's folder.
+      await expect(online({ ...own, sockets: other.sockets, socketPath: other.socketPath })).rejects.toThrow(refusal);
+      await expect(online({ folder: own.folder })).rejects.toThrow(refusal);
+      expect(fake.built).not.toHaveBeenCalled();
+      expect(fake.dispose).not.toHaveBeenCalled();
+      // The staging itself: the request is built with the allocation that staging owns.
+      await expect(online(own)).resolves.toMatchObject({ confinement: "linux-container" });
+      expect(fake.built.mock.calls).toEqual([[own.sockets]]);
+    } finally {
+      await own.remove();
+      await other.remove();
+    }
   });
 
   it("returns the holder when both steps pass (control)", async () => {

@@ -30,6 +30,17 @@ describe('local embedding runtime gate', () => {
     state.plan = plan;
     expect(refusal()).toBe('local-runtime-unavailable');
   });
+  it('refuses Linux inference without offline proof even when the legacy wrap is active', () => {
+    setProcessPlatform('linux');
+    expect(refusal()).toBe('local-runtime-unavailable');
+  });
+  it('allows Linux inference with offline proof independently of the extension plan', () => {
+    setProcessPlatform('linux');
+    state.confined = false;
+    state.holder = true;
+    state.plan = { readiness: 'rejected', selectedBackend: 'none' };
+    expect(refusal()).toBeUndefined();
+  });
   it('allows macOS local inference in an offline holder once the holder route is proven, whatever the extension plan', () => {
     setProcessPlatform('darwin');
     state.confined = false;

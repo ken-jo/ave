@@ -61,6 +61,12 @@ export interface LinuxWrapFilesystem {
   readonly denyWrite?: readonly string[];
 }
 
+// A directory every wrap must hide, and what to call it when the generated mounts do not.
+export interface LinuxWrapRequiredMask {
+  readonly path: string;
+  readonly what: string;
+}
+
 interface WrapperOption {
   readonly option: string;
   readonly operands: readonly string[];
@@ -153,10 +159,24 @@ function replayShadowedWrap(command: string, filesystem: LinuxWrapFilesystem): s
   return `${command.slice(0, words[1]!.start)}${optionText} ${command.slice(words[index]!.start)}`;
 }
 
+// Prove a required mask on the mounts the wrapper will make, in their order: the last mount at or above the directory is a tmpfs, and nothing is mounted beneath it. The backend mounts nothing for a deny whose target is absent, and skips one an ancestor's tmpfs already hides, so the configuration naming the directory proves neither; the generated mounts do. A wrapper that mounts nothing at or above the directory shows none of the host there.
+function assertRequiredMasks(mounts: readonly { readonly option: string; readonly identity: string }[], required: readonly LinuxWrapRequiredMask[]): void {
+  for (const { path, what } of required) {
+    const identity = mountIdentity(path);
+    let exposed = false;
+    for (const mount of mounts) {
+      if (isAtOrUnder(identity, mount.identity)) exposed = mount.option !== "--tmpfs";
+      else if (isAtOrUnder(mount.identity, identity)) throw new Error(`Linux sandbox wrapper mounts inside ${what}: ${path}`);
+    }
+    if (exposed) throw new Error(`Linux sandbox wrapper does not mask ${what}: ${path}`);
+  }
+}
+
 // A read-denied directory is a writable tmpfs in the Linux wrapper. Its write-deny bind is skipped because the host directory is hidden, leaving the child able to create files in that tmpfs. Remount a mask only when it is the final mount at its exact target. A later write bind at that same target is an intentional grant; a nested bind is a separate mount and stays writable. Before that, a write root a read re-allow of its parent shadowed is bound again (replayShadowedMounts), when the wrap's own `filesystem` is known.
 export function hardenLinuxSandboxWrap<T extends { readonly argv: string[]; readonly env: NodeJS.ProcessEnv }>(
   wrapped: T,
   filesystem: LinuxWrapFilesystem = {},
+  requiredMasks: readonly LinuxWrapRequiredMask[] = [],
 ): T {
   if (wrapped.argv.length !== 3 || wrapped.argv[1] !== "-c") {
     throw new Error("Linux sandbox wrapper has an unexpected command shape");
@@ -169,6 +189,7 @@ export function hardenLinuxSandboxWrap<T extends { readonly argv: string[]; read
   const maskedDirectories = new Map<string, string>();
   const finalMounts = new Map<string, "mask" | "write" | "read" | "special">();
   const emittedOptions = new Set<string>();
+  const orderedMounts: { option: string; identity: string }[] = [];
   const capabilities: BwrapCapabilityState = { unsharedUserNamespace: false, allCapabilitiesDropped: false };
   let index = 1;
   while (index < words.length && words[index]?.value !== "--") {
@@ -196,6 +217,7 @@ export function hardenLinuxSandboxWrap<T extends { readonly argv: string[]; read
       }
       if (option === "--tmpfs") maskedDirectories.set(identity, path);
       finalMounts.set(identity, option === "--tmpfs" ? "mask" : option === "--bind" ? "write" : option === "--ro-bind" ? "read" : "special");
+      orderedMounts.push({ option, identity });
     }
     index += arity + 1;
   }
@@ -208,6 +230,7 @@ export function hardenLinuxSandboxWrap<T extends { readonly argv: string[]; read
       throw new Error(`Linux sandbox wrapper is missing required process isolation: ${option}`);
     }
   }
+  assertRequiredMasks(orderedMounts, requiredMasks);
   const remountTargets = [...maskedDirectories].filter(([identity]) => {
     const final = finalMounts.get(identity);
     if (final === "special") throw new Error("Linux sandbox wrapper replaces a mask with an unsupported mount");

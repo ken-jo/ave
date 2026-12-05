@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   sweep: vi.fn(async () => {}),
   installOccupant: vi.fn(),
   establishRoot: vi.fn(() => "/run/ave-test-root"),
+  establishSockets: vi.fn(() => "/tmp/ave-test-sockets"),
   holderRoute: true,
   logger: {
     debug: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock("../../permissions/mxc-linux.js", () => ({
 
 vi.mock("../../permissions/mxc-runtime-root.js", async (actual) => ({
   ...await actual<typeof import("../../permissions/mxc-runtime-root.js")>(), establishMxcRuntimeRoot: h.establishRoot,
+  requireLinuxSocketNamespace: h.establishSockets,
 }));
 
 vi.mock("../../permissions/mxc-linux-placeholders.js", async (actual) => ({
@@ -176,6 +178,22 @@ describe("Linux boot with the holder route on", () => {
     await initSandboxGate(harness.context(true, true));
     expect(h.logger.warn.mock.calls.map(call => String(call[0]))).toContain("boot: container runtime root unavailable: %s");
     expect(h.sweep).not.toHaveBeenCalled();
+  });
+
+  // SN-16: a wrap built while the socket directory was absent carries no deny for it, so boot establishes it first.
+  it("SN-16 establishes the account's socket directory before either canary, and boots on when it cannot", async () => {
+    const order: string[] = [];
+    h.establishSockets.mockImplementationOnce(() => { order.push("sockets"); return "/tmp/ave-test-sockets"; });
+    h.detectLinuxShell.mockImplementation(async () => { order.push("shell"); return { state: "unavailable", reason: "tools-missing", detail: ["slirp4netns"] }; });
+    h.detectLinuxHolder.mockImplementation(async () => { order.push("holder"); return { support: { state: "available" }, route: ROUTE }; });
+    await initSandboxGate(harness.context(true, true));
+    expect(order).toEqual(["sockets", "shell", "holder"]);
+
+    h.establishSockets.mockImplementationOnce(() => { throw new Error("name held by another entry"); });
+    h.detectLinuxHolder.mockResolvedValue({ support: { state: "unavailable", reason: "holder-socket-unavailable" } });
+    await initSandboxGate(harness.context(true, true));
+    expect(h.logger.warn.mock.calls.map(call => String(call[0]))).toContain("boot: socket directory unavailable: %s");
+    expect(getContainerHolderInfo()).toEqual({ state: "unavailable", reason: "holder-socket-unavailable" });
   });
 
   it("runs no holder canary while the route is off", async () => {

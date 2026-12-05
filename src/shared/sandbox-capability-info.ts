@@ -360,7 +360,7 @@ export type SandboxMxcUnavailableReason = keyof typeof MXC_UNAVAILABLE_REASONS;
 
 export type SandboxContainerShellUnavailableReason = Extract<SandboxMxcUnavailableReason,
   "unsupported-arch" | "binary-missing" | "launcher-mismatch" | "runtime-root-unproved" | "request-rejected"
-> | "shell-start-failed" | "tools-missing" | "namespaces-unavailable";
+> | "shell-socket-unavailable" | "shell-start-failed" | "tools-missing" | "namespaces-unavailable";
 
 export type SandboxContainerShellSupport =
   // An available shell container without a measurement has an unknown raw-IP verdict. The unavailable arm has no field.
@@ -370,7 +370,7 @@ export type SandboxContainerShellSupport =
 /** Why the Linux holder route is not proven this app run (design 6.3). The canary reports the first failure. */
 export type SandboxContainerHolderUnavailableReason = Extract<SandboxMxcUnavailableReason,
   "unsupported-arch" | "binary-missing" | "launcher-mismatch" | "runtime-root-unproved" | "request-rejected"
-> | "capture-folder-untrusted" | "tools-missing" | "namespaces-unavailable" | "holder-start-failed";
+> | "capture-folder-untrusted" | "tools-missing" | "namespaces-unavailable" | "holder-socket-unavailable" | "holder-start-failed";
 
 /** The Linux holder canary's result: extensions and hooks need only bwrap, so it is reported beside the shells'. */
 export type SandboxContainerHolderSupport =

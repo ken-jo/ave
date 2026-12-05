@@ -11,13 +11,14 @@ import { createLogger } from "../lib/logger.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
 import type { MxcHolderProcess } from "./holder-admission-darwin.js";
 import { buildBubblewrapHolderRequest, linuxHolderPolicyModel, linuxHolderWatchedRoots } from "./mxc-linux.js";
+import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders } from "./mxc-linux-placeholders.js";
 import {
   linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { createLinuxPrivateSockets, type LinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
 import { restrictSandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
@@ -63,20 +64,46 @@ export function rankLinuxHolderRows(rows: LinuxHolderRows): PosixFilesystemGrant
   return rankPosixContainerRows(rows.model, "bubblewrap", rows.lookups);
 }
 
-/** The holder's own folder under the runtime root (0700): its request, the launcher's log and its proxy socket. */
+/** The holder's request and log under the runtime root, and its proxy socket on a short path. */
 export interface LinuxHolderStaging {
   readonly folder: string;
+  /** Where the host binds the holder's proxy listener: the proxy endpoint of `sockets`. */
   readonly socketPath: string;
+  /** The allocation this staging owns. The holder's request names its proxy endpoint by presenting it. */
+  readonly sockets: LinuxPrivateSockets;
   /** Only after a verified stop: an unverified one keeps the folder. */
   remove(): Promise<void>;
 }
 
+/** The stagings this process created, by object. An online holder's proxy socket is read from its staging here, so a
+ * folder and a socket allocation that were not created together cannot be paired at the launch. */
+const holderStagings = new WeakSet<object>();
+
 export async function createLinuxHolderStaging(): Promise<LinuxHolderStaging> {
   const folder = await mkdtemp(posix.join(requireMxcContainerStartRoot(), "holder-"));
-  return Object.freeze({
-    folder, socketPath: posix.join(folder, "proxy.sock"),
-    remove: () => rm(folder, { recursive: true, force: true }),
-  });
+  try {
+    const sockets = createLinuxPrivateSockets();
+    const staging: LinuxHolderStaging = Object.freeze({
+      folder, socketPath: sockets.proxyPath, sockets,
+      remove: () => runLinuxCleanup("Linux holder staging cleanup failed", [
+        sockets.remove, () => rm(folder, { recursive: true, force: true }),
+      ]),
+    });
+    holderStagings.add(staging);
+    return staging;
+  } catch (error) {
+    try { await rm(folder, { recursive: true, force: true }); } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Linux holder staging could not be established or removed");
+    }
+    throw error;
+  }
+}
+
+function stagingProxySockets(staging: LinuxHolderStaging | { readonly folder: string }): LinuxPrivateSockets {
+  if (!holderStagings.has(staging) || !("sockets" in staging)) {
+    throw new MxcHolderStartRefusedError("request-rejected", "the holder's staging is not one this process created with a proxy socket");
+  }
+  return staging.sockets;
 }
 
 /** The holder as row 2's callers see it. A signal exit reads as 128 + its number, as a shell reports it. */
@@ -106,11 +133,13 @@ export async function startLinuxContainerHolder(input: {
   readonly label: string;
   readonly route: ProvenLinuxHolderRoute;
   readonly rows: LinuxHolderRows;
-  readonly staging: LinuxHolderStaging;
+  /** An online holder passes the staging `createLinuxHolderStaging` returned, itself; an offline one needs a folder alone. */
+  readonly staging: LinuxHolderStaging | { readonly folder: string };
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  readonly proxySocket: string | "offline";
+  /** `staging`: the proxy socket this holder's staging owns. `offline`: a holder with no proxy. */
+  readonly proxySocket: "staging" | "offline";
   readonly commandId: string;
   /** Row 2's grant checks (the captured write envelope) on the rows ranked under the lock. */
   readonly assertGrants: (grants: PosixFilesystemGrants) => void;
@@ -154,7 +183,7 @@ export async function startLinuxContainerHolder(input: {
     input.assertGrants(hold.grants);
     const request = buildBubblewrapHolderRequest({
       grants: hold.grants, lookups: rows.lookups, argv: input.argv, cwd: input.cwd, env: input.env,
-      proxySocket: input.proxySocket, helper: route.programs.helper,
+      proxySocket: input.proxySocket === "offline" ? "offline" : stagingProxySockets(staging), helper: route.programs.helper,
     });
     const requestPath = posix.join(staging.folder, "request.json");
     const written = Buffer.from(JSON.stringify(request));

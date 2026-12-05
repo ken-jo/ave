@@ -1,7 +1,10 @@
+import { ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
+import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 
 vi.mock("../asrt-sandbox.js", () => ({
   seatbeltHolderFloorRows: () => [{ path: "/users/example/.ssh", literal: false, access: "denied", reason: "secrets" }],
@@ -19,8 +22,20 @@ import { rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyFloorRow } from "../policy-model.js";
 import { buildSeatbeltShellProfile, splitSeatbeltPolicyRows } from "../seatbelt-profile.js";
 import {
-  captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, HOLDER_READY_SHIM, HOLDER_SHELL, seatbeltHolderLaunchDigest, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput,
+  captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, HOLDER_READY_SHIM, HOLDER_SHELL, measureSeatbeltHolderLaunchers,
+  seatbeltHolderLaunchDigest, startSeatbeltHolderNow, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput,
 } from "../seatbelt-holder-launch.js";
+
+const gate = vi.hoisted(() => ({ spawn: vi.fn(), confirmExit: vi.fn() }));
+vi.mock("../../main/managed-child-processes.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../main/managed-child-processes.js")>(),
+  spawnGatedManagedProcess: gate.spawn,
+  observeManagedProcessGroup: () => ({ confirmExit: gate.confirmExit }),
+}));
+vi.mock("../holder-label-sweep.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../holder-label-sweep.js")>(),
+  assertHolderSweepHelperUnchanged: () => {},
+}));
 
 const TREE: Record<string, readonly string[]> = { "/": ["users", "workspace", "tmp"], "/users": ["example"], "/users/example": [".ssh", ".ave", "notes"] };
 const lookups: PosixPolicyLookups = {
@@ -44,6 +59,59 @@ const input = (over: Partial<SeatbeltHolderLaunchInput> = {}): SeatbeltHolderLau
   readRoots: [`${AVE_HOME}/plugins/p1`], writeRoots: ["/workspace"], network: { proxyUrl: "http://127.0.0.1:4100" }, labels: labels(), ...over,
 });
 const LABEL_LINES = /\(deny mach-lookup \(global-name-prefix "dev\.ave\.holder\."\)\)\n\(allow mach-lookup [^\n]+\)\n$/u;
+
+describe.runIf(process.platform === "darwin")("macOS holder launch gate cleanup", () => {
+  const refusal = new Error("holder route revoked at the launch gate");
+  const start = () => {
+    const launch = composeSeatbeltHolderLaunch(input({ network: "offline" }), host());
+    return startSeatbeltHolderNow(launch, {
+      label: "offline",
+      helper: { path: "/fixture/holder-sweep", identity: { sha256: "fixture", dev: 0n, ino: 0n, size: 0n, mtimeNs: 0n, ctimeNs: 0n } },
+      launchers: measureSeatbeltHolderLaunchers(),
+      admittedDigest: launch.digest,
+      assertStillValid: () => { throw refusal; },
+    });
+  };
+
+  beforeEach(() => {
+    gate.spawn.mockImplementation(async (_command, _args, _spawnOptions, options: Parameters<typeof spawnGatedManagedProcess>[3]) => {
+      options.onSpawn(new ChildProcess());
+      options.assertStillValid();
+    });
+  });
+  afterEach(() => {
+    gate.spawn.mockReset();
+    gate.confirmExit.mockReset();
+  });
+
+  it("reports unverified cleanup when a post-spawn refusal has no stop receipt", async () => {
+    gate.confirmExit.mockResolvedValue(undefined);
+    const result = start();
+    await expect(result).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    await expect(result).rejects.toHaveProperty("cause", refusal);
+    expect(gate.confirmExit).toHaveBeenCalledExactlyOnceWith("holder launch gate refused");
+  });
+
+  it("reports unverified cleanup and preserves both errors when the stop observation rejects", async () => {
+    const stopError = new Error("stop observation failed");
+    gate.confirmExit.mockRejectedValue(stopError);
+    const result = start();
+    await expect(result).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    await expect(result).rejects.toHaveProperty("cause.errors", [refusal, stopError]);
+  });
+
+  it("preserves a post-spawn refusal when the stop is confirmed", async () => {
+    gate.confirmExit.mockResolvedValue({ kind: "confirmed" });
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.confirmExit).toHaveBeenCalledExactlyOnceWith("holder launch gate refused");
+  });
+
+  it("preserves a pre-spawn refusal without observing a stop", async () => {
+    gate.spawn.mockRejectedValue(refusal);
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.confirmExit).not.toHaveBeenCalled();
+  });
+});
 
 describe("macOS holder launch", () => {
   it("is the shell's profile for the same rows plus the broad read, with the label last", () => {

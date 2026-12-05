@@ -15,7 +15,7 @@
     ],
     "readonlyPaths": [
       "/usr",
-      "/tmp",
+      "/opt",
       "/app/filter"
     ],
     "deniedPaths": [

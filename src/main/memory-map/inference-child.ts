@@ -14,7 +14,7 @@ import type { MemoryMapProgress } from '../../shared/memory-map.js';
 import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
 import { win32SystemBinary } from '../../shared/windows-system-path.js';
 import { buildSafeChildEnv } from '../../tools/safe-env.js';
-import { spawnSeatbeltOfflineHolder } from '../../sandbox/wrap-bundled-command.js';
+import { spawnLinuxOfflineHolder, spawnSeatbeltOfflineHolder } from '../../sandbox/wrap-bundled-command.js';
 import { createLogger } from '../../lib/logger.js';
 import { forceKillManagedChildProcess, retainUnterminatedChildProcess } from '../managed-child-processes.js';
 import { mainDir } from '../main-paths.js';
@@ -131,12 +131,13 @@ function windowsLauncherLifetime(child: ChildProcess, release: () => Promise<voi
 }
 
 async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild> {
-  if (isOfflineHolderConfinementActive()) {
-    // macOS with its holder route on: an offline holder, its own HOME and temp, no network and no consent.
-    const holder = await spawnSeatbeltOfflineHolder({
+  const linux = process.platform === 'linux';
+  if (linux || isOfflineHolderConfinementActive()) {
+    const launch = {
       label: 'memory-map-inference', command: process.execPath, args: [join(mainDir, 'memory-map-child.js')],
       baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT }), holderEnv: { ...TELEMETRY_OPT_OUT },
-    });
+    };
+    const holder = await (linux ? spawnLinuxOfflineHolder({ ...launch, signal }) : spawnSeatbeltOfflineHolder(launch));
     holder.process.stderr.resume();
     void holder.process.completion.then(() => holder.release()).catch(() => {});
     return {

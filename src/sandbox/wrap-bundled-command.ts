@@ -5,6 +5,7 @@ import {
   getDefaultSensitiveWriteDenyEntries,
   cleanupAsrtSandboxAfterCommand,
   ensureSandboxTempPrincipalDir,
+  isOfflineHolderConfinementActive,
   wrapWorkerCommand,
   type SandboxTempPrincipal,
 } from "../permissions/asrt-sandbox.js";
@@ -25,6 +26,7 @@ import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
+import { captureLinuxHolderRows, linuxHolderProcess, startLinuxContainerHolder } from "../permissions/holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -39,7 +41,7 @@ import {
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
-import { posixExecutableReadRoot } from "../permissions/mxc-posix.js";
+import { atOrUnder, posixExecutableReadRoot } from "../permissions/mxc-posix.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
 import { isWindowsPathAtOrUnder } from "../permissions/mxc-windows.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess } from "../permissions/holder-admission-darwin.js";
@@ -62,7 +64,7 @@ import {
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { assertMxcHolderStaging } from "../permissions/mxc-filesystem-ownership.js";
-import { mxcStagingParent } from "../permissions/mxc-runtime-root.js";
+import { createMxcRunStaging, mxcStagingParent, removeMxcRunStaging } from "../permissions/mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { renameDirectory, renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
 import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "../permissions/egress-invocations.js";
@@ -1002,7 +1004,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
 }
 
 /** A started host-owned offline holder: its pipes, and the one hand on its lifetime. */
-export interface SeatbeltOfflineHolder {
+export interface OfflineHolder {
   readonly process: MxcHolderProcess;
   /** Idempotent. Rejects when termination is unverified; that label then starts nothing more this app run. */
   release(): Promise<void>;
@@ -1010,19 +1012,46 @@ export interface SeatbeltOfflineHolder {
 
 const quarantinedOfflineHolders = new Set<string>();
 
+interface OfflineHolderInput {
+  readonly label: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
+  readonly holderEnv?: Readonly<Record<string, string>>;
+}
+
+/** Own the staging until the holder stops, or keep it with the quarantined label for recovery. */
+async function startOfflineHolder<Holder extends { dispose(): Promise<unknown> }>(
+  label: string,
+  start: () => Promise<Holder>,
+  holderProcess: (holder: Holder) => MxcHolderProcess,
+  removeStaging: () => void | Promise<void>,
+): Promise<OfflineHolder> {
+  let holder: Holder;
+  try {
+    holder = await start();
+  } catch (error) {
+    if (error instanceof MxcProcessCleanupError) quarantinedOfflineHolders.add(label);
+    else await removeStaging();
+    throw error;
+  }
+  let releasing: Promise<void> | undefined;
+  return Object.freeze({
+    process: holderProcess(holder),
+    release: () => releasing ??= holder.dispose().then(removeStaging, (error: unknown) => {
+      quarantinedOfflineHolders.add(label);
+      throw new MxcProcessCleanupError(`${label}: offline holder termination is unverified`, { cause: error });
+    }),
+  });
+}
+
 /**
  * A host-owned offline child on macOS (the memory inference child) once its holder route is on: a holder whose profile
  * has no network rule, with no egress invocation, no lease, no proxy variable and no extension-start consent. Its only
  * writes are its own staging HOME and temp; it reads what every holder reads. It starts only on the boot check's proof
  * (`asrt-sandbox.ts` `isOfflineHolderConfinementActive`), and is never started on the old wrap.
  */
-export async function spawnSeatbeltOfflineHolder(input: {
-  readonly label: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
-  readonly holderEnv?: Readonly<Record<string, string>>;
-}): Promise<SeatbeltOfflineHolder> {
+export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Promise<OfflineHolder> {
   const route = provenSeatbeltHolderRoute();
   if (process.platform !== "darwin" || route === undefined || getMacHolderCapability()?.state !== "ready") {
     throw new MxcProcessContractError(`${input.label}: the macOS holder route is not proven`);
@@ -1030,8 +1059,7 @@ export async function spawnSeatbeltOfflineHolder(input: {
   if (quarantinedOfflineHolders.has(input.label)) throw new MxcHolderQuarantinedError(input.label);
   assertManagedChildProcessAdmissionOpen(input.label);
   const staging = createHolderStaging();
-  let holder: Awaited<ReturnType<typeof startSeatbeltHolder>>;
-  try {
+  return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.root];
     const boundary = createAveHomeBoundarySnapshot();
     const floors = await boundary.run(() => captureSeatbeltHolderFloors({ cwd: staging.home, writeRoots }));
@@ -1049,7 +1077,7 @@ export async function spawnSeatbeltOfflineHolder(input: {
       if (getMacHolderCapability()?.state !== "ready") revoked.abort();
     });
     try {
-      holder = await startSeatbeltHolder(launch, {
+      return await startSeatbeltHolder(launch, {
         label: input.label, helper: route.helper, launchers: route.launchers, admittedDigest: launch.digest,
         assertStillValid: () => {
           assertManagedChildProcessAdmissionOpen(input.label);
@@ -1061,20 +1089,57 @@ export async function spawnSeatbeltOfflineHolder(input: {
     } finally {
       unsubscribe();
     }
-  } catch (error) {
-    // An unverified refused start may have left a process: its staging stays, and so does the quarantine.
-    if (error instanceof MxcProcessCleanupError) quarantinedOfflineHolders.add(input.label);
-    else await removeHolderStaging(staging.root);
-    throw error;
+  }, seatbeltHolderProcess, () => removeHolderStaging(staging.root));
+}
+
+/** Start the host-owned inference child in the bridge-free Linux holder proved at boot. */
+export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { readonly signal: AbortSignal }): Promise<OfflineHolder> {
+  const route = provenLinuxHolderRoute();
+  if (process.platform !== "linux" || route?.offlineProven !== true || !isOfflineHolderConfinementActive()) {
+    throw new MxcProcessContractError(`${input.label}: the Linux offline holder route is not proven`);
   }
-  let releasing: Promise<void> | undefined;
-  return Object.freeze({
-    process: seatbeltHolderProcess(holder),
-    release: () => releasing ??= holder.dispose().then(() => removeHolderStaging(staging.root), (error: unknown) => {
-      quarantinedOfflineHolders.add(input.label);
-      throw new MxcProcessCleanupError(`${input.label}: offline holder termination is unverified`, { cause: error });
-    }),
-  });
+  const checkAdmission = (): void => {
+    input.signal.throwIfAborted();
+    if (quarantinedOfflineHolders.has(input.label)) throw new MxcHolderQuarantinedError(input.label);
+    assertManagedChildProcessAdmissionOpen(input.label);
+    if (provenLinuxHolderRoute() !== route || !isOfflineHolderConfinementActive()) {
+      throw new MxcProcessContractError(`${input.label}: the Linux offline holder route is no longer proven`);
+    }
+  };
+  checkAdmission();
+  const staging = createMxcRunStaging();
+  return startOfflineHolder(input.label, async () => {
+    const writeRoots = [staging.home, staging.temp];
+    const boundary = createAveHomeBoundarySnapshot();
+    const rows = await boundary.run(() => captureLinuxHolderRows({
+      readRoots: [], writeRoots, floorPierces: [], longLived: true, route, signal: input.signal,
+    }));
+    const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
+    const holder = await startLinuxContainerHolder({
+      label: input.label, route, rows, staging: { folder: staging.root },
+      argv: [input.command, ...input.args], cwd: staging.home,
+      env: seatbeltHolderEnvironment({ baseEnv: input.baseEnv, holderEnv: input.holderEnv, home: staging.home, temp: staging.temp, cwd: staging.home }),
+      proxySocket: "offline", commandId: posixPath.basename(staging.root), signal: input.signal,
+      assertGrants: (grants) => {
+        if (grants.readwrite.some(path => !writeRoots.some(root => atOrUnder(path, root, false)))) {
+          throw new MxcProcessContractError("Linux offline holder write grants exceed its private directories");
+        }
+      },
+      recheck: () => withLocalityDecision(() => {
+        checkAdmission();
+        if (measurePosixExecutableIdentity(input.command) !== identity) {
+          throw new MxcProcessContractError("Container executable changed after admission");
+        }
+      }),
+    });
+    try {
+      checkAdmission();
+    } catch (error) {
+      await holder.dispose("offline holder admission changed before it was ready");
+      throw error;
+    }
+    return holder;
+  }, linuxHolderProcess, () => removeMxcRunStaging(staging));
 }
 
 // @internal — test teardown only.

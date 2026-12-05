@@ -18,9 +18,9 @@ import { MAX_INFERENCE_TASK_BYTES } from '../inference-request.js';
 import { assertLocalEmbeddingRuntime } from '../local-runtime.js';
 import { MODEL_FILES } from '../model-manifest.js';
 
-const { spawn, grant, createHome, connectLoopback, offline, holderRoute } = vi.hoisted(() => ({
+const { spawn, grant, createHome, connectLoopback, offline, linuxOffline, holderRoute } = vi.hoisted(() => ({
   spawn: vi.fn<(spec: ConfinedChildSpec) => unknown>(), grant: vi.fn(), createHome: vi.fn(), connectLoopback: vi.fn(),
-  offline: vi.fn(), holderRoute: { on: false },
+  offline: vi.fn(), linuxOffline: vi.fn(), holderRoute: { on: false },
 }));
 vi.mock('../../../permissions/confined-child.js', () => ({
   spawnConfinedChild: spawn, NODE_PRESERVE_SYMLINK_FLAGS: [], srtWinTargetEnv: (_base: unknown, extra: unknown) => extra,
@@ -35,7 +35,7 @@ vi.mock('../../../permissions/sandbox-process-home.js', () => ({
   isSandboxHomeUnavailable: (error: unknown) => (error as { code?: unknown } | undefined)?.code === 'sandbox-home-unavailable',
 }));
 vi.mock('../../../permissions/asrt-sandbox.js', () => ({ cleanupAsrtSandboxAfterCommand: vi.fn(), isOfflineHolderConfinementActive: () => holderRoute.on }));
-vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnSeatbeltOfflineHolder: offline }));
+vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnSeatbeltOfflineHolder: offline, spawnLinuxOfflineHolder: linuxOffline }));
 vi.mock('../../managed-child-processes.js', () => ({
   forceKillManagedChildProcess: vi.fn(),
   retainUnterminatedChildProcess: vi.fn(),
@@ -58,9 +58,11 @@ const REQUEST_PREFIX = Buffer.alloc(16);
 const REQUEST_FRAME = Buffer.concat([REQUEST_PREFIX, TASK_BYTES, ...MODEL_BYTES]);
 
 beforeEach(async () => {
-  setProcessPlatform('linux');
+  setProcessPlatform('darwin');
   spawn.mockReset();
   connectLoopback.mockReset();
+  offline.mockReset();
+  linuxOffline.mockReset();
   vi.mocked(forceKillManagedChildProcess).mockReset();
   vi.mocked(retainUnterminatedChildProcess).mockReset();
   folder = await mkdtemp(join(tmpdir(), 'inference-stream-'));
@@ -96,6 +98,10 @@ function serveReply(beforeWrite?: (received: number) => void, autoClose = true) 
   });
   child.kill.mockImplementation(() => child.emit('close'));
   spawn.mockResolvedValue({ child });
+  linuxOffline.mockResolvedValue({
+    process: { ...child, completion: new Promise(() => {}) },
+    release: async () => { child.kill(); },
+  });
   return { child, completed };
 }
 
@@ -156,7 +162,7 @@ describe('inference model stream', () => {
 
     it('observes a spawn rejection on the third microtask', async () => {
       const failure = new Error('launcher unavailable');
-      spawn.mockRejectedValueOnce(failure);
+      (platform === "linux" ? linuxOffline : spawn).mockRejectedValueOnce(failure);
       const rejected = vi.fn();
       const request = runInferenceChild(folder, TASK, new AbortController().signal).catch(rejected);
 
@@ -304,16 +310,21 @@ describe('inference model stream', () => {
     expect(cleanupHome).toHaveBeenCalledOnce();
   });
 
-  it('runs in an offline holder on macOS with the holder route proven, never on the wrap, and releases it at the end', async () => {
-    setProcessPlatform('darwin');
+  it.each([
+    { platform: 'darwin', holder: offline },
+    { platform: 'linux', holder: linuxOffline },
+  ] as const)('streams inference through the proven $platform offline holder at the entry shared by attended and headless runs', async ({ platform, holder }) => {
+    setProcessPlatform(platform);
     holderRoute.on = true;
     onTestFinished(() => { holderRoute.on = false; });
+    vi.stubEnv('NODE_CHANNEL_FD', '3');
     const { child, completed } = serveReply();
+    const requestWrite = vi.spyOn(child.stdin, 'write');
     const released = deferred<void>();
     const release = vi.fn(() => released.promise);
-    offline.mockResolvedValueOnce({ process: { stdin: child.stdin, stdout: child.stdout, stderr: new PassThrough(), completion: new Promise(() => {}) }, release });
+    holder.mockResolvedValueOnce({ process: { stdin: child.stdin, stdout: child.stdout, stderr: new PassThrough(), completion: new Promise(() => {}) }, release });
     const outcome = vi.fn();
-    const request = runInferenceChild(folder, TASK, new AbortController().signal).then(outcome);
+    const request = runInferenceChild(folder, TASK, new AbortController().signal).then(outcome, outcome);
     try {
       await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -323,8 +334,12 @@ describe('inference model stream', () => {
       await request;
     }
     expect(completed).toHaveBeenCalledOnce();
+    expect(Buffer.concat(requestWrite.mock.calls.map(([chunk]) => chunk as Buffer))).toEqual(REQUEST_FRAME);
+    expect(holder.mock.calls[0]?.[0].baseEnv).not.toHaveProperty('NODE_CHANNEL_FD');
     expect(spawn).not.toHaveBeenCalled();
-    expect(offline).toHaveBeenCalledWith(expect.objectContaining({ label: 'memory-map-inference', command: process.execPath,
+    expect(connectLoopback).not.toHaveBeenCalled();
+    expect(holder === linuxOffline ? offline : linuxOffline).not.toHaveBeenCalled();
+    expect(holder).toHaveBeenCalledWith(expect.objectContaining({ label: 'memory-map-inference', command: process.execPath,
       baseEnv: expect.objectContaining({ ELECTRON_RUN_AS_NODE: '1' }) }));
     expect(release).toHaveBeenCalledOnce();
   });
@@ -366,7 +381,7 @@ describe('inference model stream', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.each(['linux', 'win32'] as const)('delivers the request through the protocol transport using exactly three pipes on %s', async platform => {
+  it.each(['darwin', 'win32'] as const)('delivers the request through the protocol transport using exactly three pipes on %s', async platform => {
     setProcessPlatform(platform);
     vi.stubEnv('NODE_CHANNEL_FD', '3');
     const { child, completed } = serveReply();

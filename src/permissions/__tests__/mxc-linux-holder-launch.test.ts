@@ -1,11 +1,18 @@
+import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
+import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
+import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
+import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 import {
-  assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_OPTIONS_FD, linuxHolderReplay, parseBwrapRecord,
-  readLinuxResidentSet, translateLinuxHolderRequest, type LinuxProcessReader,
+  assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_LINKS, LINUX_HOLDER_OPTIONAL_BINDS, LINUX_HOLDER_OPTIONS_FD,
+  linuxHolderReplay, parseBwrapRecord,
+  readLinuxResidentSet, startLinuxHolder, translateLinuxHolderRequest, type LinuxProcessReader,
 } from "../mxc-linux-holder-launch.js";
 
 // The record the helper writes when it runs as `bwrap` (native/linux-shell-seccomp/src/main.rs `capture_record`).
@@ -87,6 +94,111 @@ describe("Linux holder bwrap record", () => {
   it("accepts the empty device read-only over a denied file, the launcher's file deny", () => {
     const checked = checkBwrapCall(parseBwrapRecord(record([...measured, "--ro-bind", "/dev/null", "/work/.ave/hooks", "--", "sh", "-c", request.process.commandLine], fds)), request);
     expect(checked.options.slice(-3)).toEqual(["--ro-bind", "/dev/null", "/work/.ave/hooks"]);
+  });
+
+  // Rows V-01..V-07: the account's socket directory in the call the launcher made, read in mount order.
+  // POSIX hosts only: the directory is named from the account's numeric id, which a Windows host does not have, so the
+  // product names none there and there is nothing for these rows to place. The body of a skipped group is still read
+  // when the file loads, so the name it would use must not be required here.
+  describe.runIf(process.platform !== "win32")("the account's socket directory in the recorded mounts", () => {
+    const directory = linuxPrivateSocketRoots()[0] ?? "/host-names-no-socket-directory";
+    const above = dirname(directory);
+    const socket = join(directory, "h-own", "proxy.sock");
+    const other = join(directory, "h-other", "proxy.sock");
+    const holder = {
+      process: request.process,
+      filesystem: { readwritePaths: ["/work"], readonlyPaths: ["/usr", "/app", above, socket], deniedPaths: ["/work/.ave/hooks", directory] },
+    };
+    const base = measured.slice(0, measured.indexOf("--chdir"));
+    const tail = measured.slice(measured.indexOf("--chdir"));
+    const check = (mounts: readonly string[], shape = holder) =>
+      checkBwrapCall(parseBwrapRecord(record([...base, ...mounts, ...tail, "--", "sh", "-c", request.process.commandLine], fds)), shape);
+    const reach = ["--ro-bind", above, above];
+    const mask = ["--tmpfs", directory, "--remount-ro", directory];
+    const own = ["--ro-bind", socket, socket];
+
+    it("V-01 accepts the mask after the bind that reaches the directory, then the launch's own socket", () => {
+      const checked = check([...reach, ...mask, ...own]);
+      expect(checked.options.join(" ")).toContain(`--ro-bind ${above} ${above} --tmpfs ${directory} --remount-ro ${directory} --ro-bind ${socket} ${socket}`);
+      // The read-only remount may equally follow the socket's bind: it is not a mount.
+      expect(() => check([...reach, "--tmpfs", directory, ...own, "--remount-ro", directory])).not.toThrow();
+    });
+
+    it("V-02 accepts a call that mounts nothing at or above the directory, with or without the launch's socket", () => {
+      const narrow = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", socket], deniedPaths: ["/work/.ave/hooks"] } };
+      expect(() => check([], narrow)).not.toThrow();
+      expect(() => check(own, narrow)).not.toThrow();
+    });
+
+    it.each([
+      ["V-03 no mask after the bind that reaches the directory", [...reach], "shows the account's socket directory without a mask over it"],
+      ["V-03 a mask made before the bind that reaches the directory", [...mask, ...reach], "shows the account's socket directory without a mask over it"],
+      ["V-03 the directory bound again after its mask", [...reach, ...mask, ...reach], "shows the account's socket directory without a mask over it"],
+      ["V-04 the launch's socket bound before the mask", [...reach, ...own, ...mask], `--ro-bind mounts ${JSON.stringify(socket)} before the account's socket directory is masked`],
+      ["V-05 a mask made again over the launch's socket", [...reach, ...mask, ...own, ...mask], `--tmpfs mounts ${JSON.stringify(directory)} over the account's socket directory after the launch's socket was mounted in it`],
+      ["V-05 a bind above the directory after the launch's socket", [...reach, ...mask, ...own, ...reach], `--ro-bind mounts ${JSON.stringify(above)} over the account's socket directory after the launch's socket was mounted in it`],
+    ] as const)("refuses %s", (_name, mounts, reason) => {
+      expect(() => check(mounts)).toThrow(reason);
+    });
+
+    it("V-06 refuses a writable bind or a tmpfs inside the directory", () => {
+      const writable = { ...holder, filesystem: { ...holder.filesystem, readwritePaths: ["/work", socket] } };
+      expect(() => check([...reach, ...mask, "--bind", socket, socket], writable)).toThrow(`--bind mounts ${JSON.stringify(socket)} inside the account's socket directory`);
+      const denied = { ...holder, filesystem: { ...holder.filesystem, deniedPaths: ["/work/.ave/hooks", directory, dirname(socket)] } };
+      expect(() => check([...reach, ...mask, "--tmpfs", dirname(socket)], denied)).toThrow(`--tmpfs mounts ${JSON.stringify(dirname(socket))} inside the account's socket directory`);
+    });
+
+    // Rows V-09..V-13 (round 10): binds the request's rows do not cover, and names that hide what a bind reaches.
+    it.each([
+      ["V-09 the root at another path, as an optional bind", ["--ro-bind-try", "/", "/usr/share"], `--ro-bind-try binds "/" at "/usr/share", which is not a system folder the launcher may add`],
+      ["V-09 the root at its own path, as an optional bind", ["--ro-bind-try", "/", "/"], `--ro-bind-try binds "/" at "/", which is not a system folder the launcher may add`],
+      ["V-10 the temporary directory at a system folder, as an optional bind", ["--ro-bind-try", above, "/etc"], `--ro-bind-try binds ${JSON.stringify(above)} at "/etc", which is not a system folder the launcher may add`],
+      ["V-10 the temporary directory at its own path, as an optional bind", ["--ro-bind-try", above, above], "which is not a system folder the launcher may add"],
+      ["V-11 the socket directory itself, as an optional bind after its mask", [...reach, ...mask, "--ro-bind-try", directory, directory], "which is not a system folder the launcher may add"],
+      ["V-11 a folder outside the list, as an optional bind", ["--ro-bind-try", "/home", "/home"], "which is not a system folder the launcher may add"],
+      ["V-11 a listed folder spelled with a trailing separator", ["--ro-bind-try", "/etc/", "/etc/"], `--ro-bind-try names "/etc/", which is not one plain absolute path`],
+      ["V-11 a link outside the list", ["--symlink", above, "/usr/share/host-temp"], "which is not a link the launcher may add"],
+    ] as const)("refuses %s", (_name, mounts, reason) => {
+      expect(() => check(mounts)).toThrow(reason);
+    });
+
+    it("V-12 refuses a row that reaches the directory under another spelling or another name", () => {
+      // A second spelling of the temporary directory: the request lists it, so the row check alone would pass it.
+      for (const spelled of [`${above}/.`, `${above}/`, `/${above}`, `${above}/../${above.split("/").at(-1)}`]) {
+        const shape = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", spelled] } };
+        expect(() => check(["--ro-bind", spelled, spelled], shape), spelled).toThrow(`--ro-bind names ${JSON.stringify(spelled)}, which is not one plain absolute path`);
+      }
+      // A link to it: a plain path, and another name for the folder that holds the directory.
+      const links = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-holder-names-")));
+      try {
+        const link = join(links, "temp");
+        symlinkSync(above, link);
+        const shape = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", link] } };
+        expect(() => check(["--ro-bind", link, link], shape))
+          .toThrow(`--ro-bind binds ${JSON.stringify(link)}, another name for a folder that holds the account's socket directory`);
+        // Control: a link to a folder that holds no part of the directory is an ordinary row.
+        const elsewhere = join(links, "elsewhere");
+        symlinkSync(links, elsewhere);
+        expect(() => check(["--ro-bind", elsewhere, elsewhere], { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", elsewhere] } })).not.toThrow();
+      } finally { rmSync(links, { recursive: true, force: true }); }
+    });
+
+    it("V-13 accepts the narrow canary call with every listed optional bind and link, and no bind kind outside the list", () => {
+      const narrow = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", socket], deniedPaths: ["/work/.ave/hooks"] } };
+      const listed = [
+        ...[...LINUX_HOLDER_OPTIONAL_BINDS].flatMap(path => ["--ro-bind-try", path, path]),
+        ...[...LINUX_HOLDER_LINKS].flatMap(link => ["--symlink", ...link.split(" ")]),
+      ];
+      const checked = check([...listed, ...own], narrow);
+      expect(checked.options.filter(word => word === "--ro-bind-try")).toHaveLength(LINUX_HOLDER_OPTIONAL_BINDS.size + 1);
+      // A device bind is no option of the measured call at all.
+      expect(() => check(["--dev-bind", above, above], narrow)).toThrow("outside the allowlist: --dev-bind");
+      expect(() => check(["--bind-try", above, above], narrow)).toThrow("outside the allowlist: --bind-try");
+    });
+
+    it("V-07 still refuses a bind inside the directory that is not a path of the request", () => {
+      expect(() => check([...reach, ...mask, "--ro-bind", other, other])).toThrow("not a path of the request");
+    });
   });
 
   it.each([
@@ -260,5 +372,60 @@ describe("bwrap option arities", () => {
     expect(Object.keys(rustTable)).toHaveLength(Number(rustBlock[1]));
     expect(Object.keys(tsTable).length).toBeGreaterThan(0);
     expect(rustTable).toEqual(tsTable);
+  });
+});
+
+
+const gate = vi.hoisted(() => ({ spawn: vi.fn(), confirmExit: vi.fn() }));
+vi.mock("../../main/managed-child-processes.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../main/managed-child-processes.js")>(),
+  spawnGatedManagedProcess: gate.spawn,
+  observeManagedProcessGroup: () => ({ confirmExit: gate.confirmExit }),
+}));
+
+describe.runIf(process.platform !== "win32")("Linux holder launch gate cleanup", () => {
+  const refusal = new Error("holder route revoked at the launch gate");
+  const checked = checkBwrapCall(parseBwrapRecord(record(call, fds)), request);
+  const start = () => startLinuxHolder(checked, {
+    label: "offline", bwrap: { path: "/bin/sh", identity: measurePosixExecutableIdentity("/bin/sh") },
+    cwd: tmpdir(), admittedDigest: "fixture", currentDigest: () => "fixture", online: false,
+    assertStillValid: () => { throw refusal; },
+  });
+
+  beforeEach(() => {
+    gate.spawn.mockImplementation(async (_command, _args, _spawnOptions, options: Parameters<typeof spawnGatedManagedProcess>[3]) => {
+      const stdio = Array.from({ length: 8 }, () => new PassThrough());
+      options.onSpawn(Object.assign(new ChildProcess(), { pid: process.pid, stdin: stdio[0], stdout: stdio[1], stderr: stdio[2], stdio }));
+      options.assertStillValid();
+    });
+  });
+  afterEach(() => {
+    gate.spawn.mockReset();
+    gate.confirmExit.mockReset();
+  });
+
+  it("reports unverified cleanup when a post-spawn rejection has no stop receipt", async () => {
+    gate.confirmExit.mockResolvedValue(undefined);
+    const result = start();
+    await expect(result).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    await expect(result).rejects.toHaveProperty("cause", refusal);
+    expect(gate.confirmExit).toHaveBeenCalledExactlyOnceWith("holder launch gate refused");
+  });
+
+  it("reports unverified cleanup when the post-spawn stop observation rejects", async () => {
+    gate.confirmExit.mockRejectedValue(new Error("stop observation failed"));
+    await expect(start()).rejects.toBeInstanceOf(MxcProcessCleanupError);
+  });
+
+  it("preserves the gate refusal when the spawned process has a stop receipt", async () => {
+    gate.confirmExit.mockResolvedValue({ kind: "confirmed" });
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.confirmExit).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a pre-spawn refusal without awaiting a stop receipt", async () => {
+    gate.spawn.mockRejectedValue(refusal);
+    await expect(start()).rejects.toBe(refusal);
+    expect(gate.confirmExit).not.toHaveBeenCalled();
   });
 });

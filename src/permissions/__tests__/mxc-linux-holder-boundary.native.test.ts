@@ -16,12 +16,13 @@ import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { captureLinuxHolderRows } from "../holder-admission-linux.js";
 import { holdMxcLinuxPlaceholders, installMxcLinuxWatchedPlaceholderOccupant } from "../mxc-linux-placeholders.js";
 import {
-  checkBwrapCall, establishLinuxCaptureFolder, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
+  checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_ROOT_FOLDERS, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
   translateLinuxHolderRequest, type LinuxHolderCall,
 } from "../mxc-linux-holder-launch.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
+import { startForeignSocketHolder } from "../../__tests__/support/foreign-socket-holder.js";
 import { spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { egressInvocationOwner } from "../egress-invocations.js";
@@ -29,7 +30,9 @@ import { isHostGitWorkspaceAvailable, spawnHostGitIfWorkspaceFree } from "../../
 import { setWatchedPlaceholderOccupant, sweepWatchedRows } from "../windows-watched-rows.js";
 import { provenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
-import { currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
+import {
+  createLinuxPrivateSockets, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest,
+} from "../mxc-runtime-root.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../sandbox-home-registry.js";
 import { spawnMxcBundledHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
@@ -42,7 +45,7 @@ const HOLDER_LEADING_FLAGS = [
   "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
 ];
 // Both measured layouts emit each root row, even for a missing path.
-const HOLDER_ROOT_PATHS = ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] as const;
+const HOLDER_ROOT_PATHS = LINUX_HOLDER_ROOT_FOLDERS;
 const HOLDER_SYSTEM_ROWS: readonly (readonly [string, string, string, optional?: true])[] = [
   ["--ro-bind-try", "/usr/bin", "/usr/bin"],
   ["--ro-bind-try", "/usr/sbin", "/usr/sbin"],
@@ -436,11 +439,11 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
   // A product-shaped holder request: no proxy URL and no timeout, so the launcher uses its isolated network mode.
-  function stage(commandLine: string, env: readonly string[] = []) {
+  function stage(commandLine: string, env: readonly string[] = [], filesystem = holderFilesystem(work)) {
     const request = {
       version: "0.9.0-alpha", containment: "bubblewrap",
       process: { commandLine, cwd: work, inheritDefaultEnv: false, env: [...env] },
-      filesystem: holderFilesystem(work),
+      filesystem,
       network: { egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } },
     };
     const requestPath = join(root, `request-${Math.random().toString(16).slice(2)}.json`);
@@ -470,14 +473,16 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
 
   it("translates the holder request Ave builds, with its proxy socket as a read-only row", async () => {
     const programs = await requireMxcLinuxShellPrograms(resources);
-    const socketPath = join(root, "proxy.sock");
+    // The holder's own allocation: a request opens no other path inside the account's socket directory.
+    const sockets = createLinuxPrivateSockets();
+    const socketPath = sockets.proxyPath;
     const server = createUnixServer(() => {});
     await new Promise<void>(done => server.listen(socketPath, done));
     try {
       const request = buildBubblewrapHolderRequest({
         grants: { readwrite: [work], readonly: ["/usr", "/etc"], denied: [], chainFolders: [], ungrantedDenies: [] },
         lookups: { ...posixPolicyLookups(root, false) }, argv: ["/usr/bin/true"], cwd: work, env: { TOKEN: "x" },
-        proxySocket: socketPath, helper: programs.helper,
+        proxySocket: sockets, helper: programs.helper,
       });
       const requestPath = join(root, "holder-request.json");
       writeFileSync(requestPath, JSON.stringify(request), { mode: 0o600 });
@@ -488,6 +493,70 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
       expect(call.command).toEqual(["sh", "-c", request.process.commandLine]);
     } finally {
       await new Promise<void>(done => server.close(() => done()));
+      rmSync(socketPath, { force: true });
+      sockets.remove();
+    }
+  });
+
+  // Row V-N2 (round 10): a request that grants the host's temporary directory, the folder above the account's socket
+  // directory. What the pinned launcher makes of it is measured here and nowhere else: the mask after the bind that
+  // reaches the directory, the holder's own socket after the mask, and a holder that sees neither another holder's
+  // socket nor its file while a file beside the directory, outside the mask, is read.
+  it("V-N2 masks the socket directory after the bind of the temporary directory above it, and shows the holder its own socket alone", async () => {
+    const programs = await requireMxcLinuxShellPrograms(resources);
+    const temp = realpathSync.native("/tmp");
+    const directory = join(temp, `ave-holder-sockets-${process.geteuid?.()}`);
+    const foreign = await startForeignSocketHolder(directory);
+    const sockets = createLinuxPrivateSockets();
+    const server = createUnixServer(() => {});
+    await new Promise<void>(done => server.listen(sockets.proxyPath, done));
+    const control = join(root, "outside-the-mask");
+    writeFileSync(control, "outside-the-mask\n");
+    try {
+      expect(posix.dirname(posix.dirname(sockets.proxyPath))).toBe(directory);
+      expect(readFileSync(foreign.siblingPath, "utf8")).toBe("foreign-sibling");
+      const commandLine = [
+        "set -e",
+        `/bin/cat '${control}'`,
+        `if /bin/cat '${foreign.siblingPath}'; then exit 21; fi`,
+        `listing=$(/bin/ls -A '${directory}') || exit 24`,
+        'printf \'listed:%s\\n\' "$listing"',
+        `[ -S '${sockets.proxyPath}' ] || exit 25`,
+        `if [ -e '${foreign.socketPath}' ] || [ -e '${posix.dirname(foreign.socketPath)}' ]; then exit 23; fi`,
+      ].join("\n");
+      const staged = stage(commandLine, [], {
+        readwritePaths: [work], readonlyPaths: ["/usr", "/etc", "/bin", "/lib", temp, sockets.proxyPath],
+        deniedPaths: [posix.join(work, ".ave"), directory],
+      });
+      // The translation runs the product's recorded-call check, the ordered mask rule included.
+      const call = await translateLinuxHolderRequest({ launcher: programs.launcher, env: programs.env,
+        captureFolder: establishLinuxCaptureFolder(root, programs.helper, pin), helperSha256: pin, bwrap: BWRAP, ...staged });
+      const at = (...words: string[]) => call.options.findIndex((_, index) => words.every((word, offset) => call.options[index + offset] === word));
+      const reach = at("--ro-bind", temp, temp);
+      const mask = at("--tmpfs", directory);
+      const own = at("--ro-bind", sockets.proxyPath, sockets.proxyPath);
+      expect({ reach: reach >= 0, mask: mask > reach, own: own > mask }, call.options.join(" ")).toEqual({ reach: true, mask: true, own: true });
+      // No bind at or above the directory follows its mask.
+      const later = call.options.slice(mask + 2).filter((word, index, rest) => (rest[index - 2] === "--ro-bind" || rest[index - 2] === "--bind")
+        && (directory === word || directory.startsWith(word === "/" ? "/" : `${word}/`)));
+      expect(later).toEqual([]);
+
+      const replay = linuxHolderReplay(call);
+      const stdio: ("pipe" | "ignore")[] = ["ignore", "pipe", "pipe", "ignore", "ignore", "pipe", "pipe", "pipe"];
+      const child = spawn(BWRAP, replay.argv, { stdio });
+      for (const [fd, bytes] of replay.descriptors) (child.stdio[fd] as Writable).end(bytes);
+      const stdout = collect(child.stdout);
+      const stderr = collect(child.stderr);
+      const code = await new Promise<number | null>(done => child.once("close", done));
+      // The control is read, the listing succeeds and holds the holder's own run folder alone.
+      expect({ code, stdout: await stdout }, await stderr).toEqual({
+        code: 0, stdout: `outside-the-mask\nlisted:${posix.basename(posix.dirname(sockets.proxyPath))}\n`,
+      });
+    } finally {
+      await new Promise<void>(done => server.close(() => done()));
+      rmSync(sockets.proxyPath, { force: true });
+      sockets.remove();
+      await foreign.stop();
     }
   });
 
@@ -1152,8 +1221,15 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
 
     // Design 10.4 N8, the allowed half (review #764 P2-4), twin of seatbelt-holder-boundary's N8/N9: after the flip all
     // Linux extension egress is holder -> its bridge -> proxy socket -> relay, so an allowed host must work end to end.
+    // SN-N2 rides on it: the holder's own socket file is mounted inside the masked socket directory, so the bridge
+    // working proves that mount, while another holder's per-run directory beside it stays out of sight.
     it("N8: a holder reaches an allowed host through its bridge and the relay's ask, and the upstream sees the request", async () => {
       const { createServer: createHttpServer } = await import("node:http");
+      // Placed by a separate process: nothing in this process learned of the directory from it.
+      const other = await startForeignSocketHolder(join(realpathSync.native("/tmp"), `ave-holder-sockets-${process.geteuid?.()}`));
+      const otherRun = posix.dirname(other.socketPath);
+      const sibling = other.siblingPath;
+      expect(lstatSync(other.socketPath).isSocket()).toBe(true);
       const hits: string[] = [];
       const upstream = createHttpServer((req, res) => { hits.push(req.url ?? ""); res.end("n8-upstream"); });
       const upstreamPort = await new Promise<number>(done => upstream.listen(0, "127.0.0.1", () => done((upstream.address() as { port: number }).port)));
@@ -1168,7 +1244,8 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstreamPort, resolvesNames: true }] }),
       });
       try {
-        const get = `port=\${HTTP_PROXY##*:}; exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 9
+        const get = `if [ -e '${otherRun}' ] || [ -e '${other.socketPath}' ] || /bin/cat '${sibling}' 2>/dev/null; then echo socket-directory-visible; exit 21; fi
+          port=\${HTTP_PROXY##*:}; exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 9
           printf 'GET http://allowed-n8.example:${upstreamPort + 1}/ok HTTP/1.1\\r\\nHost: allowed-n8.example:${upstreamPort + 1}\\r\\nConnection: close\\r\\n\\r\\n' >&3
           /bin/cat <&3`;
         const holder = await bundledHolder("", { command: "/bin/bash", args: ["-c", get],
@@ -1181,6 +1258,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         expect(asked.map(entry => `${entry.host}:${entry.phase}`)).toEqual(["allowed-n8.example:name", "allowed-n8.example:resolved"]);
         for (const entry of asked) expect(JSON.parse(entry.owner)).toMatchObject({ role: "mcp-server", instanceId: "n8-allowed" });
       } finally {
+        await other.stop();
         upstream.close();
         await stopEgressRelayService();
         startEgressRelayService({ ask: async () => false });

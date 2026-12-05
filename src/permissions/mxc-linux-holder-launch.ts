@@ -12,7 +12,7 @@ import { parseProcStat } from "../lib/proc-stat.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
-import { currentMxcRuntimeHost } from "./mxc-runtime-root.js";
+import { currentMxcRuntimeHost, linuxPrivateSocketRoots } from "./mxc-runtime-root.js";
 
 /**
  * The translation step of a Linux extension holder (design 1.3). The pinned launcher turns Ave's request into one
@@ -54,6 +54,22 @@ const OPTION_ARITY: Readonly<Record<string, number>> = {
 const REQUIRED_OPTIONS = ["--new-session", "--unshare-user", "--unshare-pid", "--die-with-parent", "--unshare-net", "--seccomp"] as const;
 /** Mount destinations the launcher adds on its own: a private /tmp and the resolver folder it fills from `--file`. */
 const LAUNCHER_BASELINE_MOUNTS = new Set(["/tmp", "/run/systemd/resolve"]);
+/** The root folders the launcher carries over on its own, each as an optional bind or as a link into `/usr`. */
+export const LINUX_HOLDER_ROOT_FOLDERS = ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] as const;
+/**
+ * Every optional bind (`--ro-bind-try`) the launcher may make on its own: a system folder at its own path, nothing
+ * else. An optional bind is not a row of the request, so this list is the whole of what one may show.
+ */
+export const LINUX_HOLDER_OPTIONAL_BINDS: ReadonlySet<string> = new Set([
+  ...LINUX_HOLDER_ROOT_FOLDERS, ...LINUX_HOLDER_ROOT_FOLDERS.map(path => `/usr${path}`), "/usr/libexec", "/usr/share", "/etc",
+]);
+/** Every link the launcher may make, as `target destination`: a root folder into `/usr`, and `/var/run`. */
+export const LINUX_HOLDER_LINKS: ReadonlySet<string> = new Set([
+  ...LINUX_HOLDER_ROOT_FOLDERS.map(path => `usr${path} ${path}`), "/run /var/run",
+]);
+/** The folders the launcher may create and the one file it may write, all for the resolver it fills from `--file`. */
+const LAUNCHER_FOLDERS = new Set(["/run", "/run/systemd", "/run/systemd/resolve"]);
+const LAUNCHER_RESOLVER_FILE = "/run/systemd/resolve/stub-resolv.conf";
 /** Where the replay puts the two recorded data descriptors and the options. */
 const LINUX_HOLDER_SECCOMP_FD = 5;
 const LINUX_HOLDER_RESOLVER_FD = 6;
@@ -108,6 +124,59 @@ function canonicalOrSelf(path: string): string {
   try { return realpathSync.native(path); } catch { return path; }
 }
 
+const atOrBeneath = (path: string, ancestor: string): boolean => path === ancestor || path.startsWith(ancestor === "/" ? "/" : `${ancestor}/`);
+
+/**
+ * The account's socket directory in the call's mounts, read in the order bwrap makes them. The request's rows are
+ * checked when it is built; this is the same property on what the launcher turned them into, so it holds whatever
+ * order a launcher gives nested mounts. A bind at or above the directory shows the host's copy until a tmpfs at or
+ * above it follows: the call must end with that tmpfs in place. The launch's own socket, the only mount inside the
+ * directory, is a read-only bind made after the mask, and nothing is mounted at or above the directory after it.
+ */
+/** One spelling per path: absolute, with no empty, `.` or `..` segment and no trailing separator. */
+function requirePlainPath(option: string, path: string): void {
+  if (!posix.isAbsolute(path) || posix.normalize(path) !== path || (path.length > 1 && path.endsWith("/"))) {
+    throw new LinuxHolderRequestRejected(`${option} names ${JSON.stringify(path)}, which is not one plain absolute path`);
+  }
+}
+
+function socketDirectoryMounts() {
+  const directories = linuxPrivateSocketRoots().map(path => ({ path, exposed: false, opened: false }));
+  return {
+    /** A bind shows its source. One that reaches the directory under another name would show it where no mask is. */
+    source(option: string, source: string): void {
+      const canonical = canonicalOrSelf(source);
+      if (canonical === source) return;
+      for (const directory of directories) {
+        if (atOrBeneath(directory.path, canonical) || atOrBeneath(canonical, directory.path)) {
+          throw new LinuxHolderRequestRejected(`${option} binds ${JSON.stringify(source)}, another name for a folder that holds the account's socket directory`);
+        }
+      }
+    },
+    mount(option: string, destination: string): void {
+      for (const directory of directories) {
+        if (atOrBeneath(directory.path, destination)) {
+          if (directory.opened) {
+            throw new LinuxHolderRequestRejected(`${option} mounts ${JSON.stringify(destination)} over the account's socket directory after the launch's socket was mounted in it`);
+          }
+          directory.exposed = option !== "--tmpfs";
+        } else if (atOrBeneath(destination, directory.path)) {
+          if (option !== "--ro-bind") throw new LinuxHolderRequestRejected(`${option} mounts ${JSON.stringify(destination)} inside the account's socket directory`);
+          if (directory.exposed) {
+            throw new LinuxHolderRequestRejected(`--ro-bind mounts ${JSON.stringify(destination)} before the account's socket directory is masked`);
+          }
+          directory.opened = true;
+        }
+      }
+    },
+    finish(): void {
+      if (directories.some(directory => directory.exposed)) {
+        throw new LinuxHolderRequestRejected("the bwrap call shows the account's socket directory without a mask over it");
+      }
+    },
+  };
+}
+
 /** The structure checks of design 1.3, in order. Any failure names its reason and has no fallback. */
 export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestShape): LinuxHolderCall {
   const words = record.words;
@@ -119,6 +188,7 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
   // Walked by arity, so an operand (an environment value of `--`, `--seccomp` or `--file`) is never read as an option
   // and the command starts at the `--` that stands where an option would.
   const descriptorFds = new Map<string, number>();
+  const socketDirectory = socketDirectoryMounts();
   const renumbered: string[] = [];
   let end = -1;
   for (let index = 0; index < words.length;) {
@@ -141,6 +211,29 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
         throw new LinuxHolderRequestRejected(`${option} mounts ${JSON.stringify(operands[0])} at another path`);
       }
     }
+    if (option === "--ro-bind-try") {
+      // Not a row of the request, so nothing above compared it: only a listed system folder, at its own path.
+      const [source = "", destination = ""] = operands;
+      requirePlainPath(option, destination);
+      if (source !== destination || !LINUX_HOLDER_OPTIONAL_BINDS.has(destination)) {
+        throw new LinuxHolderRequestRejected(`--ro-bind-try binds ${JSON.stringify(source)} at ${JSON.stringify(destination)}, which is not a system folder the launcher may add`);
+      }
+    }
+    if (option === "--symlink" && !LINUX_HOLDER_LINKS.has(`${operands[0]} ${operands[1]}`)) {
+      throw new LinuxHolderRequestRejected(`--symlink links ${JSON.stringify(operands[1])} to ${JSON.stringify(operands[0])}, which is not a link the launcher may add`);
+    }
+    if ((option === "--dev" && operands[0] !== "/dev") || (option === "--proc" && operands[0] !== "/proc")
+      || (option === "--dir" && !LAUNCHER_FOLDERS.has(operands[0] ?? "")) || (option === "--file" && operands[1] !== LAUNCHER_RESOLVER_FILE)) {
+      throw new LinuxHolderRequestRejected(`${option} names ${JSON.stringify(operands.at(-1))}, which is not a path the launcher may add`);
+    }
+    // Every kind of bind that can show the host's temporary directory, and every tmpfs that can hide it, in order.
+    if (option === "--bind" || option === "--ro-bind" || option === "--ro-bind-try" || option === "--tmpfs") {
+      const destination = operands.at(-1) ?? "";
+      requirePlainPath(option, destination);
+      if (option !== "--tmpfs" && operands[0] !== "/dev/null") socketDirectory.source(option, operands[0] ?? "");
+      socketDirectory.mount(option, destination);
+    }
+    if (option === "--remount-ro") requirePlainPath(option, operands[0] ?? "");
     // The two data descriptors are renumbered where they stand as options, never where an operand spells the word.
     const renumber = option === "--seccomp" ? LINUX_HOLDER_SECCOMP_FD : option === "--file" ? LINUX_HOLDER_RESOLVER_FD : undefined;
     if (renumber !== undefined) descriptorFds.set(option, Number(operands[0]));
@@ -148,6 +241,7 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
     index += 1 + arity;
   }
   if (end < 0) throw new LinuxHolderRequestRejected("the bwrap call has no command");
+  socketDirectory.finish();
   const command = words.slice(end + 1);
   for (const required of REQUIRED_OPTIONS) {
     if (!present.has(required)) throw new LinuxHolderRequestRejected(`the bwrap call lacks ${required}`);
@@ -495,7 +589,17 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
     },
   }).catch(async (error: unknown) => {
     // Nothing passed the gate. Its shell was killed by the gate; wait for its group so the owner can release.
-    if (spawned !== undefined && observed !== undefined) await observed.confirmExit("holder launch gate refused");
+    if (spawned !== undefined) {
+      let receipt: ConfirmedExit | undefined;
+      try {
+        receipt = await observed?.confirmExit("holder launch gate refused");
+      } catch (stopError) {
+        throw new MxcProcessCleanupError("Container holder launch gate cleanup unverified", {
+          cause: new AggregateError([error, stopError]),
+        });
+      }
+      if (receipt === undefined) throw new MxcProcessCleanupError("Container holder launch gate cleanup unverified", { cause: error });
+    }
     throw error;
   });
   const exit = observed as ReturnType<typeof observeManagedProcessGroup>;

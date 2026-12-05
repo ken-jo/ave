@@ -21,7 +21,7 @@ import type {
 import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
-import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
+import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
 import {
   establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
@@ -40,7 +40,12 @@ import {
 } from "./mxc-linux-raw-ip.js";
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { canonicalWhereItExists, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import {
+  canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, type LinuxPrivateSockets, linuxPrivateSocketRoots,
+  ownLinuxSocketEndpoint, requireLinuxSocketNamespace,
+  requireMxcContainerStartRoot,
+} from "./mxc-runtime-root.js";
+import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
@@ -182,7 +187,7 @@ function trustedTool(path: string): boolean {
 
 type LinuxCanaryResult =
   | { readonly state: "available"; readonly rawIpProbe: LinuxRawIpVerdict }
-  | { readonly state: "request-rejected" | "shell-start-failed" };
+  | { readonly state: "request-rejected" | "shell-socket-unavailable" | "shell-start-failed" };
 
 interface LinuxShellProbeDependencies {
   readonly supportedHelper: boolean;
@@ -293,13 +298,36 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
  * deny, the filter helper's folder as a read-only row that no deny covers, the 400-row cap, and the environment
  * without proxy variables.
  */
+/** An endpoint a request opens inside the account's socket namespace, named by the allocation its launch holds. */
+type OwnSocketEndpoint = { readonly sockets: LinuxPrivateSockets; readonly endpoint: "proxy" | "probe" };
+
+/**
+ * Every Linux container request is rendered through here, so this is where the account's socket namespace is proved
+ * masked in the complete list of rows the launcher will mount: the ranked rows, the filter helper's folder and the
+ * launch's own endpoints together. A container that can see the folder holding the namespace carries a deny for the
+ * namespace itself, more specific than every row that reaches it. Nothing is writable inside the namespace, and the
+ * only read-only rows inside it are `own`: socket files of the allocation this launch holds. A deny for an absent path
+ * is never rendered, and a holder ranks rows captured earlier, so the check reads the final rows, not the model.
+ */
+function assertSocketNamespaceMasked(rows: { readonly readwrite: readonly string[]; readonly readonly: readonly string[]; readonly denied: readonly string[] }, own: readonly string[]): void {
+  for (const namespace of linuxPrivateSocketRoots()) {
+    const inside = (row: string): boolean => row !== namespace && atOrUnder(row, namespace, false);
+    const opened = rows.readwrite.find(inside) ?? rows.readonly.find(row => inside(row) && !own.includes(row));
+    if (opened !== undefined) throw new LinuxPrivateSocketError(`A container row opens the account's socket directory: ${opened}`);
+    const reaching = Math.max(-1, ...[...rows.readwrite, ...rows.readonly].filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
+    if (reaching < 0) continue;
+    const masking = Math.max(-1, ...rows.denied.filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
+    if (masking <= reaching) throw new LinuxPrivateSocketError("A container that can see the account's socket directory does not mask it");
+  }
+}
+
 function bubblewrapRequestCore(input: {
   readonly grants: PosixFilesystemGrants;
   readonly lookups: PosixPolicyLookups;
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly helper: string;
-  readonly extraReadonly?: readonly string[];
+  readonly ownEndpoints?: readonly OwnSocketEndpoint[];
 }) {
   const { grants, lookups } = input;
   const cwd = canonicalPath(input.cwd, true, lookups);
@@ -313,7 +341,9 @@ function bubblewrapRequestCore(input: {
   if (grants.denied.some((path) => atOrUnder(helper, path, false) || atOrUnder(path, helperFolder, false))) {
     throw new Error("Container filter helper is covered by a filesystem deny");
   }
-  const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...input.extraReadonly ?? []])];
+  const own = (input.ownEndpoints ?? []).map(({ sockets, endpoint }) => ownLinuxSocketEndpoint(sockets, endpoint));
+  const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...own])];
+  assertSocketNamespaceMasked({ readwrite: grants.readwrite, readonly: readonlyPaths, denied: grants.denied }, own);
   if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400) {
     throw new Error("Container grant limit exceeded by the filter helper");
   }
@@ -334,11 +364,15 @@ export function buildBubblewrapShellRequest(input: {
   readonly env: Readonly<Record<string, string>>;
   readonly proxyUrl: string;
   readonly helper: string;
+  /** The canary's allocation: its probe socket is the one file this request mounts beside its ranked rows. */
+  readonly probe?: LinuxPrivateSockets;
 }) {
   const { grants } = input;
   const port = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
   if (!Number.isInteger(port) || port > 65535) throw new Error("Container proxy must be an IPv4 loopback listener");
-  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore(input);
+  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({
+    ...input, ownEndpoints: input.probe === undefined ? [] : [{ sockets: input.probe, endpoint: "probe" }],
+  });
   // EOF only closes the release channel. The host must send the byte count, environment and terminator.
   // The final dot preserves trailing newlines through command substitution. Check the frame before evaluating
   // any exports. A subshell catches failed assignments even when the POSIX shell treats them as fatal.
@@ -387,18 +421,25 @@ export function buildBubblewrapHolderRequest(input: {
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  readonly proxySocket: string | "offline";
+  /** The allocation this holder's launch holds; its proxy endpoint is the socket the bridge forwards to. */
+  readonly proxySocket: LinuxPrivateSockets | "offline";
   readonly helper: string;
+  /** The canary's allocation: its probe socket is a file this request mounts beside its ranked rows. */
+  readonly probe?: LinuxPrivateSockets;
 }) {
   if (input.argv.length === 0) throw new Error("Linux holder needs a program to run");
   // An environment that selects startup files, imports functions or steers the loader refuses by name.
   assertContainedHolderEnvironment(input.env);
-  const online = input.proxySocket !== "offline";
-  if (online && !posix.isAbsolute(input.proxySocket)) throw new Error("Linux holder proxy socket must be an absolute path");
-  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({ ...input, ...(online ? { extraReadonly: [input.proxySocket] } : {}) });
+  const proxy = input.proxySocket === "offline" ? undefined : input.proxySocket;
+  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({
+    ...input, ownEndpoints: [
+      ...(proxy === undefined ? [] : [{ sockets: proxy, endpoint: "proxy" } as const]),
+      ...(input.probe === undefined ? [] : [{ sockets: input.probe, endpoint: "probe" } as const]),
+    ],
+  });
   const proxyUrl = `http://127.0.0.1:${LINUX_HOLDER_BRIDGE_PORT}`;
-  const proxyWords = online ? [
-    "--proxy-bridge", String(LINUX_HOLDER_BRIDGE_PORT), input.proxySocket,
+  const proxyWords = proxy !== undefined ? [
+    "--proxy-bridge", String(LINUX_HOLDER_BRIDGE_PORT), ownLinuxSocketEndpoint(proxy, "proxy"),
     ...[...HOLDER_PROXY_NAMES.map(name => `${name}=${proxyUrl}`), "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
       .flatMap(assignment => ["--env", assignment]),
   ] : [];
@@ -451,6 +492,10 @@ export function linuxContainerPolicyModel(input: {
   const userDenyRead = input.userDenyRead;
   const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
   const runtimeRoot = requireMxcContainerStartRoot();
+  // Established before the rows are ranked: the mask is rendered only for a directory that exists, and a name held by
+  // another entry refuses the start. On the protected floor, where no nested grant re-opens it.
+  const socketNamespace = requireLinuxSocketNamespace();
+  if (!protectedFloor.includes(socketNamespace) && !userDenyRead.includes(socketNamespace)) protectedFloor.push(socketNamespace);
   const denyRead = input.denyRead.includes(runtimeRoot) ? input.denyRead : [...input.denyRead, runtimeRoot];
   return buildPolicyModel({
     floors: [
@@ -568,6 +613,21 @@ async function listenLoopback(server: Server): Promise<number> {
   return address.port;
 }
 
+async function listenUnixProbe(server: Server, path: string): Promise<void> {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, resolve);
+    });
+  } catch (cause) {
+    throw new LinuxPrivateSocketError("The Unix probe socket could not be bound", { cause });
+  }
+}
+
+function closeProbeListener(server: Server): Promise<void> | undefined {
+  if (server.listening) return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
 /** Native tests only: drive the raw-IP failure and control cases. */
 interface LinuxCanaryTestOverrides {
   /** Replaces the prober text. */
@@ -592,6 +652,7 @@ async function runLinuxCanary(
   const nonce = randomBytes(16).toString("hex");
   let nonceRecorded = false;
   let proxy: Awaited<ReturnType<typeof openInvocationProxyListener>> | undefined;
+  let sockets: ReturnType<typeof createLinuxPrivateSockets> | undefined;
   let targets: Awaited<ReturnType<typeof openLinuxRawIpHostTargets>>;
   let hostConnected = false;
   const host = createServer(socket => { hostConnected = true; socket.destroy(); });
@@ -609,16 +670,15 @@ async function runLinuxCanary(
       launchGrants: [policyGrantRow(scratch, "ro", "launch-grant", true), policyGrantRow(working, "rw", "launch-grant", true)],
       userGrants: [], extensionManifests: [],
     });
+    const endpoints = createLinuxPrivateSockets();
+    sockets = endpoints;
     proxy = await openInvocationProxyListener({
       upstream: () => undefined,
       onRefused: (destination) => { if (destination === `${nonce}.localhost`) nonceRecorded = true; },
     });
     const proxyPort = proxy.port;
     const otherPort = await listenLoopback(host);
-    await new Promise<void>((resolve, reject) => {
-      unix.once("error", reject);
-      unix.listen(posix.join(working, "u"), resolve);
-    });
+    await listenUnixProbe(unix, endpoints.probePath);
     const hostAddress = overrides.hostAddress ?? primaryIpv4();
     targets = await openLinuxRawIpHostTargets(hostAddress, nonce);
     const udp = targets?.udp;
@@ -637,7 +697,7 @@ async function runLinuxCanary(
         "printf sibling > control-parent/sibling || exit 15",
         `${connect(proxyPort)} || exit 16`,
         `if ${connect(otherPort)}; then exit 17; fi`,
-        `${quote(programs.helper)} --check-unix-socket u || exit 18`,
+        `${quote(programs.helper)} --check-unix-socket ${quote(endpoints.probePath)} || exit 18`,
         "if unshare -Ur /bin/true; then exit 19; fi",
       ];
       // Availability is decided by the checks above alone: their status is taken first, and the raw-IP prober writes
@@ -657,7 +717,7 @@ async function runLinuxCanary(
       const { request, environment } = buildBubblewrapShellRequest({
         grants: held.grants, lookups, cwd: working, commandLine, timeoutMs: timeout,
         env: { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
-        proxyUrl: proxy.url, helper: programs.helper,
+        proxyUrl: proxy.url, helper: programs.helper, probe: endpoints,
       });
       const config = posix.join(scratch, "request.json");
       await writeFile(config, JSON.stringify(request), { mode: 0o600, flag: "wx" });
@@ -701,14 +761,18 @@ async function runLinuxCanary(
     }
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof LinuxPrivateSocketError) {
+      log.warn("Linux shell canary failed (shell-socket-unavailable): %s: %s", error.message, errorMessage(error.cause));
+      return { state: "shell-socket-unavailable" };
+    }
     log.warn("Linux container canary failed (%s): %s", isRecord(error) ? error.code : undefined, errorMessage(error));
     return { state: "shell-start-failed" };
   } finally {
-    await proxy?.close();
-    await targets?.close();
-    host.close();
-    unix.close();
-    await rm(scratch, { recursive: true, force: true });
+    await runLinuxCleanup("Linux shell canary cleanup failed", [
+      () => proxy?.close(), () => targets?.close(),
+      () => closeProbeListener(host), () => closeProbeListener(unix),
+      () => sockets?.remove(), () => rm(scratch, { recursive: true, force: true }),
+    ]);
   }
 }
 
@@ -720,9 +784,9 @@ export interface LinuxHolderCanaryResult {
 
 /**
  * The holder canary (design 6.3), separate from the shells': the pinned programs, the runtime root, the system bwrap
- * and its namespaces, the capture folder, then one real holder from translate to ready byte. Inside it: one deny
+ * and its namespaces, the capture folder, then real online and offline holders from translation to ready byte. Online: one deny
  * beside one control for the filesystem, the bridge to its proxy socket, the Unix-socket filter, no nested user
- * namespace, and then the raw-IP measurements of design 2.4. The first failure is the reason; there is no fallback.
+ * namespace, and then the raw-IP measurements of design 2.4. The additional offline proof belongs to this same route.
  */
 export async function detectHostMxcLinuxHolderSupport(resources: HostResources, signal?: AbortSignal): Promise<LinuxHolderCanaryResult> {
   signal?.throwIfAborted();
@@ -754,13 +818,22 @@ export async function detectHostMxcLinuxHolderSupport(resources: HostResources, 
     return unavailable("namespaces-unavailable");
   }
   const route: ProvenLinuxHolderRoute = { programs, helperSha256, captureFolder, bwrap };
+  return probeLinuxHolderRoute(root, route, signal);
+}
+
+async function probeLinuxHolderRoute(root: string, route: ProvenLinuxHolderRoute, signal?: AbortSignal): Promise<LinuxHolderCanaryResult> {
   try {
-    const rawIpProbe = await runLinuxHolderCanary(root, route, signal);
-    return { support: { state: "available", ...(rawIpProbe === undefined ? {} : { rawIpProbe }) }, route };
+    const { rawIpProbe, offlineProven } = await runLinuxHolderCanary(root, route, signal);
+    return { support: { state: "available", ...(rawIpProbe === undefined ? {} : { rawIpProbe }) }, route: offlineProven ? { ...route, offlineProven } : route };
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof LinuxPrivateSocketError) {
+      log.warn("Linux holder canary failed (holder-socket-unavailable): %s: %s", error.message, errorMessage(error.cause));
+      return { support: { state: "unavailable", reason: "holder-socket-unavailable" } };
+    }
     log.warn("Linux holder canary failed: %s", errorMessage(error));
-    return unavailable(error instanceof MxcHolderStartRefusedError && error.reason === "request-rejected" ? "request-rejected" : "holder-start-failed");
+    const reason = error instanceof MxcHolderStartRefusedError && error.reason === "request-rejected" ? error.reason : "holder-start-failed";
+    return { support: { state: "unavailable", reason } };
   }
 }
 
@@ -792,16 +865,36 @@ interface LinuxHolderCanaryTestOverrides {
   readonly prober?: string;
 }
 
+// Use the identical Bash TCP probe on the host and inside the holder. The caller accepts only its explicit failure,
+// so an absent tool, a parse error or a timeout cannot count as isolation.
+const LINUX_HOLDER_OFFLINE_CONNECT = 'if (exec 3<>"/dev/tcp/$1/$2"); then exit 0; else exit 42; fi';
+
+const LINUX_HOLDER_OFFLINE_CHECK = [
+  'IFS= read -r start && [ "$start" = probe ] || exit 11',
+  "for name in " + [...HOLDER_PROXY_NAMES, "NO_PROXY", "no_proxy", "FTP_PROXY", "ftp_proxy"].join(" ")
+    + '; do if [[ -v $name ]]; then exit 12; fi; done',
+  '"$1" --check-unix-socket "$4" || exit 13',
+  "blocked() {",
+  `  /usr/bin/timeout ${TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeConnectionMs / 1000} /bin/bash -c ${quote(LINUX_HOLDER_OFFLINE_CONNECT)} connect "$1" "$2"`,
+  '  [ "$?" -eq 42 ]',
+  "}",
+  'blocked 1.1.1.1 443 && blocked 2606:4700:4700::1111 443 || exit 14',
+  `blocked 127.0.0.1 "$2" && blocked ::1 "$3" && blocked 127.0.0.1 ${LINUX_HOLDER_BRIDGE_PORT} || exit 15`,
+].join("\n");
+
 async function runLinuxHolderCanary(
   root: string, route: ProvenLinuxHolderRoute, signal?: AbortSignal, overrides: LinuxHolderCanaryTestOverrides = {},
-): Promise<LinuxRawIpVerdict | undefined> {
+): Promise<{ rawIpProbe: LinuxRawIpVerdict | undefined; offlineProven: boolean }> {
   const scratch = await mkdtemp(posix.join(root, "holder-canary-"));
   const nonce = randomBytes(16).toString("hex");
   let nonceRecorded = false;
   let bridgeRecorded = false;
   let proxy: Awaited<ReturnType<typeof openInvocationProxySocketListener>> | undefined;
+  let sockets: ReturnType<typeof createLinuxPrivateSockets> | undefined;
+  let held: Awaited<ReturnType<typeof holdMxcLinuxPlaceholders>> | undefined;
   let targets: Awaited<ReturnType<typeof openLinuxRawIpHostTargets>>;
   let hostConnected = false;
+  let cleanupUnverified = false;
   const unix = createServer(socket => { hostConnected = true; socket.destroy(); });
   try {
     const working = posix.join(scratch, "w");
@@ -815,26 +908,29 @@ async function runLinuxHolderCanary(
       launchGrants: [policyGrantRow(scratch, "ro", "launch-grant", true), policyGrantRow(working, "rw", "launch-grant", true)],
       userGrants: [], extensionManifests: [],
     });
-    // The control goes through a real invocation listener on the holder's socket: it refuses `<nonce>.localhost` as a
-    // loopback destination and reports that refusal here. It forwards nothing, since the canary holds no egress grant.
-    proxy = await openInvocationProxySocketListener({
-      socketPath: posix.join(scratch, "proxy.sock"), upstream: () => undefined,
-      onRefused: (destination) => {
-        if (destination === `${nonce}.localhost`) nonceRecorded = true;
-        if (destination === `${nonce}-bridge.localhost`) bridgeRecorded = true;
-      },
-    });
-    await new Promise<void>((resolve, reject) => {
-      unix.once("error", reject);
-      unix.listen(posix.join(working, "u"), resolve);
-    });
+    const endpoints = createLinuxPrivateSockets();
+    sockets = endpoints;
+    try {
+      // The invocation listener refuses the loopback destination and forwards nothing. The canary holds no egress grant.
+      proxy = await openInvocationProxySocketListener({
+        socketPath: endpoints.proxyPath, upstream: () => undefined,
+        onRefused: (destination) => {
+          if (destination === `${nonce}.localhost`) nonceRecorded = true;
+          if (destination === `${nonce}-bridge.localhost`) bridgeRecorded = true;
+        },
+      });
+    } catch (cause) {
+      throw new LinuxPrivateSocketError("The holder canary proxy socket could not be bound", { cause });
+    }
+    await listenUnixProbe(unix, endpoints.probePath);
     const hostAddress = overrides.hostAddress ?? primaryIpv4();
     targets = await openLinuxRawIpHostTargets(hostAddress, nonce);
     const udp = targets?.udp;
     // Measured, not assumed: the arrival listener must take an unconfined connect before the holder runs.
     const arrivalControl = targets === undefined ? false : await targets.tcp.control();
     const lookups = posixPolicyLookups(working, false);
-    const held = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
+    const hold = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
+    held = hold;
     try {
       const connectTimeout = TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeConnectionMs / 1000;
       const availability = [
@@ -846,7 +942,7 @@ async function runLinuxHolderCanary(
         // Through the bridge to the host's listener, which must answer and record the request: an accepting port alone
         // proves nothing about the far end (review #758 P3-6).
         `/usr/bin/timeout ${connectTimeout} /bin/bash -c ${quote(LINUX_HOLDER_BRIDGE_CHECK)} bridge ${LINUX_HOLDER_BRIDGE_PORT} ${nonce}-bridge.localhost || exit 16`,
-        `${quote(route.programs.helper)} --check-unix-socket u || exit 18`,
+        `${quote(route.programs.helper)} --check-unix-socket ${quote(endpoints.probePath)} || exit 18`,
         // The control first: unshare exists and runs here; only then does its refusal of a user namespace count.
         "/usr/bin/unshare --version > /dev/null || exit 20",
         "if /usr/bin/unshare -Ur /bin/true; then exit 19; fi",
@@ -862,39 +958,51 @@ async function runLinuxHolderCanary(
           + `/bin/bash raw-ip.sh ${proberArguments} > raw-ip.out 2> /dev/null < /dev/null; fi`,
         'exit "$status"',
       ].join("\n");
-      const request = buildBubblewrapHolderRequest({
-        grants: held.grants, lookups, argv: ["/bin/sh", "-c", script], cwd: working,
-        env: { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, proxySocket: proxy.socketPath, helper: route.programs.helper,
-      });
-      const requestPath = posix.join(scratch, "request.json");
-      const bytes = Buffer.from(JSON.stringify(request));
-      await writeFile(requestPath, bytes, { mode: 0o600, flag: "wx" });
-      const call = await translateLinuxHolderRequest({
-        launcher: route.programs.launcher, env: route.programs.env, captureFolder: route.captureFolder, helperSha256: route.helperSha256,
-        bwrap: route.bwrap.path, requestPath, logPath: posix.join(scratch, "launcher.log"), request, ...(signal === undefined ? {} : { signal }),
-      });
-      const digest = () => linuxHolderLaunchDigest({ request: bytes, call, executable: "/bin/sh" });
-      const admitted = digest();
-      const holder = await startLinuxHolder(call, {
-        label: "linux-holder-canary", bwrap: route.bwrap, cwd: request.process.cwd, admittedDigest: admitted, currentDigest: digest, online: true,
-        assertStillValid: () => { route.programs.validate(); held.validate(); },
-        recordHolder: (pid) => held.recordHolder(pid, route.bwrap.path),
-        startMs: TOOL_TIMEOUT_POLICY.mxcLinuxHolderStartMs,
-      });
+      const env = { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" };
+      const launch = async (argv: readonly [string, ...string[]], proxySocket: LinuxPrivateSockets | "offline", leg: "online" | "offline") => {
+        const request = buildBubblewrapHolderRequest({
+          grants: hold.grants, lookups, argv, cwd: working, env, proxySocket, helper: route.programs.helper,
+          probe: endpoints,
+        });
+        const requestPath = posix.join(scratch, `${leg}-request.json`);
+        const bytes = Buffer.from(JSON.stringify(request));
+        await writeFile(requestPath, bytes, { mode: 0o600, flag: "wx" });
+        const call = await translateLinuxHolderRequest({
+          launcher: route.programs.launcher, env: route.programs.env, captureFolder: route.captureFolder, helperSha256: route.helperSha256,
+          bwrap: route.bwrap.path, requestPath, logPath: posix.join(scratch, `${leg}-launcher.log`), request, ...(signal === undefined ? {} : { signal }),
+        });
+        const digest = () => linuxHolderLaunchDigest({ request: bytes, call, executable: argv[0] });
+        const admitted = digest();
+        return startLinuxHolder(call, {
+          label: `linux-holder-canary-${leg}`, bwrap: route.bwrap, cwd: request.process.cwd,
+          admittedDigest: admitted, currentDigest: digest, online: leg === "online",
+          assertStillValid: () => { signal?.throwIfAborted(); route.programs.validate(); hold.validate(); },
+          recordHolder: (pid) => hold.recordHolder(pid, route.bwrap.path),
+          startMs: TOOL_TIMEOUT_POLICY.mxcLinuxHolderStartMs,
+        });
+      };
+      const holder = await launch(["/bin/sh", "-c", script], endpoints, "online");
       const stdout: Buffer[] = [];
-      let kept = 0;
-      holder.process.stdout.on("data", (chunk: Buffer) => {
-        kept += chunk.length;
-        if (kept <= LINUX_CANARY_STDOUT_LIMIT) stdout.push(chunk);
-      });
-      holder.process.stderr.resume();
-      holder.process.stdin.end();
-      const watch = overrides.whileRunning?.(holder.process.pid);
-      const deadline = sleep(TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs + TOOL_TIMEOUT_POLICY.mxcLinuxRawIpProbeMs, undefined, { ref: false })
-        .then(() => ({ code: null, signal: "SIGKILL" as const }));
-      const exit = await Promise.race([holder.process.completion, deadline]);
-      await watch;
-      await holder.dispose("holder canary ended");
+      const exit = await (async () => {
+        try {
+          let kept = 0;
+          holder.process.stdout.on("data", (chunk: Buffer) => {
+            kept += chunk.length;
+            if (kept <= LINUX_CANARY_STDOUT_LIMIT) stdout.push(chunk);
+          });
+          holder.process.stderr.resume();
+          holder.process.stdin.end();
+          const deadline = sleep(TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs + TOOL_TIMEOUT_POLICY.mxcLinuxRawIpProbeMs, undefined, { ref: false })
+            .then(() => ({ code: null, signal: "SIGKILL" as const }));
+          const [exit] = await Promise.all([
+            Promise.race([holder.process.completion, deadline]),
+            overrides.whileRunning?.(holder.process.pid),
+          ]);
+          return exit;
+        } finally {
+          await holder.dispose("holder canary ended");
+        }
+      })();
       const control = await readFile(posix.join(working, "control"), "utf8").catch(() => "");
       const printed = Buffer.concat(stdout).toString("utf8");
       if (exit.code !== 0 || hostConnected || !bridgeRecorded || printed !== "boundary-control\n" || control !== printed) {
@@ -907,21 +1015,85 @@ async function runLinuxHolderCanary(
       const udpSend = linuxRawIpUdpSend(output?.targets.UA, "holder");
       const udpArrived = udp !== undefined && udpSend === "sent" ? await udp.settle() : udp?.arrived === true;
       const udpArrival = linuxRawIpUdpArrival(udpSend, udp !== undefined, udpArrived);
-      return linuxRawIpVerdict({
+      const rawIpProbe = linuxRawIpVerdict({
         ran: true, backend: "holder", hostInBackendNetwork: false, ...(output === undefined ? {} : { output }),
         expectedStatus: INVOCATION_PROXY_REFUSED_STATUS, nonceRecorded, tlRan: targets !== undefined, udpArrival, firewallDrops: false,
         ...(targets === undefined ? {} : { arrival: { controlPassed: arrivalControl, arrived: targets.tcp.arrived } }),
       });
-    } finally {
-      await held.release();
+      await proxy.close();
+      proxy = undefined;
+      // Connect with the same program on the host first. The positive control needs no external service.
+      const ipv4 = createServer(socket => socket.destroy());
+      const ipv6 = createServer(socket => socket.destroy());
+      const proveLoopback = async (server: Server, host: "127.0.0.1" | "::1"): Promise<string> => {
+        const ipv6Only = host === "::1";
+        try {
+          const port = await new Promise<number>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen({ port: 0, host, ipv6Only }, () => {
+              const address = server.address();
+              if (address === null || typeof address === "string") reject(new Error("Invalid offline control port"));
+              else resolve(address.port);
+            });
+          });
+          await runFile("/bin/bash", ["-c", LINUX_HOLDER_OFFLINE_CONNECT, "connect", host, String(port)], {
+            env, signal, timeout: TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeConnectionMs, killSignal: "SIGKILL",
+          });
+          return String(port);
+        } catch (error) {
+          throw new Error(`${ipv6Only ? "ipv6" : "ipv4"}-loopback-control-unavailable: ${errorMessage(error)}`, { cause: error });
+        }
+      };
+      try {
+        const ipv4Port = await proveLoopback(ipv4, "127.0.0.1");
+        const ipv6Port = await proveLoopback(ipv6, "::1");
+        const offline = await launch(
+          ["/bin/bash", "-c", LINUX_HOLDER_OFFLINE_CHECK, "offline", route.programs.helper, ipv4Port, ipv6Port, endpoints.probePath], "offline", "offline",
+        );
+        const offlineExit = await (async () => {
+          try {
+            offline.process.stderr.resume();
+            offline.process.stdout.resume();
+            // The resident set has been read while the probe was waiting on stdin.
+            offline.process.stdin.end("probe\n");
+            return await Promise.race([offline.process.completion,
+              sleep(TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs, undefined, { ref: false, signal }).then(() => undefined)]);
+          } finally {
+            await offline.dispose("offline holder canary ended");
+          }
+        })();
+        if (offlineExit?.code !== 0 || hostConnected) {
+          throw new Error(`The offline holder canary failed (${offlineExit?.signal ?? offlineExit?.code ?? "deadline"})`);
+        }
+        return { rawIpProbe, offlineProven: true };
+      } catch (error) {
+        if (error instanceof MxcProcessCleanupError) throw error;
+        signal?.throwIfAborted();
+        log.warn("Linux offline holder canary failed: %s", errorMessage(error));
+        return { rawIpProbe, offlineProven: false };
+      } finally {
+        ipv4.close();
+        ipv6.close();
+      }
+    } catch (error) {
+      cleanupUnverified = error instanceof MxcProcessCleanupError;
+      throw error;
     }
   } finally {
-    await proxy?.close();
-    await targets?.close();
-    unix.close();
-    await rm(scratch, { recursive: true, force: true });
+    // Keep the placeholder hold and runtime staging on an unverified stop.
+    await runLinuxCleanup("Linux holder canary cleanup failed", [
+      () => { if (!cleanupUnverified) return held?.release(); },
+      () => proxy?.close(), () => targets?.close(), () => closeProbeListener(unix),
+      () => sockets?.remove(),
+      () => { if (!cleanupUnverified) return rm(scratch, { recursive: true, force: true }); },
+    ]);
   }
 }
 
-export { LINUX_HOLDER_BRIDGE_CHECK as _LINUX_HOLDER_BRIDGE_CHECK_FOR_TEST, runLinuxHolderCanary as _runLinuxHolderCanaryForTest };
+export {
+  LINUX_HOLDER_BRIDGE_CHECK as _LINUX_HOLDER_BRIDGE_CHECK_FOR_TEST,
+  LINUX_HOLDER_OFFLINE_CONNECT as _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST,
+  probeLinuxHolderRoute as _probeLinuxHolderRouteForTest,
+  runLinuxHolderCanary as _runLinuxHolderCanaryForTest,
+};
 export { detectMxcLinuxShellSupport as _detectMxcLinuxShellSupportForTest, runLinuxCanary as _runLinuxCanaryForTest, trustedLinuxPath as _trustedLinuxPathForTest };

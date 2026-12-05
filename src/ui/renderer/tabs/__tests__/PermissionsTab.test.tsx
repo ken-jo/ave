@@ -1818,6 +1818,18 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     expect(row).not.toHaveTextContent("slirp4netns");
   });
 
+  it("shows the Linux shell probe's private socket failure", async () => {
+    const { ave } = installApiWithWindows();
+    ave.permission.sandboxCapability.mockResolvedValue({
+      platform: "linux", enabled: true, available: true, kind: "full", reason: "",
+      runtime: { available: true, kind: "full", reason: "" },
+      containerShell: { state: "unavailable", reason: "shell-socket-unavailable", egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } },
+      confines: { filesystem: true, process: true, network: true },
+    } as never);
+    await act(async () => { render(<PermissionsTab />); });
+    expect(screen.getByTestId("os-sandbox-linux-container")).toHaveTextContent(t("permissionsTab.osSandboxLinuxContainerReasonSocketUnavailable"));
+  });
+
   it.each([
     [{ rawIp: "unknown", reason: "udp-unmeasured", reachableTargets: [], udpArrival: "unmeasured" }, "permissionsTab.osSandboxMacContainerRawIpReasonUdpUnmeasured"],
     [{ rawIp: "unknown", reason: "arrival-unprovable", reachableTargets: [], udpArrival: "absent" }, "permissionsTab.osSandboxLinuxContainerRawIpReasonArrivalUnprovable"],
@@ -1843,6 +1855,8 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       () => `${t("permissionsTab.osSandboxLinuxHolderAvailable")} ${t("permissionsTab.osSandboxMacContainerRawIpBlocked")}`],
     [{ state: "unavailable", reason: "capture-folder-untrusted" }, () => t("permissionsTab.osSandboxLinuxHolderUnavailable",
       { reason: t("permissionsTab.osSandboxLinuxHolderReasonCaptureFolderUntrusted") })],
+    [{ state: "unavailable", reason: "holder-socket-unavailable" }, () => t("permissionsTab.osSandboxLinuxHolderUnavailable",
+      { reason: t("permissionsTab.osSandboxLinuxHolderReasonSocketUnavailable") })],
     [{ state: "unavailable", reason: "tools-missing", detail: ["bwrap"] }, () => t("permissionsTab.osSandboxLinuxHolderUnavailable",
       { reason: t("permissionsTab.osSandboxLinuxHolderReasonToolsMissing") })],
   ] as const)("shows the Linux extensions and hooks line beside the shells' (%#)", async (containerHolder, copy) => {

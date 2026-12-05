@@ -3789,6 +3789,7 @@
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
    "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>",
    "<FIXTURE>/custom",
    "<HOST_HOME>/.golden-secret"
   ],
@@ -4174,7 +4175,8 @@
    "<AVE_HOME>/sandbox/tmp",
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
-   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime"
+   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>"
   ],
   "allowWrite": [],
   "denyWrite": [
@@ -4518,7 +4520,8 @@
    "<AVE_HOME>/sandbox/tmp",
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
-   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime"
+   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>"
   ],
   "allowWrite": [
    "<FIXTURE>/ws",
@@ -4922,7 +4925,8 @@
    "<AVE_HOME>/sandbox/tmp",
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
-   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime"
+   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>"
   ],
   "allowWrite": [
    "<FIXTURE>/plain"
@@ -5495,7 +5499,8 @@
    "<AVE_HOME>/sandbox/tmp",
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
-   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime"
+   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>"
   ],
   "allowWrite": [
    "<FIXTURE>/ws"
@@ -6278,6 +6283,7 @@
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
    "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>",
    "<FIXTURE>/custom"
   ],
   "allowWrite": [
@@ -7124,6 +7130,7 @@
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
    "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>",
    "<AVE_HOME>/plugins",
    "<AVE_HOME>/agent-plugin-data",
    "<AVE_HOME>/packages/agent-plugin"
@@ -7503,7 +7510,8 @@
    "<AVE_HOME>/sandbox/tmp",
    "<AVE_HOME>/sandbox/home",
    "<AVE_HOME>/sandbox/handoff",
-   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime"
+   "<TEST_SANDBOX>/mxc-cache/ai.agent-connector.ave/mxc-runtime",
+   "<SOCKET_DIRECTORY>"
   ],
   "allowWrite": [],
   "denyWrite": [

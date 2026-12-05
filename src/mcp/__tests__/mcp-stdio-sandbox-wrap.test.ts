@@ -27,7 +27,9 @@ const spawnMock = vi.fn<
 const execFileSyncMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => string
 >();
-vi.mock("node:child_process", () => ({
+// The module graph also loads the Linux holder launcher, which wraps `execFile` at import: the rest stays real.
+vi.mock("node:child_process", async (original) => ({
+  ...await original<typeof import("node:child_process")>(),
   spawn: (cmd: string, args?: readonly string[], opts?: unknown) =>
     spawnMock(cmd, args, opts),
   execFileSync: (cmd: string, args?: readonly string[], opts?: unknown) =>

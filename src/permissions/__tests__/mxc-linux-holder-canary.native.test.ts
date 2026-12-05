@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  _LINUX_HOLDER_BRIDGE_CHECK_FOR_TEST, _runLinuxHolderCanaryForTest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport,
+  _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _LINUX_HOLDER_BRIDGE_CHECK_FOR_TEST, _runLinuxHolderCanaryForTest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport,
 } from "../mxc-linux.js";
 
 // Paths the canary must find missing, though the host has them (review #758 P3-6).
@@ -67,14 +67,14 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     ];
   }
 
-  it("proves the route with one real holder and measures its raw IP as blocked, evidence measured", async () => {
+  it("proves the offline holder starts without a bridge and blocks public and loopback TCP, with a host control", async () => {
     establishMxcRuntimeRoot();
     const result = await detectHostMxcLinuxHolderSupport(resources);
     expect(result.support).toEqual({
       state: "available",
       rawIpProbe: { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" },
     });
-    expect(result.route).toMatchObject({ bwrap: { path: expect.stringMatching(/\/bwrap$/) }, captureFolder: expect.stringMatching(/bwrap-capture$/) });
+    expect(result.route).toMatchObject({ offlineProven: true, bwrap: { path: expect.stringMatching(/\/bwrap$/) }, captureFolder: expect.stringMatching(/bwrap-capture$/) });
     expect(leftovers()).toEqual([]);
   });
 
@@ -126,7 +126,7 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     establishMxcRuntimeRoot();
     const proven = await detectHostMxcLinuxHolderSupport(resources);
     if (proven.route === undefined) throw new Error("the holder route was not proven");
-    const verdict = await _runLinuxHolderCanaryForTest(requireMxcContainerStartRoot(), proven.route, undefined, {
+    const { rawIpProbe } = await _runLinuxHolderCanaryForTest(requireMxcContainerStartRoot(), proven.route, undefined, {
       whileRunning: async (pid) => {
         // bwrap nests the holder's user namespace (no nested namespaces inside), so the network namespace belongs to
         // the outer one, where no process lives. Enter it through the holder's user namespace parent (NS_GET_PARENT),
@@ -135,7 +135,7 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
         execFileSync("python3", ["-I", "-c", ADD_LINK, child]);
       },
     });
-    expect(verdict).toMatchObject({ rawIp: "unknown", reason: "no-evidence" });
+    expect(rawIpProbe).toMatchObject({ rawIp: "unknown", reason: "no-evidence" });
     expect(leftovers()).toEqual([]);
   });
 });
@@ -165,5 +165,27 @@ describe.runIf(process.platform !== "win32")("the holder canary's bridge check",
     expect(await check("HTTP/1.1 403 Forbidden\r\n\r\n")).toBe(0);
     expect(await check("HTTP/1.1 200 OK\r\n\r\n")).toBe(1);
     expect(await check("")).toBe(1);
+  });
+});
+
+describe.runIf(process.platform !== "win32")("the offline holder TCP probe", () => {
+  const check = (port: number) => new Promise<number | null>((resolve, reject) => {
+    const child = spawn("/bin/bash", ["-c", _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, "connect", "127.0.0.1", String(port)], { stdio: "ignore" });
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
+
+  it("reports success against a listening host port and connection failure after it closes", async () => {
+    const server = createServer(socket => socket.destroy());
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port));
+    });
+    try {
+      expect(await check(port)).toBe(0);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+    expect(await check(port)).toBe(42);
   });
 });

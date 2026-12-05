@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { once } from "node:events";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect, createServer, type Server } from "node:net";
@@ -17,12 +17,11 @@ import { OfficePipeReadinessError, prepareOfficePipeCleanup, waitForOfficePipe }
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
-import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { spawnLinuxOfflineHolder, spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
 import { initializeAsrtSandbox, isLinuxSocketFilterActive, resetAsrtSandbox } from "../asrt-sandbox.js";
-import { spawnConfinedChild } from "../confined-child.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
@@ -33,7 +32,10 @@ import { startMxcLinuxShell } from "../../sandbox/linux-container-shell.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
 import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
-import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot } from "../mxc-runtime-root.js";
+import {
+  _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot,
+} from "../mxc-runtime-root.js";
+import { startForeignSocketHolder } from "../../__tests__/support/foreign-socket-holder.js";
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
   setActiveSandboxCapability, setContainerShellSubstrate, setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
@@ -162,7 +164,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     return completion.then(exit => ({ ...exit, stdout, stderr }));
   }
 
-  it("blocks a live office pipe from the holder, offline wrap and shell while the host connects", async (context) => {
+  it("blocks a live office pipe from the holder, offline holder and shell while the host connects", async (context) => {
     const office = selectOfficeFixture(process.env.AVE_REQUIRE_SANDBOX_CASES === "1");
     if (office === null) {
       context.skip("The live office pipe case requires a system installation of soffice");
@@ -174,9 +176,13 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     if (pipe === undefined) throw new Error("A POSIX office pipe is required");
     // A writable system temp directory takes precedence over the pipe path override.
     const { observeSocket, removePipe } = prepareOfficePipeCleanup(pipe);
+    // The office's own scratch files go under this case's root and leave with it: the office is stopped by SIGKILL and
+    // removes none of them. The pipe is not placed by TMPDIR, so it stays where the host looks for it.
+    const officeTemp = join(root, "office-temp");
+    mkdirSync(officeTemp);
     const child = spawn(office, [
       "--headless", "--invisible", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
-    ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    ], { detached: true, env: { ...process.env, TMPDIR: officeTemp }, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8192); });
     const closed = once(child, "close");
@@ -239,19 +245,19 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
         await holder.release();
       }
 
-      const offline = await spawnConfinedChild({
-        command: python, args, label: "test:office-pipe-offline", grantMode: "deny-only", baseEnv: { PATH: "/usr/bin:/bin" },
-        egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "office-pipe", network: "offline" },
-        stdio: ["ignore", "pipe", "pipe"],
+      const offline = await spawnLinuxOfflineHolder({
+        command: python, args, label: "test:office-pipe-offline", baseEnv: { PATH: "/usr/bin:/bin" },
+        signal: context.signal,
       });
-      expect(offline.confinement).toBe("linux-bubblewrap");
-      const { stdout, stderr } = offline.child;
-      if (stdout === null || stderr === null) throw new Error("Offline child did not have output pipes");
-      const [out, err, [code]] = await Promise.all([
-        stdout.toArray(), stderr.toArray(), once(offline.child, "close"),
-      ]);
-      expect(code, Buffer.concat(err).toString()).toBe(0);
-      expect(Buffer.concat(out).toString().trim()).toBe("socket:EPERM");
+      try {
+        const [out, err, exit] = await Promise.all([
+          offline.process.stdout.toArray(), offline.process.stderr.toArray(), offline.process.completion,
+        ]);
+        expect(exit.exitCode, Buffer.concat(err).toString()).toBe(0);
+        expect(Buffer.concat(out).toString().trim()).toBe("socket:EPERM");
+      } finally {
+        await offline.release();
+      }
 
       const { launch } = await prepare([python, ...args].map(quote).join(" "));
       expect(await run(launch)).toMatchObject({ code: 0, rejected: false, stdout: "socket:EPERM\n" });
@@ -416,6 +422,35 @@ print('socket-controls')
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toBe("socket-controls\n");
     expect(connections).toBe(0);
+  });
+
+  it("SN-N1 hides the account's socket directory, another holder's files included, from a shell that reads the temporary directory", async () => {
+    startEgressRelayService({ ask: async () => false });
+    // Another holder's socket and a file beside it, placed by a separate process: this process never placed a socket
+    // and was never told of the directory, so the mask is its own doing.
+    const socketDirectory = join(realpathSync.native("/tmp"), `ave-holder-sockets-${process.geteuid?.()}`);
+    const other = await startForeignSocketHolder(socketDirectory);
+    // Control: a file in the same temporary directory, outside the socket directory, is read by the same shell.
+    const control = join(root, "temp-control");
+    writeFileSync(control, "temp-control\n");
+    try {
+      expect(lstatSync(other.socketPath).isSocket()).toBe(true);
+      expect(readFileSync(other.siblingPath, "utf8")).toBe("foreign-sibling");
+      const { launch } = await prepare([
+        "set -e",
+        `/bin/cat ${quote(control)}`,
+        `if /bin/cat ${quote(other.siblingPath)}; then exit 21; fi`,
+        // The listing must succeed, and only then count as empty: a listing that failed proves nothing about content.
+        `listing=$(/bin/ls -A ${quote(socketDirectory)}) || exit 24`,
+        'printf \'listed:%s\\n\' "$listing"',
+        `if [ -e ${quote(other.socketPath)} ] || [ -e ${quote(dirname(other.socketPath))} ]; then exit 23; fi`,
+      ].join("\n"));
+      const result = await run(launch);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe("temp-control\nlisted:\n");
+    } finally {
+      await other.stop();
+    }
   });
 
   it("refuses raw IP that an unconfined process delivers to the host's own addresses, over TCP, UDP and IPv6", async () => {

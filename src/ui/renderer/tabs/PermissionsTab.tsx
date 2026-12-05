@@ -98,6 +98,7 @@ const MAC_CONTAINER_REASON_KEY = {
   "runtime-root-unproved": "permissionsTab.osSandboxMacContainerReasonRuntimeRootUnproved",
   "request-rejected": "permissionsTab.osSandboxMacContainerReasonRequestRejected",
   "shell-start-failed": "permissionsTab.osSandboxMacContainerReasonShellStartFailed",
+  "shell-socket-unavailable": "permissionsTab.osSandboxMacContainerReasonShellStartFailed",
   "tools-missing": "permissionsTab.osSandboxMacContainerReasonShellStartFailed",
   "namespaces-unavailable": "permissionsTab.osSandboxMacContainerReasonShellStartFailed",
 } as const satisfies Record<SandboxContainerShellUnavailableReason, string>;
@@ -109,6 +110,7 @@ const LINUX_CONTAINER_REASON_KEY = {
   "runtime-root-unproved": "permissionsTab.osSandboxLinuxContainerReasonRuntimeRootUnproved",
   "request-rejected": "permissionsTab.osSandboxLinuxContainerReasonRequestRejected",
   "shell-start-failed": "permissionsTab.osSandboxLinuxContainerReasonShellStartFailed",
+  "shell-socket-unavailable": "permissionsTab.osSandboxLinuxContainerReasonSocketUnavailable",
   "tools-missing": "permissionsTab.osSandboxLinuxContainerReasonToolsMissing",
   "namespaces-unavailable": "permissionsTab.osSandboxLinuxContainerReasonNamespacesUnavailable",
 } as const satisfies Record<SandboxContainerShellUnavailableReason, string>;
@@ -122,6 +124,7 @@ const LINUX_HOLDER_REASON_KEY = {
   "capture-folder-untrusted": "permissionsTab.osSandboxLinuxHolderReasonCaptureFolderUntrusted",
   "tools-missing": "permissionsTab.osSandboxLinuxHolderReasonToolsMissing",
   "namespaces-unavailable": "permissionsTab.osSandboxLinuxContainerReasonNamespacesUnavailable",
+  "holder-socket-unavailable": "permissionsTab.osSandboxLinuxHolderReasonSocketUnavailable",
   "holder-start-failed": "permissionsTab.osSandboxLinuxHolderReasonHolderStartFailed",
 } as const satisfies Record<SandboxContainerHolderUnavailableReason, string>;
 
