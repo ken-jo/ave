@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { win32 as winPath } from "node:path";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
+import { mxcHolderCommand } from "../../permissions/mxc-holder-command.js";
+import { MXC_FIXTURE_BOOTSTRAP } from "../../__tests__/support/mxc-supervisor.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
@@ -231,7 +233,7 @@ describe("contained MCP request", () => {
       expect(mcp.getState().status).toBe("connected");
       expect(state.nativeStarts).toBe(1);
       expect(state.requests).toMatchObject([{
-        command: windowsCommandLine(NODE, args), workingDirectory: payload,
+        command: mxcHolderCommand(MXC_FIXTURE_BOOTSTRAP, windowsCommandLine(NODE, args)), workingDirectory: payload,
         environment: { PLUGIN_ROOT: payload, PLUGIN_DATA: data, PYTHONUNBUFFERED: "configured", FS_TOKEN: "fixture-key" },
       }]);
       expect(state.requests[0]?.environment).not.toHaveProperty("fs_token");

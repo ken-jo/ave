@@ -903,7 +903,7 @@ describe("StdioTransport — regression", () => {
         CONFIG: `root=${packageRoot}`, TOKEN: "fixture-token",
       });
     } finally {
-      await client.disconnect();
+      await client.disconnect(true);
       rmSync(root, { recursive: true, force: true });
     }
   });
