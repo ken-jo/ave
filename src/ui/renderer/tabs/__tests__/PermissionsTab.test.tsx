@@ -888,6 +888,31 @@ describe("PermissionsTab — explicit-approval policy editability", () => {
 });
 
 describe("PermissionsTab — OS sandbox toggle and capability rendering", () => {
+  describe.each([
+    { platform: "win32", userAgent: "Windows NT 10.0", en: "Bash, PowerShell and the terminal.", ko: "Bash·PowerShell 명령과 터미널" },
+    { platform: "darwin", userAgent: "Macintosh", en: "Bash and the terminal.", ko: "Bash 명령과 터미널" },
+    { platform: "linux", userAgent: "Linux", en: "Bash and the terminal.", ko: "Bash 명령과 터미널" },
+  ])("shell sandbox hint on $platform", ({ platform, userAgent, en, ko }) => {
+    it.each([["en", en], ["ko", ko]] as const)("lists the shells in %s", async (locale, hint) => {
+      const previousLocale = getLocale();
+      const previousPlatform = window.avePlatform;
+      const userAgentGetter = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+      const isDarwin = platform === "darwin";
+      window.avePlatform = { isDarwin, windowControls: isDarwin ? "native" : "trailing" };
+      setLocale(locale);
+      try {
+        installApi([]);
+        await renderPermissionsTab();
+        const shellRow = screen.getByTestId("os-sandbox-toggle").closest("[data-setting-row]");
+        expect(shellRow).toContainElement(screen.getByText(hint, { exact: true }));
+      } finally {
+        setLocale(previousLocale);
+        window.avePlatform = previousPlatform;
+        userAgentGetter.mockRestore();
+      }
+    });
+  });
+
   it.each([
     ["en", /this device’s network.*Direct connections.*local addresses are refused.*always refuses loopback and unspecified addresses.*Other destinations follow Ave’s network rules/u],
     ["ko", /이 기기의 네트워크.*로컬 주소로 직접 연결할 수 없습니다.*루프백 주소와 미지정 주소를 항상 거부합니다.*그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다/u],
