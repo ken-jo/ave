@@ -11,7 +11,8 @@ import { expandReadDenyGlobLinuxSteps } from "@anthropic-ai/sandbox-runtime/dist
 import { finishInTurns, type GlobWalkListings } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
 import { createLogger } from "../lib/logger.js";
 import type { HostResources } from "../main/host-resources.js";
-import { containerTarget } from "../shared/container-platform.js";
+import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
+import { containerTarget, isContainerHolderRouteEnabled } from "../shared/container-platform.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 import type {
@@ -22,6 +23,7 @@ import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pi
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import { provenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { assertMxcHolderLifetimeAdmissionOpen } from "./mxc-holder-lifetime.js";
 import {
   assertLinuxCaptureFolder, assertLinuxHolderBwrapIdentity, establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
@@ -42,6 +44,7 @@ import {
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import {
+  assertLinuxSocketNamespaceReady, assertMxcPosixStagingParentReady, assertMxcRunStagingOwnerAvailable,
   canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, type LinuxPrivateSockets, linuxPrivateSocketRoots,
   ownLinuxSocketEndpoint, requireLinuxSocketNamespace,
   requireMxcContainerStartRoot,
@@ -239,6 +242,7 @@ export function requireLinuxShellLaunchReadiness() {
   const runtimeRoot = requireMxcContainerStartRoot();
   assertEgressRelayServiceStarted();
   programs.validate();
+  assertLinuxSocketNamespaceReady("mask");
   return { capability, programs, runtimeRoot };
 }
 
@@ -250,12 +254,16 @@ function assertLinuxHolderPrograms(route: ProvenLinuxHolderRoute): void {
 
 export function requireLinuxOnlineHolderLaunchReadiness() {
   const route = provenLinuxHolderRoute();
-  if (process.platform !== "linux" || route === undefined) {
+  if (process.platform !== "linux" || !isContainerHolderRouteEnabled("linux") || route === undefined) {
     throw new MxcProcessContractError("Extension container backend is not ready");
   }
   const runtimeRoot = requireMxcContainerStartRoot();
   assertEgressRelayServiceStarted();
   assertLinuxHolderPrograms(route);
+  assertMxcPosixStagingParentReady(runtimeRoot);
+  assertLinuxSocketNamespaceReady("allocate");
+  assertManagedChildProcessAdmissionOpen("Linux extension holder");
+  assertMxcHolderLifetimeAdmissionOpen();
   return { route, runtimeRoot };
 }
 
@@ -264,8 +272,12 @@ export function requireLinuxOfflineHolderLaunchReadiness(): ProvenLinuxHolderRou
   if (process.platform !== "linux" || route?.offlineProven !== true || !isOfflineHolderConfinementActive()) {
     throw new MxcProcessContractError("The Linux offline holder route is not proven");
   }
-  requireMxcContainerStartRoot();
+  const runtimeRoot = requireMxcContainerStartRoot();
   assertLinuxHolderPrograms(route);
+  assertMxcPosixStagingParentReady(runtimeRoot);
+  assertLinuxSocketNamespaceReady("mask");
+  assertManagedChildProcessAdmissionOpen("Linux offline holder");
+  assertMxcRunStagingOwnerAvailable();
   return route;
 }
 

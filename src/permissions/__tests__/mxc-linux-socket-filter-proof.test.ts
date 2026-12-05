@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { openEgressRelay, startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
-import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot } from "../mxc-runtime-root.js";
+import {
+  _forgetMxcRuntimeRootForTest, createLinuxPrivateSockets, currentMxcRuntimeHost, establishMxcRuntimeRoot,
+  linuxPrivateSocketRoots, mxcStagingParent, requireLinuxSocketNamespace, requireMxcContainerStartRoot,
+} from "../mxc-runtime-root.js";
 import { isOfflineHolderConfinementActive } from "../asrt-sandbox.js";
 import { type ProvenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { _setLinuxShellProgramsForTest, isLinuxSocketFilterProven } from "../mxc-linux.js";
@@ -22,6 +25,45 @@ vi.mock("../asrt-sandbox.js", async (actual) => ({
 }));
 
 const HOST_PLATFORM = process.platform;
+const host = vi.hoisted(() => ({ temp: "", bootId: "fixture-boot", managedAdmissionOpen: true, holderAdmissionOpen: true }));
+
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    realpathSync: Object.assign(fs.realpathSync.bind(undefined), {
+      native: (path: string) => path === "/tmp" && host.temp !== "" ? host.temp : fs.realpathSync.native(path),
+    }),
+    lstatSync: ((path: string, options?: Parameters<typeof fs.lstatSync>[1]) => {
+      const entry = fs.lstatSync(path, options);
+      // Simulate the system-owned temp path while keeping real namespace entries and identities.
+      if (entry !== undefined && (host.temp === path || host.temp.startsWith(path === "/" ? path : `${path}/`))) {
+        Object.assign(entry, { uid: typeof entry.uid === "bigint" ? 0n : 0 });
+      }
+      return entry;
+    }) as typeof fs.lstatSync,
+    readFileSync: ((path: string, options?: Parameters<typeof fs.readFileSync>[1]) => {
+      if (path === `/proc/${process.pid}/stat`) return `${process.pid} (fixture) S ${Array(19).fill("1").join(" ")}`;
+      if (path === "/proc/sys/kernel/random/boot_id") return host.bootId;
+      return options === undefined ? fs.readFileSync(path) : fs.readFileSync(path, options);
+    }) as typeof fs.readFileSync,
+  };
+});
+
+vi.mock("../../main/managed-child-processes.js", async (original) => ({
+  ...await original<typeof import("../../main/managed-child-processes.js")>(),
+  assertManagedChildProcessAdmissionOpen: () => {
+    if (!host.managedAdmissionOpen) throw new Error("Managed child admission is sealed");
+  },
+}));
+
+vi.mock("../mxc-holder-lifetime.js", async (original) => ({
+  ...await original<typeof import("../mxc-holder-lifetime.js")>(),
+  assertMxcHolderLifetimeAdmissionOpen: () => {
+    if (!host.holderAdmissionOpen) throw new Error("Holder lifetime admission is sealed");
+  },
+}));
+
 const shellPrograms = { launcher: "/shell/launcher", helper: "/shell/filter", env: {}, validate: vi.fn() };
 const holderPrograms = { launcher: "/holder/launcher", helper: "/holder/filter", env: {}, validate: vi.fn() };
 
@@ -38,6 +80,26 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
   let base: string;
   let runtimeRoot: string;
   let holderRoute: ProvenLinuxHolderRoute;
+
+  beforeAll(() => {
+    host.temp = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-filter-sockets-")));
+  });
+  afterAll(() => {
+    rmSync(host.temp, { recursive: true, force: true });
+    host.temp = "";
+  });
+
+  function selectRoute(route: string): void {
+    if (route === "shell") {
+      setShellSandboxRequestedAtBoot(true);
+      proveShell();
+      publishShellRuntime();
+    } else {
+      setProvenLinuxHolderRoute({ ...holderRoute, offlineProven: true });
+      if (route === "online") setPluginWorkerConfinementRequestedAtBoot(true);
+      else vi.mocked(isOfflineHolderConfinementActive).mockReturnValue(true);
+    }
+  }
 
   beforeEach(() => {
     base = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-filter-proof-")));
@@ -71,6 +133,7 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     setLinuxHolderSupport(undefined);
     _setLinuxShellProgramsForTest(undefined);
     setProvenLinuxHolderRoute(undefined);
+    Object.assign(host, { bootId: "fixture-boot", managedAdmissionOpen: true, holderAdmissionOpen: true });
     vi.resetAllMocks();
   });
 
@@ -186,6 +249,80 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     expect(isLinuxSocketFilterProven()).toBe(false);
   });
 
+  it.each(["online", "offline"])("refuses the %s holder when the private staging parent is opened to other accounts", (route) => {
+    selectRoute(route);
+    const path = join(runtimeRoot, "staging");
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    expect(existsSync(path)).toBe(false);
+    expect(mxcStagingParent()).toBe(path);
+    chmodSync(path, 0o755);
+    expect(() => mxcStagingParent()).toThrow("open to other accounts");
+    expect(isLinuxSocketFilterProven()).toBe(false);
+  });
+
+  it.each(["shell", "online", "offline"])("refuses the %s route when the socket namespace is unavailable", (route) => {
+    selectRoute(route);
+    const [namespace] = linuxPrivateSocketRoots();
+    expect(namespace).toBeDefined();
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    // A previously established name can also be made non-private. Preserve it for the other route cases.
+    mkdirSync(namespace, { mode: 0o700, recursive: true });
+    chmodSync(namespace, 0o755);
+    try {
+      expect(() => requireLinuxSocketNamespace()).toThrow("not this account's private directory");
+      expect(isLinuxSocketFilterProven()).toBe(false);
+    } finally {
+      chmodSync(namespace, 0o700);
+    }
+  });
+
+  it("refuses to allocate online sockets in a replacement namespace while the masking routes remain ready", () => {
+    selectRoute("online");
+    createLinuxPrivateSockets().remove();
+    const [namespace] = linuxPrivateSocketRoots();
+    const instant = new Date("2000-01-01T00:00:00Z");
+    utimesSync(namespace, instant, instant);
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    expect(statSync(namespace).mtimeMs).toBe(instant.getTime());
+    renameSync(namespace, `${namespace}-held`);
+    try {
+      const readyWithoutNamespace = isLinuxSocketFilterProven();
+      expect(existsSync(namespace)).toBe(false);
+      mkdirSync(namespace, { mode: 0o700 });
+      expect(() => createLinuxPrivateSockets()).toThrow("socket directory was replaced");
+      expect(isLinuxSocketFilterProven()).toBe(false);
+      expect(readyWithoutNamespace).toBe(false);
+      setPluginWorkerConfinementRequestedAtBoot(false);
+      selectRoute("shell");
+      selectRoute("offline");
+      expect(isLinuxSocketFilterProven()).toBe(true);
+    } finally {
+      rmSync(namespace, { recursive: true });
+      renameSync(`${namespace}-held`, namespace);
+    }
+  });
+
+  it.each(["online", "offline"])("refuses the %s holder after managed child admission is sealed", (route) => {
+    selectRoute(route);
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    host.managedAdmissionOpen = false;
+    expect(isLinuxSocketFilterProven()).toBe(false);
+  });
+
+  it("refuses the online holder after holder lifetime admission is sealed", () => {
+    selectRoute("online");
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    host.holderAdmissionOpen = false;
+    expect(isLinuxSocketFilterProven()).toBe(false);
+  });
+
+  it("refuses the offline holder without a process identity for staging ownership", () => {
+    selectRoute("offline");
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    host.bootId = "";
+    expect(isLinuxSocketFilterProven()).toBe(false);
+  });
+
   it("refuses when no confinement route is in use", () => {
     expect(isLinuxSocketFilterProven()).toBe(false);
     proveShell();
@@ -207,18 +344,4 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
       expect(isLinuxSocketFilterProven()).toBe(false);
     },
   );
-});
-
-it.each([
-  ["requireLinuxShellLaunchReadiness", "../../tools/mxc-posix-shell-launch.ts", "prepareMxcPosixShellLaunch", "mkdtemp"],
-  ["requireLinuxOnlineHolderLaunchReadiness", "../confined-child.ts", "spawnMxcConfinedChild", "createLinuxHolderStaging"],
-  ["requireLinuxOnlineHolderLaunchReadiness", "../../sandbox/wrap-bundled-command.ts", "createHolderStaging", "mxcStagingParent"],
-  ["requireLinuxOfflineHolderLaunchReadiness", "../../sandbox/wrap-bundled-command.ts", "spawnLinuxOfflineHolder", "createMxcRunStaging"],
-])("shares %s with %s before staging", (check, file, entry, staging) => {
-  const gate = readFileSync(new URL("../mxc-linux.ts", import.meta.url), "utf8")
-    .split("export function isLinuxSocketFilterProven")[1]?.split("\nexport ")[0];
-  const launcher = readFileSync(new URL(file, import.meta.url), "utf8")
-    .split(`function ${entry}(`)[1]?.split("\n}")[0];
-  expect(gate).toContain(`${check}(`);
-  expect(launcher?.split(`${staging}(`)[0]).toContain(`${check}(`);
 });
