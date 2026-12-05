@@ -150,7 +150,8 @@ exit 0;
   });
 
   it.each([
-    ["/unsafe\npath", "profile-control-character"],
+    ["/unsafe\0path", "profile-control-character"],
+    ["/unsafe\ud800path", "profile-control-character"],
     [`/${"é".repeat(500)}`, "profile-string-too-long"],
     ["/com.microsoft.mxc.run.reserved", "profile-reserved-name"],
   ])("refuses invalid profile strings with a named reason", (path, code) => {
@@ -324,6 +325,45 @@ it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell 
     }
   } finally {
     vi.unstubAllEnvs();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin")("encodes physical path filters, pins and regexes by exact bytes", () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-filename-")));
+  try {
+    const cwd = join(scratch, 'project\t"\\');
+    const held = join(cwd, "control\x01");
+    const neighbor = join(cwd, "control1");
+    mkdirSync(held, { recursive: true });
+    mkdirSync(neighbor);
+    const blocked = join(held, "sealed");
+    const output = join(neighbor, "ordinary");
+    writeFileSync(blocked, "original");
+    const model = buildPolicyModel({ userGrants: [], extensionManifests: [],
+      launchGrants: [policyGrantRow(cwd, "rw", "launch-grant", true)],
+      floors: [policyFloorRow(blocked, "ro", "protected-name", true)],
+    });
+    const lookups = posixPolicyLookups(scratch, true);
+    const { request } = buildSeatbeltShellRequest({ model, lookups, cwd, commandLine: "true", env: {},
+      timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+    const profile = request.seatbelt.profileOverride;
+    expect(profile).toContain('project\\x09\\x22\\x5c');
+    expect(profile).toContain(`(literal "${cwd.slice(0, -3)}\\x09\\x22\\x5c/control\\x01")`);
+    expect(profile).toMatch(/\(regex "\^[^\n]+\\x09\\x22\\x5c\\x5c/u);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const probe = [
+        'echo written > "$1" || exit 11',
+        'test "$(/bin/cat "$1")" = written || exit 12',
+        'if (echo changed > "$2"); then exit 13; fi',
+        'if /bin/mv "$3" "$3-moved"; then exit 14; fi',
+        'if (echo load > "$4"); then exit 15; fi',
+      ].join("\n");
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c",
+        probe, "probe", output, blocked, held, join(cwd, ".agents")], { encoding: "utf8", timeout: 15_000 });
+      expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 });

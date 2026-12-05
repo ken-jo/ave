@@ -30,6 +30,22 @@ export const GIT_METADATA_RULES = [
 // Measured: a profile is read with strings of up to 1022 bytes and refused ("Error reading string") from 1023. The limit is in
 // bytes, so a name outside ASCII counts for each byte it takes.
 export const MAX_SEATBELT_STRING_BYTES = 1000;
+
+/** Seatbelt's string reader accepts two-digit byte escapes. JSON's Unicode escapes are a different syntax. */
+export function seatbeltQuotedString(value: string): string {
+  return `"${value.replace(/["\\\p{Cc}]/gu, character => character.charCodeAt(0) > 0x7f ? character :
+    `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`)}"`;
+}
+
+export function escapeSeatbeltRegex(text: string): string {
+  return text.replace(/[.$*+?^{}()|[\]\\]/gu, "\\$&");
+}
+
+/** A raw regex keeps its backslashes. Use a regular string for characters that need the string reader. */
+export function seatbeltRegexArgument(regex: string): string {
+  return /["\p{Cc}]/u.test(regex) ? seatbeltQuotedString(regex) : `#"${regex}"`;
+}
+
 function nameExpression(name: string): string {
   return name.replace(/[.]/gu, "\\.").replace(/[a-z]/giu, letter => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
 }
@@ -56,8 +72,15 @@ export function macWriteRootNameRules(writeRoots: readonly string[], literalRoot
   const carriers = [...new Set(SANDBOX_NAMED_ENTRIES.filter(entry => entry.includes("/")).map(entry => entry.slice(0, entry.indexOf("/"))))];
   const rules: string[] = [];
   for (const root of roots) {
-    const anchor = literalRoots ? `^${root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/` : rootAnchor(root);
-    const bytes = (names: readonly string[], tail: string): number => Buffer.byteLength(`${anchor}(${names.join("|")})${tail}`);
+    const anchor = literalRoots ? `^${escapeSeatbeltRegex(root)}/` : rootAnchor(root);
+    const argument = (names: readonly string[], tail: string): string => {
+      const regex = `${anchor}(${names.join("|")})${tail}`;
+      return literalRoots ? seatbeltRegexArgument(regex) : `#"${regex}"`;
+    };
+    const bytes = (names: readonly string[], tail: string): number => {
+      const text = argument(names, tail);
+      return Buffer.byteLength(text) - (text.startsWith("#") ? 3 : 2);
+    };
     const filters = (names: readonly string[], tail: string): string => {
       // Seatbelt refuses a profile that holds a string over its limit, so the names are spread over as many patterns as the
       // root's length needs.
@@ -69,7 +92,7 @@ export function macWriteRootNameRules(writeRoots: readonly string[], literalRoot
       }
       return groups.map(group => {
         if (bytes(group, tail) > MAX_SEATBELT_STRING_BYTES) throw new Error(t("sandboxPolicy.tooLarge"));
-        return `(regex #"${anchor}(${group.join("|")})${tail}")`;
+        return `(regex ${argument(group, tail)})`;
       }).join(" ");
     };
     rules.push(
@@ -117,14 +140,14 @@ export function followNamedEntry(root: string, entry: string): { physical: strin
 // either case, and each run of other characters as itself in its composed and decomposed forms and their case pairs. Nothing is
 // widened to a wildcard, so a sibling name never matches. Beneath a write root the root is taken as given (it is a resolved
 // spelling) and only the rest is widened, which keeps the pattern short.
-function foldedPathPattern(path: string, writeRoots: readonly string[]): string {
-  const exact = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/["\r\n]/gu, ".");
+function foldedPathPattern(path: string, writeRoots: readonly string[], literalRoots: boolean): string {
+  const exact = literalRoots ? escapeSeatbeltRegex : (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/["\r\n]/gu, ".");
   const spellings = (run: string): string => {
     const forms = [...new Set([run, run.toLowerCase(), run.toUpperCase()].flatMap(form => [form.normalize("NFC"), form.normalize("NFD")]))];
     return forms.length === 1 ? run : `(${forms.join("|")})`;
   };
   const folded = (text: string): string => text.replace(/\P{ASCII}+|[a-z]|[.*+?^${}()|[\]\\"\r\n]/giu, part =>
-    /^[a-z]$/iu.test(part) ? `[${part.toLowerCase()}${part.toUpperCase()}]` : /["\r\n]/u.test(part) ? "." : /^\P{ASCII}/u.test(part) ? spellings(part) : `\\${part}`);
+    /^[a-z]$/iu.test(part) ? `[${part.toLowerCase()}${part.toUpperCase()}]` : /["\r\n]/u.test(part) ? (literalRoots ? part : ".") : /^\P{ASCII}/u.test(part) ? spellings(part) : `\\${part}`);
   const base = writeRoots.map(root => root.replace(/\/+$/u, "")).filter(root => root !== "" && path.startsWith(`${root}/`))
     .sort((left, right) => right.length - left.length)[0];
   const pattern = base === undefined ? folded(path) : `${exact(base)}${folded(path.slice(base.length))}`;
@@ -142,16 +165,25 @@ function foldedPathPattern(path: string, writeRoots: readonly string[]): string 
 // what a name gives can change only by removing, creating or renaming an entry under that name, and the rules deny all three for
 // every name looked up, including the directory a `..` steps out of and the first absent name. So no step can come out
 // differently, and the entry resolves to the denied target for as long as the command runs.
-export function macLinkedNameTargetRules(targets: readonly string[], visited: readonly string[], writeRoots: readonly string[]): string {
+export function macLinkedNameTargetRules(targets: readonly string[], visited: readonly string[], writeRoots: readonly string[], literalRoots = false): string {
+  const filter = (path: string, tail: string): string => {
+    if (literalRoots && /[\0\p{Cs}]/u.test(path)) throw new Error("Invalid container routing path");
+    const regex = `^${foldedPathPattern(path, writeRoots, literalRoots)}${tail}`;
+    const argument = literalRoots ? seatbeltRegexArgument(regex) : `#"${regex}"`;
+    if (Buffer.byteLength(argument) - (argument.startsWith("#") ? 3 : 2) > MAX_SEATBELT_STRING_BYTES) {
+      throw new Error(t("sandboxPolicy.linkedEntryPathTooLong"));
+    }
+    return `(regex ${argument})`;
+  };
   return [...new Set([
-    ...targets.map(target => `(deny file-write* file-write-create file-write-unlink (regex #"^${foldedPathPattern(target, writeRoots)}(/|$)"))`),
-    ...visited.filter(path => path !== "/").map(path => `(deny file-write-create file-write-unlink (regex #"^${foldedPathPattern(path, writeRoots)}$"))`),
+    ...targets.map(target => `(deny file-write* file-write-create file-write-unlink ${filter(target, "(/|$)")})`),
+    ...visited.filter(path => path !== "/").map(path => `(deny file-write-create file-write-unlink ${filter(path, "$")})`),
   ])].join("\n");
 }
 
 // Where a named entry is reached through a link, the resolved path and every name on the way are held too. A target that is a
 // work folder, or holds one, cannot be denied without taking the work folder with it, so that wrap is refused by name.
-export function macWriteRootLinkedNameRules(physicalRoots: readonly string[]): string {
+export function macWriteRootLinkedNameRules(physicalRoots: readonly string[], literalRoots = false): string {
   const fold = (path: string): string => path.normalize("NFC").toLowerCase();
   const targets = new Set<string>();
   const visited = new Set<string>();
@@ -166,7 +198,7 @@ export function macWriteRootLinkedNameRules(physicalRoots: readonly string[]): s
     // The walk starts at the root; where another write root holds this one, the names down to it are part of the walk as well.
     for (let above = dirname(root); physicalRoots.some(held => above.startsWith(`${held.replace(/\/$/u, "")}/`)); above = dirname(above)) visited.add(above);
   }
-  return macLinkedNameTargetRules([...targets], [...visited], physicalRoots);
+  return macLinkedNameTargetRules([...targets], [...visited], physicalRoots, literalRoots);
 }
 
 // The default macOS volume folds case and normalization, so two spellings that differ only there name one directory. On a volume that
