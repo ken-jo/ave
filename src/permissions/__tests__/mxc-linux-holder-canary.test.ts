@@ -16,6 +16,7 @@ import { _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _probeLinuxHolderRouteForTest, 
 const hooks = vi.hoisted(() => ({
   start: vi.fn(), validate: vi.fn(), recordHolder: vi.fn(), release: vi.fn(), warn: vi.fn(),
   beforeProxyBind: vi.fn<(path: string) => void>(),
+  afterProxyClose: vi.fn<() => void>(),
   dryRunShell: vi.fn<(path: string) => Promise<void>>(), enforceSocketBudget: false,
   connect: vi.fn(), realSockets: false, ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
 }));
@@ -95,7 +96,8 @@ vi.mock("../egress-invocation-listener.js", async importOriginal => {
         const host = script.match(/[a-f0-9]{32}-bridge\.localhost/u)?.[0];
         if (host !== undefined) options.onRefused?.(host, "");
       });
-      return actual.openInvocationProxySocketListener(options);
+      const listener = await actual.openInvocationProxySocketListener(options);
+      return { ...listener, close: async () => { await listener.close(); hooks.afterProxyClose(); } };
     },
   };
 });
@@ -240,6 +242,30 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     if (socket === undefined) throw new Error("The canary did not attempt to bind its proxy socket");
     expect(existsSync(dirname(socket))).toBe(false);
     expect(await readdir(root)).toEqual([]);
+  });
+
+  it.each([false, true])("cleans verified holder staging after a listener close fails (socket removal fails: %s)", async (blockedDirectory) => {
+    const closeError = new Error("listener close failed");
+    hooks.afterProxyClose.mockImplementation(() => { throw closeError; });
+    let socketDirectory: string | undefined;
+    hooks.beforeProxyBind.mockImplementation(path => { socketDirectory = dirname(path); });
+    const failures: unknown[] = [closeError];
+    try {
+      await expect(_runLinuxHolderCanaryForTest(root, route, undefined, {
+        whileRunning: async () => {
+          if (socketDirectory === undefined) throw new Error("Missing bound socket directory");
+          if (blockedDirectory) await writeFile(join(socketDirectory, "leftover"), "");
+        },
+      })).rejects.toMatchObject({
+        name: "AggregateError", errors: blockedDirectory ? [...failures, expect.objectContaining({ code: "ENOTEMPTY" })] : failures,
+      });
+      expect(hooks.release).toHaveBeenCalledOnce();
+      expect(await readdir(root)).toEqual([]);
+      expect(socketDirectory).toBeDefined();
+      expect(existsSync(socketDirectory ?? "")).toBe(blockedDirectory);
+    } finally {
+      if (socketDirectory !== undefined) rmSync(socketDirectory, { recursive: true, force: true });
+    }
   });
 
   it("requires the IPv6 loopback control before offline start and keeps its port through disposal", async () => {

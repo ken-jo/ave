@@ -41,6 +41,7 @@ import {
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
@@ -580,6 +581,10 @@ async function listenUnixProbe(server: Server, path: string): Promise<void> {
   }
 }
 
+function closeProbeListener(server: Server): Promise<void> | undefined {
+  if (server.listening) return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
 /** Native tests only: drive the raw-IP failure and control cases. */
 interface LinuxCanaryTestOverrides {
   /** Replaces the prober text. */
@@ -720,12 +725,11 @@ async function runLinuxCanary(
     log.warn("Linux container canary failed (%s): %s", isRecord(error) ? error.code : undefined, errorMessage(error));
     return { state: "shell-start-failed" };
   } finally {
-    await proxy?.close();
-    await targets?.close();
-    host.close();
-    if (unix.listening) await new Promise<void>((resolve, reject) => unix.close(error => error ? reject(error) : resolve()));
-    sockets?.remove();
-    await rm(scratch, { recursive: true, force: true });
+    await runLinuxCleanup("Linux shell canary cleanup failed", [
+      () => proxy?.close(), () => targets?.close(),
+      () => closeProbeListener(host), () => closeProbeListener(unix),
+      () => sockets?.remove(), () => rm(scratch, { recursive: true, force: true }),
+    ]);
   }
 }
 
@@ -844,6 +848,7 @@ async function runLinuxHolderCanary(
   let bridgeRecorded = false;
   let proxy: Awaited<ReturnType<typeof openInvocationProxySocketListener>> | undefined;
   let sockets: ReturnType<typeof createLinuxPrivateSockets> | undefined;
+  let held: Awaited<ReturnType<typeof holdMxcLinuxPlaceholders>> | undefined;
   let targets: Awaited<ReturnType<typeof openLinuxRawIpHostTargets>>;
   let hostConnected = false;
   let cleanupUnverified = false;
@@ -881,7 +886,8 @@ async function runLinuxHolderCanary(
     // Measured, not assumed: the arrival listener must take an unconfined connect before the holder runs.
     const arrivalControl = targets === undefined ? false : await targets.tcp.control();
     const lookups = posixPolicyLookups(working, false);
-    const held = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
+    const hold = await holdMxcLinuxPlaceholders(lookups, (current) => rankPosixContainerRows(model, "bubblewrap", current));
+    held = hold;
     try {
       const connectTimeout = TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeConnectionMs / 1000;
       const availability = [
@@ -912,7 +918,7 @@ async function runLinuxHolderCanary(
       const env = { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" };
       const launch = async (argv: readonly [string, ...string[]], proxySocket: string, leg: "online" | "offline") => {
         const request = buildBubblewrapHolderRequest({
-          grants: { ...held.grants, readonly: [...held.grants.readonly, endpoints.probePath] },
+          grants: { ...hold.grants, readonly: [...hold.grants.readonly, endpoints.probePath] },
           lookups, argv, cwd: working, env, proxySocket, helper: route.programs.helper,
         });
         const requestPath = posix.join(scratch, `${leg}-request.json`);
@@ -927,8 +933,8 @@ async function runLinuxHolderCanary(
         return startLinuxHolder(call, {
           label: `linux-holder-canary-${leg}`, bwrap: route.bwrap, cwd: request.process.cwd,
           admittedDigest: admitted, currentDigest: digest, online: leg === "online",
-          assertStillValid: () => { signal?.throwIfAborted(); route.programs.validate(); held.validate(); },
-          recordHolder: (pid) => held.recordHolder(pid, route.bwrap.path),
+          assertStillValid: () => { signal?.throwIfAborted(); route.programs.validate(); hold.validate(); },
+          recordHolder: (pid) => hold.recordHolder(pid, route.bwrap.path),
           startMs: TOOL_TIMEOUT_POLICY.mxcLinuxHolderStartMs,
         });
       };
@@ -1029,19 +1035,15 @@ async function runLinuxHolderCanary(
     } catch (error) {
       cleanupUnverified = error instanceof MxcProcessCleanupError;
       throw error;
-    } finally {
-      if (!cleanupUnverified) await held.release();
     }
   } finally {
-    try {
-      await Promise.all([
-        proxy?.close(), targets?.close(),
-        unix.listening ? new Promise<void>(resolve => unix.close(() => resolve())) : undefined,
-      ]);
-      sockets?.remove();
-    } finally {
-      if (!cleanupUnverified) await rm(scratch, { recursive: true, force: true });
-    }
+    // Keep the placeholder hold and runtime staging on an unverified stop.
+    await runLinuxCleanup("Linux holder canary cleanup failed", [
+      () => { if (!cleanupUnverified) return held?.release(); },
+      () => proxy?.close(), () => targets?.close(), () => closeProbeListener(unix),
+      () => sockets?.remove(),
+      () => { if (!cleanupUnverified) return rm(scratch, { recursive: true, force: true }); },
+    ]);
   }
 }
 

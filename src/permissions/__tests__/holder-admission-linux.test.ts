@@ -1,6 +1,6 @@
 // What a Linux holder start does when a step after its ready byte fails (review #764 P2-3): the holder is stopped
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,6 +38,26 @@ vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
 
 const { createLinuxHolderStaging, startLinuxContainerHolder } = await import("../holder-admission-linux.js");
 const { ContainerPlaceholderChangedError } = await import("../mxc-linux-placeholders.js");
+
+it.skipIf(process.platform === "win32")("removes holder staging even if the short socket directory cannot be removed", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ave-admission-linux-"));
+  fake.runtimeRoot.mockReturnValue(base);
+  const run = await createLinuxHolderStaging();
+  const socketDir = dirname(run.socketPath);
+  const leftover = join(socketDir, "leftover");
+  try {
+    writeFileSync(leftover, "");
+    await expect(run.remove()).rejects.toMatchObject({
+      name: "AggregateError", errors: [expect.objectContaining({ code: "ENOTEMPTY" })],
+    });
+    expect(existsSync(run.folder)).toBe(false);
+    expect(existsSync(leftover)).toBe(true);
+  } finally {
+    rmSync(leftover, { force: true });
+    await run.remove();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
 
 it.skipIf(process.platform === "win32")("keeps an online holder's proxy path within budget with a long runtime root", async () => {
   const base = mkdtempSync(join(tmpdir(), "ave-admission-linux-"));

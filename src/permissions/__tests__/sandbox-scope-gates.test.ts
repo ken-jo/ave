@@ -242,13 +242,13 @@ describe("each spawn path reads only its own scope's gate", () => {
   // release order is observable only through a real holder spawn, so the guard on the one Linux-only step is pinned.
   it("the holder release awaits the Linux staging only when there is one, before the egress release", () => {
     const text = source("permissions/confined-child.ts");
-    expect(text).not.toContain("await linuxStaging?.");
-    const release = text.slice(text.indexOf("await lease?.close();"));
-    expect(release.startsWith("await lease?.close();\n      // Guarded, not optional-chained")).toBe(true);
-    const staged = release.indexOf("if (linuxStaging) await linuxStaging.remove();");
+    const release = text.slice(text.indexOf("const staging = linuxStaging;"));
     const egress = release.indexOf("egress.release();");
-    expect(staged).toBeGreaterThan(0);
-    expect(egress).toBeGreaterThan(staged);
-    expect(release.slice(staged, egress).match(/\bawait\b/gu)).toHaveLength(1);
+    expect(egress).toBeGreaterThan(0);
+    expect(release.slice(0, egress).trim()).toBe([
+      "const staging = linuxStaging;",
+      '      if (staging) await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), staging.remove]);',
+      "      else await lease?.close();",
+    ].join("\n"));
   });
 });

@@ -11,6 +11,7 @@ import { createLogger } from "../lib/logger.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
 import type { MxcHolderProcess } from "./holder-admission-darwin.js";
 import { buildBubblewrapHolderRequest, linuxHolderPolicyModel, linuxHolderWatchedRoots } from "./mxc-linux.js";
+import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders } from "./mxc-linux-placeholders.js";
 import {
@@ -77,13 +78,14 @@ export async function createLinuxHolderStaging(): Promise<LinuxHolderStaging> {
     const sockets = createLinuxPrivateSockets();
     return Object.freeze({
       folder, socketPath: sockets.proxyPath,
-      remove: async () => {
-        sockets.remove();
-        await rm(folder, { recursive: true, force: true });
-      },
+      remove: () => runLinuxCleanup("Linux holder staging cleanup failed", [
+        sockets.remove, () => rm(folder, { recursive: true, force: true }),
+      ]),
     });
   } catch (error) {
-    await rm(folder, { recursive: true, force: true });
+    try { await rm(folder, { recursive: true, force: true }); } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Linux holder staging could not be established or removed");
+    }
     throw error;
   }
 }

@@ -70,6 +70,7 @@ import type { ExtensionStartPresentation } from "./extension-start-consent.js";
 import type { PluginWorkerControl } from "../plugins/public-contract.js";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { assertMxcHolderLifetimeAdmissionOpen, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
+import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
@@ -691,9 +692,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (startCleanupFailure !== undefined) failures.push(startCleanupFailure);
       if (failures.length) throw new MxcProcessCleanupError("Extension tree cleanup is unverified", { cause: new AggregateError(failures) });
       await cwdHold?.release();
-      await lease?.close();
-      // Guarded, not optional-chained: elsewhere the release below runs in the same turn as on main.
-      if (linuxStaging) await linuxStaging.remove();
+      const staging = linuxStaging;
+      if (staging) await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), staging.remove]);
+      else await lease?.close();
       egress.release();
       admittedNativeHolderIdentities.delete(spec.holder);
       liveHolderFootprints.delete(ownRoots);
