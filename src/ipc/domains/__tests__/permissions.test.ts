@@ -1913,6 +1913,34 @@ describe("home content review IPC", () => {
     return parent;
   }
 
+  it.runIf(process.platform !== "win32")("claims extension isolation only with a ready holder", async () => {
+    const parent = await pendingHome();
+    const capability = await import("../../../permissions/sandbox-capability.js");
+    const { setProcessPlatform } = await import("../../../__tests__/support/process-platform.js");
+    const platform = process.platform;
+    try {
+      await setup();
+      setProcessPlatform("darwin");
+      capability.setPluginWorkerConfinementRequestedAtBoot(true);
+      capability.setActiveSandboxCapability({
+        kind: "asrt", platform: "darwin", confidence: "verified", reason: "Session active",
+        confines: { filesystem: true, process: true, network: true },
+      });
+      capability.setMacHolderCapability({ state: "unavailable", reason: "holder-start-failed" });
+      expect(await invoke(PERMISSIONS.homeTrustReview)).toMatchObject({ extensionsConfined: false });
+      capability.setActiveSandboxCapability(capability.posixContainerOnlyCapability("darwin"));
+      capability.setMacHolderCapability({ state: "ready" });
+      expect(await invoke(PERMISSIONS.homeTrustReview)).toMatchObject({ extensionsConfined: true });
+    } finally {
+      capability.__resetActiveSandboxCapabilityForTest();
+      capability.__resetSandboxRequestedAtBootForTest();
+      capability.setMacHolderCapability({ state: "unavailable", reason: "holder-start-failed" });
+      setProcessPlatform(platform);
+      (await import("../../../shared/ave-home-trust.js"))._resetAveHomeTrustForTest();
+      await cleanupTmpDir(parent);
+    }
+  });
+
   it("serves the review only to the host renderer and approves only with a user gesture", async () => {
     const parent = await pendingHome();
     try {

@@ -1225,7 +1225,7 @@ describe("permission card sandbox checkbox", () => {
     [["linux-runtime-probe-failed"], "bubblewrap을 실행할 수 없음 (시작 점검 실패)"],
     [["windows-setup-incomplete"], "Windows 샌드박스 설정(srt-win)이 완료되지 않음"],
     [["windows-sandbox-missing"], "이 설치본에 Windows 샌드박스(srt-win)가 없음 — Ave를 다시 설치하세요"],
-    [["shell-not-contained"], "활성 샌드박스가 셸을 격리하지 못해 셸 명령은 승인을 받은 뒤 샌드박스 없이 실행됨"],
+    [["shell-not-contained"], "이번 실행에서 셸 격리를 사용할 수 없어 셸 명령은 승인을 받은 뒤 격리 없이 실행됨"],
   ])("names the reason when the requested sandbox is unavailable (%j)", async (causes, reason) => {
     sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes }));
     const { getByRole, getByTestId } = await openCard();

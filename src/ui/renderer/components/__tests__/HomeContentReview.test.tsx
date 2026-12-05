@@ -97,6 +97,7 @@ describe("HomeContentReview", () => {
     render(<HomeContentReview />);
     await screen.findByTestId("home-trust-review");
     expect(screen.getByText(t("permissionsTab.homeTrustDescriptionUnconfined"))).toBeTruthy();
+    expect(screen.getByText(/이번 실행에서는 확장 격리를 사용할 수 없습니다/)).toBeTruthy();
     expect(screen.queryByText(t("permissionsTab.homeTrustDescription"))).toBeNull();
   });
 

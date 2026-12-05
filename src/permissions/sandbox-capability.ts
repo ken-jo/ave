@@ -537,8 +537,15 @@ export function detectShellSandboxCapability(): SandboxCapability {
     reason: "shell sandbox not requested at boot (features.osToolSandbox off)",
   };
 }
-// The OS sandbox extension processes (plugin workers, plugin children, plugin hooks, MCP stdio servers) get when wrapped: the ASRT capability when plugin-worker confinement was requested at boot, `none` otherwise — including when ASRT is active only for the shell sandbox. A per-process claim still needs that process's wrapped registry (resolveReviewerSandboxCapability); this is the scope-level view the settings surface reports.
+/** Scope-level extension isolation for Settings and home trust. Reviewer relaxation also requires process evidence. */
 export function detectPluginWorkerSandboxCapability(): SandboxCapability {
+  const platform = process.platform;
+  if ((platform === "darwin" || platform === "linux") && _pluginWorkerConfinementRequestedAtBoot) {
+    if (getExtensionHolderReadiness() === "ready") {
+      return platform === "darwin" ? MAC_CONTAINER_HOLDER_CAPABILITY : LINUX_CONTAINER_HOLDER_CAPABILITY;
+    }
+    return { kind: "none", platform, confidence: "verified", reason: "The extension container route is unavailable." };
+  }
   if (_pluginWorkerConfinementRequestedAtBoot && _windowsSubstrate?.extensions === "mxc") {
     return {
       kind: "none", confidence: "verified", platform: process.platform,
@@ -557,12 +564,7 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
     };
   }
   if (_pluginWorkerConfinementRequestedAtBoot) {
-    const active = detectSandboxCapability();
-    if (!isPosixRelayCapability(active)) return active;
-    if ((active.platform === "darwin" || active.platform === "linux") && getExtensionHolderReadiness() === "ready") {
-      return active.platform === "darwin" ? MAC_CONTAINER_HOLDER_CAPABILITY : LINUX_CONTAINER_HOLDER_CAPABILITY;
-    }
-    return { kind: "none", platform: active.platform, confidence: "verified", reason: "The extension container route is unavailable." };
+    return detectSandboxCapability();
   }
   return {
     kind: "none",

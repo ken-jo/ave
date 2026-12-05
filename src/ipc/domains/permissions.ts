@@ -367,7 +367,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       platform === "darwin" || platform === "linux"
         ? "Shell commands and extensions use individual containers when their routes are proven"
           : platform === "win32"
-            ? "Agent shell commands run each in its own Microsoft Execution Containers container where Windows offers it (filesystem, process and network confined; no admin install). ASRT (srt-win) confines plugin processes' filesystem access and network egress against the host after a one-time admin install; every confined plugin runs as one shared sandbox account, so plugins are not isolated from each other"
+            ? "Agent shell commands run each in its own Microsoft Execution Containers container where Windows offers it (filesystem, process and network confined; no admin install). The sandbox account (srt-win) confines plugin processes' filesystem access and network egress against the host after a one-time admin install; every confined plugin runs as one shared sandbox account, so plugins are not isolated from each other"
             : "OS sandbox is fail-closed on this platform; tools run unconfined";
     // Per scope: ASRT is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
     const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
@@ -641,7 +641,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.homeTrustReview); return UNAUTHORIZED_FRAME; }
     const review = getAveHomeTrustReview();
     if (review === undefined) return null;
-    // Forced confinement needs a backend: without one, extensions run unconfined and the card must not claim otherwise.
+    // Report the available isolation independently of what a later extension start is allowed to do.
     const extensionsConfined = getWindowsSandboxSubstrate()?.extensions === "mxc" || detectPluginWorkerSandboxCapability().kind !== "none";
     return { ...review, extensionsConfined } satisfies AveHomeTrustReviewView;
   });

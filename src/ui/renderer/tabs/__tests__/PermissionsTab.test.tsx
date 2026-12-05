@@ -1117,6 +1117,19 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     expect(screen.queryByTestId("os-sandbox-forced")).toBeNull();
   });
 
+  it("reports an unavailable extension container even when shell isolation works", async () => {
+    const api = installApi([[]]);
+    api.permission.sandboxCapability.mockResolvedValueOnce({
+      platform: "linux", enabled: true, available: true, kind: "full", reason: "Container support",
+      runtime: { available: true, kind: "full", reason: "Shell container ready" },
+      workerRuntime: { available: false, kind: "none", reason: "Extension container unavailable" },
+      extensionHolderReadiness: "unavailable",
+    });
+    await renderPermissionsTab();
+    expect(screen.getByTestId("worker-confinement-runtime-reason")).toHaveTextContent("익스텐션 격리를 사용할 수 없습니다");
+    expect(screen.getByText(/명령과 익스텐션을 각각 별도 컨테이너에서 실행합니다/)).toBeTruthy();
+  });
+
   it("shows forced extension confinement as on and not clickable, whatever is stored", async () => {
     // Native run 3: with AVE_PLUGIN_WORKER_CONFINEMENT=1 the row read "disabled" under a notice saying the variable forces it on.
     installApi([[]], ["features.pluginWorkerConfinement"]);

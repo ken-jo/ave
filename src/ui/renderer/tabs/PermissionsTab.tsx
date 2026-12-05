@@ -1228,7 +1228,9 @@ export function PermissionsTab({
               ) : null}
               {sandboxCapability.workerRuntime ? (
                 <p data-testid="worker-confinement-runtime-reason">
-                  {t("permissionsTab.workerConfinementRuntimeReason", { reason: sandboxKindText(sandboxCapability.workerRuntime.kind) })}
+                  {sandboxCapability.extensionHolderReadiness === "unavailable"
+                    ? t("sandboxStatus.extensionsUnavailable")
+                    : t("permissionsTab.workerConfinementRuntimeReason", { reason: sandboxKindText(sandboxCapability.workerRuntime.kind) })}
                 </p>
               ) : null}
             </div>

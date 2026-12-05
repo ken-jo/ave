@@ -115,13 +115,8 @@ describe("sandboxCapability platform reconciliation", () => {
       route.mockRestore();
     });
     const capability = await import("../../../permissions/sandbox-capability.js");
-    capability.setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "linux",
-      reason: "ASRT runtime registered at boot",
-      confines: { filesystem: true, process: true, network: true },
-    });
+    capability.setActiveSandboxCapability(capability.posixContainerOnlyCapability("linux"));
+    capability.setContainerShellSubstrate("linux", { state: "available" });
     capability.setShellSandboxRequestedAtBoot(shell);
     capability.setPluginWorkerConfinementRequestedAtBoot(workers);
     try {
@@ -134,7 +129,7 @@ describe("sandboxCapability platform reconciliation", () => {
       };
       expect(result.enabled).toBe(shell);
       expect(result.runtime.kind).toBe(shell ? "full" : "none");
-      expect(result.workerRuntime.kind).toBe(workers ? "full" : "none");
+      expect(result.workerRuntime.kind).toBe("none");
       if (linuxHolderEnabled) {
         expect(result.extensionHolderReadiness).toBe(workers ? "unavailable" : "off");
       } else {
@@ -142,6 +137,7 @@ describe("sandboxCapability platform reconciliation", () => {
       }
     } finally {
       capability.__resetActiveSandboxCapabilityForTest();
+      capability.__resetContainerShellSubstrateForTest();
       capability.__resetSandboxRequestedAtBootForTest();
     }
   });
@@ -157,11 +153,11 @@ describe("sandboxCapability platform reconciliation", () => {
     };
     expect(result.available).toBe(true);
     expect(result.kind).toBe("full");
-    expect(result.potentialReason).toContain("Seatbelt");
+    expect(result.potentialReason).toContain("individual containers");
     expect(result.confines).toEqual({ filesystem: true, process: true, network: true });
   });
 
-  it("reports the macOS holder plan independently of the generic worker runtime", async () => {
+  it("reports the actual macOS extension route in Settings", async () => {
     setProcessPlatform("darwin");
     const capability = await import("../../../permissions/sandbox-capability.js");
     capability.setPluginWorkerConfinementRequestedAtBoot(true);
@@ -183,32 +179,42 @@ describe("sandboxCapability platform reconciliation", () => {
     try {
       await setup({ pluginWorkerConfinement: true });
       expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({
-        workerRuntime: { available: true, kind: "full" },
+        workerRuntime: { available: false, kind: "none" },
         extensionHolderReadiness: "unavailable",
       });
+      capability.setActiveSandboxCapability(capability.posixContainerOnlyCapability("darwin"));
+      capability.setMacHolderCapability({ state: "ready" });
+      expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({
+        workerRuntime: { available: true, kind: "full" },
+        extensionHolderReadiness: "ready",
+      });
+      capability.setPluginWorkerConfinementRequestedAtBoot(false);
+      expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({
+        workerRuntime: { available: false, kind: "none" },
+        extensionHolderReadiness: "off",
+      });
     } finally {
+      capability.setMacHolderCapability({ state: "unavailable", reason: "holder-start-failed" });
       capability.__resetMacExtensionPlanForTest();
       capability.__resetActiveSandboxCapabilityForTest();
       capability.__resetSandboxRequestedAtBootForTest();
     }
   });
 
-  it("reports active runtime separately from platform potential when ASRT is registered", async () => {
+  it("reports shell isolation from its proven route separately from platform potential", async () => {
     setProcessPlatform("linux");
     const {
       setActiveSandboxCapability,
       setShellSandboxRequestedAtBoot,
+      posixContainerOnlyCapability,
+      setContainerShellSubstrate,
       __resetActiveSandboxCapabilityForTest,
+      __resetContainerShellSubstrateForTest,
       __resetSandboxRequestedAtBootForTest,
     } = await import("../../../permissions/sandbox-capability.js");
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "linux",
-      reason: "ASRT runtime registered at boot",
-      confines: { filesystem: true, process: true, network: true },
-    });
+    setActiveSandboxCapability(posixContainerOnlyCapability("linux"));
+    setContainerShellSubstrate("linux", { state: "available" });
     try {
       await setup();
       const result = (await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())) as {
@@ -221,10 +227,11 @@ describe("sandboxCapability platform reconciliation", () => {
       expect(result.runtime).toEqual({
         available: true,
         kind: "full",
-        reason: "ASRT runtime registered at boot",
+        reason: expect.stringContaining("Linux"),
       });
     } finally {
       __resetActiveSandboxCapabilityForTest();
+      __resetContainerShellSubstrateForTest();
       __resetSandboxRequestedAtBootForTest();
     }
   });
