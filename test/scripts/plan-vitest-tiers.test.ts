@@ -75,9 +75,9 @@ describe("Vitest tier selection", () => {
     expect(push(["src/ui/renderer/app.tsx"])).toMatchObject({ census: false, native: true });
   });
 
-  it("selects the native tier for a pull request that changes permissions, sandbox, native helpers, MXC or srt-win", () => {
+  it("selects the native tier for a pull request that changes permissions, sandbox, native helpers or the container runtime", () => {
     for (const path of ["src/permissions/permission-manager.ts", "src/sandbox/runtime-grant.ts", "src/plugins/isolation/confined-child.ts",
-      "native/windows-job/main.c", "tools/mxc-probes/probe.ts", "patches/some-package.patch", "bun.lock", "scripts/build-srt-win.mjs", "scripts/build-windows-job.ps1", "scripts/test-windows-path-kind.mjs",
+      "native/windows-job/main.c", "tools/mxc-probes/probe.ts", "patches/some-package.patch", "bun.lock", "scripts/build-windows-job.ps1", "scripts/test-windows-path-kind.mjs",
       "src/main/mxc-runtime.ts", "scripts/lib/asrt-paths.mjs", "src/shared/sandbox-paths.ts", NATIVE_TIER_TESTS[0]]) {
       expect(pr([path]).native, path).toBe(true);
     }

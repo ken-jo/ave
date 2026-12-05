@@ -1688,6 +1688,8 @@ export const LEGACY_SANDBOX_STATE_SCRIPT = buildPowerShellScript([
   "    if ($name.InnerText.Trim() -match '^srt-win-v[46]-(permit-loopback|block)-user$') { $name.InnerText }",
   "  }",
   "  if ($env:AVE_NSIS_INSTALL_DIR -and (Test-Path -LiteralPath $env:AVE_NSIS_INSTALL_DIR)) {",
+  "    $legacyPackage = Join-Path $env:AVE_NSIS_INSTALL_DIR 'resources/app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime'",
+  "    if (Test-Path -LiteralPath $legacyPackage) { $legacyPackage }",
   "    $acl = & icacls.exe $env:AVE_NSIS_INSTALL_DIR",
   "    if ($LASTEXITCODE -ne 0) { throw \"Install directory ACL query failed ($LASTEXITCODE): $acl\" }",
   "    if ($acl -match '(?i)(?:^|[\\\\\\s])(?:srt-sandbox|sandbox-runtime-users):') { 'legacy install directory ACL principal' }",

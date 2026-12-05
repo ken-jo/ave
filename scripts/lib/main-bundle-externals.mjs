@@ -30,9 +30,6 @@ export const MAIN_BUNDLE_EXTERNALS = [
   "real-require",
   "atomic-sleep",
   "on-exit-leak-free",
-  // Keep sandbox runtime packages external and vendor binaries unpacked.
-  // Bundling rewrites module-relative paths and breaks binary resolution.
-  "@anthropic-ai/sandbox-runtime",
   // External telemetry modules preserve native conditional exports and one shared context registry.
   "@opentelemetry/api",
   "@opentelemetry/sdk-trace",

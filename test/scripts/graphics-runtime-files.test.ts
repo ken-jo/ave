@@ -10,29 +10,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeImageRuntimePackage } from "../../src/__tests__/support/image-runtime-package.js";
 import { writeCanvasRuntimePackage, writePageRuntimeResources } from "../../src/__tests__/support/page-runtime-package.js";
 import { writeMxcMacRuntimePackage, writeMxcRuntimePackage } from "../../src/__tests__/support/mxc-runtime-package.js";
-import pins from "../../scripts/lib/srt-win-pins.json" with { type: "json" };
 import PINS from "../../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 
-// Pin-based receipts accompany upstream fixture bytes only.
-function upstreamSrtWinReceiptFixtures() {
-  return Object.fromEntries(Object.entries(pins.sha256).map(([arch, binarySha256]) => [arch, {
-    schemaVersion: 1,
-    sourceRevision: pins.source.revision,
-    sourceArchiveSha256: pins.source.sha256,
-    nativePatchSha256: pins.nativePatchSha256,
-    rustToolchain: pins.rustToolchain,
-    target: arch === "x64" ? "x86_64-pc-windows-msvc" : "aarch64-pc-windows-msvc",
-    binarySha256,
-  }]));
-}
-
-const SRT_WIN_BUILD_RECEIPTS = upstreamSrtWinReceiptFixtures();
 const require = createRequire(import.meta.url);
 const MEMORY_RUNTIME_NOTICES = require("../../scripts/lib/memory-runtime-notices.json") as readonly { noticeFile: string }[];
 const BUNDLED_RENDERER_NOTICES = require("../../scripts/lib/bundled-renderer-notices.json") as readonly { packageName: string; noticeFile: string }[];
-const { readUpstreamSrtWinInput } = require("../../scripts/lib/srt-win-integrity.cjs") as {
-  readUpstreamSrtWinInput: (path: string, arch: string) => Buffer;
-};
 const PATH_KIND_HELPER = "fixture helper";
 const PATH_KIND_SHA256 = createHash("sha256").update(PATH_KIND_HELPER).digest("hex");
 const PATH_KIND_BUNDLE = `const __aveWindowsPathKindPin = "${PATH_KIND_SHA256}";\n`;
@@ -106,33 +88,30 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
     }});
     try {
       const require = createRequire(process.argv[3]);
-      const verifier = require(process.argv[4]);
-      const verify = verifier.assertSrtWinVendor;
-      verifier.assertSrtWinVendor = (vendor, arches) => verify(vendor, arches, JSON.parse(process.env.AVE_TEST_SRT_RECEIPTS));
       // The before-pack record of the fixture's helper, as the packager process holds it for after-pack.
       const arch = { 1: 'x64', 3: 'arm64' }[context.arch];
-      const helper = process.argv[6];
+      const helper = process.argv[5];
       const helperSha256 = createHash('sha256').update(helper).digest('hex');
       const build = { binarySha256: helperSha256, imageSha256: helperSha256 };
       const bundleDir = join(context.appOutDir, 'staging', 'dist', 'main');
-      const bundle = process.argv[8];
+      const bundle = process.argv[7];
       mkdirSync(bundleDir, { recursive: true });
       writeFileSync(join(bundleDir, 'main.js'), bundle);
       const bundleSha256 = { 'main.js': createHash('sha256').update(bundle).digest('hex') };
       const receiptPath = join(context.appOutDir, 'bundle-receipt.json');
       writeFileSync(receiptPath, JSON.stringify({ arch, imageSha256: build.imageSha256, bundleSha256 }));
-      (await import(process.argv[5])).recordWindowsPathKindPackageBuild({
+      (await import(process.argv[4])).recordWindowsPathKindPackageBuild({
         appOutDir: context.appOutDir, arch, bundleDir, build, receiptPath,
       });
       if (context.electronPlatformName === 'darwin') {
-        const holder = await import(process.argv[9]);
-        const holderSha256 = createHash('sha256').update(process.argv[10]).digest('hex');
+        const holder = await import(process.argv[8]);
+        const holderSha256 = createHash('sha256').update(process.argv[9]).digest('hex');
         const holderBundle = join(context.appOutDir, 'holder-staging');
         mkdirSync(holderBundle, { recursive: true });
         writeFileSync(join(holderBundle, 'main.js'), holder.macosHolderSweepBundlePinDeclaration(holderSha256) + '\\n');
         holder.recordMacosHolderSweepPackageBuild({ appOutDir: context.appOutDir, arch: 'arm64', build: { binarySha256: holderSha256, imageSha256: holderSha256 }, bundleDir: holderBundle });
       }
-      const copy = JSON.parse(process.argv[7]);
+      const copy = JSON.parse(process.argv[6]);
       if (copy) {
         require('app-builder-lib');
         const { FileMatcher, copyFiles } = require('app-builder-lib/out/fileMatcher');
@@ -166,9 +145,8 @@ async function afterPack(context: Awaited<ReturnType<typeof createPackage>>["con
   `;
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(context),
     macPins ?? join(context.appOutDir, "resources", "fixture-sdk-pins.json"), require.resolve("../../scripts/electron-after-pack.cjs"),
-    require.resolve("../../scripts/lib/srt-win-integrity.cjs"),
     pathToFileURL(require.resolve("../../scripts/lib/windows-path-kind-package.mjs")).href, PATH_KIND_HELPER, JSON.stringify(copy ?? null), PATH_KIND_BUNDLE, HOLDER_SWEEP_PACKAGE, HOLDER_SWEEP_HELPER], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AVE_TEST_SRT_RECEIPTS: JSON.stringify(SRT_WIN_BUILD_RECEIPTS) }, encoding: "utf8",
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8",
   });
   if (result.error) throw result.error;
   const observation = JSON.parse(result.stdout);
@@ -209,9 +187,6 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
     const relative = join("licenses", "memory", noticeFile);
     putFile(join(resources, relative), readFileSync(join("resources", relative)));
   }
-  if (platform !== "win32") {
-    putFile(join(modules, "@anthropic-ai/sandbox-runtime/vendor/java-proxy-agent/srt-proxy-agent.jar"));
-  }
   const uv = Buffer.from("executable");
   const uvName = platform === "win32" ? "uv.exe" : "uv";
   putFile(join(resources, "uv", target, `${uvName}.gz`), gzipSync(uv));
@@ -220,18 +195,6 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
   }));
   putFile(join(resources, "licenses", "uv", "LICENSE-MIT"));
   if (platform === "darwin") putFile(join(resources, "macos-holder-sweep", "arm64", "ave-holder-sweep"), HOLDER_SWEEP_HELPER);
-  if (platform !== "darwin") {
-    const vendorPath = join(modules, "@anthropic-ai", "sandbox-runtime", "vendor",
-      platform === "linux" ? "seccomp" : "srt-win", "x64",
-      platform === "linux" ? "apply-seccomp" : "srt-win.exe");
-    putFile(vendorPath);
-    if (platform === "win32") {
-      const runtimeRoot = dirname(require.resolve("@anthropic-ai/sandbox-runtime/package.json"));
-      putFile(vendorPath, readUpstreamSrtWinInput(join(runtimeRoot, "vendor"), "x64"));
-      putFile(join(dirname(vendorPath), "build-receipt.json"), JSON.stringify(SRT_WIN_BUILD_RECEIPTS.x64));
-    }
-    chmodSync(vendorPath, 0o755);
-  }
   for (const file of platform === "win32"
     ? ["pty.node", "conpty.node", "conpty_console_list.node", "winpty.dll", "winpty-agent.exe"]
     : platform === "darwin" ? ["pty.node", "spawn-helper"] : ["pty.node"]) {
@@ -263,7 +226,6 @@ async function createPackage(platform: keyof typeof RUNTIME_FILES) {
     libraryDirectory,
     resources,
     modules,
-    vendorDirectory: join(modules, "@anthropic-ai", "sandbox-runtime", "vendor"),
     context: {
       appOutDir: root,
       electronPlatformName: platform,
@@ -308,18 +270,6 @@ describe("packaged graphics runtime", () => {
     expect(() => assertGraphicsRuntimeFiles(libraryDirectory, platform)).toThrow(missing);
   });
 
-  it.each(["linux", "darwin"] as const)("requires the physical %s JVM proxy agent", async (platform) => {
-    const { context, vendorDirectory } = await createPackage(platform);
-    const jar = join(vendorDirectory, "java-proxy-agent", "srt-proxy-agent.jar");
-    rmSync(jar);
-    await expect(afterPack(context)).rejects.toThrow("packaged JVM proxy agent missing or invalid");
-    putFile(jar, "");
-    await expect(afterPack(context)).rejects.toThrow("packaged JVM proxy agent missing or invalid");
-    rmSync(jar);
-    mkdirSync(jar);
-    await expect(afterPack(context)).rejects.toThrow("packaged JVM proxy agent missing or invalid");
-  });
-
   it.each(["file", "directory"] as const)("checks exact helper bytes after the %s copy with signing enabled", async (mapping) => {
     const { context, resources } = await createPackage("win32");
     const signature = join(resources, "windows-path-kind", "x64", "ave-path-kind.exe.signed");
@@ -334,15 +284,6 @@ describe("packaged graphics runtime", () => {
       "The packaged Windows path helper is not the before-pack build",
     );
     expect(existsSync(signature)).toBe(false);
-  });
-
-  it("rejects a mismatching win32 sandbox helper at package creation", async () => {
-    const { context, vendorDirectory } = await createPackage("win32");
-    const helper = join(vendorDirectory, "srt-win", "x64", "srt-win.exe");
-    const bytes = readFileSync(helper);
-    bytes[0x20] ^= 1;
-    writeFileSync(helper, bytes);
-    await expect(afterPack(context)).rejects.toThrow("srt-win-integrity-mismatch: x64");
   });
 
   it("rejects a missing native SDK payload with a typed packaging error", async () => {

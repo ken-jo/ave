@@ -165,7 +165,6 @@ it("rejects job-root test commands that run outside the containment launcher", (
     "bun run scripts/run-windows-test-list.mjs",
     "node scripts/test-windows-job.mjs",
     "node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/example.test.mjs",
-    "node scripts/build-srt-win.mjs --test-native",
   ];
   const steps = commands.flatMap(run => windowsRunSteps(stringify({ jobs: { "windows-permission-tests": {
     "runs-on": "windows-2025",
@@ -322,7 +321,6 @@ it("derives independent receipts for preparation, validation and shard jobs", as
     "windows-native-preparation": [
       "verify-native-background-process-ownership-1",
       "verify-windows-folder-classification-1",
-      "build-and-test-patched-windows-sandbox-helper-1",
     ],
     "windows-payload-packaging": ["verify-both-windows-native-payload-packages-1", "verify-both-windows-native-payload-packages-2"],
     "windows-script-tests": ["run-script-tests-1"],
@@ -336,9 +334,6 @@ it("derives independent receipts for preparation, validation and shard jobs", as
   for (const [job, ids] of Object.entries(expected)) {
     const manifest = containedSteps(workflow, job);
     assert.deepEqual(manifest.map(({ id }) => id), ids);
-    if (job === "windows-native-preparation") {
-      assert.equal(manifest.at(-1)?.invocation, "node scripts/build-srt-win.mjs --test-native");
-    }
     const lines = windowsRunSteps(workflow).filter(({ jobId }) => jobId === job)
       .flatMap(({ lines }) => lines).filter(line => line.includes("run-in-job.mjs"))
       .map(line => line.trim().replace("node .github/scripts/run-in-job.mjs ", ""));
@@ -477,12 +472,7 @@ const EXEMPTIONS = [
   ...["", " -FailureFixture", " -QueryFailureFixture", " -PolicyReaderFixture"]
     .map(option => `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1${option}`),
   "bun run check:plugin-host-protocol-schema",
-  "node scripts/check-srt-win-integrity.cjs --upstream --inputs",
-  "node scripts/check-srt-win-integrity.cjs",
   "node scripts/fetch-mxc.mjs --target win32-x64",
-  "& './node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe' install",
-  "& './node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe' user status",
-  "ConvertFrom-Json",
   "node .github/scripts/python-download-mirror.mjs",
   "node .github/scripts/restore-windows-ci-inputs.mjs",
   "node ave/.github/scripts/isolate-job-home.mjs --cleanup",
@@ -836,17 +826,17 @@ it("rejects a matrix test after the launcher wrapper is removed", () => {
   assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /must run every collected suite through one Run Windows regressions step/);
 });
 
-it("builds and checks shared native inputs once, before any shard provisions its account", () => {
+it("restores shared native inputs and fetches the container runtime in the test jobs", () => {
   const { jobs } = parse(workflow);
   const before = jobs["windows-native-preparation"].steps;
   const after = jobs["windows-permission-tests"].steps;
-  for (const name of ["Build and test patched Windows sandbox helper", "Prepare authenticated interpreter mirror"]) {
-    assert.equal(before.filter(step => step.name === name).length, 1);
-    assert.equal(after.some(step => step.name === name), false);
-  }
+  const mirror = "Prepare authenticated interpreter mirror";
+  assert.equal(before.filter(step => step.name === mirror).length, 1);
+  assert.equal(after.some(step => step.name === mirror), false);
   const initialize = after.findIndex(step => step.name === "Verify and configure the shared test inputs");
-  const provision = after.findIndex(step => step.name === "Provision sandbox for native permission tests");
-  assert.ok(initialize >= 0 && initialize < provision);
+  const fetch = after.findIndex(step => step.name === "Fetch the container runtime for native permission tests");
+  assert.ok(initialize >= 0 && initialize < fetch);
+  assert.match(after[fetch].run, /node scripts\/fetch-mxc\.mjs --target win32-x64/u);
   for (const name of ["windows-native-helpers", "windows-interpreter-mirror"]) {
     const upload = before.find(step => step.with?.name === name);
     const download = after.find(step => step.with?.name === name);
@@ -895,37 +885,17 @@ it("runs every restored or cached binary after the job's trust point", () => {
   for (const job of ["windows-native-preparation", "windows-permission-tests"]) checkHelperExecutionOrder(job, jobs[job].steps);
   const preparation = jobs["windows-native-preparation"].steps;
   const rehash = preparation.findIndex(step => step.run?.trim().startsWith("node .github/scripts/windows-preparation-cache.mjs verify-installed"));
-  const provision = preparation.findIndex(step => step.name === "Provision sandbox for native permission tests");
-  assert.ok(rehash >= 0 && rehash < provision);
+  const fetch = preparation.findIndex(step => step.name === "Fetch the container runtime for native permission tests");
+  assert.ok(rehash >= 0 && rehash < fetch);
 });
 
 for (const [name, job, change, expected, workflowExpected] of [
-  // r9: the old lock only looked at the first run-in-job line, so this passed.
-  ["the sandbox provisioning above the rehash", "windows-native-preparation", (steps, get) => {
-    const provision = get("Provision sandbox for native permission tests");
-    steps.splice(steps.indexOf(provision), 1);
-    steps.splice(steps.indexOf(get("Verify native background process ownership")), 0, provision);
-  }, /windows-native-preparation: Provision sandbox for native permission tests: executes a restored or cached binary before rehashing the installed helpers/],
-  ["the sandbox provisioning above the helper rebuild", "windows-native-preparation", (steps, get) => {
-    const provision = get("Provision sandbox for native permission tests");
-    steps.splice(steps.indexOf(provision), 1);
-    steps.splice(steps.indexOf(get("Build and test patched Windows sandbox helper")), 0, provision);
-  }, /runs the sandbox helper before this job replaced the cached node_modules copy/],
-  ["a sandbox helper call without its integrity check", "windows-native-preparation", (_steps, get) => {
-    const provision = get("Provision sandbox for native permission tests");
-    provision.run = provision.run.replace("node scripts/check-srt-win-integrity.cjs\n", "");
-  }, /runs the sandbox helper before this job replaced the cached node_modules copy and checked its integrity/],
   ["a launcher fixture run before the rehash", "windows-native-preparation", (_steps, get) => {
     const build = get("Build Windows job launcher and fixtures");
     build.run += "& './resources/windows-job/x64/ave-job-failure.exe' --probe\n";
   }, /Build Windows job launcher and fixtures: executes a restored or cached binary before rehashing/,
   // The command allowlist also refuses this uncontained helper call.
   /command runs outside the job containment launcher: & '\.\/resources\/windows-job\/x64\/ave-job-failure\.exe' --probe/],
-  ["the shard provisioning above the artifact restore", "windows-permission-tests", (steps, get) => {
-    const restore = get("Verify and configure the shared test inputs");
-    steps.splice(steps.indexOf(restore), 1);
-    steps.splice(steps.indexOf(get("Provision sandbox for native permission tests")) + 1, 0, restore);
-  }, /windows-permission-tests: Provision sandbox for native permission tests: executes a restored or cached binary before installing the checked helper artifacts/],
 ]) {
   it(`rejects ${name}`, () => {
     const changed = parse(changedWorkflow(change, job));
@@ -933,6 +903,14 @@ for (const [name, job, change, expected, workflowExpected] of [
     assert.throws(() => checkWindowsWorkflow(stringify(changed), parsedLines), workflowExpected ?? expected);
   });
 }
+
+it("rejects Windows workflow commands that run the retired helper", () => {
+  const changed = changedWorkflow((_steps, get) => {
+    const fetch = get("Fetch the container runtime for native permission tests");
+    fetch.run += "\n& './srt-win.exe' install";
+  }, "windows-permission-tests");
+  assert.throws(() => checkWindowsWorkflow(changed, parsedLines), /runs the retired sandbox helper/);
+});
 
 const PUBLICATION_GATE = /requires successful preparation steps through containment cleanup and the final digest check/;
 
@@ -969,7 +947,7 @@ for (const [name, change, expected] of [
     steps.splice(steps.indexOf(get("Verify native background process ownership")) + 1, 0, step);
   }, /must verify or rebuild before any output is used/],
   ["skipping a native test on a cache hit", (_steps, get) => {
-    get("Build and test patched Windows sandbox helper").if += " && env.AVE_WINDOWS_PREP_VERIFIED == 'false'";
+    get("Verify Windows folder classification").if += " && env.AVE_WINDOWS_PREP_VERIFIED == 'false'";
   }, /must run its checks on both cold and warm paths/],
   ["forcing a hit without verification", (_steps, get) => {
     get("Verify native background process ownership").env = { AVE_WINDOWS_PREP_VERIFIED: "true" };

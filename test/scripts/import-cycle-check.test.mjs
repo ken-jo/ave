@@ -139,11 +139,11 @@ test("rejects package imports, re-exports, lazy access and retired terminal rout
   for (const [file, source] of sources) {
     const errors = posixRuntimeBoundaryViolations(file, source);
     assert.equal(errors.length, file === "main/terminal/route.ts" ? 2
-      : file === "permissions/types.ts" ? 0 : 1, file);
+      : file === "permissions/types.ts" ? 2 : 1, file);
   }
 });
 
-test("requires literal specifiers and exact Windows package sites", async (t) => {
+test("rejects the retired package even from Windows-only code", async (t) => {
   const { parseSourceTexts } = await import("../../scripts/lib/ts7-ast.mjs");
   const { posixRuntimeBoundaryViolations } = await import("../../scripts/lib/posix-runtime-boundary.mjs");
   const packageName = "@anthropic-ai/sandbox-runtime";
@@ -155,15 +155,19 @@ test("requires literal specifiers and exact Windows package sites", async (t) =>
     ["additional Windows-guarded loader", "permissions/asrt-sandbox.ts", `async function extraWindowsLoad() {
       if (process.platform !== "win32") throw new Error("Windows required");
       return await import("${packageName}");
-    }`, /outside an allowed site/u],
-    ["retired policy import", "permissions/windows-stamp-targets.ts", aclImport, /outside an allowed site/u],
-    ["retired policy import in the recovery owner", "permissions/asrt-sandbox.ts", aclImport, /outside an allowed site/u],
+    }`, /retired package specifier/u],
+    ["retired policy import", "permissions/windows-stamp-targets.ts", aclImport, /retired package specifier/u],
+    ["retired policy import in the recovery owner", "permissions/asrt-sandbox.ts", aclImport, /retired package specifier/u],
+    ["type-only re-export", "permissions/types.ts", `export type { Type } from "${packageName}";`, /retired package specifier/u],
+    ["former Windows package lookup", "permissions/asrt-sandbox.ts",
+      `function windowsVendorWriteDenyPath() { if (process.platform !== "win32") throw new Error(); return createRequire(import.meta.url).resolve("${packageName}/package.json"); }`,
+      /retired package specifier/u],
     ["assembled import specifier", "permissions/assembled.ts",
       'const scope = "@anthropic-ai"; void import(scope + "/sandbox-runtime");', /non-literal module specifier/u],
     ["non-literal require alias", "permissions/assembled-require.ts",
       'import { createRequire as bind } from "node:module"; const load = bind(import.meta.url); load(specifier);', /non-literal module specifier/u],
     ["absolute package path", "permissions/absolute.ts",
-      `void import("/app/node_modules/${packageName}/dist/index.js");`, /outside an allowed site/u],
+      `void import("/app/node_modules/${packageName}/dist/index.js");`, /retired package specifier/u],
     ["absolute path in a static import", "permissions/absolute-import.ts",
       'import "file:///app/node_modules/example/index.js";', /absolute module specifier/u],
   ];

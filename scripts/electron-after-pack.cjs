@@ -5,8 +5,6 @@ const { constants: fsConstants, accessSync, chmodSync } = require("node:fs");
 const { join } = require("node:path");
 const { gunzipSync } = require("node:zlib");
 const { assertGraphicsRuntimeFiles } = require("./lib/graphics-runtime-files.cjs");
-const { assertSandboxRuntimeFiles } = require("./lib/sandbox-runtime-files.cjs");
-const { assertSrtWinVendor } = require("./lib/srt-win-integrity.cjs");
 const { assertImageRuntimeFiles } = require("./lib/image-runtime-files.cjs");
 const { assertRipgrepRuntimeFiles, RIPGREP_LICENSE_NOTICES } = require("./lib/ripgrep-runtime-files.cjs");
 const { assertCanvasRuntimeFiles, assertPdfRuntimeEntries, assertPdfUnpackedData, PAGE_RENDERER_LICENSE_NOTICES } = require("./lib/page-runtime-files.cjs");
@@ -79,88 +77,6 @@ function sha256Hex(buffer) {
 
 // Prune vendor binaries after unpacking: per-platform file arrays replace the root allow-list.
 // Assert that target executables remain and foreign-platform binaries are absent.
-function assertSandboxVendorBinaries(context) {
-  const platform = context.electronPlatformName;
-  const resourcesDir = electronResourcesDir(context);
-  const vendorDir = join(
-    resourcesDir,
-    "app.asar.unpacked",
-    "node_modules",
-    "@anthropic-ai",
-    "sandbox-runtime",
-    "vendor",
-  );
-
-  // Check the packed architecture; unknown architectures scan all vendor directories.
-  const arch = ARCH_DIR_BY_ENUM[context.arch] ?? null;
-  const matrix = {
-    win32: { keep: { dir: "srt-win", binary: "srt-win.exe" }, prune: ["seccomp"] },
-    linux: { keep: { dir: "seccomp", binary: "apply-seccomp" }, prune: ["srt-win"] },
-    darwin: { keep: null, prune: ["srt-win", "seccomp"] },
-  };
-  const spec = matrix[platform];
-  if (!spec) return;
-
-  for (const pruned of spec.prune) {
-    const prunedDir = join(vendorDir, pruned);
-    rmSync(prunedDir, { recursive: true, force: true });
-    if (existsSync(prunedDir)) {
-      throw new Error(
-        `packaged sandbox-runtime vendor binary not pruned for ${platform}: ${prunedDir} should be absent`,
-      );
-    }
-  }
-
-  assertSandboxRuntimeFiles(vendorDir, platform);
-  if (platform === "win32") {
-    // Check every shipped image, including an architecture the host cannot execute.
-    assertSrtWinVendor(vendorDir, readdirSync(join(vendorDir, "srt-win")));
-  }
-
-  if (!spec.keep) return;
-
-  const keepRoot = join(vendorDir, spec.keep.dir);
-  if (!existsSync(keepRoot)) {
-    throw new Error(
-      `packaged sandbox-runtime vendor binary missing for ${platform}: ${keepRoot} (kept binary directory absent)`,
-    );
-  }
-  // Keep only the packed architecture; foreign executables fail package architecture audits.
-  if (arch) {
-    for (const archDir of readdirSync(keepRoot)) {
-      if (archDir !== arch) rmSync(join(keepRoot, archDir), { recursive: true, force: true });
-    }
-  }
-  const archDirs = arch ? [arch] : readdirSync(keepRoot);
-  let found = false;
-  for (const archDir of archDirs) {
-    const binPath = join(keepRoot, archDir, spec.keep.binary);
-    if (!existsSync(binPath)) continue;
-    found = true;
-    const mode = statSync(binPath).mode;
-    // Windows requires a regular non-empty file; POSIX also requires owner execute permission.
-    if (platform === "win32") {
-      if (statSync(binPath).size === 0) {
-        throw new Error(`packaged srt-win binary is empty: ${binPath}`);
-      }
-    } else {
-      try {
-        accessSync(binPath, fsConstants.X_OK);
-      } catch {
-        throw new Error(
-          `packaged sandbox-runtime vendor binary not executable for ${platform}: ${binPath} (mode ${(mode & 0o777).toString(8)})`,
-        );
-      }
-    }
-  }
-  if (!found) {
-    throw new Error(
-      `packaged sandbox-runtime vendor binary missing for ${platform}: ${spec.keep.binary} under ${keepRoot} (arch dirs: ${archDirs.join(", ")})`,
-    );
-  }
-}
-
-// Resolve the binding directory in loader order; available prebuilds need no ABI-specific rebuild.
 function resolveNodePtyBindingDir(context) {
   const platform = context.electronPlatformName;
   const ptyModuleRoot = join(
@@ -316,7 +232,6 @@ module.exports = async function afterPack(context) {
   assertMemoryRuntimeFiles(join(electronResourcesDir(context), 'app.asar.unpacked', 'node_modules'), context.electronPlatformName, ARCH_DIR_BY_ENUM[context.arch]);
   assertMemoryNotices(electronResourcesDir(context));
   assertBundledUvResource(context);
-  assertSandboxVendorBinaries(context);
   assertNodePtyBinary(context);
   assertBetterSqlite3Binary(context);
   assertImageRuntimeFiles(join(electronResourcesDir(context), "app.asar.unpacked", "node_modules"), context.electronPlatformName, ARCH_DIR_BY_ENUM[context.arch]);

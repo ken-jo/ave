@@ -20,7 +20,6 @@ import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { listAuthorizedWorkspaceRoots } from "./workspace-authorized-roots.js";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
@@ -90,29 +89,12 @@ export const DEFAULT_WINDOWS_PROXY_PORT_RANGE: readonly [number, number] = [
   60080, 60089,
 ];
 
-// Binary and ACL payload paths share the app.asar -> app.asar.unpacked rewrite; virtual archive paths are not executable on disk. Development paths remain unchanged.
-const APP_ASAR_PATH_SEGMENT = /(^|[\\/])app\.asar(?=$|[\\/])/i;
-
-function rewriteAsarPathToUnpacked(pathValue: string): string {
-  return pathValue.replace(APP_ASAR_PATH_SEGMENT, "$1app.asar.unpacked");
-}
-
-function posixBrokerWriteDenyPath(): string {
+function legacyHelperWriteDenyPath(): string {
   const resources = getConfiguredHostResources();
   const appRoot = resources === undefined ? fileURLToPath(new URL("../..", import.meta.url))
     : resources.isPackaged ? join(resources.resourcePath, "app.asar.unpacked") : dirname(resources.resourcePath);
   return join(appRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
 }
-
-// Keep the vendor write-deny rooted at the actual unpacked package directory.
-function windowsVendorWriteDenyPath(): string {
-  if (process.platform !== "win32") throw new Error("The Windows broker requires Windows");
-  const packageJson = createRequire(import.meta.url).resolve(
-    "@anthropic-ai/sandbox-runtime/package.json",
-  );
-  return join(rewriteAsarPathToUnpacked(dirname(packageJson)), "vendor", "srt-win");
-}
-
 
 // Only trusted host/user settings may enable weakening flags; never source them from manifests, project config or servers. Keep allowedDomains empty with strict mode off so every connection reaches its attributed ask policy; global domains bypass asks for all processes. Weak network isolation can exfiltrate through trust services, and all-socket access removes socket scoping.
 export interface TrustedSandboxSettings {
@@ -1728,7 +1710,7 @@ function writePersistenceDirectories(homes: readonly string[]): string[] {
       join(home, ".npm", "_logs"),
       join(home, ".claude", "debug"),
     ]),
-    ...(process.platform === "win32" ? [windowsVendorWriteDenyPath()] : []),
+    ...(process.platform === "win32" ? [legacyHelperWriteDenyPath()] : []),
   ];
 }
 
@@ -2270,7 +2252,7 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
     // macOS per-user Launch Agents — launchd runs the plist at login
     join(home, "Library", "LaunchAgents") + (process.platform === "win32" ? sep : ""),
   ]);
-  const posixBroker = process.platform === "win32" ? undefined : posixBrokerWriteDenyPath();
+  const legacyHelperDirectory = legacyHelperWriteDenyPath();
   const writePersistence = [
     ...hostScriptWriteDenyPaths(),
     ...(profiles === undefined ? [] : profiles.paths),
@@ -2278,11 +2260,11 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
     // Deny cron persistence paths because later scheduler execution escapes the sandbox.
     ...POSIX_CRON_DENIES,
     // Preserve the vendor directory floor even after legacy helper starts are retired.
-    posixBroker ?? windowsVendorWriteDenyPath(),
+    legacyHelperDirectory,
   ];
   const seen = new Set<string>();
   const literalPaths = new Set(profiles?.paths);
-  if (posixBroker !== undefined && /[*?[\]{}]/u.test(posixBroker)) literalPaths.add(posixBroker);
+  if (process.platform !== "win32" && /[*?[\]{}]/u.test(legacyHelperDirectory)) literalPaths.add(legacyHelperDirectory);
   const out: FilesystemPathEntry[] = [];
   for (const p of [...readDeny, ...writePersistence]) {
     // Lexical key: a link alias is a separate spelling the sandbox must deny.

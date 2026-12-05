@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -44,7 +44,9 @@ const producers = [
 const tracked = execFileSync("git", ["ls-files", "-z", "src", "tools", "scripts"], { cwd: ROOT, encoding: "utf8" });
 for (const file of tracked.split("\0")) {
   if (/\/(?:__tests__|__probes__)\//u.test(file) || !/\.[cm]?[jt]sx?$/u.test(file) || /\.test\.[cm]?[jt]sx?$/u.test(file)) continue;
-  const text = readFileSync(join(ROOT, file), "utf8");
+  const path = join(ROOT, file);
+  if (!existsSync(path)) continue;
+  const text = readFileSync(path, "utf8");
   if (NATIVE_REFERENCE.test(text)) containerTexts.set(file, text);
   if (!file.startsWith("src/") || !/\.tsx?$/u.test(file)) continue;
   const module = file.slice("src/".length);

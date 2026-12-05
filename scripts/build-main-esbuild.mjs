@@ -5,7 +5,6 @@
 // stay outside the bundle because they either ship native bindings, are
 // provided by Electron at runtime, must share a singleton across plugins, or
 // need real node_modules paths at runtime.
-import { execFileSync } from "node:child_process";
 import { build, context } from "esbuild";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -41,7 +40,6 @@ const watchMode = process.argv.includes("--watch");
 let pathKindSha256 = null;
 if (process.platform === "win32") {
   pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
-  execFileSync(process.execPath, [resolve(repoRoot, "scripts/build-srt-win.mjs")], { stdio: "inherit" });
 }
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;

@@ -66,20 +66,6 @@ vi.mock("../admitted-obligation.js", async (original) => {
   const actual = await original<typeof import("../admitted-obligation.js")>();
   return { ...actual, windowsObligationsApply: () => actual.windowsObligationsApply() || (windowsAdmission.native && process.platform === "win32") };
 });
-// Keep the production vendor path composition on both hosts. Only the package location is supplied by the fixture.
-vi.mock("node:module", async (original) => {
-  const actual = await original<typeof import("node:module")>();
-  const locator = new URL("../asrt-sandbox.ts", import.meta.url).href;
-  const createRequire: typeof actual.createRequire = (filename) => {
-    const require = actual.createRequire(filename);
-    if (String(filename) !== locator) return require;
-    const resolve = Object.assign((id: string, options?: { paths?: string[] }) =>
-      id === "@anthropic-ai/sandbox-runtime/package.json" ? fixtureSandboxPackage : require.resolve(id, options),
-    { paths: require.resolve.paths });
-    return Object.assign((id: string) => require(id), require, { resolve });
-  };
-  return { ...actual, default: { ...actual, createRequire }, createRequire };
-});
 vi.mock("../windows-stamp-targets.js", async (original) => {
   const actual = await original<typeof import("../windows-stamp-targets.js")>();
   return (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedStampTargets(actual, needsFixtureGrantPins);
@@ -399,8 +385,7 @@ const resourcePath = nativeRoot === null ? hostPath.win32 : hostPath;
 const fixtureResources = { resourcePath: resourcePath.join(resourceRoot, "resources"), isPackaged: false };
 const fixtureScripts = resourcePath.join(resourceRoot, "dist", "skill-scripts");
 const fixtureRuntime = resourcePath.join(resourceRoot, "host-runtime.exe");
-const fixtureSandboxPackage = resourcePath.join(resourceRoot, "sandbox-runtime", "package.json");
-const fixtureVendoredSrtWin = resourcePath.join(resourcePath.dirname(fixtureSandboxPackage), "vendor", "srt-win");
+const fixtureVendoredSrtWin = resourcePath.join(resourceRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
 const fixtureProgramData = resourcePath.join(resourceRoot, "program-data");
 const fixtureExternalKey = resourcePath.join(resourceRoot, "external-key");
 const fixtureGlobalGitConfig = resourcePath.join(resourceRoot, "user.gitconfig");
@@ -454,7 +439,6 @@ function createCheckout(fs: { mkdirSync: typeof hostFs.mkdirSync; writeFileSync:
   for (const path of [fixtureResources.resourcePath, fixtureScripts, fixtureVendoredSrtWin, fixtureProgramData]) {
     fs.mkdirSync(path, { recursive: true });
   }
-  fs.writeFileSync(fixtureSandboxPackage, "{}");
   fs.writeFileSync(fixtureRuntime, "runtime image fixture");
   fs.writeFileSync(fixtureExternalKey, "key path fixture");
   fs.writeFileSync(fixtureGlobalGitConfig, "");

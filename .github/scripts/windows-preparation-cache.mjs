@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
 import {
-  appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync,
+  appendFileSync, copyFileSync, mkdirSync, mkdtempSync,
   realpathSync, renameSync, rmSync, utimesSync, writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyWindowsPathKindReceipt, windowsPathKindCompiler } from "../../scripts/lib/windows-path-kind-build.mjs";
@@ -12,28 +11,10 @@ import {
   verifySealedWindowsPreparation, windowsPreparationInputs, windowsPreparationKey,
 } from "../../scripts/lib/windows-preparation-cache.mts";
 
-const require = createRequire(import.meta.url);
-const { TARGETS, assertSrtWinReceiptModule, assertSrtWinVendor, assertUpstreamSrtWinVendor, srtWinBuildInputDigests } = require("../../scripts/lib/srt-win-integrity.cjs");
-const VENDOR = "node_modules/@anthropic-ai/sandbox-runtime/vendor";
-const RECEIPTS = "build/srt-win-receipts/srt-win-build-receipts";
-const ARCHES = Object.keys(TARGETS);
-
-function installedSrtInputs(root) {
-  const packageId = require("../../scripts/lib/srt-win-pins.json").package;
-  const resolveFromRoot = createRequire(join(root, "package.json")).resolve;
-  const vendor = join(dirname(resolveFromRoot(`${packageId}/package.json`)), "vendor");
-  if (vendor !== realpathSync(join(root, VENDOR))) throw new Error("Unexpected installed native helper package");
-  return srtWinBuildInputDigests(vendor);
-}
-
 function nativeFiles(arch) {
   // The Rust helper and its hold fixture come from the current preparation build.
   return [
     ...["ave-job", "ave-job-failure", "ave-job-query-failure", "ave-job-policy-reader-test"].map(name => `resources/windows-job/${arch}/${name}.exe`),
-    ...ARCHES.flatMap(target => ["upstream-srt-win.exe", "srt-win.exe", "build-receipt.json"]
-      .map(name => `${VENDOR}/srt-win/${target}/${name}`)),
-    `${RECEIPTS}.js`,
-    `${RECEIPTS}.json`,
   ];
 }
 
@@ -75,12 +56,12 @@ async function main(operation, root, env) {
       console.log("Runner image identity unavailable, building preparation outputs");
       return;
     }
-    const manifest = await windowsPreparationInputs(root, { ...compilerIdentity(root, env), srtWin: installedSrtInputs(root) });
+    const manifest = await windowsPreparationInputs(root, compilerIdentity(root, env));
     writeFileSync(join(temp, "windows-preparation-inputs.json"), JSON.stringify(manifest, null, 2) + "\n");
     appendFileSync(outputs, `key=${windowsPreparationKey(manifest)}\n`);
     return;
   }
-  if (key && !/^ave-windows-native-helpers-v3-[a-f0-9]{64}$/u.test(key)) throw new Error("Invalid Windows preparation key");
+  if (key && !/^ave-windows-native-helpers-v4-[a-f0-9]{64}$/u.test(key)) throw new Error("Invalid Windows preparation key");
   const native = nativeFiles(process.arch);
   const destinations = Object.fromEntries(native.map(file => [`native/${file}`, join(root, file)]));
   const required = Object.keys(destinations);
@@ -97,14 +78,6 @@ async function main(operation, root, env) {
     const directory = key && exactHit ? mkdtempSync(join(realpathSync(temp), "windows-preparation-use-")) : undefined;
     let installedDigest = "";
     const verified = await restoreWindowsPreparation(store, key, required, exactHit, {
-      verifyInputs: () => installedSrtInputs(root),
-      verifyIdentity(directory) {
-        const vendor = join(directory, "native", VENDOR);
-        const receipts = JSON.parse(readFileSync(join(directory, "native", `${RECEIPTS}.json`), "utf8"));
-        assertSrtWinReceiptModule(dirname(join(directory, "native", RECEIPTS)));
-        assertSrtWinVendor(vendor, ARCHES, receipts);
-        assertUpstreamSrtWinVendor(vendor);
-      },
       stage: directory && {
         directory,
         install(readVerified, manifestDigest) {

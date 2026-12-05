@@ -4677,8 +4677,8 @@ export const en = {
   "permissionsTab.osSandboxWindowsExtensionsTemp": "Temporary files: Windows places a container's temporary files in that container's own profile folder inside its private staging folder under Ave's data folder.",
   "permissionsTab.osSandboxWindowsExtensionsDll": "DLLs: a DLL placed in a contained process's working folder, a PATH folder or a folder it can write may be loaded by that process. It stays inside that container, but Ave does not prevent it.",
   "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Ave refuses Bash hooks selected for container confinement. With no registered container record, a user hook admitted under a container shell plan can use the provisioned sandbox account while that route is active. If neither confinement route is available, the hook stays unstarted. A user hook approved to run on the host follows that approval.",
-  "permissionsTab.osSandboxWindowsExtensionsEnvironment": "Environment: an MCP server or hook configured with NODE_OPTIONS or NODE_PATH is refused in a container, even though it starts on srt-win.",
-  "permissionsTab.osSandboxWindowsExtensionsReviewer": "Reviewer: the permission reviewer is told whether an MCP server is sandboxed, not whether a container or srt-win confines it.",
+  "permissionsTab.osSandboxWindowsExtensionsEnvironment": "Environment: an MCP server or hook configured with NODE_OPTIONS or NODE_PATH is refused in a container.",
+  "permissionsTab.osSandboxWindowsExtensionsReviewer": "Reviewer: the permission reviewer is told whether an MCP server is sandboxed.",
 
   // pluginAuthSection
   "pluginAuthSection.loginError": "Login failed. Please try again in a moment.",

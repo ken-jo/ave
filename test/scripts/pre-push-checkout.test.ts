@@ -26,11 +26,10 @@ beforeAll(() => {
   mkdirSync(join(repo, "docs/notes"), { recursive: true });
   writeFileSync(join(repo, "package.json"), '{"name":"ave"}\n');
   writeFileSync(join(repo, NOTES), "Initial notes.\n");
-  writeFileSync(join(repo, "scripts/check-asrt-version-claims.mjs"),
+  writeFileSync(join(repo, "scripts/check-retired-name.mjs"),
     'import { writeFileSync } from "node:fs"; writeFileSync("checks-ran", "yes");\n');
   writeFileSync(join(repo, "test/scripts/retired-name.test.mjs"),
     'import { test } from "node:test"; test("fixture check", () => {});\n');
-  writeFileSync(join(repo, "scripts/check-retired-name.mjs"), "");
   writeFileSync(join(repo, "test/scripts/biome-baseline.test.mjs"),
     'import { test } from "node:test"; test("fixture check", () => {});\n');
   writeFileSync(join(repo, "scripts/check-biome-baseline.mjs"), "");
@@ -248,7 +247,7 @@ describe("pre-push checkout binding", () => {
   it("refuses a tracked mutation made during checks", async () => {
     const f = fixture();
     try {
-      writeFileSync(join(f.repo, "scripts/check-asrt-version-claims.mjs"),
+      writeFileSync(join(f.repo, "scripts/check-retired-name.mjs"),
         `import { writeFileSync } from "node:fs"; writeFileSync("checks-ran", "yes"); writeFileSync("${NOTES}", "changed during checks");\n`);
       f.git(["commit", "-qam", "fixture checker mutation"]);
       const base = f.git(["rev-parse", "HEAD"]);

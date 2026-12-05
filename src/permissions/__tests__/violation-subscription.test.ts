@@ -8,10 +8,6 @@ import {
 import { startEgressDenyMonitor } from "../egress-deny-monitor.js";
 import { openEgressRelay, startEgressRelayService } from "../egress-relay/relay.js";
 
-vi.mock("@anthropic-ai/sandbox-runtime", () => {
-  throw new Error("Relay-only observation must not load the legacy sandbox runtime");
-});
-
 type ViolationTail = readonly AsrtViolationRecord[];
 const platformDescriptor: PropertyDescriptor = Object.getOwnPropertyDescriptor(process, "platform") ?? {
   value: process.platform,

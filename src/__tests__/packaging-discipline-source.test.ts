@@ -1152,9 +1152,9 @@ describe("installer smoke and packaging discipline", () => {
     expect(buildInstallers).toContain('"arm64->x64": { triple: "x86_64-linux-gnu", gypArch: "x64" }');
     expect(buildInstallers).toContain("requires --skip-native-rebuild");
     expect(buildInstallers).toContain("cross-build: node-pty compiled as");
-    // Only the packed arch's node-pty prebuild and sandbox helper ship.
+    // The node-pty prebuild and shell filter use the package architecture.
     expect(afterPack).toContain("pruneForeignNodePtyPrebuilds(context);");
-    expect(afterPack).toContain("if (archDir !== arch) rmSync(join(keepRoot, archDir), { recursive: true, force: true });");
+    expect(afterPack).toContain("stagePackagedLinuxShellFilter(resources, arch);");
   });
 
   it("builds macOS and Windows installers on pinned hosted images", () => {
@@ -2628,7 +2628,7 @@ describe("installer smoke and packaging discipline", () => {
     // The prebuilt spawn-helper ships mode 0644; the installed copy the dev
     // app loads gets its execute bit back before anything else runs.
     expect(packageJson.scripts?.postinstall).toBe(
-      "node scripts/restore-node-pty-exec-bit.mjs && node scripts/prepare-srt-win-receipts.cjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
+      "node scripts/restore-node-pty-exec-bit.mjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
     );
     // afterPack follows node-pty's loader order instead of hardcoding the
     // per-ABI gyp output directory.

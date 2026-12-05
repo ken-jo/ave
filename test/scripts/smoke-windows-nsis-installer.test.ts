@@ -1885,6 +1885,8 @@ describe("Windows NSIS installer smoke contracts", () => {
       "netsh.exe wfp show state",
       "2c5d0ad6-5f3b-4d4e-9b8f-1a3e7c9d0b21",
       "filterKey",
+      "resources/app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime",
+      "Test-Path -LiteralPath $legacyPackage",
       "icacls.exe $env:AVE_NSIS_INSTALL_DIR",
     ]) {
       expect(LEGACY_SANDBOX_STATE_SCRIPT).toContain(check);
@@ -1944,9 +1946,7 @@ describe("Windows NSIS installer smoke contracts", () => {
       dependencies?: Record<string, string>;
       build?: { nsis?: { deleteAppDataOnUninstall?: boolean } };
     };
-    expect(packageJson.dependencies?.["@anthropic-ai/sandbox-runtime"]).toBe(
-      "0.0.80",
-    );
+    expect(packageJson.dependencies?.["@anthropic-ai/sandbox-runtime"]).toBeUndefined();
     expect(packageJson.build?.nsis?.deleteAppDataOnUninstall).toBe(false);
   });
 

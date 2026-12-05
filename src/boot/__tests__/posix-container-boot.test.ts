@@ -11,35 +11,9 @@ import {
 } from "../../permissions/sandbox-capability.js";
 import { initSandboxGate } from "../steps/sandbox-init.js";
 
-const stub = vi.hoisted(() => {
-  const imported = vi.fn();
-  return {
-    imported,
-    poison: () => { imported(); throw new Error("POSIX boot reached the wrap package"); },
-    shell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
-  };
-});
-
-// The recovery import can evaluate this module. Every Windows export must stay unreachable from POSIX boot.
-
-vi.mock("node:module", async original => {
-  const actual = await original<typeof import("node:module")>();
-  return {
-    ...actual,
-    createRequire: (base: string | URL) => {
-      const requireModule = actual.createRequire(base);
-      const assertSafe = (path: string) => {
-        if (!String(base).includes("/src/__tests__/") && path.startsWith("@anthropic-ai/sandbox-runtime")) stub.poison();
-      };
-      return Object.assign((path: string) => {
-        assertSafe(path);
-        return requireModule(path);
-      }, requireModule, {
-        resolve: (path: string) => { assertSafe(path); return requireModule.resolve(path); },
-      });
-    },
-  };
-});
+const stub = vi.hoisted(() => ({
+  shell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
+}));
 
 vi.mock("../../permissions/mxc-linux.js", async original => ({
   ...await original<typeof import("../../permissions/mxc-linux.js")>(),
@@ -88,7 +62,6 @@ afterEach(async () => {
   setProvenLinuxHolderRoute(undefined);
   setProcessPlatform(host);
   vi.unstubAllEnvs();
-  expect(stub.imported).not.toHaveBeenCalled();
 });
 
 describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
