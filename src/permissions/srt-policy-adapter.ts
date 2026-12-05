@@ -4,7 +4,7 @@
 // asrt-windows-support.ts, sandbox-write-policy.ts, windows-grant-targets.ts, windows-stamp-targets.ts, and egress-ask.ts with
 // egress-runtime.ts (their callback is handed to the package's proxy). One container adapter borrows package code: mxc-linux.ts
 // uses its Linux read-deny glob walker. All of these imports, and this file, go when the package dependency goes.
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
+import type { FilesystemPathEntry } from "./sandbox-config-types.js";
 import { isPolicyFloorRow, policyFloorRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 
 /** The four filesystem lists of a sandbox runtime package config, in the package's own entry types. */

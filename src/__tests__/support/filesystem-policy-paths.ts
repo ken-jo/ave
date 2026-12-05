@@ -1,5 +1,5 @@
 import { sep } from "node:path";
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
+import type { FilesystemPathEntry } from "../../permissions/sandbox-config-types.js";
 
 /** Compare drive separators while retaining names and the directory marker. */
 export function writeDenyPaths(config: { filesystem: { denyWrite: readonly FilesystemPathEntry[] } }): string[] {

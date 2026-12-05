@@ -147,7 +147,7 @@ test("requires literal specifiers and exact Windows package sites", async (t) =>
   const { parseSourceTexts } = await import("../../scripts/lib/ts7-ast.mjs");
   const { posixRuntimeBoundaryViolations } = await import("../../scripts/lib/posix-runtime-boundary.mjs");
   const packageName = "@anthropic-ai/sandbox-runtime";
-  const aclImport = `import { admittedWindowsEntry, expandWindowsFsPaths, type AdmittedWindowsEntry } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
+  const aclImport = `import { admittedWindowsEntry, expandWindowsFsPaths } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
   const cases = [
     ["additional Windows-guarded loader", "permissions/asrt-sandbox.ts", `async function extraWindowsLoad() {
       if (process.platform !== "win32") throw new Error("Windows required");

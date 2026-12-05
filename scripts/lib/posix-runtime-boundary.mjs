@@ -11,8 +11,8 @@ const ACL_MODULE = `${RUNTIME_PACKAGE}/dist/sandbox/windows-sandbox-utils.js`;
 const WRAP_OWNER = "permissions/asrt-sandbox.ts";
 const WINDOWS_SUPPORT = "permissions/asrt-windows-support.ts";
 const ACL_IMPORTS = new Map([
-  [WRAP_OWNER, `import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, setWindowsAclRecoveryListener, WindowsSandboxError, type WindowsAclRecoveryReport, type WindowsAdmission } from "${ACL_MODULE}";`],
-  ["permissions/windows-stamp-targets.ts", `import { admittedWindowsEntry, expandWindowsFsPaths, type AdmittedWindowsEntry } from "${ACL_MODULE}";`],
+  [WRAP_OWNER, `import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, setWindowsAclRecoveryListener, WindowsSandboxError, type WindowsAclRecoveryReport } from "${ACL_MODULE}";`],
+  ["permissions/windows-stamp-targets.ts", `import { admittedWindowsEntry, expandWindowsFsPaths } from "${ACL_MODULE}";`],
 ]);
 const RUNTIME_IMPORT = `import("${RUNTIME_PACKAGE}")`;
 const WINDOWS_CALLS = new Map([

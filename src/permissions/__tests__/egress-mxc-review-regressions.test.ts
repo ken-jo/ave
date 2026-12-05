@@ -9,7 +9,7 @@ withSourceHostResources();
 import * as policyHome from "../../shared/policy-home.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
-import type { SandboxAskCallback, ParentProxyRouter } from "@anthropic-ai/sandbox-runtime";
+import type { SandboxAskCallback, ParentProxyRouter } from "../sandbox-config-types.js";
 import {
   closeAllEgressConnections,
   closeEgressConnections,
