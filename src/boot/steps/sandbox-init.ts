@@ -144,6 +144,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       detectSandboxCapability,
       setWindowsSandboxSubstrate,
       getWindowsSandboxSubstrate,
+      posixContainerOnlyCapability,
     } = await import("../../permissions/sandbox-capability.js");
     const { sandboxConfinementForPlatform } = await import(
       "../../shared/sandbox-capability-info.js"
@@ -498,14 +499,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             ...(deps.linuxWrapperPrograms !== undefined ? { linuxWrapperPrograms: deps.linuxWrapperPrograms } : {}),
             ...(windowsStart === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
           }, egressAskCallback, false, startupSignal);
-          const asrtBackend = process.platform === "darwin" ? "Seatbelt" : "bwrap";
+          const posix = process.platform === "darwin" || process.platform === "linux";
           if (windowsStart === "proxy-only") setWindowsDenyUnenforceableAtBoot(undefined);
-          else {
+          else if (process.platform === "darwin" || process.platform === "linux") {
+            setActiveSandboxCapability(posixContainerOnlyCapability(process.platform));
+          } else {
             setActiveSandboxCapability({
               kind: "asrt",
               confidence: "verified",
               platform: process.platform,
-              reason: `ASRT (${asrtBackend}) active — fs+process+network contained`,
+              reason: "Windows wrap runtime initialized",
               confines: sandboxConfinementForPlatform(process.platform, "full"),
             });
           }
@@ -526,7 +529,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           log.info(
             "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
             process.platform,
-            process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : asrtBackend,
+            process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : posix ? "container relay" : "wrap runtime",
             workerAllowlists.modelEndpointHosts.length,
             sandboxTempRoot,
           );

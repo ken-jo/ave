@@ -1,6 +1,7 @@
 // Sandbox runtime package types stay here on purpose: this module builds or feeds a package config. They go when the package dependency goes.
 import type { FilesystemConfig, FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
-import { admittedWindowsEntry, expandWindowsFsPaths, type AdmittedWindowsEntry } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import type { AdmittedWindowsEntry } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import { windowsWrapUtils } from "./windows-wrap-utils.js";
 import { win32 } from "node:path";
 import { routeLocality, withLocalityDecision } from "../shared/local-path-io.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
@@ -69,7 +70,7 @@ function guardedStampLiterals(paths: string[], pins: readonly WindowsPathFacts[]
     const pin = pins[index];
     if (pin?.exists === true) {
       if (pin.volumeSerial === null || pin.fileId === null) throw new Error("Windows runtime grant identity is missing");
-      const { admitted } = admittedWindowsEntry(path, {
+      const { admitted } = windowsWrapUtils().admittedWindowsEntry(path, {
         kind: pin.directory ? "dir" : "file",
         volumeSerial: pin.volumeSerial,
         fileId: pin.fileId,
@@ -133,7 +134,7 @@ export function pinWindowsGrantRequests(requests: WindowsGrantRequests): Pick<Fi
     if (AVE_HOME_ISOLATION_GUARD_ACTIVE) checkSandboxStampTargets(prefixPaths);
     const prefixLiterals = guardedStampLiterals(prefixPaths, prefixPins);
     // Retain match spellings during expansion so every possible grant identity is checked.
-    const lists = grants.map(entries => entries.flatMap(({ entry }) => expandWindowsFsPaths([entry], { mode: "deny" }))
+    const lists = grants.map(entries => entries.flatMap(({ entry }) => windowsWrapUtils().expandWindowsFsPaths([entry], { mode: "deny" }))
         .map(path => path.replace(/\//g, "\\")));
     for (const entry of prefixLiterals) if (typeof entry !== "string") void entry.path;
     const snapshots = pinWindowsGrantTargets(lists.flat(), { allowMissing: true, validatePath: assertPlainWindowsStampPath });
