@@ -1546,7 +1546,8 @@ export class McpManager {
           const stored = await this.bundledSecrets.getSecret(bundledCredentialKey(packageRef, bundled.server));
           const bound = packageRef.kind !== "plugin" ? readBoundBundledCredential(stored) : null;
           credential = packageRef.kind !== "plugin"
-            ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution ? projection.approvalDigest ?? undefined : undefined)
+            ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution
+              ? projection.declarationApprovalDigest ?? projection.approvalDigest ?? undefined : undefined)
               ? bound.secret : null)
             : stored;
           if (!credential) {
@@ -1584,6 +1585,7 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
+        const assertLaunchCurrent = projection.assertLaunchCurrent;
         const windowsLifecycle = windowsStdio ? {
           retire: async (): Promise<void> => {
             this.retiredBundledClients.add(client);
@@ -1598,7 +1600,7 @@ export class McpManager {
           undefined,
           this.inputResolverFactory?.(projection.serverId),
           undefined,
-          admitStart,
+          assertLaunchCurrent ? () => { admitStart?.(); assertLaunchCurrent(); } : admitStart,
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
           windowsLifecycle,

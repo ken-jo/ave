@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { win32 as winPath } from "node:path";
+import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
@@ -209,18 +210,30 @@ withSourceHostResources();
 
 describe("contained MCP request", () => {
   it("launches a prepared Agent Plugin server through the existing Windows dispatcher", async () => {
+    const payload = winPath.dirname(NODE);
+    const data = "C:\\ave\\agent-plugin-data\\fixture-kit";
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(data, { recursive: true });
+    const args = ["./server.js", `--value=${payload}`, "", `\${UNKNOWN}`];
     const projection = prepareBundledMcpProjection({
       pluginId: "agent-plugin/fixture-kit", localId: "notes", pluginVersion: "1.0.0",
       activationId: "run", generationId: "a".repeat(64), fingerprint: "b".repeat(64),
-    }, { transport: "stdio", command: NODE, args: ["server.js"], cwd: SANDBOX }, "c".repeat(64));
-    const config = { ...projection.config, sandboxRoot: SANDBOX };
+    }, {
+      transport: "stdio", command: NODE, args, cwd: payload, auth: "api-key", apiKeyEnv: "FS_TOKEN",
+      env: { PLUGIN_ROOT: payload, PLUGIN_DATA: data, PythonUnbuffered: "configured", fs_token: "ignored" },
+    }, "c".repeat(64), { bundledPayloadRoot: payload, pluginDataDir: data });
+    const config = { ...projection.config, sandboxRoot: SANDBOX, apiKey: "fixture-key" };
     const governance = governanceWithPolicy(buildPolicy([projection.approval]));
     const mcp = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch);
     try {
       await mcp.connect(undefined, { requireVerifiedCleanup: true });
       expect(mcp.getState().status).toBe("connected");
       expect(state.nativeStarts).toBe(1);
-      expect(state.requests).toMatchObject([{ workingDirectory: SANDBOX }]);
+      expect(state.requests).toMatchObject([{
+        command: windowsCommandLine(NODE, args), workingDirectory: payload,
+        environment: { PLUGIN_ROOT: payload, PLUGIN_DATA: data, PYTHONUNBUFFERED: "configured", FS_TOKEN: "fixture-key" },
+      }]);
+      expect(state.requests[0]?.environment).not.toHaveProperty("fs_token");
     } finally {
       await mcp.disconnect(true);
     }

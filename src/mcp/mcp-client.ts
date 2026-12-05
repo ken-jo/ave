@@ -1866,35 +1866,21 @@ class StdioTransport implements McpTransport {
         `[mcp-client] stdio MCP server '${this.config.id}' cannot start before the OS sandbox gate has decided this boot's confinement`,
       );
     }
-    const spawnCommand = resolveStdioSpawnCommand(this.config.command, this.config.args ?? []);
+    const spawnCommand = this.resolveSpawnCommand();
     if (isRelativeHostProgram(spawnCommand.command)) {
       throw new Error(`${MCP_COMMAND_RELATIVE_PATH}: ${HOST_PROGRAM_PATH_GUIDANCE}`);
     }
-
-    // Minimal base environment for the server, plus only its own configured variables and key.
-    // The host-owned part: NODE_ENV, the approved configured variables and the API key. A container receives exactly
-    // these on top of its forwarded runtime keys, as the other paths do.
-    const holderEnv: Record<string, string> = {
-      ...(process.env.NODE_ENV !== undefined ? { NODE_ENV: process.env.NODE_ENV } : {}),
-      ...this.config.env, // 관리자 승인 환경변수만
-      ...(this.config.apiKey && this.config.apiKeyEnv
-        ? { [this.config.apiKeyEnv]: this.config.apiKey }
-        : {}),
-    };
-    const baseEnv: NodeJS.ProcessEnv = {
-      // C2 fix: 최소 환경변수만 허용; API 키 유출 방지 (Least Privilege)
+    const holderEnv = this.launchVariables();
+    const baseEnv = this.overlayEnvironment({
       PATH: process.env.PATH,
-      HOME: process.env.HOME ?? process.env.USERPROFILE, // Windows 호환
+      HOME: process.env.HOME ?? process.env.USERPROFILE,
       USERPROFILE: process.env.USERPROFILE,
       APPDATA: process.env.APPDATA,
       LANG: process.env.LANG,
-      ...holderEnv,
-    };
-
+    }, holderEnv);
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
     const identity = mcpStdioStartIdentity(this.config);
     const startKey = mcpStdioStartKey(this.config.id);
-    const safeEnvironment = buildSafeChildEnv(holderEnv);
     return startWindowsExtension(cwd === undefined || this.windowsProject === null ? undefined : {
       kind: "mcp-stdio", componentId: this.config.id, attempt: this.attempt, waitingKey: startKey,
       ...(this.startSignal ? { signal: this.startSignal } : {}),
@@ -1902,26 +1888,25 @@ class StdioTransport implements McpTransport {
       assertCurrent: () => {
         if (this.closedExternally) throw new Error("MCP transport is closing");
         this.startSignal?.throwIfAborted();
-        this.admitStart?.();
+        this.assertLaunchCurrent();
       },
     }, {
       mxcSelected: isMxcExtensionBackendSelected,
       ordinary: deferred => this.openOrdinary(spawnCommand, baseEnv, holderEnv, deferred),
       managed: async start => {
         const result = await start({
-          mxc: admission => this.prepareContained(spawnCommand, safeEnvironment, holderEnv, admission),
+          mxc: admission => {
+            const variables = this.launchVariables();
+            return this.prepareContained(this.resolveSpawnCommand(), this.safeLaunchEnvironment(variables), variables, admission);
+          },
           readDefinition: () => {
             if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
             const command = this.config.command;
             if (!command) throw new Error("Windows stdio MCP command is missing");
-            const current = resolveStdioSpawnCommand(command, this.config.args ?? []);
-            const currentVariables = {
-              ...(process.env.NODE_ENV !== undefined ? { NODE_ENV: process.env.NODE_ENV } : {}),
-              ...this.config.env,
-              ...(this.config.apiKey && this.config.apiKeyEnv ? { [this.config.apiKeyEnv]: this.config.apiKey } : {}),
-            };
+            const current = this.resolveSpawnCommand();
+            const currentVariables = this.launchVariables();
             assertConfiguredLauncherEnvironment(currentVariables);
-            const currentEnvironment = buildSafeChildEnv(currentVariables);
+            const currentEnvironment = this.safeLaunchEnvironment(currentVariables);
             return {
               source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
               generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
@@ -1944,6 +1929,43 @@ class StdioTransport implements McpTransport {
       },
     });
   }
+
+  private get isPortable(): boolean {
+    return this.config.bundledPayloadRoot !== undefined && this.config.pluginDataDir !== undefined;
+  }
+
+  private resolveSpawnCommand(): StdioSpawnCommand {
+    const { command, args = [] } = this.config;
+    // Portable commands are one token. Only the exact bare launcher uses the packaged adapter.
+    if (this.isPortable && command !== "uvx") return { command, args };
+    return resolveStdioSpawnCommand(command, args);
+  }
+
+  private overlayEnvironment<T extends string | undefined>(
+    base: Record<string, T>, extra: Record<string, T>,
+  ): Record<string, T> {
+    const env = { ...base, ...extra };
+    if (!this.isPortable || process.platform !== "win32") return env;
+    return Object.fromEntries([...Object.entries(base), ...Object.entries(extra)]
+      .map(([name, value]) => [name.toUpperCase(), value]));
+  }
+
+  private launchVariables(): Record<string, string> {
+    const configured = {
+      ...(process.env.NODE_ENV !== undefined ? { NODE_ENV: process.env.NODE_ENV } : {}),
+      ...this.config.env,
+    };
+    const { apiKey, apiKeyEnv } = this.config;
+    return this.overlayEnvironment(configured, apiKey && apiKeyEnv ? { [apiKeyEnv]: apiKey } : {});
+  }
+
+  private safeLaunchEnvironment(variables: Record<string, string>): Record<string, string> {
+    return this.overlayEnvironment(buildSafeChildEnv(), variables);
+  }
+
+  private readonly assertLaunchCurrent = (): void => {
+    this.admitStart?.();
+  };
 
   private async openOrdinary(
     spawnCommand: { command: string; args: string[] },
@@ -1985,14 +2007,16 @@ class StdioTransport implements McpTransport {
       this.startSignal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
-    this.admitStart?.();
-    this.process = this.attempt.createChild("legacy", () => spawn(executable, spawnCommand.args, {
-      stdio: ["pipe", "pipe", "pipe"],
-      // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
-      windowsHide: true,
-      env: baseEnv,
-      ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-    }));
+    this.process = this.attempt.createChild("legacy", () => {
+      this.assertLaunchCurrent();
+      return spawn(executable, spawnCommand.args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
+        windowsHide: true,
+        env: baseEnv,
+        ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+      });
+    });
 
     trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}` });
     this.processStdin = this.process.stdin;
@@ -2048,7 +2072,7 @@ class StdioTransport implements McpTransport {
       this.wrappedOwner = markMcpServerWrapped(this.config.id);
 
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}:asrt`);
-      this.admitStart?.();
+      this.assertLaunchCurrent();
       this.process = spawn(cmd, args, {
         // stdin pipe MUST stay writable for newline-delimited JSON-RPC.
         stdio: targetLaunch.withStdio(["pipe", "pipe", "pipe"]),
@@ -2103,7 +2127,7 @@ class StdioTransport implements McpTransport {
       ],
       allowWrite,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
-      ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      ...(this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
       windowsAttempt: this.attempt,
       ...(this.startSignal ? { windowsStartSignal: this.startSignal } : {}),
       ...(this.attempt.needsHandoff("account") ? { refreshStillValid: async () => {
@@ -2159,11 +2183,11 @@ class StdioTransport implements McpTransport {
       ...(process.platform === "win32" ? {
         ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
         ...(admission.allowExternalImageLimitation ? { allowExternalImageLimitation: true } : {}),
-        ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+        ...(this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
         windowsAttempt: this.attempt,
         ...(admission.assertDefinitionCurrent ? { assertDefinitionCurrent: admission.assertDefinitionCurrent } : {}),
         ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),
-      } : this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      } : this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),
     });
   }
 

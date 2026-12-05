@@ -223,6 +223,27 @@ describe("content package store", () => {
     expect(await store.load()).toMatchObject({ loaded: [], broken: [{ problem: "Installed package root is not a directory" }] });
   });
 
+  it("reopens a versionless package without changing its stdio declaration, tree or approval pins", async () => {
+    const files = [
+      { path: "plugin.json", data: Buffer.from(text({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "portable-notes" })) },
+      { path: "mcp.json", data: Buffer.from(text({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        mcpServers: { notes: { type: "stdio", command: "node", args: ["./server/notes.cjs"] } } })) },
+      { path: "server/notes.cjs", data: Buffer.from("module.exports = {};\n") },
+    ];
+    const staged = stageLocalAgentPlugin(files);
+    const { entry } = await (await openStore()).install(staged);
+    const reopened = (await (await openStore()).load()).loaded[0];
+    expect(reopened?.entry).toEqual(entry);
+    expect(reopened?.content.kind).toBe("agent-plugin");
+    if (reopened?.content.kind !== "agent-plugin") throw new Error("Expected installed Agent Plugin");
+    expect({
+      component: reopened.content.components.mcpServers.notes?.digest,
+      tree: entry.origin.contentSha256,
+      authoredVersion: entry.origin.authoredVersion,
+      approval: agentPluginComponentDigests(reopened.content.components, reopened.content.files).mcpServers.notes,
+    }).toEqual({ component: "3ee2a49fa9765e0a6cd944120c648a164ab9ec04f9fc7b27e04e3b91d452a5a6", tree: "287b1ee17fc44d5e86575da1b4dbb01662e3ffca5420e91b48d872934a5d75a5", authoredVersion: null, approval: "790db81cc654e20d47e0d247bc969f1306377f8c408c485a7ad8a3a3c3d4d29c" });
+  });
+
   it.runIf(process.platform !== "win32")("retains an executable package hook through staging and reload", async () => {
     const packagePath = "agent-plugins/hook-plugin";
     const pluginJson = text({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "hook-plugin", version: "1.0.0", description: "Event review" });

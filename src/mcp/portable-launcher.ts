@@ -1,3 +1,4 @@
+import { BundledPathRefusalError } from "../plugins/plugin-bundled-command.js";
 import { isSafeMcpEnvironmentName } from "./safe-names.js";
 
 const NPX_TARGET = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
@@ -6,7 +7,7 @@ const BARE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const IMAGE = /^[a-z0-9][a-z0-9._-]*(?::\d+)?(?:\/[a-z0-9][a-z0-9._-]*)*(?::(?!latest$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$/u;
 
 export function portableLauncherLiteralIndexes(name: string, command: string, args: readonly string[]): readonly number[] {
-  const refuse = (): never => { throw new Error(`mcpServers.${name} has an unpinned or unsupported launcher`); };
+  const refuse = (): never => { throw new BundledPathRefusalError(`mcpServers.${name} has an unpinned or unsupported launcher`); };
   if (command === "node" || command === "bun") {
     if (!args[0] || !(args[0].startsWith("./") || args[0].startsWith("${PLUGIN_ROOT}/"))) refuse();
     return [];

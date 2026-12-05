@@ -37,6 +37,7 @@ import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../plugins
 import type { ConfinedChildSpec, MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
+import { expandPluginStdioValue } from "../../mcp/portable-stdio.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plugin-mcp-projection.js";
@@ -582,6 +583,42 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(connect()).rejects.toMatchObject({ code: "mcp-entry-script-unidentified" });
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again when the expanded MCP definition changes before host creation", async () => {
+    const firstData = join(cwd, "first data");
+    const nextData = join(cwd, "next data");
+    mkdirSync(firstData);
+    mkdirSync(nextData);
+    const launchValues = (data: string) => ({
+      args: [expandPluginStdioValue(`--data=\${PLUGIN_DATA}`, cwd, data), "", `\${UNKNOWN}`],
+      env: { PLUGIN_ROOT: cwd, PLUGIN_DATA: data },
+      pluginDataDir: data,
+    });
+    const config = {
+      id: "expanded-definition", transport: "stdio" as const, command, cwd, bundledPayloadRoot: cwd,
+      ...launchValues(firstData),
+    };
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(config.id, command)]));
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "yes"]]))
+      .mockImplementationOnce(async ([request]) => new Map([[approvalKey(request), "no"]]));
+    const create = vi.fn();
+    setExtensionStartAsker({ ask, notify: () => {} });
+    runtime.spawn.mockImplementationOnce(async (admission: { args: readonly string[]; environment: Record<string, string>; assertCreate(): void }) => {
+      expect(admission.args).toEqual(launchValues(firstData).args);
+      expect(admission.environment).toMatchObject(launchValues(firstData).env);
+      Object.assign(config, launchValues(nextData));
+      admission.assertCreate();
+      create();
+      throw new Error("Unexpected target creation");
+    });
+    const client = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch);
+    await expect(runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect())).rejects.toThrow();
+    expect(ask.mock.calls.map(([requests]) => requests[0]?.trustedWindows?.argv))
+      .toEqual([launchValues(firstData).args, launchValues(nextData).args]);
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
   });
 
   function pluginChildFixture(pluginId: string) {
