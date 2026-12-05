@@ -186,6 +186,8 @@
     "pwsh.exe",
     "python3",
     "rustup",
+    // The Linux native boundary job installs this listener inventory tool.
+    "ss",
     "subst",
     "taskkill",
     "where"
