@@ -2683,6 +2683,15 @@ describe("installer smoke and packaging discipline", () => {
     )).toHaveLength(1);
   });
 
+  it("ships the third-party notices with the referenced sandbox license", () => {
+    const { build: { extraResources } } = JSON.parse(readRepoFile("package.json"));
+    expect(extraResources).toContainEqual({ from: "THIRD-PARTY-NOTICES.md", to: "THIRD-PARTY-NOTICES.md" });
+    expect(extraResources).toContainEqual({
+      from: "resources/licenses/sandbox-runtime/LICENSE",
+      to: "resources/licenses/sandbox-runtime/LICENSE",
+    });
+  });
+
   it("ships the palette and color-derivation license notices as resources", () => {
     const packageJson = JSON.parse(readRepoFile("package.json"));
     expect(packageJson.build.extraResources).toContainEqual({

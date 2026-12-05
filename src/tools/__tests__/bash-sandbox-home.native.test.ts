@@ -3,11 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
+import { detectNativePosixShellSupport, initializeRequiredPosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
-import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { preparedShellCommand } from "../prepared-shell-invocation.js";
 import { spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
@@ -15,7 +14,13 @@ import { prepareSandboxFixture } from "./support/prepared-shell.js";
 it.runIf(process.platform === "darwin" || process.platform === "linux")(
   "uses a disposable HOME for Git and removes it after native shell exit",
   async (test) => {
-    await requireSandboxCases(test);
+    const { platform, support } = await detectNativePosixShellSupport();
+    if (support.state !== "available") {
+      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+        throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but the ${platform} native shell detector refused the route: ${JSON.stringify(support)}`);
+      }
+      test.skip("The native confinement route is unavailable");
+    }
     const root = realpathSync(mkdtempSync(join(tmpdir(), "avh-")));
     const hostHome = join(root, "host");
     const cwd = join(root, "repo");

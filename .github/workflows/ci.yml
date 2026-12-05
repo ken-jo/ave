@@ -1263,7 +1263,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-native-helpers
-          path: ave/.windows-native-inputs
+          path: ave/.windows-native-inputs/resources
       - &windows-download-mirror
         name: Download the interpreter mirror
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1372,7 +1372,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-native-helpers
-          path: ave/.windows-native-inputs
+          path: ave/.windows-native-inputs/resources
       - name: Download the interpreter mirror
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

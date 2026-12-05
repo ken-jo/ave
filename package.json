@@ -264,8 +264,6 @@
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "files": [
       "dist/**/*",
-      "THIRD-PARTY-NOTICES.md",
-      "resources/licenses/sandbox-runtime/LICENSE",
       "node_modules/**/*",
       "package.json",
       "!dist/src/components{,/**/*}",
@@ -345,6 +343,14 @@
       }
     ],
     "extraResources": [
+      {
+        "from": "THIRD-PARTY-NOTICES.md",
+        "to": "THIRD-PARTY-NOTICES.md"
+      },
+      {
+        "from": "resources/licenses/sandbox-runtime/LICENSE",
+        "to": "resources/licenses/sandbox-runtime/LICENSE"
+      },
       {
         "from": "resources/licenses/agent-plugins",
         "to": "licenses/agent-plugins"
