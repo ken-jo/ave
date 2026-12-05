@@ -106,7 +106,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     denyWrite: [],
     floorPierces: input.floorPierces,
   }, [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows, ...sensitive.map(entry =>
-    policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))]);
+    policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string"))], true);
   const roots = [hostHome, input.cwd, ...mandatory.allowWrite];
   const foldsCase = !linux && roots.every(path => posixPathFoldsCase(lookups.canonical(path)));
 
@@ -122,7 +122,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
     : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
-      allowLocalPorts: seatbeltLocalPortsEnabled() }), environment: undefined };
+      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins }), environment: undefined };
   assertAdmission();
   programs?.validate();
   if (linux) assertShellRuntimeRoot(runtimeRoot);

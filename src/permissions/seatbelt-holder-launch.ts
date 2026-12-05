@@ -16,9 +16,9 @@ import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelpe
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./asrt-sandbox.js";
 import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from "./launcher-environment.js";
-import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
+import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
-import { buildSeatbeltHolderProfile, splitSeatbeltPolicyRows, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
+import { buildSeatbeltHolderProfile, rankSeatbeltPolicy, type SeatbeltHolderLabels } from "./seatbelt-profile.js";
 import { buildSeatbeltSandboxWritePolicy } from "./sandbox-write-policy.js";
 import { getPolicyHome } from "../shared/policy-home.js";
 
@@ -75,6 +75,7 @@ export interface SeatbeltHolderFloors {
   readonly floors: readonly PolicyFloorRow[];
   /** The write roots as the mandatory write policy narrowed them. */
   readonly allowWrite: readonly string[];
+  readonly routingPins?: readonly string[];
   readonly lookups: PosixPolicyLookups;
 }
 
@@ -95,6 +96,7 @@ export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaun
   return {
     floors: Object.freeze([...seatbeltHolderFloorRows(), ...mandatory.literalRows, ...mandatory.patternRows]),
     allowWrite: Object.freeze([...mandatory.allowWrite]),
+    routingPins: Object.freeze(mandatory.routingPins),
     lookups: { ...lookups, foldsCase },
   };
 }
@@ -153,13 +155,13 @@ export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, ho
     userGrants: [],
     extensionManifests: [],
     launchGrants: [
-      ...host.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", false)),
-      ...input.readRoots.map(path => policyGrantRow(path, "ro", "launch-grant", false)),
-      ...(input.floorPierces ?? []).map(path => policyGrantRow(path, "ro", "floor-pierce", false)),
+      ...host.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+      ...input.readRoots.map(path => policyGrantRow(path, "ro", "launch-grant", true)),
+      ...(input.floorPierces ?? []).map(path => policyGrantRow(path, "ro", "floor-pierce", true)),
       policyGrantRow(HOLDER_READ_BASE, "ro", "launch-grant", true),
     ],
   });
-  const grants = rankPosixContainerRows(splitSeatbeltPolicyRows(model).literalModel, "seatbelt", lookups);
+  const grants = rankSeatbeltPolicy(model, lookups);
   const cwd = canonicalPath(input.cwd, true, lookups);
   const coversCwd = (root: string) => atOrUnder(cwd, root, lookups.foldsCase);
   const inChain = grants.chainFolders.some(root => coversCwd(root) && atOrUnder(root, cwd, lookups.foldsCase));
@@ -167,7 +169,7 @@ export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, ho
     || (!inChain && ![...grants.readonly, ...grants.readwrite].some(coversCwd))) {
     throw new SeatbeltHolderLaunchError("cwd-ungranted", `Container holder working directory is outside its filesystem grants: ${cwd}`);
   }
-  const profile = buildSeatbeltHolderProfile({ model, grants, lookups, unixSocketRoots: [], proxyPort, labels: input.labels });
+  const profile = buildSeatbeltHolderProfile({ model, grants, lookups, unixSocketRoots: [], routingPins: host.routingPins, proxyPort, labels: input.labels });
   const env = Object.freeze(holderEnvironment(input.env, input.network));
   const argv = Object.freeze(["-p", profile, HOLDER_SHELL, "-c", HOLDER_READY_SHIM, "ave-holder", input.command, ...input.args]);
   const record = { profile, argv, env, cwd, proxyPort };

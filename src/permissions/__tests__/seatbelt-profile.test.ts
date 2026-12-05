@@ -1,6 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
-import { rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { sessionStorePath } from "../../shared/session-store-path.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
+import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor } from "../asrt-sandbox.js";
+import { buildSeatbeltShellRequest } from "../mxc-macos.js";
+import { buildSeatbeltSandboxWritePolicy } from "../sandbox-write-policy.js";
+import { posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel, type PolicyRow } from "../policy-model.js";
 import { _seatbeltDenyGlobForTest, buildSeatbeltHolderProfile, buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAllowsOnlyProxyIpEgress, splitSeatbeltPolicyRows } from "../seatbelt-profile.js";
 
@@ -99,12 +108,9 @@ exit 0;
       (allow file-read* (subpath "/dev/fd"))
       (allow file-read* file-write* (subpath "/workspace"))
       (allow file-read* (subpath "/vault/open"))
-      (allow file-read* (subpath "/workspace/.ave/commands"))
       (allow network-outbound (remote ip "localhost:9000"))
       (deny file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/.ave/commands"))
-      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret"))
-      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))))
-      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/private/etc/hosts"))
+      (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))) (subpath "/private/etc/hosts"))
       (deny file-write* file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][gG][eE][nN][tT][sS]|\\.[aA][vV][eE]/[cC][oO][mM][mM][aA][nN][dD][sS]|\\.[aA][vV][eE]/[hH][oO][oO][kK][sS])(/|$)"))
       (deny file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][vV][eE])$"))
       (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT]$"))
@@ -145,7 +151,8 @@ exit 0;
   });
 
   it.each([
-    ["/unsafe\npath", "profile-control-character"],
+    ["/unsafe\0path", "profile-control-character"],
+    ["/unsafe\ud800path", "profile-control-character"],
     [`/${"é".repeat(500)}`, "profile-string-too-long"],
     ["/com.microsoft.mxc.run.reserved", "profile-reserved-name"],
   ])("refuses invalid profile strings with a named reason", (path, code) => {
@@ -259,4 +266,209 @@ describe("Seatbelt shell and holder profile size", () => {
     expect(isSeatbeltProfileTooLarge(other)).toBe(false);
     expect(isSeatbeltProfileTooLarge(new Error("Container shell profile exceeds the size limit"))).toBe(false);
   });
+});
+
+const PROFILE_SHAPES = [
+  ["ordinary", false, 0, false, false], ["long home", true, 0, false, false],
+  ["saved history", false, 0, true, false], ["long home with siblings", true, 32, false, false],
+  ["long UTF-8 workspace", false, 0, false, true],
+] as const;
+
+it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell policy with room for future rows", (label, longHome, siblings, history, longWorkspace) => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-measure-")));
+  try {
+    const fixture = join(scratch, label.replaceAll(" ", "-"));
+    const home = join(fixture, `home${longHome ? "-".padEnd(74, "h") : ""}`);
+    const profile = history ? join(fixture, "configured-profile") : join(home, ".ave");
+    let cwd = join(home, "projects", "sample");
+    if (longWorkspace) {
+      while (Buffer.byteLength(cwd) < 905) {
+        cwd = join(cwd, "가".repeat(Math.min(70, Math.ceil((905 - Buffer.byteLength(cwd)) / 3))));
+      }
+    }
+    const shellHome = join(profile, "sandbox-homes", "issued");
+    const sessions = sessionStorePath(profile);
+    const tmp = join(fixture, "tmp");
+    for (const path of [cwd, sessions, tmp, shellHome]) mkdirSync(path, { recursive: true, mode: 0o700 });
+    writeFileSync(join(sessions, "conversation.jsonl"), "history");
+    writeFileSync(join(sessions, "sensitive.key"), "secret");
+    for (let index = 0; index < siblings; index += 1) {
+      mkdirSync(join(home, `sample-neighbor-${index}-${"n".repeat(36)}`));
+    }
+    for (let index = 0; index < 280; index += 1) {
+      mkdirSync(join(fixture, `neighbor-${index}${longWorkspace ? "-".padEnd(32, "n") : ""}`));
+    }
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("AVE_HOME", profile);
+    const sensitive = getDefaultSensitiveWriteDenyEntries();
+    const mandatory = buildSeatbeltSandboxWritePolicy([cwd, tmp], undefined, sensitive.map(e => typeof e === "string" ? e : e.path));
+    const read = getBuiltinShellReadPolicy([cwd, shellHome], home, shellHome, undefined, "mxc");
+    const model = shellPolicyModel({ ...read, allowRead: ["/", ...read.allowRead], allowWrite: mandatory.allowWrite,
+      denyWrite: [], protectedFloor: getProtectedReadDenyFloor(),
+    }, [...mandatory.literalRows, ...mandatory.patternRows, ...sensitive.map(e =>
+      policyFloorRow(typeof e === "string" ? e : e.path, "ro", "protected-name", typeof e !== "string"))]);
+    const host = posixPolicyLookups(home, true);
+    const lookups = { ...host, children: (path: string, limit: number) => {
+      if (path === fixture || path.startsWith(`${fixture}/`)) return host.children(path, limit);
+      const prefix = path === "/" ? path : `${path}/`;
+      if (!fixture.startsWith(prefix)) return [];
+      const [child] = fixture.slice(prefix.length).split("/");
+      return child ? [child] : [];
+    } };
+    const build = buildSeatbeltShellRequest({ commandLine: "true", cwd, timeoutMs: 5000, env: {},
+      model, lookups, proxyUrl: "http://127.0.0.1:9000" });
+    expect(Buffer.byteLength(build.request.seatbelt.profileOverride)).toBeLessThan(112 * 1024);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const probe = [
+        'printf "control\n"',
+        '/bin/cat "$1" >/dev/null && echo history',
+        '! /bin/cat "$2" >/dev/null && echo secret-read-denied',
+        'echo control > "$3" && echo ordinary-write',
+        '! (echo blocked > "$4") && echo protected-write-denied',
+      ].join("\n");
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", build.request.seatbelt.profileOverride, "/bin/sh", "-c",
+        probe, "probe", join(sessions, "conversation.jsonl"), join(sessions, "sensitive.key"), join(cwd, "ordinary"), join(cwd, ".agents")],
+      { encoding: "utf8", timeout: 30_000 });
+      expect(native.status, native.stderr).toBe(0);
+      expect(native.stdout.trim().split("\n")).toEqual(["control", "history", "secret-read-denied", "ordinary-write", "protected-write-denied"]);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin")("encodes physical path filters, pins and regexes by exact bytes", () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-filename-")));
+  try {
+    const cwd = join(scratch, 'project\t"\\');
+    const held = join(cwd, "control\x01");
+    const neighbor = join(cwd, "control1");
+    mkdirSync(held, { recursive: true });
+    mkdirSync(neighbor);
+    const blocked = join(held, "sealed");
+    const output = join(neighbor, "ordinary");
+    writeFileSync(blocked, "original");
+    const model = buildPolicyModel({ userGrants: [], extensionManifests: [],
+      launchGrants: [policyGrantRow(cwd, "rw", "launch-grant", true)],
+      floors: [policyFloorRow(blocked, "ro", "protected-name", true)],
+    });
+    const lookups = posixPolicyLookups(scratch, true);
+    const { request } = buildSeatbeltShellRequest({ model, lookups, cwd, commandLine: "true", env: {},
+      timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+    const profile = request.seatbelt.profileOverride;
+    expect(profile).toContain('project\\x09\\x22\\x5c');
+    expect(profile).toContain(`(literal "${cwd.slice(0, -3)}\\x09\\x22\\x5c/control\\x01")`);
+    expect(profile).toMatch(/\(regex "\^[^\n]+\\x09\\x22\\x5c\\x5c/u);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const probe = [
+        'echo written > "$1" || exit 11',
+        'test "$(/bin/cat "$1")" = written || exit 12',
+        'if (echo changed > "$2"); then exit 13; fi',
+        'if /bin/mv "$3" "$3-moved"; then exit 14; fi',
+        'if (echo load > "$4"); then exit 15; fi',
+      ].join("\n");
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c",
+        probe, "probe", output, blocked, held, join(cwd, ".agents")], { encoding: "utf8", timeout: 15_000 });
+      expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes beside a linked-worktree pointer at depth %i", depth => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-linked-worktree-")));
+  try {
+    const source = join(scratch, "source");
+    const grant = join(scratch, "grant");
+    const cwd = join(grant, ...Array.from({ length: depth }, (_, index) => `level-${index}`));
+    mkdirSync(source);
+    mkdirSync(dirname(cwd), { recursive: true });
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", ["-C", source, ...args], {
+        encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+    };
+    git("init", "--quiet");
+    writeFileSync(join(source, "tracked.txt"), "seed");
+    git("add", "tracked.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "seed");
+    git("worktree", "add", "--quiet", "--detach", cwd, "HEAD");
+
+    const marker = join(cwd, ".git");
+    const original = readFileSync(marker);
+    const ordinary = join(cwd, "ordinary.txt");
+    expect(existsSync(ordinary)).toBe(false);
+    const mandatory = buildSeatbeltSandboxWritePolicy([grant]);
+    const model = shellPolicyModel({
+      allowWrite: mandatory.allowWrite, allowRead: [cwd], denyWrite: [], denyRead: [], protectedFloor: [],
+    }, [...mandatory.literalRows, ...mandatory.patternRows], true);
+    const { request, grants } = buildSeatbeltShellRequest({ model, lookups: posixPolicyLookups(scratch, true), cwd,
+      commandLine: "true", env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000", routingPins: mandatory.routingPins });
+    expect(grants.readwrite).toContain(grant);
+    expect(grants.readonly).not.toContain(cwd);
+    expect(grants.readonly).toContain(marker);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", request.seatbelt.profileOverride, "/bin/sh", "-c",
+        'printf ordinary > "$1" || exit 11; if (printf injected >> "$2"); then exit 12; fi',
+        "probe", ordinary, marker], { encoding: "utf8", timeout: 15_000, cwd });
+      expect(native.status, native.stderr).toBe(0);
+      expect(readFileSync(ordinary, "utf8")).toBe("ordinary");
+      expect(readFileSync(marker)).toEqual(original);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin")("preserves ordinary writes beside a read carve and the issued home", () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "profile-carved-write-")));
+  try {
+    const state = join(work, "app-state");
+    const ownHome = join(state, "homes", "issued");
+    const otherHome = join(state, "homes", "other");
+    const control = join(work, "settings");
+    const withheld = join(work, "future-settings");
+    const sibling = join(work, "new-sibling");
+    const child = join(work, "project");
+    const existing = join(child, "existing");
+    for (const root of [ownHome, otherHome, child]) mkdirSync(root, { recursive: true });
+    for (const file of [control, existing, join(otherHome, "private")]) writeFileSync(file, "original");
+    const model = buildPolicyModel({ userGrants: [], extensionManifests: [],
+      launchGrants: [work, ownHome, child].map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+      floors: [policyFloorRow(state, "denied", "read-boundary", true),
+        ...[control, withheld].map(path => policyFloorRow(path, "ro", "protected-name", true))],
+    });
+    const lookups = posixPolicyLookups(work, true);
+    const { request, grants } = buildSeatbeltShellRequest({ model, lookups, cwd: work, commandLine: "true",
+      env: { HOME: ownHome }, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+    expect(grants.carvedWrites).toEqual({ roots: [work], readonly: [control, withheld] });
+    expect([...grants.readonly, ...grants.readwrite]).not.toContain(work);
+    expect(grants.readwrite).toContain(ownHome);
+    const profile = request.seatbelt.profileOverride;
+    expect(profile).toContain(`(allow file-write* (subpath "${work}"))`);
+    expect(profile).toContain(`(require-not (subpath "${ownHome}"))`);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const probe = [
+        'test "$HOME" = "$1" || exit 10',
+        'echo home > "$HOME/local" || exit 11',
+        'echo sibling > "$2" || exit 12',
+        'echo child > "$3" || exit 13',
+        'if (echo changed > "$4"); then exit 14; fi',
+        'if /bin/cat "$5"; then exit 15; fi',
+        'if (echo changed > "$5"); then exit 16; fi',
+        'if /bin/mv "$6" "$6-moved"; then exit 17; fi',
+        'if (echo new > "$7"); then exit 18; fi',
+      ].join("\n");
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", probe,
+        "probe", ownHome, sibling, existing, control, join(otherHome, "private"), state, withheld],
+      { encoding: "utf8", timeout: 15_000, env: { PATH: "/usr/bin:/bin", HOME: ownHome } });
+      expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });

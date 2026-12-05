@@ -1,5 +1,5 @@
-import { ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { ChildProcess, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,10 +15,12 @@ vi.mock("../asrt-sandbox.js", () => ({
 const writePolicy = vi.hoisted(() => ({ narrowed: [] as { root: string; reason: string }[] }));
 vi.mock("../sandbox-write-policy.js", async (actual) => ({
   ...await actual<typeof import("../sandbox-write-policy.js")>(),
-  buildSeatbeltSandboxWritePolicy: (roots: readonly string[]) => ({ allowWrite: [...roots], narrowedWriteRoots: writePolicy.narrowed, literalRows: [], patternRows: [] }),
+  buildSeatbeltSandboxWritePolicy: (roots: readonly string[]) => ({ allowWrite: [...roots], narrowedWriteRoots: writePolicy.narrowed, literalRows: [], patternRows: [], routingPins: [] }),
 }));
 
-import { rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
+import { buildSeatbeltShellRequest } from "../mxc-macos.js";
+import { posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyFloorRow } from "../policy-model.js";
 import { buildSeatbeltShellProfile, splitSeatbeltPolicyRows } from "../seatbelt-profile.js";
 import {
@@ -128,6 +130,49 @@ describe("macOS holder launch", () => {
     expect(launch.argv).toEqual(["-p", launch.profile, HOLDER_SHELL, "-c", HOLDER_READY_SHIM, "ave-holder", "/usr/local/bin/server", "--stdio", "a b"]);
     expect(launch.proxyPort).toBe(4100);
   });
+
+  it.each(["*", "?", "["])("keeps an admitted holder folder containing %s literal", marker => {
+    const cwd = `/workspace/work${marker}`;
+    const launch = composeSeatbeltHolderLaunch(input({ cwd, writeRoots: [cwd], readRoots: [] }), { ...host(), allowWrite: [cwd] });
+    expect(launch.grants.readwrite).toEqual([cwd]);
+    expect(launch.profile).toContain(`(subpath "${cwd}")`);
+    expect(launch.profile).toContain(`^/workspace/work\\${marker}/`);
+    const floors = [policyFloorRow("/workspace/[a-z].key", "denied", "user-deny", false)];
+    expect(() => composeSeatbeltHolderLaunch(input({ cwd }), { ...host(floors), allowWrite: [cwd] }))
+      .toThrow(expect.objectContaining({ code: "pattern-undecidable" }));
+  });
+
+
+  it.runIf(process.platform === "darwin" && process.env.AVE_REQUIRE_SANDBOX_CASES === "1")
+    .each(["*", "?", "["])("enforces the literal %s grant in both launch profiles", marker => {
+      const parent = realpathSync(mkdtempSync(join(tmpdir(), "profile-literal-")));
+      try {
+        const cwd = join(parent, `work${marker}`);
+        const neighbor = join(parent, "workx");
+        mkdirSync(cwd);
+        mkdirSync(neighbor);
+        const lookups = posixPolicyLookups(parent, true);
+        const allowWrite = [parent, cwd];
+        const holder = composeSeatbeltHolderLaunch(input({ cwd, readRoots: [], writeRoots: allowWrite, network: "offline" }),
+          { floors: [], lookups, allowWrite });
+        const model = shellPolicyModel({ allowRead: [], allowWrite, denyRead: [], denyWrite: [], protectedFloor: [] }, [], true);
+        const { request } = buildSeatbeltShellRequest({ model, lookups, cwd, commandLine: "true", env: {},
+          timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+        for (const profile of [holder.profile, request.seatbelt.profileOverride]) {
+          const probe = [
+            'echo good > "$1" || exit 11',
+            'echo distinct > "$2" || exit 12',
+            'if (echo blocked > "$3"); then exit 13; fi',
+          ].join("\n");
+          const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", probe,
+            "probe", join(cwd, "ordinary"), join(neighbor, ".agents"), join(cwd, ".agents")],
+          { encoding: "utf8", timeout: 15_000 });
+          expect(native.status, native.stderr).toBe(0);
+        }
+      } finally {
+        rmSync(parent, { recursive: true, force: true });
+      }
+    });
 
   it("gives an offline holder no network rule and no proxy variable", () => {
     const launch = composeSeatbeltHolderLaunch(input({ network: "offline" }), host());
