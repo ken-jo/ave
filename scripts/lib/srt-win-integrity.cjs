@@ -1,9 +1,9 @@
 const { createHash } = require("node:crypto");
 const { lstatSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
-const pins = require("../../src/permissions/srt-win-pins.json");
+const pins = require("./srt-win-pins.json");
 
-const RECEIPTS_DIRECTORY = join(__dirname, "../../src/permissions/generated");
+const RECEIPTS_DIRECTORY = join(__dirname, "../../build/srt-win-receipts");
 const TARGETS = Object.freeze({ x64: "x86_64-pc-windows-msvc", arm64: "aarch64-pc-windows-msvc" });
 function digest(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 function readPlainFile(path) {

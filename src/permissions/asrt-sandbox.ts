@@ -18,7 +18,6 @@ import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystem
 import { expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
-import { getSrtWinArchitecture, srtWinPrivateDirectories } from "./srt-win-integrity.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { listAuthorizedWorkspaceRoots } from "./workspace-authorized-roots.js";
 import { createRequire } from "node:module";
@@ -94,7 +93,7 @@ export const DEFAULT_WINDOWS_PROXY_PORT_RANGE: readonly [number, number] = [
 // Binary and ACL payload paths share the app.asar -> app.asar.unpacked rewrite; virtual archive paths are not executable on disk. Development paths remain unchanged.
 const APP_ASAR_PATH_SEGMENT = /(^|[\\/])app\.asar(?=$|[\\/])/i;
 
-export function rewriteAsarPathToUnpacked(pathValue: string): string {
+function rewriteAsarPathToUnpacked(pathValue: string): string {
   return pathValue.replace(APP_ASAR_PATH_SEGMENT, "$1app.asar.unpacked");
 }
 
@@ -105,15 +104,13 @@ function posixBrokerWriteDenyPath(): string {
   return join(appRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
 }
 
-// Pin the unpacked broker path to the package layout so execution cannot select a workspace binary.
-export function getVendoredSrtWinExePath(): string {
+// Keep the vendor write-deny rooted at the actual unpacked package directory.
+function windowsVendorWriteDenyPath(): string {
   if (process.platform !== "win32") throw new Error("The Windows broker requires Windows");
   const packageJson = createRequire(import.meta.url).resolve(
     "@anthropic-ai/sandbox-runtime/package.json",
   );
-  const root = rewriteAsarPathToUnpacked(dirname(packageJson));
-  const arch = getSrtWinArchitecture();
-  return join(root, "vendor", "srt-win", arch, "srt-win.exe");
+  return join(rewriteAsarPathToUnpacked(dirname(packageJson)), "vendor", "srt-win");
 }
 
 
@@ -1725,14 +1722,13 @@ function electronUserDataDirs(userDataDir: string | undefined, homes: readonly s
 // The directories among the write-persistence denies (see getDefaultSensitiveWriteDenyPaths).
 function writePersistenceDirectories(homes: readonly string[]): string[] {
   return [
-    ...(process.platform === "win32" ? srtWinPrivateDirectories() : []),
     ...homes.flatMap((home) => [
       join(home, ".config"),
       join(home, "Library", "LaunchAgents"),
       join(home, ".npm", "_logs"),
       join(home, ".claude", "debug"),
     ]),
-    ...(process.platform === "win32" ? [dirname(dirname(getVendoredSrtWinExePath()))] : []),
+    ...(process.platform === "win32" ? [windowsVendorWriteDenyPath()] : []),
   ];
 }
 
@@ -2277,12 +2273,12 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
   const posixBroker = process.platform === "win32" ? undefined : posixBrokerWriteDenyPath();
   const writePersistence = [
     ...hostScriptWriteDenyPaths(),
-    ...(profiles === undefined ? [] : [...srtWinPrivateDirectories(), ...profiles.paths]),
+    ...(profiles === undefined ? [] : profiles.paths),
     ...homeWritePersistence,
     // Deny cron persistence paths because later scheduler execution escapes the sandbox.
     ...POSIX_CRON_DENIES,
-    // Isolated processes cannot replace the Windows broker used to start them.
-    posixBroker ?? dirname(dirname(getVendoredSrtWinExePath())),
+    // Preserve the vendor directory floor even after legacy helper starts are retired.
+    posixBroker ?? windowsVendorWriteDenyPath(),
   ];
   const seen = new Set<string>();
   const literalPaths = new Set(profiles?.paths);
@@ -2832,7 +2828,6 @@ export { assertWindowsGrantBoundaries as _assertWindowsGrantBoundariesForTest };
 
 function assertWindowsGrantBoundaries(read: readonly string[], write: readonly string[], sandboxHome?: string, issuedHome?: IssuedContainerHome): void {
   withLocalityDecision(() => {
-    assertPrivateHelperGrants(read, write);
     assertWindowsMachineRootWriteGrants(write);
     for (const path of read) {
       if (windowsMachineRoots().some(root => win32.resolve(path).toLowerCase() === win32.resolve(root).toLowerCase())) {
@@ -2861,17 +2856,6 @@ function assertWindowsGrantBoundaries(read: readonly string[], write: readonly s
     const held = heldIssuedContainerHome(issuedHome);
     const ownHome = held !== undefined && sandboxHome !== undefined && insideOwnWindowsSandboxHome(sandboxHome, sandboxHome) ? held : undefined;
     assertWriteGrantsOutsideConfinementState(write, declaredConfinementStatePaths(), undefined, ownHome);
-  });
-}
-
-function assertPrivateHelperGrants(read: readonly string[], write: readonly string[]): void {
-  // Direct grants would override the image's DACL. A writable ancestor could replace the whole directory using its delete-child right, even though the image itself does not inherit the ancestor's permissions.
-  withLocalityDecision(() => {
-    if (srtWinPrivateDirectories().some((bin) =>
-      read.some((path) => isGrantPathWithin(dirname(bin), path)) ||
-      write.some((path) => isGrantPathWithin(dirname(bin), path) || isGrantPathWithin(path, dirname(bin))))) {
-      throw new Error("Windows filesystem grant overlaps a private helper image");
-    }
   });
 }
 

@@ -9,8 +9,6 @@ import { sanitizedCodexConversationEnvironment } from "../../main/codex-conversa
 import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { claimPrivateOwnership, _resetWindowsAclHostForTest } from "../../main/codex-executable-location.js";
 import * as pathKindLauncher from "../../main/windows-path-kind-launcher.js";
-import { prepareSrtWinExecutable } from "../../permissions/srt-win-integrity.js";
-import { getVendoredSrtWinExePath } from "../../permissions/asrt-sandbox.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -53,7 +51,7 @@ describe("system executable admission", () => {
   it("keeps former executable resolvers on the shared fail-closed boundary", () => {
     for (const file of ["main/acp-subscription-runtime-client.ts", "main/codex-conversation-runtime.ts",
       "main/managed-child-processes.ts", "main/terminal/manual-shell.ts",
-      "permissions/srt-win-integrity.ts", "permissions/mxc-windows.ts", "tools/mxc-shell-launch.ts", "tools/shell-tools.ts", "shared/ave-home.ts",
+      "permissions/mxc-windows.ts", "tools/mxc-shell-launch.ts", "tools/shell-tools.ts", "shared/ave-home.ts",
       "shared/powershell-executable.ts"]) {
       const source = readFileSync(resolve("src", file), "utf8");
       expect(source, file).toContain("windows-system-path.js");
@@ -72,13 +70,10 @@ describe("system executable admission", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("refuses private-helper effects without OS directory proof and legacy readers without a system root", async () => {
+  it.runIf(process.platform === "win32")("refuses private ownership changes without OS directory proof", async () => {
     for (const key of ["SystemRoot", "SYSTEMROOT", "windir", "WINDIR"]) vi.stubEnv(key, undefined);
     _resetWindowsAclHostForTest();
     vi.spyOn(pathKindLauncher, "queryWindowsSystemDirectory").mockRejectedValue(new Error("OS directory proof unavailable"));
     await expect(claimPrivateOwnership([resolve("resources")])).rejects.toThrow("OS directory proof unavailable");
-    expect(() => prepareSrtWinExecutable(getVendoredSrtWinExePath())).toThrow(expect.objectContaining({
-      cause: expect.objectContaining({ message: expect.stringMatching(/system root/i) }),
-    }));
   });
 });

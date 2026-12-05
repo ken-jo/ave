@@ -410,7 +410,7 @@ const RELAY_START_FAILED_EXIT = 127;
 const BATCH_FILE_RE = /\.(?:cmd|bat)[. ]*$/i;
 
 /** Refuse batch files: launching them requires a command shell that would reinterpret manifest bytes. */
-export function batchFileRefusal(command: string): Error {
+function batchFileRefusal(command: string): Error {
   return new Error(
     `[child-loopback-link] '${command}' is a batch file (.cmd/.bat); a sandboxed Windows program `
       + "cannot be one, since only cmd.exe runs it and that would parse the program's arguments. "
@@ -418,7 +418,7 @@ export function batchFileRefusal(command: string): Error {
   );
 }
 
-export function assertRelayRequest(value: unknown): asserts value is RelayRequest {
+function assertRelayRequest(value: unknown): asserts value is RelayRequest {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("[child-loopback-link] the relay request is not an object");
   }

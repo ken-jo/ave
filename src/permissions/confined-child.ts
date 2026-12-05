@@ -2,7 +2,7 @@ import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 // Per-command deny arrays replace the shared boot floor, even when empty; this primitive always restates it so children cannot regain secret reads. Callers provide allow paths only.
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
-import { srtWinSpawnEnvironment } from "./srt-win-integrity.js";
+import { refuseLegacySandboxHelper } from "./legacy-sandbox-state.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../shared/tool-timeout-policy.js";
@@ -63,7 +63,6 @@ import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { assertMxcHolderPrivateDirectories, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
-import { isSandboxWrapperEnvKey } from "../tools/safe-env.js";
 import { assertManagedChildProcessAdmissionOpen, trackManagedChildProcess } from "../main/managed-child-processes.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -77,26 +76,6 @@ export function resolvePluginChildEntryPath(): string {
 }
 
 // How long a relayed Windows process has to start and announce its listener.
-
-// Node's symlink-preserving flags, for the host's own runtime on the Windows sandboxed launch and for any Node program a relay starts. Node otherwise `realpath`s a module path in JavaScript, which `lstat`s every ancestor directory, and the `srt-sandbox` account may not list the user-profile directories above `<AVE_HOME>` (measured: `EPERM: lstat` on the first one, with the plugin's own grant held). What they give up is resolving symlinks inside the program's own tree: a symlinked file loads under its link's path, and dependencies reached through links (pnpm's layout) resolve from the link's location.
-export const NODE_PRESERVE_SYMLINK_FLAGS = ["--preserve-symlinks", "--preserve-symlinks-main"] as const;
-
-// Relay target env separately because sandbox spawn env is not forwarded. Exclude runtime-owned PATH/PATHEXT, proxy/CA and GIT_CONFIG_* overlays, TMPDIR, USERNAME and ELECTRON_RUN_AS_NODE; preserve the sandbox's own values.
-export function srtWinTargetEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  extraEnv: Readonly<Record<string, string>>,
-): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries({ ...baseEnv, ...extraEnv })) {
-    if (value === undefined) continue;
-    const lower = name.toLowerCase();
-    if (SRT_WIN_OWN_ENV.has(lower) || lower.startsWith("git_config_") || isSandboxWrapperEnvKey(name)) continue;
-    env[name] = value;
-  }
-  return env;
-}
-
-const SRT_WIN_OWN_ENV = new Set(["path", "pathext", "tmpdir", "electron_run_as_node", "username"]);
 
 // How the child's filesystem access is granted. `allow-list` puts the paths in the ASRT command itself (macOS seatbelt, Linux bwrap `--bind`). `deny-only` is Windows, where reachability is an ACL question decided outside the wrap — a grant against a holder process the caller owns for the process's lifetime (`windows-acl-grant-holder.ts`; a worker in `worker-spawn.ts`, a plugin child in `spawnConfinedPluginChild`) — so the wrap carries the deny floor and nothing else: passing allow paths there would imply a confinement the wrap does not perform. An offline service uses it on every platform, with no write roots.
 type ConfinementGrantMode = "allow-list" | "deny-only";
@@ -356,6 +335,7 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  refuseLegacySandboxHelper(spec.command);
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const linux = process.platform === "linux";
@@ -1020,7 +1000,7 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
       stdio: spec.stdio ?? ["ignore", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
-      env: srtWinSpawnEnvironment(program, env),
+      env,
       ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
     });
   };

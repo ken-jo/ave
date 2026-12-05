@@ -26,7 +26,7 @@ The requested file deny and parent deletion guard protect the occupied name. San
 
 ## Peer three-boot procedure
 
-Run on a disposable Windows test host with the [Windows source prerequisites](../guides/windows-setup.md#1-prerequisites), plus `rustup`, `cargo`, `tar.exe` and the C++ compiler/linker and SDK for both native targets. The build selects the toolchain in `src/permissions/srt-win-pins.json`; this procedure requires Bun 1.4.4. Close all prior Ave hosts and development watchers before starting. Use the same Windows account and one unchanged isolated `HOME`, `USERPROFILE`, `AVE_HOME` and `AVE_USER_DATA_DIR` for installation, build and all three boots. Do not delete `NativeDB`, reset ACLs, change the sandbox account, reinstall or recreate the isolated directories between boots. Quit each boot normally before the next so holder measurements do not overlap.
+Run on a disposable Windows test host with the [Windows source prerequisites](../guides/windows-setup.md#1-prerequisites), plus `rustup`, `cargo`, `tar.exe` and the C++ compiler/linker and SDK for both native targets. The build selects the toolchain in `scripts/lib/srt-win-pins.json`; this procedure requires Bun 1.4.4. Close all prior Ave hosts and development watchers before starting. Use the same Windows account and one unchanged isolated `HOME`, `USERPROFILE`, `AVE_HOME` and `AVE_USER_DATA_DIR` for installation, build and all three boots. Do not delete `NativeDB`, reset ACLs, change the sandbox account, reinstall or recreate the isolated directories between boots. Quit each boot normally before the next so holder measurements do not overlap.
 
 Start PowerShell in the repository root with Bun 1.4.4 first on `PATH`. Establish isolation **before** dependency installation or any build:
 
@@ -58,7 +58,7 @@ Start-Transcript -Path (Join-Path $RunRoot 'setup.log')
 
 bun install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
-$pins = Get-Content 'src/permissions/srt-win-pins.json' -Raw | ConvertFrom-Json
+$pins = Get-Content 'scripts/lib/srt-win-pins.json' -Raw | ConvertFrom-Json
 $sourceArchive = Join-Path $RunRoot 'source.tar.gz'
 Invoke-WebRequest -Uri $pins.source.url -OutFile $sourceArchive
 if ((Get-FileHash $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins.source.sha256) {
@@ -78,7 +78,7 @@ Record the helper hashes and trusted build receipts before boot 1:
 $Vendor = node -e "const p=require('node:path'); console.log(p.join(p.dirname(require.resolve('@anthropic-ai/sandbox-runtime/package.json')),'vendor','srt-win'))"
 Get-FileHash (Join-Path $Vendor 'x64/srt-win.exe'), (Join-Path $Vendor 'arm64/srt-win.exe') -Algorithm SHA256 |
   ConvertTo-Json | Set-Content (Join-Path $RunRoot 'helper-hashes.json')
-Copy-Item 'src/permissions/generated/srt-win-build-receipts.json' (Join-Path $RunRoot 'trusted-build-receipts.json')
+Copy-Item 'build/srt-win-receipts/srt-win-build-receipts.json' (Join-Path $RunRoot 'trusted-build-receipts.json')
 foreach ($arch in @('x64', 'arm64')) {
   Copy-Item (Join-Path $Vendor "$arch/build-receipt.json") (Join-Path $RunRoot "$arch-build-receipt.json")
 }

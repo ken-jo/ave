@@ -346,10 +346,6 @@ vi.mock("../mxc-windows.js", async (original) => ({
   resolveHostWxcExecPath: async () => launcherPath,
 }));
 
-vi.mock("../srt-win-integrity.js", async (original) => ({
-  ...await original<typeof import("../srt-win-integrity.js")>(),
-  srtWinPrivateDirectories: () => [fixturePrivateSrtWin],
-}));
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   const { createPolicyPipeHelper } = await import("../../__tests__/support/policy-pipe-helper.js");
@@ -405,7 +401,6 @@ const fixtureScripts = resourcePath.join(resourceRoot, "dist", "skill-scripts");
 const fixtureRuntime = resourcePath.join(resourceRoot, "host-runtime.exe");
 const fixtureSandboxPackage = resourcePath.join(resourceRoot, "sandbox-runtime", "package.json");
 const fixtureVendoredSrtWin = resourcePath.join(resourcePath.dirname(fixtureSandboxPackage), "vendor", "srt-win");
-const fixturePrivateSrtWin = resourcePath.join(resourceRoot, "srt-win-private", "bin");
 const fixtureProgramData = resourcePath.join(resourceRoot, "program-data");
 const fixtureExternalKey = resourcePath.join(resourceRoot, "external-key");
 const fixtureGlobalGitConfig = resourcePath.join(resourceRoot, "user.gitconfig");
@@ -456,7 +451,7 @@ function checkCheckoutStampTargets(paths: readonly string[], checkout = original
 
 // A foreign host's drive is emptied after each test, so its checkout is laid out again before each one.
 function createCheckout(fs: { mkdirSync: typeof hostFs.mkdirSync; writeFileSync: typeof hostFs.writeFileSync }): void {
-  for (const path of [fixtureResources.resourcePath, fixtureScripts, fixtureVendoredSrtWin, fixturePrivateSrtWin, fixtureProgramData]) {
+  for (const path of [fixtureResources.resourcePath, fixtureScripts, fixtureVendoredSrtWin, fixtureProgramData]) {
     fs.mkdirSync(path, { recursive: true });
   }
   fs.writeFileSync(fixtureSandboxPackage, "{}");

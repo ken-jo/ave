@@ -31,7 +31,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
 
-const { spawnConfinedChild } = await import("../confined-child.js");
+const { spawnConfinedChild, spawnMxcConfinedChild } = await import("../confined-child.js");
 
 function fakeChild() {
   const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -61,6 +61,17 @@ it.each(["darwin", "linux", "win32", "freebsd"] as const)("refuses to claim conf
     command: process.execPath, args: [], label: "worker:x:main",
     grantMode: "allow-list", egressOwner: EGRESS_OWNER, baseEnv: {},
   })).rejects.toMatchObject({ code: "native-entry-required" });
+  expect(spawnMock).not.toHaveBeenCalled();
+});
+
+it("refuses to start the retired helper in a Windows container", async () => {
+  setProcessPlatform("win32");
+  await expect(spawnMxcConfinedChild({
+    command: "C:/fixture/SRT-WIN.EXE", args: [], label: "worker:x:main",
+    egressOwner: EGRESS_OWNER, baseEnv: {}, cwd: "C:/fixture", home: "C:/fixture/home", temp: "C:/fixture/temp",
+    filesystemOwnership: { readRoots: [], writeRoots: [], hostStorageRoots: [] }, holder: {},
+  })).rejects.toMatchObject({ code: "srt-win-integrity-mismatch" });
+  expect(consentMock).not.toHaveBeenCalled();
   expect(spawnMock).not.toHaveBeenCalled();
 });
 

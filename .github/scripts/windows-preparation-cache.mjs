@@ -15,11 +15,11 @@ import {
 const require = createRequire(import.meta.url);
 const { TARGETS, assertSrtWinReceiptModule, assertSrtWinVendor, assertUpstreamSrtWinVendor, srtWinBuildInputDigests } = require("../../scripts/lib/srt-win-integrity.cjs");
 const VENDOR = "node_modules/@anthropic-ai/sandbox-runtime/vendor";
-const RECEIPTS = "src/permissions/generated/srt-win-build-receipts";
+const RECEIPTS = "build/srt-win-receipts/srt-win-build-receipts";
 const ARCHES = Object.keys(TARGETS);
 
 function installedSrtInputs(root) {
-  const packageId = require("../../src/permissions/srt-win-pins.json").package;
+  const packageId = require("../../scripts/lib/srt-win-pins.json").package;
   const resolveFromRoot = createRequire(join(root, "package.json")).resolve;
   const vendor = join(dirname(resolveFromRoot(`${packageId}/package.json`)), "vendor");
   if (vendor !== realpathSync(join(root, VENDOR))) throw new Error("Unexpected installed native helper package");

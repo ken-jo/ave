@@ -24,7 +24,7 @@ const helpers = [
   windowsPathKindHoldFixturePath(process.arch),
   ...Object.keys(TARGETS).flatMap(arch => ["upstream-srt-win.exe", "srt-win.exe", "build-receipt.json"]
     .map(file => join(vendor, arch, file))),
-  ...["js", "json"].map(extension => `src/permissions/generated/srt-win-build-receipts.${extension}`),
+  ...["js", "json"].map(extension => `build/srt-win-receipts/srt-win-build-receipts.${extension}`),
 ];
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
   binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,

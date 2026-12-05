@@ -102,7 +102,7 @@ export function posixRuntimeBoundaryViolations(file, source) {
     if (moduleCall) {
       const specifier = node.arguments[0];
       const call = text(node).replace(/\s+/gu, " ");
-      if (namesPackage(specifier) && windowsOnly && file === WRAP_OWNER && scope === "getVendoredSrtWinExePath"
+      if (namesPackage(specifier) && windowsOnly && file === WRAP_OWNER && scope === "windowsVendorWriteDenyPath"
         && call === WINDOWS_PACKAGE_RESOLUTION) return;
       if (!isLiteralSpecifier(specifier) && !computedCalls.delete(call)) {
         violations.push(`${file}: non-literal module specifier in ${call}`);

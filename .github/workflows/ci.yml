@@ -1169,7 +1169,7 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe
             ave/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/*/*.exe
             ave/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/*/build-receipt.json
-            ave/src/permissions/generated/srt-win-build-receipts.*
+            ave/build/srt-win-receipts/srt-win-build-receipts.*
           if-no-files-found: error
           retention-days: 1
       - name: Upload the interpreter mirror

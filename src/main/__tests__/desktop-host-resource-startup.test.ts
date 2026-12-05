@@ -24,7 +24,6 @@ vi.mock("node:path", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:path")>();
   return { ...simulatedDrivePath(actual), sep: actual.win32.sep };
 });
-vi.mock("../../permissions/generated/srt-win-build-receipts.js", () => ({ default: {} }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {

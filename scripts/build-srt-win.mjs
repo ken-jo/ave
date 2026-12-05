@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 const require = createRequire(import.meta.url);
-const pins = require("../src/permissions/srt-win-pins.json");
+const pins = require("./lib/srt-win-pins.json");
 const { TARGETS, RECEIPTS_DIRECTORY, digest, readPlainFile, readBuildReceipts, readUpstreamSrtWinInput, assertBuildReceipt, assertSrtWinVendor, readSrtWinBuildPatch, assertSrtWinReceiptModule } = require("./lib/srt-win-integrity.cjs");
 
 export function parseBuildOptions(args) {

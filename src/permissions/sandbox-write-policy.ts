@@ -2,7 +2,6 @@ import { type BigIntStats, type Stats, closeSync, constants, fstatSync, lstatSyn
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 // Sandbox runtime package types stay here on purpose: this module builds or feeds a package config. They go when the package dependency goes.
 import type { FilesystemPathEntry } from "./sandbox-config-types.js";
-import { normalizeCaseForComparison, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY, aveHome, aveHomeConfigurationDirectory } from "../shared/ave-home.js";
 import { inspectPhysicalFilesystemPath, resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -222,12 +221,6 @@ function nativeWriteDenyPath(path: string): string {
   // The runtime preserves the original separators of absent deny targets.
   if (process.platform === "win32") return path.replaceAll("/", "\\");
   return process.platform === "darwin" && sep === "\\" ? path.replaceAll("\\", "/") : path;
-}
-
-export function windowsDenyOperandKey(path: string): string {
-  // A drive letter is a case-insensitive namespace. Keep the exact name and
-  // directory hint because the caller uses this key to combine stamp targets.
-  return nativeWriteDenyPath(stripExtendedPathPrefix(path)).replace(/^[A-Za-z]:/u, normalizeCaseForComparison);
 }
 
 function nativeWriteDenyEntries(entries: readonly FilesystemPathEntry[]): FilesystemPathEntry[] {

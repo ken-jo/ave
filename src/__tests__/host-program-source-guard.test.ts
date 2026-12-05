@@ -73,7 +73,6 @@ const LAUNCH_FILES = [
   "permissions/mxc-windows.ts",
   "permissions/seatbelt-holder-boot.ts", // macOS holder boot check and watcher: the pinned helper and /bin/sleep by absolute path
   "permissions/seatbelt-holder-launch.ts", // macOS holder chain: /bin/sh launch gate, /usr/bin/sandbox-exec, the admitted command
-  "permissions/srt-win-integrity.ts",
   "permissions/verified-shell-command.ts",
   "permissions/rules/verified-read-inputs.ts", // Fixed system mount query with an owned environment
   "permissions/windows-extension-job.ts",

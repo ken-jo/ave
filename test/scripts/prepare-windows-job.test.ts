@@ -522,7 +522,7 @@ describe("Windows CI path helper restore", () => {
     const { TARGETS } = createRequire(import.meta.url)("../../scripts/lib/srt-win-integrity.cjs") as { TARGETS: Record<string, unknown> };
     const vendor = "node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win";
     for (const file of [LAUNCHER, queryFailure, POLICY_READER_FIXTURE, ...Object.keys(TARGETS).flatMap(arch => ["upstream-srt-win.exe", "srt-win.exe", "build-receipt.json"]
-      .map(name => join(vendor, arch, name))), ...["js", "json"].map(extension => `src/permissions/generated/srt-win-build-receipts.${extension}`)]) {
+      .map(name => join(vendor, arch, name))), ...["js", "json"].map(extension => `build/srt-win-receipts/srt-win-build-receipts.${extension}`)]) {
       write(inputs, file, OLD);
     }
     for (const [file, bytes] of [[PATH_KIND, helper], [RECEIPT, receipt], [HOLD_FIXTURE, holdFixture]] as const) {

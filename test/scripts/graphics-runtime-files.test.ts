@@ -10,8 +10,21 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeImageRuntimePackage } from "../../src/__tests__/support/image-runtime-package.js";
 import { writeCanvasRuntimePackage, writePageRuntimeResources } from "../../src/__tests__/support/page-runtime-package.js";
 import { writeMxcMacRuntimePackage, writeMxcRuntimePackage } from "../../src/__tests__/support/mxc-runtime-package.js";
-import { upstreamSrtWinReceiptFixtures } from "../../src/__tests__/support/srt-win-build-receipts.js";
+import pins from "../../scripts/lib/srt-win-pins.json" with { type: "json" };
 import PINS from "../../src/permissions/mxc-launcher-pins.json" with { type: "json" };
+
+// Pin-based receipts accompany upstream fixture bytes only.
+function upstreamSrtWinReceiptFixtures() {
+  return Object.fromEntries(Object.entries(pins.sha256).map(([arch, binarySha256]) => [arch, {
+    schemaVersion: 1,
+    sourceRevision: pins.source.revision,
+    sourceArchiveSha256: pins.source.sha256,
+    nativePatchSha256: pins.nativePatchSha256,
+    rustToolchain: pins.rustToolchain,
+    target: arch === "x64" ? "x86_64-pc-windows-msvc" : "aarch64-pc-windows-msvc",
+    binarySha256,
+  }]));
+}
 
 const SRT_WIN_BUILD_RECEIPTS = upstreamSrtWinReceiptFixtures();
 const require = createRequire(import.meta.url);

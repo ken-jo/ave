@@ -1,7 +1,6 @@
 const { execFileSync } = require("node:child_process");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { readFileSync } = require("node:fs");
 const { assertSrtWinVendor, assertSrtWinReceiptModule } = require("./lib/srt-win-integrity.cjs");
 module.exports = async function beforePack(context) {
   const { projectDir: projectRoot } = context.packager;
@@ -40,8 +39,7 @@ module.exports = async function beforePack(context) {
   const arch = { 1: "x64", 3: "arm64" }[context.arch];
   if (!arch) throw new Error(`Unsupported Windows job launcher architecture: ${context.arch}`);
   const bundleDir = join(context.packager.projectDir, "dist", "src", "main");
-  const manifest = JSON.parse(readFileSync(join(bundleDir, "bundle-manifest.json")));
-  if (manifest.srtWinReceiptsSha256 !== assertSrtWinReceiptModule()) throw new Error("Windows helper receipts changed after bundling");
+  assertSrtWinReceiptModule();
   assertSrtWinVendor(join(context.packager.projectDir, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor"));
   execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
     join(context.packager.projectDir, "scripts", "build-windows-job.ps1"), "-Arch", arch], { stdio: "inherit", env: windowsPowerShellEnv() });
