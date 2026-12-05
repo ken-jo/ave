@@ -90,8 +90,9 @@ for the app only at the platform's standard locations, never on PATH:
   offline holder can mask a private replacement. Online holders allocate proxy
   sockets, so their namespace must match the identity already held by the
   process. The shell and online holder also require the running invocation relay.
-  Both holder routes require open managed-child admission, a private staging
-  parent if it exists, the pinned capture helper, and the system `bwrap` identity
+  All three routes require open managed-child admission. Both holder routes
+  also require a private staging parent if it exists, the pinned capture helper,
+  and the system `bwrap` identity
   recorded at boot. Online holders also require open holder-lifetime admission.
   The offline holder requires the host process start identity for the staging
   owner marker. Launch creates missing staging directories, rechecks the paths,

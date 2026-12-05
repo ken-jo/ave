@@ -5,9 +5,10 @@ import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { createLogger } from "../lib/logger.js";
 import { trackManagedChildProcess } from "../main/managed-child-processes.js";
+import type { MxcLinuxShellPrograms } from "../permissions/mxc-linux-launch-readiness.js";
 import {
   closeLinuxShellEnvironment, LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxShellExtraDescriptors,
-  type MxcLinuxShellPrograms, writeLinuxShellEnvironment,
+  writeLinuxShellEnvironment,
 } from "../permissions/mxc-linux.js";
 import { removeLinuxLauncherStateDir } from "../permissions/mxc-linux-raw-ip.js";
 import { errorMessage } from "../shared/error-message.js";

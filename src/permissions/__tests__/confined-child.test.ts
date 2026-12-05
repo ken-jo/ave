@@ -63,8 +63,8 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   },
   trackManagedChildProcess: (child: unknown, opts: unknown) => trackMock(child, opts),
 }));
-vi.mock("node:child_process", async original => ({
-  ...await original<typeof import("node:child_process")>(),
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
 

@@ -12,7 +12,8 @@ import {
 } from "../mxc-runtime-root.js";
 import { isOfflineHolderConfinementActive } from "../asrt-sandbox.js";
 import { type ProvenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
-import { _setLinuxShellProgramsForTest, isLinuxSocketFilterProven } from "../mxc-linux.js";
+import { isLinuxSocketFilterProven } from "../mxc-linux.js";
+import { setProvenLinuxShellPrograms } from "../mxc-linux-launch-readiness.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
   detectMxcShellCapability, getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setLinuxHolderSupport,
@@ -69,7 +70,7 @@ const holderPrograms = { launcher: "/holder/launcher", helper: "/holder/filter",
 
 function proveShell(): void {
   setContainerShellSubstrate("linux", { state: "available" });
-  _setLinuxShellProgramsForTest(shellPrograms);
+  setProvenLinuxShellPrograms(shellPrograms);
 }
 
 function publishShellRuntime(): void {
@@ -131,7 +132,7 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     __resetContainerShellSubstrateForTest();
     __resetSandboxRequestedAtBootForTest();
     setLinuxHolderSupport(undefined);
-    _setLinuxShellProgramsForTest(undefined);
+    setProvenLinuxShellPrograms(undefined);
     setProvenLinuxHolderRoute(undefined);
     Object.assign(host, { bootId: "fixture-boot", managedAdmissionOpen: true, holderAdmissionOpen: true });
     vi.resetAllMocks();
@@ -302,7 +303,7 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     }
   });
 
-  it.each(["online", "offline"])("refuses the %s holder after managed child admission is sealed", (route) => {
+  it.each(["shell", "online", "offline"])("refuses the %s route after managed child admission is sealed", (route) => {
     selectRoute(route);
     expect(isLinuxSocketFilterProven()).toBe(true);
     host.managedAdmissionOpen = false;
