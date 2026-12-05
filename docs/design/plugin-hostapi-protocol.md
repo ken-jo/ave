@@ -5,6 +5,11 @@ record are generic stand-ins for plugins that are no longer part of this project
 
 The code packages described here are called extensions in user-facing copy.
 
+For current Windows confinement and transport, see the
+[Windows extension contract](windows-extension-policy-contract.md). The
+platform comparisons and legacy Windows relay details below describe the
+protocol migration. Versioned schemas record their released contracts.
+
 **Released contract.** Ave 0.15.0 is the first release to serve protocol `"5"`
 and serves it exclusively (`HOST_PROTOCOL_VERSION`,
 `src/plugins/isolation/host-api-wire.ts`). Extensions targeting it declare

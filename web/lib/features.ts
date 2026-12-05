@@ -170,7 +170,7 @@ const ko: Pages = {
         {
           title: "에이전트의 셸 명령",
           body: "에이전트가 직접 돌리는 명령은 따로 한 번씩 실행되고, 실행 위치와 격리 상태를 보여 주며 승인을 받습니다.",
-          pic: { k: "approval-shell", alt: "builtin:bash 승인 창. OS 격리 활성(asrt), 명령마다 임시 HOME, 로그인 상태를 물려받지 않는다는 설명" },
+          pic: { k: "approval-shell", alt: "builtin:bash 승인 창. OS 격리 활성, 명령마다 임시 HOME, 로그인 상태를 물려받지 않는다는 설명" },
           w: 4,
           inset: true,
         },
@@ -438,7 +438,7 @@ const ko: Pages = {
         },
         {
           title: "OS 샌드박스",
-          body: "macOS는 Seatbelt, Linux는 bwrap, Windows는 srt-win으로 도구 실행을 운영체제 수준에서 가둡니다.",
+          body: "macOS는 Seatbelt, Linux는 bwrap, 지원되는 Windows PC는 MXC 컨테이너로 셸 명령을 격리합니다.",
           pic: { k: "settings-sandbox", alt: "OS 도구 샌드박스가 켜져 있고 macOS에서 파일 쓰기, 프로세스, 네트워크를 가둔다는 설명이 보이는 설정 화면" },
           w: 4,
         },
@@ -479,8 +479,8 @@ const ko: Pages = {
       { q: "어떤 경로는 항상 막히나요?", a: "앱이 관리하는 자격 증명 저장소는 항상 차단합니다. 일반 비밀 파일 읽기는 모드와 규칙에 따라 확인하고, 쓰기는 프로젝트 범위와 체크포인트 등 일반 파일 규칙을 따릅니다. 보호 설정 경로는 모든 모드에서 이번 한 번 승인이 필요합니다." },
       { q: "모델에 비밀 값이 넘어가나요?", a: "API 키를 비롯한 자격 증명은 설정과 무관하게 항상 제거하고 보냅니다. 이메일, 전화번호, 카드 번호 같은 개인 정보는 설정의 PII 리댁트(기본값 꺼짐)를 켜면 [REDACTED:*]로 바꿔 보내고, 가린 개수를 감사 로그에 남깁니다." },
       { q: "플러그인이 스스로 대화를 시작할 수 있나요?", a: "host:overlay 기능이 있는 플러그인은 대화를 제안할 수 있지만, 수락해야 시작합니다. 그 대화 안에서도 쓰기, 셸, 네트워크 도구는 다시 묻습니다." },
-      { q: "Windows에서는 무엇이 다른가요?", a: "srt-win은 파일과 네트워크를 가두지만 프로세스는 가두지 않습니다. 플러그인끼리의 격리는 macOS와 Linux에서만 됩니다." },
-      { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "macOS와 Linux의 셸 샌드박스는 기본으로 켜지고 Windows에서는 기본으로 꺼집니다. 플러그인 작업자 격리는 별도로 켜는 옵션입니다. 지원 여부와 적용 상태는 권한 설정에서 확인합니다." },
+      { q: "Windows에서는 무엇이 다른가요?", a: "지원되는 PC에서는 셸 명령마다 MXC 컨테이너를 사용합니다. 익스텐션 컨테이너에는 검증된 빌드 기록이 필요합니다. 최신 설치 프로그램은 샌드박스 계정을 만들지 않으며 이전 설치의 상태는 별도의 정리 스크립트를 직접 실행해 제거합니다." },
+      { q: "OS 샌드박스는 기본으로 켜져 있나요?", a: "macOS, Linux, Windows의 셸 샌드박스는 기본으로 켜집니다. 플러그인 작업자 격리는 별도로 켜는 옵션입니다. 지원 여부와 적용 상태는 권한 설정에서 확인합니다." },
     ],
     next: {
       doc: "권한 모드, 결정 순서, 허용 폴더, 샌드박스, 감사 로그를 설명합니다.",
@@ -615,7 +615,7 @@ const en: Pages = {
         {
           title: "The agent’s own commands",
           body: "Commands the agent runs go through its shell tool, one process each, and show where they run and how they are isolated before you approve.",
-          pic: { k: "approval-shell", alt: "An approval card for builtin:bash: OS isolation active (asrt), a temporary HOME for each command, no inherited sign-in state" },
+          pic: { k: "approval-shell", alt: "An approval card for builtin:bash: OS isolation active, a temporary HOME for each command, no inherited sign-in state" },
           w: 4,
           inset: true,
         },
@@ -883,7 +883,7 @@ const en: Pages = {
         },
         {
           title: "The OS sandbox",
-          body: "Seatbelt on macOS, bwrap on Linux and srt-win on Windows confine tool execution at the operating-system level.",
+          body: "Seatbelt on macOS, bwrap on Linux and MXC containers on supported Windows PCs confine shell commands.",
           pic: { k: "settings-sandbox", alt: "The OS Tool Sandbox setting turned on, describing how it confines file writes, processes and network on macOS" },
           w: 4,
         },
@@ -924,8 +924,8 @@ const en: Pages = {
       { q: "Which paths are always blocked?", a: "App-owned credential stores are always blocked. Ordinary secret-file reads follow the mode and rules; writes follow ordinary project and checkpoint rules. Protected configuration paths need one-time approval in every mode." },
       { q: "Do secrets reach the model?", a: "API keys and other credentials are always removed before anything is sent, whatever the settings say. Personal data such as email addresses, phone numbers and card numbers is replaced with [REDACTED:*] when you turn on PII Redaction (off by default), and the count is recorded in the audit log." },
       { q: "Can a plugin start a conversation by itself?", a: "A plugin with the host:overlay capability can suggest one, but it starts only when you accept it, and write, shell and network tools inside it ask again." },
-      { q: "What is different on Windows?", a: "srt-win confines files and network, not processes, and isolation between plugins is available on macOS and Linux only." },
-      { q: "Is the OS sandbox on by default?", a: "Shell isolation is on by default on macOS and Linux, and off by default on Windows. Plugin worker confinement is a separate opt-in. Permissions settings show support and the current state." },
+      { q: "What is different on Windows?", a: "On supported PCs, each shell command runs in its own MXC container. Extension containers require a verified build record. The current installer creates no sandbox account. State left by an older installation is removed by running a separate cleanup script." },
+      { q: "Is the OS sandbox on by default?", a: "Shell isolation is on by default on macOS, Linux and Windows. Plugin worker confinement is a separate opt-in. Permissions settings show support and the current state." },
     ],
     next: {
       doc: "Permission modes, how a request is decided, allowed folders, the sandbox and the audit log.",

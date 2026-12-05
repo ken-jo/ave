@@ -216,8 +216,8 @@ jobs:
           node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
       # Nightly, dispatch and tags select every tier. Pull requests select the
       # census when the diff or the plan reaches the shell rules, and the native
-      # tier when either reaches permissions, sandbox, native helpers, MXC or
-      # srt-win. Main pushes always select the native tier.
+      # tier when either reaches permissions, sandbox, native helpers or MXC.
+      # Main pushes always select the native tier.
       - name: Plan the Vitest tiers
         id: tiers
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1279,7 +1279,7 @@ jobs:
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
         run: node .github/scripts/restore-windows-ci-inputs.mjs
-      # The sandbox account and permissions are local to each runner.
+      # Fetch the container runtime on each runner.
       - *windows-container-runtime
       - name: Resolve the native interpreter archive key
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1386,7 +1386,7 @@ jobs:
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
         run: node .github/scripts/restore-windows-ci-inputs.mjs
-      # The sandbox account and permissions are local to each runner.
+      # Fetch the container runtime on each runner.
       - *windows-container-runtime
       - name: Resolve the native interpreter archive key
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1823,7 +1823,7 @@ jobs:
     needs: build
     if: needs.build.outputs.platform_checks == 'true'
     # The architecture of `build-and-test`, so the native-module cache key below
-    # and ASRT's `arm64` seccomp filter both apply.
+    # and Ave's arm64 seccomp filter both apply.
     # GitHub-hosted runner, as every job is; see workflow-runner-policy.ts.
     runs-on: ubuntu-24.04-arm
     env:
@@ -1850,22 +1850,17 @@ jobs:
           if ! node scripts/hooks/classify-docs-diff.mjs "$BASE_SHA" HEAD "$EVENT_NAME" >> "$GITHUB_OUTPUT"; then
             echo 'docs_only=false' >> "$GITHUB_OUTPUT"
           fi
-      # ASRT's Linux backend checks for `bwrap` and `socat` and scans deny paths
-      # with `rg`; its README lists all three. `xvfb` is for the adversarial
-      # suite's Electron control: a full Electron main process needs a display
-      # driver, and `xvfb-run -a` is Electron's documented answer on a headless
-      # CI host ("Testing on Headless CI Systems").
+      # The MXC Linux backend uses bubblewrap and the native network tools.
+      # Keep socat and ripgrep available for the test suite. Xvfb supplies a
+      # display for the headless main-process control case.
       - name: Install the Linux sandbox backend
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: ./ave/.github/actions/linux-packages
         with:
           packages: bubblewrap slirp4netns iptables iproute2 openssl python3 curl git socat ripgrep xvfb bash zsh
           commands: bwrap slirp4netns iptables ip socat rg xvfb-run bash zsh
-      # Ubuntu 24.04 restricts unprivileged user namespaces by default, which
-      # strips what bubblewrap needs (ASRT README, "Platform-Specific
-      # Dependencies"). A runner setting, not a product change: the app never
-      # changes a user's sysctl, and on such a host the sandbox fails to
-      # initialise and a `process` entry is refused `process-entry-unconfined`.
+      # Bubblewrap needs unprivileged user namespaces. Enable them on this
+      # runner so the sandbox can initialize and admit process entries.
       - name: Allow unprivileged user namespaces
         if: steps.docs-impact.outputs.docs_only != 'true'
         # Only when the knob exists and is not already 0. The next step proves

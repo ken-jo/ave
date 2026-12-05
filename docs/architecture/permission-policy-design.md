@@ -914,16 +914,14 @@ so a link *inside* a protected folder that leads out of it, such as
 leaves its target writable at the target's own path. The link itself cannot be
 changed, and the host loads whatever the target then holds.
 
-On macOS two more denies sit outside the write roots' own entries. A directory
-named `srt-sock-*` (the sandbox runtime's proxy socket directory under the host
-temp directory) is write-denied wherever it appears, by an appended rule. When a write root holds the
-Ave home or one of the confined processes' private roots, writes to that directory
-are denied except under the wrap's own write roots inside it. Linux masks both
-with a mount.
+On macOS, the profile protects paths matching `srt-sock-*` against writes.
+When a write root holds the Ave home or a confined process's private root,
+the profile denies writes outside the command's own writable subpaths.
+Linux applies the private-root mask with mounts.
 
-On Windows, both routes receive the three exact rows for each writable directory
-from the shared policy builder, including the physical targets of supported links. A link to the
-`.ave` directory, a write root, or an ancestor of either refuses the launch.
+On Windows the container receives the exact protected-name rows for each
+writable directory, including physical targets of supported links. A link to
+the `.ave` directory, a write root or an ancestor of either refuses the launch.
 The container makes a present entry read-only unless a read deny also applies.
 It denies a missing child by name when its parent exists. A project without
 `.ave` keeps its write grant, and `.ave/commands` and `.ave/hooks` end
@@ -1085,15 +1083,10 @@ documents the legacy `remotes/` and `branches/` files as alternatives to remote
 configuration. Their URLs can select transport helpers, so those subtrees are
 protected alongside configuration.
 
-The policy intentionally differs across the referenced implementations:
-
-| Property | Ave policy | Reference behavior |
-| --- | --- | --- |
-| Existing metadata directory | Permit ordinary Git writes; deny controls. | The [runtime at `c66fb77`](https://github.com/anthropic-experimental/sandbox-runtime/blob/c66fb77/src/sandbox/sandbox-utils.ts#L39-L49) permits `.git`; its [macOS builder](https://github.com/anthropic-experimental/sandbox-runtime/blob/c66fb77/src/sandbox/macos-sandbox-utils.ts#L126-L133) denies hooks and conditionally config. |
-| Whole-directory protection | Existing `.git` directories remain writable. | The [permission builder at `970111f`](https://github.com/openai/codex/blob/970111f/codex-rs/protocol/src/permissions.rs#L2360-L2380) protects an existing top-level `.git` and resolved pointer target; its [Seatbelt matcher](https://github.com/openai/codex/blob/970111f/codex-rs/sandboxing/src/seatbelt.rs#L591-L603) covers protected names and descendants. |
-| Nested controls | Case-insensitive macOS patterns at any depth; bounded Linux scan before every command. | The [Linux builder at `c66fb77`](https://github.com/anthropic-experimental/sandbox-runtime/blob/c66fb77/src/sandbox/linux-sandbox-utils.ts#L537-L566) scans per command and uses `.git/HEAD` to identify nested repositories. |
-| Missing `.git` | macOS creation denied; Linux creation allowed during the invocation, then recoverable quarantine. | The pinned [Linux marker handling](https://github.com/anthropic-experimental/sandbox-runtime/blob/c66fb77/src/sandbox/linux-sandbox-utils.ts#L408-L427) leaves an absent marker unmounted. |
-| Bare layout in a non-repository root | macOS prevention; recoverable Linux post-command quarantine plus host Git hardening. | The [protected-path documentation](https://code.claude.com/docs/en/sandboxing#protected-paths) describes top-level bare-layout protection and Linux cleanup. Ave preserves moved entries for recovery. |
+Ordinary writes to existing Git metadata directories remain available.
+macOS denies nested controls with case-insensitive patterns and prevents
+creation of missing `.git` entries. Linux scans nested repositories before
+each command and quarantines newly created Git controls after exit.
 
 #### Bare layouts and host Git
 
@@ -1339,7 +1332,7 @@ possible substrates:
 
 | Route | Intended boundary | Current availability |
 | --- | --- | --- |
-| `workspace-sandbox` | OS-enforced workspace-scoped shell | Mapped from a full ASRT shell plan. |
+| `workspace-sandbox` | OS-enforced workspace-scoped shell | Mapped from a verified workspace shell plan. |
 | `disposable-container` | Disposable Linux guest | Available through either strict same-process operator attestation or the host-native workload broker. These are distinct authorities. |
 | `host` | Current-user host shell | Mapped from a legacy plain-shell plan. Existing approval rules remain authoritative. |
 
@@ -1433,7 +1426,7 @@ A literal Compress-Archive path such as `src` may be a file or a directory.
 The shared classifier reads no filesystem state, so both layers see the same
 answer: undecidable, not denied.
 
-Definite recursion is refused on every host route: MXC, ASRT, the pinned or
+Definite recursion is refused on container-backed shell routes, the pinned or
 explicitly approved host shell, and the Windows plain child. The only exception
 is the disposable container, whose grant relaxes `dynamic-path`. The reason is
 that the host block is the final layer before spawn. The MXC link-traversal
@@ -1760,9 +1753,9 @@ fails or its requirements are not met. The requirements per OS:
 
 | OS | Needed for a sandbox backend | Notice hint |
 |---|---|---|
-| Windows | The container launcher reports the base container tier, the dry run of the shipped request validates and the start check passes. A host is on this plan when neither the container nor the ASRT start is available, or a proxy-only start fails; ASRT without a container is the explicit host approval route instead. | none |
-| macOS | The profile-based backend starts and passes its runtime check. The container backend, once it ships, needs macOS 15 or later on arm64. | none |
-| Linux | bubblewrap, socat and ripgrep installed, and the backend passes its runtime check. The container backend, once it ships, also needs unprivileged user and network namespaces, slirp4netns, unshare, nsenter, ip and iptables, with proxy enforcement reported as supported. | names the missing package among bubblewrap, socat and ripgrep |
+| Windows | The launcher reports the base container tier, the request validates and the start check passes. With containers unavailable, eligible commands require host approval. | none |
+| macOS | The profile-backed container route requires macOS 15 or later on arm64 and a successful runtime check. | none |
+| Linux | The bubblewrap container route needs working unprivileged user and network namespaces, a verified seccomp helper and a successful runtime check. | names a missing dependency |
 
 The notice on the card and in the model environment says the sandbox is
 unavailable and, where a missing package is the cause, what to install; the
@@ -2519,20 +2512,10 @@ where the world-writable `/tmp` tradeoff is stated. Protected credential/control
 paths retain their admission or forced-floor behavior, and `permissions.additionalDirectories`
 extends the list rather than replacing it.
 
-The pinned `@anthropic-ai/sandbox-runtime` patch removes unconditional write
-grants for `/tmp/claude`, `/private/tmp/claude`, `<real home>/.npm/_logs` and
-`<real home>/.claude/debug` on every platform. Device write defaults remain.
-The four paths follow Ave's configured write grants, symlink resolution and
-generic sensitive-path floors; they have no dedicated compensating write denies.
-Runtime `TMPDIR` stays under the application-owned sandbox temp root, and
-plugin-owned processes receive only their principal's temp directory.
-
-Linux wraps keep the host temp tree visible. A shell granted `/tmp` can create
-a top-level entry that the host and later sandboxed commands see. The legacy
-`/tmp/claude` path follows that same grant. A plugin without a covering write
-grant cannot write there. Its existence, type or owner does not require host
-reservation or prevent the workload from starting. Normal filesystem access
-checks still apply.
+Ambient caches and debug directories follow Ave's configured write grants,
+symlink resolution and sensitive-path floors. Each confined extension
+receives its own temporary directory. The Linux shell backend can expose a
+host temporary root when it is covered by a write grant.
 
 ## Saved-Session Reads
 

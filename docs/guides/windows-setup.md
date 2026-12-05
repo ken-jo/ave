@@ -107,7 +107,8 @@ bun install
 ### Uninstall and remove local data
 
 Remove Ave from Settings → Apps → Installed apps. Uninstall removes the app,
-shortcuts, protocol registration, notification artifacts and sandbox setup.
+shortcuts, protocol registration and notification artifacts. See the [legacy
+Windows sandbox cleanup note](#5-windows-specific-features) for earlier installs.
 It always keeps your chats, settings, memories, credentials and plugin data,
 without a data-deletion question. Silent uninstall and updates also keep data;
 `/KEEP_APP_DATA` remains accepted for compatibility and has no additional effect.
@@ -156,7 +157,8 @@ After rebuilding, choose **Reload local content**. Review changed executable byt
 ## 5. Windows-specific features
 
 - **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the C++ build tools. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
-- **OS tool sandbox** is configured in Settings, Permissions. For details, see [Sandbox isolation](../research/sandbox-isolation.md). If the Windows sandbox account cannot start a process because access is denied, follow the [README recovery steps](../../README.md#asrt-sandbox-access-denied-createprocesswithlogonw-0x80070005).
+- **OS tool sandbox** is configured in Settings → Permissions. On supported PCs, Ave runs each confined shell command in a Microsoft Execution Container (MXC). Extension confinement is separately enabled and requires a verified build record. See [Sandbox isolation](../research/sandbox-isolation.md).
+- **Upgrading from older versions.** The current installer creates no sandbox account. Upgrading or uninstalling the current release leaves any legacy account, group, Windows Filtering Platform entries, registry entries, state directories and access-control entries from earlier installs in place. To remove that state, run the separate legacy Windows sandbox cleanup script supplied outside Ave.
 
 ## 6. Path-sensitive validation
 

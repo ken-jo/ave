@@ -5,6 +5,7 @@
     "CHANGELOG.md",
     "CLAUDE.md",
     "README.md",
+    "THIRD-PARTY-NOTICES.md",
     "docs/architecture/architecture.md",
     "docs/architecture/document-observation-engine.md",
     "docs/architecture/openai-provider-integration.md",

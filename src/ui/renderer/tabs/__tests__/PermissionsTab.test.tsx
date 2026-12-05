@@ -1333,9 +1333,8 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     await act(async () => { render(<PermissionsTab />); });
     await waitFor(() => expect(document.body.textContent).toContain(t("permissionsTab.osSandboxCapabilityWindows")));
     const windows = t("permissionsTab.osSandboxCapabilityWindows");
-    // Containment is stated only as what Windows offers, and the off state is said in the same paragraph.
-    expect(windows).toMatch(/where Windows offers|제공하면/);
-    expect(windows).toMatch(/off, tools run unconfined|꺼져 있는 동안 도구는 격리 없이 실행/);
+    expect(windows).toMatch(/supported Windows hosts|지원되는 Windows/);
+    expect(windows).toMatch(/shell sandbox is off, shell commands run without OS isolation|셸 샌드박스가 꺼져 있으면 셸 명령은 OS 격리 없이 실행/);
     expect(screen.queryByTestId("os-sandbox-windows-substrate")).toBeNull();
   });
 

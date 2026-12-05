@@ -49,7 +49,7 @@ $env:ELECTRON_RUN_AS_NODE = '1'
 & $Electron tools/mxc-probes/stdio-lifetime.mjs --sdk-root $Sdk --runtime $Electron
 ```
 
-D3 is resolved to UI enabled by the [reported results](../../docs/design/windows-extensions-mxc.md#windows-peer-results-at-f19e1dc87). Node-ui and loopback retain both UI rows as controls; judge the revised entry/loopback measurements using the UI-enabled row. Lifetime uses UI enabled. UI-disabled exit `0x80000003` and Bash failures remain expected observations, not an invitation to broaden filesystem grants. Git Bash hooks stay on their independently admitted srt-win/shell-plan route.
+D3 is resolved to UI enabled by the [reported results](../../docs/design/windows-extensions-mxc.md#windows-peer-results-at-f19e1dc87). Node-ui and loopback retain both UI rows as controls; judge the revised entry/loopback measurements using the UI-enabled row. Lifetime uses UI enabled. UI-disabled exit `0x80000003` and Bash failures remain expected observations, not an invitation to broaden filesystem grants. Production refuses Bash hooks that require container confinement. An eligible user hook can run on the host with approval.
 
 ## What each probe means
 

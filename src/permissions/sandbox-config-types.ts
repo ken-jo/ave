@@ -1,3 +1,4 @@
+// Portions derived from @anthropic-ai/sandbox-runtime (Apache-2.0) and modified; see THIRD-PARTY-NOTICES.
 import type { IncomingHttpHeaders } from "node:http";
 
 type RequestDecision = {
