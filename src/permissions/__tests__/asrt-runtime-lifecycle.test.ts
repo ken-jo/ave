@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
+import { spawnWithSandbox } from "../../tools/shell-tools.js";
 import {
   annotateWithSandboxViolations, cleanupAsrtSandboxAfterCommand, filesystemSandboxBlockForCommand,
   getUserReadDenies, getUserWriteDenies, initializeAsrtSandbox, isAsrtSandboxActive,
@@ -74,7 +76,7 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
     setProcessPlatform(platform);
     await initializeAsrtSandbox({}, async () => false);
     const options = { commandId, filesystem: { allowWrite: [], allowRead: [] } };
-    await expect(wrapToolCommand("true", options)).rejects.toThrow("wrap runtime is unavailable");
+    await expect(wrapToolCommand("true", options)).rejects.toThrow("requires a host-issued container plan");
     await expect(wrapWorkerCommand("true", options)).rejects.toThrow("wrap runtime is unavailable");
   });
 
@@ -101,5 +103,14 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
       .rejects.toThrow("filesystem-expansion-glob");
     expect(cwd).toHaveBeenCalled();
     expect(isAsrtSandboxActive()).toBe(false);
+  });
+});
+
+it.runIf(hostPlatform === "darwin" || hostPlatform === "linux")("rejects a direct confined Bash launch without an issued container plan", async () => {
+  const cwd = process.cwd();
+  const prepared = prepareSandboxFixture("true", cwd);
+  await expect(spawnWithSandbox("true", cwd, [cwd], undefined, prepared)).rejects.toMatchObject({
+    name: "PosixShellPlanRequiredError",
+    message: "A confined POSIX Bash launch requires a host-issued container plan",
   });
 });

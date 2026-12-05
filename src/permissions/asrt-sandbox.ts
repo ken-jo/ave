@@ -318,6 +318,13 @@ function wrapRuntimeAbsent(): boolean {
   return process.platform !== "win32" || containerOnlyConfig !== undefined;
 }
 
+export class PosixShellPlanRequiredError extends Error {
+  constructor() {
+    super("A confined POSIX Bash launch requires a host-issued container plan");
+    this.name = "PosixShellPlanRequiredError";
+  }
+}
+
 function assertWrapRuntime(caller: string): void {
   if (wrapRuntimeAbsent()) {
     throw new Error(`${caller}: the wrap runtime is unavailable on this route`);
@@ -3362,6 +3369,7 @@ export async function wrapToolCommand(
   command: string,
   options: AttributedWrapOptions,
 ): Promise<SandboxWrapResult> {
+  if (process.platform === "darwin" || process.platform === "linux") throw new PosixShellPlanRequiredError();
   const invocation = egressInvocationOwner(options.commandId);
   // Self-enforcing gate. Do not depend on the caller to check isAsrtSandboxActive first — a wrap with no initialized SandboxManager is a bug, so throw rather than silently wrapping against an uninitialized singleton.
   if (!isAsrtSandboxActive()) {
