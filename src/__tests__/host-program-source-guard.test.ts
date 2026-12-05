@@ -61,7 +61,6 @@ const LAUNCH_FILES = [
   "marketplace/git/ssh-preflight.ts",
   "mcp/mcp-client.ts",
   "observation/libreoffice-process.ts",
-  "permissions/asrt-sandbox.ts",
   "permissions/asrt-windows-support.ts",
   "permissions/confined-child.ts",
   "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, empty env

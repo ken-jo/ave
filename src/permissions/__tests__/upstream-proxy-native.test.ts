@@ -123,9 +123,11 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       expect(output).not.toContain(`127.0.0.1:${upstream.port}`);
       const httpProxy = output.match(/^http_proxy=(\S+)$/imu)?.[1];
       const httpsProxy = output.match(/^https_proxy=(\S+)$/imu)?.[1];
-      expect(httpsProxy).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u);
+      expect(invocationPort).toBeGreaterThan(0);
+      expect(httpsProxy).toBe(process.platform === "linux"
+        ? `http://10.0.2.2:${invocationPort}/`
+        : `http://127.0.0.1:${invocationPort}`);
       expect(httpProxy).toBe(httpsProxy);
-      if (process.platform === "darwin") expect(httpsProxy).toBe(`http://127.0.0.1:${invocationPort}`);
     } finally {
       await upstream.close();
     }

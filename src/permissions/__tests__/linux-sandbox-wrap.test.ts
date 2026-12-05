@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import childProcess, { execFileSync, spawnSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import fs, { chmodSync, lchownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -11,7 +11,9 @@ import { buildSandboxConfig, getBuiltinShellReadPolicy } from "../asrt-sandbox.j
 import { hardenLinuxSandboxWrap } from "../linux-sandbox-wrap.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
-import { asrtCanInitialize } from "./test-helpers.js";
+import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
+import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
+import { resetAsrtSandbox } from "../asrt-sandbox.js";
 
 const BWRAP_PREFIX = "bwrap --new-session --die-with-parent --unshare-pid";
 
@@ -658,32 +660,26 @@ it("knows every option the installed Linux wrapper can emit", () => {
 });
 
 it.runIf(process.platform === "linux")("shares newly created temp entries with the host and the next sandbox", async (context) => {
-  if (!(await asrtCanInitialize())) {
-    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("ASRT cannot initialize on this machine");
-    return context.skip();
-  }
+  await requireSandboxCases(context);
   const root = mkdtempSync(join(tmpdir(), "ave-shared-temp-"));
   temporaryRoots.push(root);
-  const target = join(tmpdir(), `${root.split("/").at(-1)}-new`);
-  temporaryRoots.push(target);
-  const run = async (command: string) => {
-    try {
-      const wrapped = await wrapSharedTempCommand(command);
-      return spawnSync(wrapped.argv[0], wrapped.argv.slice(1), { encoding: "utf8", env: process.env });
-    } finally {
-      cleanupBwrapMountPoints();
-    }
-  };
-  const first = await run(`printf shared > ${shellQuote(target)}`);
-  expect(first.status, first.stderr).toBe(0);
-  expect(execFileSync("cat", [target], { encoding: "utf8" })).toBe("shared");
-  const second = await run(`cat ${shellQuote(target)}`);
-  expect(second.status, second.stderr).toBe(0);
-  expect(second.stdout).toBe("shared");
-  writeFileSync(target, "host update");
-  const third = await run(`cat ${shellQuote(target)}`);
-  expect(third.status, third.stderr).toBe(0);
-  expect(third.stdout).toBe("host update");
+  const target = join(root, "shared");
+  await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
+  const run = (command: string) => runNativePosixShell({ cwd: root, command });
+  try {
+    const first = await run(`printf shared > ${shellQuote(target)}`);
+    expect(first.status, first.stderr).toBe(0);
+    expect(execFileSync("cat", [target], { encoding: "utf8" })).toBe("shared");
+    const second = await run(`cat ${shellQuote(target)}`);
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout).toBe("shared");
+    writeFileSync(target, "host update");
+    const third = await run(`cat ${shellQuote(target)}`);
+    expect(third.status, third.stderr).toBe(0);
+    expect(third.stdout).toBe("host update");
+  } finally {
+    await resetAsrtSandbox();
+  }
 });
 
 it.runIf(process.platform !== "win32")("accepts a generated namespace-limiting worker wrapper", async () => {

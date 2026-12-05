@@ -16,7 +16,11 @@ import { derivePluginChildEnvelope } from "../../isolation/out-of-process-plugin
 import { requireSandboxCases } from "../../isolation/__tests__/sandbox-cases.js";
 import { PluginRuntime, createNoopHostApiForTests } from "../../runtime.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
+import { resolvePluginSocketDir } from "../../plugin-storage-layout.js";
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
+
+vi.mock("../../../main/default-workspace-root.js", async (actual) =>
+  (await import("../../../__tests__/support/holder-test-workspace.js")).holderTestWorkspaceRoot(await actual()));
 
 const PLUGIN_ID = "sandbox-candidate";
 withSourceHostResources();
@@ -85,13 +89,17 @@ describe("real sandbox ceiling withdrawal", () => {
         const pluginRoot = join(home, "plugins", PLUGIN_ID);
         const dataDir = join(pluginRoot, "data");
         mkdirSync(dataDir, { recursive: true });
-        mkdirSync(chosen, { recursive: true });
+        mkdirSync(resolvePluginSocketDir(dataDir), { recursive: true, mode: 0o700 });
+        const childRoot = join(chosen, "child");
+        const workerRoot = join(chosen, "worker");
+        mkdirSync(childRoot, { recursive: true });
+        mkdirSync(workerRoot, { recursive: true });
         if (retarget) mkdirSync(other, { recursive: true });
         const settingsPath = permissionSettingsPath(home);
         mkdirSync(join(home, "config"), { mode: 0o700 });
         writeFileSync(settingsPath, JSON.stringify({ permissions: { additionalDirectories: retarget ? [approved, other] : [approved] } }));
-        const childFile = join(chosen, "child.txt");
-        const workerFile = join(chosen, "worker.txt");
+        const childFile = join(childRoot, "child.txt");
+        const workerFile = join(workerRoot, "worker.txt");
         const childEntryPath = join(pluginRoot, "entry.mjs");
         const workerEntryPath = join(pluginRoot, "worker.cjs");
         writeFileSync(childEntryPath, `import fs from "node:fs"; const fd = fs.openSync(${JSON.stringify(childFile)}, "a"); fs.writeSync(fd, "ready\\n"); setInterval(() => fs.writeSync(fd, "tick\\n"), 20);`);
@@ -125,7 +133,7 @@ describe("real sandbox ceiling withdrawal", () => {
           sandbox: declaration,
           pluginRoot,
           pluginDataDir: dataDir,
-          configValue: () => chosen,
+          configValue: () => childRoot,
           onUserChosenDirectory: (grant) => chosenPaths.push(grant.path),
         });
         const registration = subject.register(chosenPaths[0]!, pluginRoot, dataDir);
@@ -146,8 +154,8 @@ describe("real sandbox ceiling withdrawal", () => {
           command: process.execPath,
           args: [workerEntryPath],
           env: { ELECTRON_RUN_AS_NODE: "1" },
-          allowReadPaths: [workerEntryPath, chosen],
-          allowWritePaths: [chosen],
+          allowReadPaths: [workerEntryPath, workerRoot],
+          allowWritePaths: [workerRoot],
         });
         const workerExited = new Promise<void>((resolve) => worker!.onExit(() => resolve()));
         await Promise.all([waitForFile(childFile), waitForFile(workerFile)]);
@@ -159,7 +167,7 @@ describe("real sandbox ceiling withdrawal", () => {
         if (retarget) {
           renameSync(chosen, held);
           symlinkSync(other, chosen, "dir");
-          const heldFiles = [join(held, "child.txt"), join(held, "worker.txt")];
+          const heldFiles = [join(held, "child", "child.txt"), join(held, "worker", "worker.txt")];
           const openSizes = heldFiles.map((path) => readFileSync(path).length);
           await new Promise((resolve) => setTimeout(resolve, 100));
           heldFiles.forEach((path, index) => expect(readFileSync(path).length).toBeGreaterThan(openSizes[index]!));
@@ -169,7 +177,7 @@ describe("real sandbox ceiling withdrawal", () => {
         expect(await subject.retireSandboxGrantsOutsideCeiling()).toEqual([PLUGIN_ID]);
         await workerExited;
         expect(subject.failureKind()).toBe("sandbox-grant-outside-ceiling");
-        const stoppedFiles = retarget ? [join(held, "child.txt"), join(held, "worker.txt")] : [childFile, workerFile];
+        const stoppedFiles = retarget ? [join(held, "child", "child.txt"), join(held, "worker", "worker.txt")] : [childFile, workerFile];
         const afterRetirement = stoppedFiles.map((path) => readFileSync(path, "utf8"));
         await new Promise((resolve) => setTimeout(resolve, 100));
         expect(stoppedFiles.map((path) => readFileSync(path, "utf8"))).toEqual(afterRetirement);

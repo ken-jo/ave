@@ -44,9 +44,9 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     hostGit(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "seed");
   }
 
-  async function execute(command: string, cwd = root, writeRoots = [root], onPrepared?: () => void): Promise<{ status: number | null; output: string }> {
+  async function execute(command: string, cwd = root, writeRoots = [root], onPrepared?: () => void, afterStart?: () => void): Promise<{ status: number | null; output: string }> {
     return await runNativePosixShell({
-      cwd, command, writeRoots, beforeStart: onPrepared,
+      cwd, command, writeRoots, beforeStart: onPrepared, afterStart,
       environment: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
     });
   }
@@ -115,7 +115,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     mkdirSync(target);
     const linuxClone = process.platform === "linux" && operation === "clone";
     const command = operation === "init" ? "git init --quiet"
-      : `git -c protocol.file.allow=always clone --quiet --local ${shellQuote(source)} ${linuxClone ? shellQuote(target) : "."}`;
+      : `git -c protocol.file.allow=always clone --quiet --local ${linuxClone ? "--no-hardlinks " : ""}${shellQuote(source)} ${linuxClone ? shellQuote(target) : "."}`;
     const result = await execute(command, linuxClone ? root : target, linuxClone ? [root] : [target]);
     if (process.platform === "linux") {
       expect(result.status, result.output).toBe(0);
@@ -135,6 +135,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     absent();
     const result = await execute(`test ! -e .git/commondir && git status --porcelain && printf committed >> tracked.txt && git add tracked.txt && git ${GIT_IDENTITY} commit --quiet -m missing-control && git branch missing-control-branch && test ! -e .git/commondir`, root, [root], () => {
       absent();
+    }, () => {
       expect(isHostGitWorkspaceAvailable(root)).toBe(false);
     });
     expect(result.status, result.output).toBe(0);

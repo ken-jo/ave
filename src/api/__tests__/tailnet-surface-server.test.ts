@@ -35,11 +35,9 @@ import { ApprovalGate } from "../../permissions/approval-gate.js";
 import * as allowedDirectories from "../../permissions/allowed-directories.js";
 import { TAILNET_OUTPUT_CARD_HEADER, TAILNET_WORK_DECISION_PATH, type TailnetWorkDecisionRequest, type TailnetWorkDecisionResponse, type TailnetWorkReview, type TailnetWorkReviewSnapshot } from "../../shared/tailnet-work-decisions.js";
 import type { TemplateGraph } from "../../shared/workflow-template-types.js";
-import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
+import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import * as tailnetListenerPolicy from "../../permissions/tailnet-listener-policy.js";
 import * as sandbox from "../../permissions/asrt-sandbox.js";
-import { spawnWithSandbox } from "../../tools/shell-tools.js";
-import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
 import { quoteSandboxWrappedWord } from "../../permissions/sandbox-wrapped-command.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
@@ -2921,7 +2919,7 @@ it("drops review payload when the paired share is revoked while projection is pe
 it.runIf((process.platform === "darwin" || process.platform === "linux") && !shouldSkipNativeSandboxTests())("blocks the active listener from a confined shell both directly and through its proxy", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "tailnet-shell-"));
   try {
-    await initializeRequiredSandbox({ allowedDomains: [], strictAllowlist: false }, async () => true);
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: false }, async () => true);
     const { server } = await fixture({
       pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
       web: { origin: WEB_ORIGIN },
@@ -2935,7 +2933,7 @@ it.runIf((process.platform === "darwin" || process.platform === "linux") && !sho
       "/usr/bin/curl", "-sS", "-w", "%{http_code}", "--noproxy", bypass, target,
     ].map(quoteSandboxWrappedWord).join(" ");
     const command = `${curl("127.0.0.1")}; printf '\\n'; ${curl("")}`;
-    const result = await spawnWithSandbox(command, cwd, [cwd], 10, prepareSandboxFixture(command, cwd, { toolUseId: "tailnet-shell" }));
+    const result = await runNativePosixShell({ command, cwd, toolUseId: "tailnet-shell" });
     expect(result.output).toMatch(/000/u);
     expect(result.output).toContain("tailnet-loopback-destination");
     expect(result.output).toMatch(/403/u);

@@ -172,6 +172,16 @@ describe("hosted write policy spellings", () => {
     driveFixture.backing = "";
   });
 
+  it.each(["darwin", "linux"] as const)("keeps native drive paths absolute while composing %s policy", async platform => {
+    driveFixture.backing = realpathSync(mkdtempSync(join(os.tmpdir(), "wp-drive-")));
+    driveFixture.enabled = hostPlatform !== "win32";
+    setProcessPlatform(platform);
+    const driveRoot = hostPlatform === "win32" ? driveFixture.backing : "D:\\";
+    const nativePath = join(driveRoot, "fixture", "settings.json");
+    const { normalizePathForSandbox } = await vi.importActual<typeof import("../sandbox-path-spelling.js")>("../sandbox-path-spelling.js");
+    expect(normalizePathForSandbox(nativePath, { literal: true })).toBe(nativePath);
+  });
+
   it.each(["darwin", "win32"] as const)("keeps the browser staging write deny in the %s backend spelling", platform => {
     driveFixture.backing = realpathSync(mkdtempSync(join(os.tmpdir(), "wp-staging-")));
     if (hostPlatform !== "win32") mkdirSync(join(driveFixture.backing, "other-drives", "C"), { recursive: true });

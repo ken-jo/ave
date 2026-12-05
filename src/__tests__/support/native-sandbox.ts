@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { cleanupTmpDir } from "./tmp-dir-teardown.js";
 import { tmpdir } from "node:os";
 import { afterAll } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -7,6 +10,8 @@ import { registerSourceHostResources } from "./source-host-resources.js";
 
 // Capture the suite's scratch root before any case redirects TMPDIR.
 const SUITE_SCRATCH_ROOT = tmpdir();
+const ORIGINAL_SANDBOX_BASE = process.env.AVE_TEST_SANDBOX_BASE;
+let linuxSandboxBase: string | undefined;
 let macSupervisor: Promise<Awaited<ReturnType<typeof buildNativeShellSupervisor>>> | undefined;
 
 afterAll(async () => {
@@ -14,6 +19,14 @@ afterAll(async () => {
   const supervisor = await macSupervisor?.catch(() => undefined);
   supervisor?.dispose();
   macSupervisor = undefined;
+  if (linuxSandboxBase !== undefined) {
+    if (process.env.AVE_TEST_SANDBOX_BASE === linuxSandboxBase) {
+      if (ORIGINAL_SANDBOX_BASE === undefined) delete process.env.AVE_TEST_SANDBOX_BASE;
+      else process.env.AVE_TEST_SANDBOX_BASE = ORIGINAL_SANDBOX_BASE;
+    }
+    await cleanupTmpDir(linuxSandboxBase);
+    linuxSandboxBase = undefined;
+  }
 });
 
 /** Native enforcement is mandatory in CI; only an explicit local opt-out may skip it. */
@@ -42,6 +55,10 @@ export async function detectNativePosixShellSupport() {
     macSupervisor ??= buildNativeShellSupervisor(SUITE_SCRATCH_ROOT);
     configureHostResources((await macSupervisor).resources);
   } else {
+    if (process.env.AVE_TEST_SANDBOX_BASE === ORIGINAL_SANDBOX_BASE) {
+      linuxSandboxBase ??= mkdtempSync(join(SUITE_SCRATCH_ROOT, "ave-shell-suite-"));
+      process.env.AVE_TEST_SANDBOX_BASE = linuxSandboxBase;
+    }
     registerSourceHostResources();
   }
   const { getHostResources } = await import("../../main/host-resources.js");
@@ -74,6 +91,7 @@ export async function runNativePosixShell(input: {
   readonly writeRoots?: readonly string[];
   readonly environment?: Readonly<Record<string, string>>;
   readonly beforeStart?: (proxyPort: number) => void;
+  readonly afterStart?: () => void;
 }) {
   const { createContainedShellLifecycle } = await import("../../tools/contained-shell-lifecycle.js");
   const { openEgressInvocation } = await import("../../permissions/egress-invocations.js");
@@ -106,6 +124,13 @@ export async function runNativePosixShell(input: {
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (part: string) => { stdout += part; });
     child.stderr.setEncoding("utf8").on("data", (part: string) => { stderr += part; });
+    try {
+      input.afterStart?.();
+    } catch (error) {
+      lifecycle.revoke();
+      await completion;
+      throw error;
+    }
     const result = await completion;
     if (result.cleanupUnverified) throw new Error("Could not verify native container release");
     const notice = "cleanupNotice" in result ? result.cleanupNotice : undefined;

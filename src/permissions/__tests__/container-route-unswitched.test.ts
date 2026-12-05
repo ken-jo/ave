@@ -14,6 +14,8 @@ import {
   setShellSandboxRequestedAtBoot,
 } from "../sandbox-capability.js";
 
+import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
+
 const platform = process.platform;
 
 describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and holder routes", () => {
@@ -99,9 +101,15 @@ describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and h
     // A proven holder canary is the hook's substrate, with the holder canary's own raw-IP verdict, never the shells'.
     setLinuxHolderSupport({ state: "available" });
     try {
+      expect(getHostShellExecutionPlan("default", "hook").substrate).toBe("none");
+      setProvenLinuxHolderRoute({
+        programs: { launcher: "/test/launcher", helper: "/test/filter", env: {}, validate() {} },
+        helperSha256: "fixture-filter", captureFolder: "/test/capture", bwrap: { path: "/test/bwrap", identity: "fixture-bwrap" },
+      });
       expect(getHostShellExecutionPlan("default", "hook")).toMatchObject({ identity: "host-shell-execution-plan/v4:linux:mxc", substrate: "mxc", sandboxed: true });
       expect(getHostShellExecutionPlan("default", "hook").egressProtocolCoverage.rawIp).toBe("unknown");
     } finally {
+      setProvenLinuxHolderRoute(undefined);
       setLinuxHolderSupport(undefined);
     }
   });
@@ -145,10 +153,14 @@ describe("container route call sites", () => {
   });
 
   it("shares the request builder between boot verification and the POSIX shell launch", () => {
-    // The macOS and Linux holder launches rank their rows with the same function, never a copy.
+    const macLaunchers = ["src/permissions/mxc-macos.ts", "src/permissions/seatbelt-holder-launch.ts"];
+    const seatbeltProfile = "src/permissions/seatbelt-profile.ts";
+    const sharedSeatbeltRanker = sources.some(({ file, source }) => file === seatbeltProfile
+      && /export function rankSeatbeltPolicy\b/u.test(source));
+    expect(callers(/\brankSeatbeltPolicy\b/u, seatbeltProfile)).toEqual(sharedSeatbeltRanker ? macLaunchers : []);
     expect(callers(/\brankPosixContainerRows\b/u, "src/permissions/mxc-posix.ts"))
-      .toEqual(["src/permissions/holder-admission-linux.ts", "src/permissions/mxc-linux.ts", "src/permissions/mxc-macos.ts",
-        "src/permissions/seatbelt-holder-launch.ts", "src/tools/mxc-posix-shell-launch.ts"]);
+      .toEqual(["src/permissions/holder-admission-linux.ts", "src/permissions/mxc-linux.ts",
+        ...(sharedSeatbeltRanker ? [seatbeltProfile] : macLaunchers), "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bmxc-macos\.[jt]s\b|\bdetectHostMxcMacShellSupport\b/u, "src/permissions/mxc-macos.ts"))
       .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/mxc-shell-supervisor-service.ts", "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bsetContainerShellSubstrate\s*\(/u, "src/permissions/sandbox-capability.ts"))

@@ -59,6 +59,9 @@
     "out-of-process": [
       "src/__tests__/packaging-discipline-source.test.ts",
       "src/__tests__/tsx-child-env.test.ts",
+      "src/api/__tests__/tailnet-surface-server.test.ts",
+      "src/plugins/runtime/__tests__/sandbox-withdrawal-real.test.ts",
+      "src/plugins/runtime/__tests__/user-deny-host-pierce-darwin.test.ts",
       "src/audit/__tests__/dlp-performance.test.ts",
       "src/tools/__tests__/executor-permission-logging.test.ts",
       "src/tools/__tests__/invocation-ledger.test.ts",
