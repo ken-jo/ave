@@ -74,19 +74,20 @@ for the app only at the platform's standard locations, never on PATH:
 - Windows remains unsupported. The session readiness check uses the POSIX single-instance pipe.
 - Linux: `/usr/lib/libreoffice` or `/usr/lib64/libreoffice`, with `soffice` and
   `unopkg` under `program`. Ave starts the system-installed app unconfined, as
-  on macOS. It offers and starts the engine only with current MXC filter
-  proof for every applicable route. At least one route must be ready to launch
-  this boot. Requesting shell confinement requires a live Linux container
-  shell capability and its filter proof. The online holder proof is required
-  when extension confinement is requested or when a live container plan
-  sends user hooks through that holder. Active offline inference also
-  requires the holder proof. A requested route without proof blocks the
-  engine even when another route has passed.
+  on macOS. Before offering or starting the engine, Ave runs the same
+  readiness checks that the Linux launchers run before staging. Every
+  applicable route must pass, and at least one route must apply. The shell
+  check applies when shell confinement was requested. The online holder
+  check applies when extension confinement was requested or the current
+  hook plan selects that holder. The offline holder check applies when
+  offline inference confinement is active.
 
   The shell and holder boot checks exercise the pinned AF_UNIX seccomp helper
-  (`apply-seccomp`). Ave binds the launcher and helper to their pins and file
-  identities at boot and rechecks those identities at each engine decision
-  and before a confined launch. The launcher executes the helper by path.
+  (`apply-seccomp`). The shared checks require each route's live capability
+  or canary proof, the original private runtime root, and valid launcher and
+  helper pins. The shell and online holder also require the running invocation
+  relay. Both holder routes verify the pinned capture helper and the system
+  `bwrap` identity recorded at boot. The launcher executes the helper by path.
   A same-user replacement between the launch check and execution is a known
   limit. Missing proof or changed programs result in `unsupported` with
   `linux-socket-filter-unavailable` and prevent installation and launch.
