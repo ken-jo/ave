@@ -3,6 +3,7 @@
 import { win32 as winPath } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIMULATED_MXC_RUNTIME_ROOT, SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
 import { assertSandboxWindowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
 
@@ -79,11 +80,10 @@ vi.mock("../../permissions/mxc-filesystem-ownership.js", async (original) => {
     },
   };
 });
-// The staging parent start-up establishes under the runtime root, on the in-memory drive below.
-vi.mock("../../permissions/srt-win-integrity.js", async (original) => ({
-  ...await original<typeof import("../../permissions/srt-win-integrity.js")>(),
-  srtWinConfinementStatePaths: () => state.helperStatePaths,
+vi.mock("../../permissions/legacy-sandbox-state.js", () => ({
+  legacySandboxStatePaths: () => state.helperStatePaths,
 }));
+// The staging parent start-up establishes under the runtime root, on the in-memory drive below.
 vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {
   const { SYNTHETIC_MXC_STAGING_PARENT } = await import("../../__tests__/support/mxc-staging-parent.js");
   return {
@@ -378,6 +378,8 @@ describe("bash-incompatible before admission", () => {
 });
 
 describe("executable rule", () => {
+  withSourceHostResources();
+
   it("resolves a PATH program to its canonical .exe and reads only its directory", async () => {
     await spawnMxcBundledHolder(input());
     const spec = lastSpec();
@@ -385,12 +387,20 @@ describe("executable rule", () => {
     expect(spec.allowRead).toEqual(["C:\\ave\\plugins\\fs\\gen", "C:\\Program Files\\nodejs"]);
   });
 
+  it("finds a Windows executable after a directory that supplies only a batch shim", async () => {
+    state.dirs.add("C:\\Program Files\\scripts");
+    state.files.add("C:\\Program Files\\scripts\\node.cmd");
+    await spawnMxcBundledHolder(input({
+      baseEnv: { PATH: "C:\\Program Files\\scripts;C:\\Program Files\\nodejs", SystemRoot: "C:\\Windows" },
+    }));
+    expect(lastSpec().command).toBe(NODE);
+    expect(lastSpec().allowRead).not.toContain("C:\\Program Files\\scripts");
+  });
+
   it.each([
     ["a relative path", ".\\tool.exe", /is a relative path/u],
     ["a script shim", "npx.cmd", /is not a Windows executable \(\.exe\)/u],
     ["a missing program", "absent", /was not found as a Windows executable/u],
-    // The profile-rooted session case is named so the user can see why an npm global program is refused.
-    ["a workspace executable", "D:\\work\\tool.exe", /open project folder.*%APPDATA%\\npm/u],
     ["an executable in its own writable root", "C:\\ave\\mcp\\fs\\sandbox\\tool.exe", /a folder a contained process can write/u],
   ])("refuses %s with a named admission error", async (_case, command, detail) => {
     const previous = getLocale();
@@ -401,6 +411,24 @@ describe("executable rule", () => {
     expect((refusal as Error).message).toMatch(detail);
     expect((refusal as Error).message.endsWith("(executable-not-admissible)")).toBe(true);
     expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["en", /open project folder.*%APPDATA%\\npm/u],
+    ["ko", /열린 프로젝트 폴더.*%APPDATA%\\npm/u],
+  ] as const)("explains the Windows workspace executable refusal in %s", async (locale, detail) => {
+    const previous = getLocale();
+    try {
+      setLocale(locale);
+      const refusal = await spawnMxcBundledHolder(input({ command: "D:\\work\\tool.exe" })).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(MxcExecutableNotAdmissibleError);
+      expect((refusal as { code: string }).code).toBe("executable-not-admissible");
+      expect((refusal as Error).message).toMatch(detail);
+      expect((refusal as Error).message.endsWith("(executable-not-admissible)")).toBe(true);
+      expect(state.spawn).not.toHaveBeenCalled();
+    } finally {
+      setLocale(previous);
+    }
   });
 
   it("refuses an executable inside a live holder's writable root", async () => {

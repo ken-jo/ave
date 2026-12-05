@@ -25,22 +25,15 @@ import {
   spawnConfinedChild,
   type SpawnConfinement,
 } from "../../permissions/confined-child.js";
-import {
-  markPluginChildConfined,
-  unmarkPluginChildConfined,
-} from "../../permissions/sandbox-capability.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
 import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
-  cleanupAsrtSandboxAfterCommand,
   isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
   appOwnedSandboxPrivateRoots,
   aveHomeReadBoundaryCovering,
   protectedReadDenyCovering,
-  registerWorkerUnixSocketDir,
-  unregisterWorkerUnixSocketDir,
   userDenyInsidePierceNotices,
 } from "../../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
@@ -65,7 +58,7 @@ import {
 } from "../../permissions/sensitive-paths.js";
 import { assertAveHomeRuntimeBoundary, AVE_HOME_RUNTIME_DIRECTORY, aveHome } from "../../shared/ave-home.js";
 import { isPathWithin } from "../plugin-storage-containment.js";
-import { declaredHostDirectoryFloorPierces, HOST_DIRECTORY_CATALOG, hostDirectoryFloorPierces } from "../sandbox-authority.js";
+import { declaredHostDirectoryFloorPierces, HOST_DIRECTORY_CATALOG } from "../sandbox-authority.js";
 import type {
   PluginManifest,
   PluginRuntimeContext,
@@ -435,7 +428,7 @@ export interface ConfinedPluginChild {
   readonly link: ChildLink;
   /** The spawned wrapper's pid, or `undefined` when the spawn produced none. */
   readonly pid: number | undefined;
-  /** The wrap the spawn actually applied, passed through from {@link spawnConfinedChild}. */
+  /** The confinement reported by the child adapter. */
   readonly confinement: SpawnConfinement;
   readonly waitForExit?: () => Promise<void>;
 }
@@ -474,27 +467,8 @@ export async function spawnConfinedPluginChild(
   const admitStart = bindAveHomeAuthority();
   admitStart();
   const sandboxHome = createSandboxProcessHome();
-  const socketDir = spec.socketDir;
-  let socketDirRegistered = false;
-  const socketHolder = {};
-  let wrapped = false;
-  const releaseSandboxState = (): void => {
-    // Reviewer no-leak: the confined marker must not outlive the child. Runs unconditionally (idempotent) so a spawn that failed AFTER onWrapped and a normal exit both clear it.
-    unmarkPluginChildConfined(spec.pluginId);
-    if (socketDirRegistered) {
-      socketDirRegistered = false;
-      // The ALLOW is a SHARED-config entry, so it outlives the child that needed it and would accumulate one
-      // `(subpath <dir>)` per plugin ever loaded. Removed on the same unconditional path the confined marker is.
-      void unregisterWorkerUnixSocketDir(socketDir, socketHolder);
-    }
-    if (wrapped) {
-      wrapped = false;
-      void cleanupAsrtSandboxAfterCommand();
-    }
-    sandboxHome.cleanup();
-  };
   try {
-    // Materialize both read and write roots before wrapping; missing roots may be silently omitted by native backends.
+    // Materialize the plugin's declared directories before starting its child.
     // Keep creation inside cleanup handling so refusal cannot leak the private home; creation failure prevents plugin loading.
     // Only boot creates the runtime boundary: a recursive mkdir of a runtime child must not recreate a moved one unprotected.
     const runtimeBoundary = join(aveHome(), AVE_HOME_RUNTIME_DIRECTORY);
@@ -504,50 +478,23 @@ export async function spawnConfinedPluginChild(
     for (const directory of [...spec.envelope.read, ...spec.envelope.write]) {
       bindAveHomeFilesSync(directory).mkdir(directory, { recursive: true, mode: 0o700 });
     }
-    // Register Unix-socket directories before wrapping because profiles read shared configuration at generation time.
-    // Use the directory, not the socket file, for every confined child within its own namespace.
-    if (process.platform !== "win32" && isPluginWorkerConfinementActive()) {
-      await registerWorkerUnixSocketDir(socketDir, socketHolder);
-      socketDirRegistered = true;
-    }
     const command = processLaunch ? launch.command : process.execPath;
     const args = processLaunch ? launch.args : [launch.childEntryPath];
     const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
-    // Process entries require POSIX confinement, which delivers this environment through fd 4.
     const extraEnv = { ...(processLaunch ? launch.env : undefined), ...sandboxHome.env };
     const referenceStdio = !processLaunch;
-    const floorPierces = spec.envelope.read.filter((path) => hostDirectoryFloorPierces().includes(path));
     const { child, confinement } = await spawnConfinedChild({
       command,
       args: referenceStdio ? [...args, CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : args,
       label: `plugin-child:${spec.pluginId}`,
       ...(extensionStart ? { extensionStart } : {}),
       egressOwner: { kind: "worker", role: "plugin-child", pluginId: spec.pluginId },
-      grantMode: process.platform === "win32" ? "deny-only" : "allow-list",
       requireWrap: processLaunch,
       requireProcessGroupReaper: processLaunch,
-      // The plugin's own temp directory, shared with its workers and bundled hooks and with no other principal.
-      tempPrincipal: { kind: "plugin", id: spec.pluginId },
-      allowRead: [...spec.envelope.read, sandboxHome.path],
-      allowWrite: [...spec.envelope.write, sandboxHome.path],
-      // Every other plugin's code and data: the floor does not cover the plugins root, so this spawn does wherever a deny can re-allow.
-      ...(process.platform === "win32" ? {} : { denyPluginsRoot: true }),
-      // The envelope names a floor-piercing host directory only when the plugin's reviewed declaration asked for it.
-      floorPierces,
-      // The data root above all: the host keeps resolving it, so a child that could swap it for a link would steer the next storage handle or spawn.
-      pinWriteRoots: true,
       baseEnv,
       extraEnv,
       // The reference runtime's fd 0 is inert. Its owner reads fd 3 or the authenticated socket.
       stdio: referenceStdio ? ["ignore", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
-      onWrapped: () => {
-        wrapped = true;
-        // Only a wrapped child has the deny withheld; an unwrapped one reads nothing through the pierce rules.
-        logUserDeniesInsidePierces(spec.pluginId, floorPierces);
-        // Reviewer signal (sandbox-capability registry): tools owned by this plugin now execute in a genuinely ASRT-confined child, so
-        // resolveReviewerSandboxCapability may report the real capability for them. Set ONLY on the wrapped path; an unwrapped spawn never marks.
-        markPluginChildConfined(spec.pluginId);
-      },
       ...(spec.windowsAttempt ? { windowsAttempt: spec.windowsAttempt } : {}),
       assertStillValid: () => {
         spec.assertStillValid?.();
@@ -572,14 +519,14 @@ export async function spawnConfinedPluginChild(
       child.once("exit", () => resolve());
       child.once("close", () => resolve());
     });
-    child.once("exit", releaseSandboxState);
-    child.once("close", releaseSandboxState);
-    if (alreadyExited) releaseSandboxState();
+    child.once("exit", sandboxHome.cleanup);
+    child.once("close", sandboxHome.cleanup);
+    if (alreadyExited) sandboxHome.cleanup();
     // Gone means the process no longer exists: it exited, or the spawn produced no process to run. An `error` from a process that has a
     // pid is a fault on a live child; Node emits one when a signal could not be delivered; and must not release it as if it were gone.
     const hasProcess = (): boolean => typeof child.pid === "number" && child.pid > 0;
     child.on("error", () => {
-      if (!hasProcess()) releaseSandboxState();
+      if (!hasProcess()) sandboxHome.cleanup();
     });
     // Why the child is gone, settled from here on: a child that dies before anyone asks; while the channel is still being set up, or before the caller attaches `onGone`; is
     // still reported, and one that had already exited by the time the launch handed it back (`exitCode`/`signalCode` set, its `exit` possibly already emitted) is reported at once.
@@ -641,7 +588,7 @@ export async function spawnConfinedPluginChild(
       },
     };
   } catch (error) {
-    releaseSandboxState();
+    sandboxHome.cleanup();
     throw error;
   }
 }

@@ -19,7 +19,7 @@ import {
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { createLinuxPrivateSockets, type LinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
-import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
+import { prepareHolderGitCleanup } from "./sandbox-bare-repository-cleanup.js";
 import { restrictSandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import type { PolicyModel } from "./policy-model.js";
@@ -151,8 +151,7 @@ export async function startLinuxContainerHolder(input: {
   const { route, rows, staging } = input;
   const hold = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
   let claim: ReturnType<typeof claimMxcWatchedRows> | undefined;
-  let releaseGit: (() => void) | undefined;
-  let cleanupGit: (() => string | undefined) | undefined;
+  const heldGitRoots: (Awaited<ReturnType<typeof prepareHolderGitCleanup>>[number] & { release(): void })[] = [];
   let released: Promise<void> | undefined;
   // Once, whichever path gets here first: the verified stop, or a start refused before the holder ran.
   const release = (): Promise<void> => released ??= (async () => {
@@ -161,12 +160,20 @@ export async function startLinuxContainerHolder(input: {
       try { await work(); } catch (error) { failures.push(error); }
     };
     await step(() => hold.release());
-    await step(() => {
+    const sweptGitRoots = new Set<string>();
+    for (const { root, sweep } of heldGitRoots) {
       try {
-        const notice = cleanupGit?.();
+        const notice = sweep();
+        sweptGitRoots.add(root);
         if (notice !== undefined) deferWatchedReceipt(notice);
-      } finally { releaseGit?.(); }
-    });
+      } catch (error) {
+        // The host Git hold survives a failed sweep. Process resources can still be released after a verified stop.
+        log.warn(`Linux holder Git cleanup failed for ${root}: ${errorMessage(error)}`);
+      }
+    }
+    for (const { root, requiredRoots, release: releaseGit } of heldGitRoots) {
+      if (sweptGitRoots.has(root) && requiredRoots.every(path => sweptGitRoots.has(path))) releaseGit();
+    }
     // Holder release is a detection point; a holder has no command result, so the next command's result carries it.
     await step(async () => {
       try {
@@ -204,10 +211,9 @@ export async function startLinuxContainerHolder(input: {
     // Git controls as for a shell (design 5.1): snapshot now, host Git reads of the write roots held from the gate's
     // release until the stop is verified and the sweep ran.
     const writeRoots = rows.writeRoots.filter(path => hold.grants.readwrite.includes(rows.lookups.canonical(path)));
-    if (rows.gitControlSnapshot !== undefined) {
-      cleanupGit = await prepareSandboxBareRepositoryCleanup(writeRoots, basename(staging.folder),
+    const gitCleanup = rows.gitControlSnapshot === undefined ? []
+      : await prepareHolderGitCleanup(writeRoots, basename(staging.folder),
         restrictSandboxGitControlSnapshot(rows.gitControlSnapshot, writeRoots, gitExclusions(hold.grants)));
-    }
     claim = hold.grants.watched === undefined ? undefined : claimMxcWatchedRows(hold.grants.watched, { commandId: input.commandId });
     const watched = claim;
     const holder = await startLinuxHolder(call, {
@@ -224,7 +230,9 @@ export async function startLinuxContainerHolder(input: {
       },
       recordHolder: (pid) => hold.recordHolder(pid, route.bwrap.path),
       beforeRelease: async () => {
-        if (cleanupGit !== undefined) releaseGit = holdSandboxGitWrites(writeRoots);
+        for (const cleanup of gitCleanup) {
+          heldGitRoots.push({ ...cleanup, release: holdSandboxGitWrites([cleanup.root]) });
+        }
       },
       afterVerifiedStop: release,
     });

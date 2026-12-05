@@ -189,7 +189,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     const context = harness.context(true, false);
     await initSandboxGate(context);
 
-    const trusted = h.initialize.mock.calls[0]![0] as { upstreamRouter?: import("@anthropic-ai/sandbox-runtime").ParentProxyRouter };
+    const trusted = h.initialize.mock.calls[0]![0] as { upstreamRouter?: import("../../permissions/sandbox-config-types.js").ParentProxyRouter };
     expect(typeof trusted.upstreamRouter).toBe("function");
     const settings = context.settingsService as unknown as { onChanged: ReturnType<typeof vi.fn> };
     expect(settings.onChanged).toHaveBeenCalledWith("upstreamProxy", expect.any(Function));

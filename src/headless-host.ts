@@ -13,7 +13,6 @@ import { probeHostRuntimeResources } from "./main/host-runtime-probe.js";
 import { configureHostResources } from "./main/host-resources.js";
 import { runAppShutdownCleanup, runIncompleteBootShutdown, runShutdownHooks } from "./main/app-shutdown.js";
 import { sealManagedChildProcessAdmission } from "./main/managed-child-processes.js";
-import { claimAsrtSignalRelease } from "./permissions/asrt-signal-ownership.js";
 import { setAppShutdownStarted } from "./main/app-state.js";
 import { TAILNET_OBSERVER_PORT_BLOCKED } from "./shared/tailnet-observer-config.js";
 import { errorMessage } from "./shared/error-message.js";
@@ -102,7 +101,6 @@ export async function main(): Promise<number> {
   process.on("SIGTERM", onSignal);
   // These handlers lead to the quit sequence, which drains confined children before it resets the sandbox runtime; the runtime must not reset
   // itself on the same signal first.
-  claimAsrtSignalRelease();
   try {
     await Promise.race([(async () => {
       const createHost = () => createNodeBootHost({

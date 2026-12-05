@@ -22,7 +22,7 @@ import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.j
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
-import { filesystemSandboxBlockForCommand, initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
@@ -345,7 +345,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     mkdirSync(join(work, ".git", "hooks"), { recursive: true });
     writeFileSync(join(work, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(work, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
-    const { launch, token } = await prepare([
+    const { launch } = await prepare([
       "set -eu", "test -d /sys", "test ! -d /run/user", "test -w \"$HOME\"", "test -w \"$TMPDIR\"",
       "if touch /tmp/should-stay-readonly; then exit 31; fi",
       "if cat sealed/secret; then exit 32; fi", "printf open > sealed/open/control",
@@ -365,7 +365,6 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     expect(readFileSync(join(work, "ordinary", "control"), "utf8")).toBe("ordinary");
     expect(existsSync(join(work, ".vscode"))).toBe(false);
     expect(existsSync(join(work, ".ave", "commands"))).toBe(false);
-    await expect(filesystemSandboxBlockForCommand(token, "touch .git/hooks/new", work)).resolves.toBeUndefined();
   });
 
   it("names a placeholder the host replaced while the command ran, at exit", async () => {

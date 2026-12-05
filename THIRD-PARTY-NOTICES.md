@@ -20,24 +20,10 @@ The schema is included verbatim.
 
 ## @anthropic-ai/sandbox-runtime
 
-- **Version:** 0.0.80 (pinned, exact)
 - **License:** Apache License, Version 2.0
 - **Copyright:** © Anthropic PBC
 - **Repository:** https://github.com/anthropic-experimental/sandbox-runtime
-- **Full license text:** bundled in the installed package at
-  `node_modules/@anthropic-ai/sandbox-runtime/LICENSE`
-  (also available at https://www.apache.org/licenses/LICENSE-2.0)
-
-The Anthropic Sandbox Runtime (ASRT) wraps OS-level security boundaries around
-spawned processes. Ave distributions bundle ASRT's prebuilt vendor binaries
-(Linux `seccomp` BPF filter + loader, Windows `srt-win`) under
-`node_modules/@anthropic-ai/sandbox-runtime/vendor/`. These binaries are
-extracted from the Electron asar archive at packaging time (see the
-`build.asarUnpack` entry in `package.json`) so they remain executable at
-runtime.
-
-A copy of the Apache License 2.0, as required by Section 4 of the license,
-accompanies the bundled package at the path noted above.
+- **Full license text:** [Apache License 2.0](resources/licenses/sandbox-runtime/LICENSE)
 
 Portions derived from @anthropic-ai/sandbox-runtime (Apache-2.0), under the
 license text referenced above, and changed from the original:
@@ -46,6 +32,9 @@ license text referenced above, and changed from the original:
 - `src/permissions/egress-relay/domain-pattern.ts`
 - `src/permissions/sandbox-path-spelling.ts`
 - `src/permissions/sandbox-real-path.ts`
+- `src/permissions/sandbox-config-types.ts`
+- `src/permissions/windows-fs-policy.ts`
+- `src/permissions/windows-glob-walk.ts`
 - `src/permissions/linux-read-deny-glob.ts`
 - `src/permissions/linux-read-deny-glob-pattern.ts`
 - `src/permissions/egress-relay/destination.ts` (`formatAuthority`)

@@ -5,8 +5,6 @@
 // stay outside the bundle because they either ship native bindings, are
 // provided by Electron at runtime, must share a singleton across plugins, or
 // need real node_modules paths at runtime.
-import { execFileSync } from "node:child_process";
-import { createRequire } from "node:module";
 import { build, context } from "esbuild";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -39,12 +37,9 @@ const outfile = resolve(outdir, "main.js");
 const chunksDir = resolve(outdir, "chunks");
 const manifestPath = resolve(outdir, "bundle-manifest.json");
 const watchMode = process.argv.includes("--watch");
-const require = createRequire(import.meta.url);
-require("./prepare-srt-win-receipts.cjs").prepareSrtWinReceipts();
 let pathKindSha256 = null;
 if (process.platform === "win32") {
   pathKindSha256 = buildWindowsPathKind({ root: repoRoot }).imageSha256;
-  execFileSync(process.execPath, [resolve(repoRoot, "scripts/build-srt-win.mjs")], { stdio: "inherit" });
 }
 // The macOS holder label sweep helper: its signing-stable image digest is compiled in, as the Windows path helper's is.
 const holderSweepSha256 = process.platform === "darwin" ? buildMacosHolderSweep({ root: repoRoot, ifStale: true }).imageSha256 : null;
@@ -179,7 +174,6 @@ if (watchMode) {
     absWorkingDir: repoRoot,
   });
   bundleManifest.mxcVerificationBuild = mxcVerificationBuild();
-  bundleManifest.srtWinReceiptsSha256 = require("./lib/srt-win-integrity.cjs").assertSrtWinReceiptModule();
   writeFileSync(manifestPath, `${JSON.stringify(bundleManifest, null, 2)}\n`, "utf8");
   const receipt = process.env.AVE_WINDOWS_PATH_KIND_BUNDLE_RECEIPT;
   if (receipt && pathKindSha256 !== null) {

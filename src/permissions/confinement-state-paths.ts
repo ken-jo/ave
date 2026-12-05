@@ -1,9 +1,9 @@
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
 import { boundedPathDisplay } from "./bounded-path-display.js";
+import { legacySandboxStatePaths } from "./legacy-sandbox-state.js";
 import { canonicalWhereItExists, mxcConfinementStatePaths } from "./mxc-runtime-root.js";
 import { isWindowsPathAtOrUnder } from "./mxc-windows.js";
-import { srtWinConfinementStatePaths } from "./srt-win-integrity.js";
 
 const CONFINEMENT_STATE_WRITE_GRANT_CODE = "confinement-state-write-grant";
 
@@ -114,14 +114,14 @@ export function assertWriteGrantsOutsideConfinementState(
   }
 }
 
-/** Every backend's declared state, whichever backend is active: both can run on one machine. Undefined when one cannot
- * be located. Both declaring backends grant on Windows only, so no other host looks either up. */
+/** Windows confinement state includes both the container runtime and legacy records that can survive an upgrade.
+ * Undefined when the legacy locations cannot be determined. */
 export function declaredConfinementStatePaths(
   helperPaths?: readonly string[],
   containerPaths?: readonly string[],
 ): ConfinementStatePath[] | undefined {
   if (process.platform !== "win32") return [];
-  const helper = helperPaths ?? srtWinConfinementStatePaths();
+  const helper = helperPaths ?? legacySandboxStatePaths();
   if (helper === undefined) return undefined;
   return [
     ...helper.map((path) => ({ path, stateClass: "helper-ledger" as const })),

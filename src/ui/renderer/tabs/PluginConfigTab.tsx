@@ -113,7 +113,6 @@ const ARM_I18N_KEY: Record<NonNullable<PluginCardSummary["arm"]>, string> = {
 const CONFINEMENT_I18N_KEY: Record<NonNullable<PluginCardSummary["confinement"]>, string> = {
   "macos-sandbox": "pluginConfigTab.confinementMacosSandbox",
   "linux-bubblewrap": "pluginConfigTab.confinementLinuxBubblewrap",
-  "windows-srt": "pluginConfigTab.confinementWindowsSrt",
   "windows-mxc": "pluginConfigTab.confinementWindowsMxc",
   "macos-seatbelt": "pluginConfigTab.confinementMacosSeatbelt",
   "linux-container": "pluginConfigTab.confinementLinuxContainer",

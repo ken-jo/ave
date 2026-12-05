@@ -138,7 +138,7 @@ function consumeCallbackDecision(attributionKey: string | undefined, host: strin
 }
 
 export interface EgressDenyMonitorDeps {
-  // ASRT's violation store subscription (`subscribeAsrtViolations`).
+  // Relay subscription that replays and reports the retained tail.
   readonly subscribe: (listener: (violations: readonly AsrtViolationRecord[]) => void) => Promise<() => void>;
   // Structured application logging.
   readonly emit: (entry: SandboxEgressDenyAuditEntry | SandboxEgressDecisionAuditEntry | SandboxEgressFailureAuditEntry) => Promise<void>;

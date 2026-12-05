@@ -6,24 +6,13 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import * as runtime from "@anthropic-ai/sandbox-runtime";
-import { restoreWindowsAcl, stampWindowsAcl } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { hasNativeSrtWinBuildReceipt } from "../../__tests__/support/srt-win-build-receipts.js";
 import { configureHostResources } from "../../main/host-resources.js";
 
 import { aveHome } from "../../shared/ave-home.js";
-import {
-  appOwnedSandboxPrivateRoots, getVendoredSrtWinExePath, protectedReadDenyCovering, getDefaultSensitiveReadDenyPaths,
-  initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox,
-} from "../asrt-sandbox.js";
-import {
-  _forgetMxcRuntimeRootForTest, AVE_APP_ID, createMxcRunStaging, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath,
-  MxcRuntimeRootError, mxcStagingParent, requireMxcRuntimeRoot,
-} from "../mxc-runtime-root.js";
-import { WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure } from "../mxc-runtime-root-windows.js";
-import { readWindowsDenyAcls, WINDOWS_READ_DENY_MASK } from "../windows-deny-acl.js";
+import { appOwnedSandboxPrivateRoots, protectedReadDenyCovering, getDefaultSensitiveReadDenyPaths, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { AVE_APP_ID, createMxcRunStaging, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, MxcRuntimeRootError } from "../mxc-runtime-root.js";
 
 const posix = process.platform === "darwin" || process.platform === "linux";
 
@@ -93,45 +82,5 @@ describe.runIf(windows)("container runtime root on the Windows sandbox read floo
     for (const outside of [`${root}-other`, join(root, ".."), join(root, "..", "sibling")]) {
       expect(protectedReadDenyCovering(outside, floor), outside).toBeUndefined();
     }
-  });
-});
-
-describe.runIf(windows && hasNativeSrtWinBuildReceipt())("the sandbox account's deny on a real Windows runtime root", () => {
-  let cacheHome: string;
-  let host: ReturnType<typeof currentMxcRuntimeHost>;
-  beforeAll(() => {
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-    cacheHome = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-rt-floor-")));
-    host = { ...currentMxcRuntimeHost(), cacheHome };
-  });
-  afterAll(() => {
-    _forgetMxcRuntimeRootForTest(cacheHome);
-    rmSync(cacheHome, { recursive: true, force: true });
-  });
-
-  it("stamps the read deny on the root, keeps the root usable by the host, and restores it", (context) => {
-    const srtWin = runtime.resolveSrtWin({ path: getVendoredSrtWinExePath() });
-    const sid = runtime.getWindowsSandboxUserStatus({ srtWin }).sid;
-    if (!sid) {
-      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("AVE_REQUIRE_SANDBOX_CASES=1 but the sandbox account has no SID on this machine");
-      return context.skip();
-    }
-    const root = establishMxcRuntimeRoot(host);
-    expect(root).toBe(mxcRuntimeRootFloorPath(cacheHome));
-    expect(readWindowsDenyAcls([root], sid)[0]?.denyMask).toBe(0);
-    try {
-      stampWindowsAcl({ sandboxUserSid: sid, srtWin, denyRead: [root], denyWrite: [] });
-      const stamped = readWindowsDenyAcls([root], sid)[0];
-      expect(stamped?.denyMask).toBe(WINDOWS_READ_DENY_MASK);
-      expect(stamped?.inheritableMask).toBe(WINDOWS_READ_DENY_MASK);
-      // A deny for another principal takes nothing from the owner-only proof: the root still passes it and still stages.
-      expect(windowsRuntimeRootFailure(WINDOWS_RUNTIME_HOST.readFacts(root), root)).toBeUndefined();
-      expect(requireMxcRuntimeRoot(host)).toBe(root);
-      expect(mxcStagingParent("win32", host)).toBe(join(root, "staging"));
-    } finally {
-      restoreWindowsAcl({ sandboxUserSid: sid, srtWin });
-    }
-    expect(readWindowsDenyAcls([root], sid)[0]?.denyMask).toBe(0);
-    expect(windowsRuntimeRootFailure(WINDOWS_RUNTIME_HOST.readFacts(root), root)).toBeUndefined();
   });
 });

@@ -77,9 +77,6 @@ vi.mock("../../shared/ave-home-test-guard.js", async original => {
   return { ...actual, checkSandboxStampTargets: (paths: readonly string[]) => actual.checkSandboxStampTargets(
     driveFixture.enabled ? paths.map(path => (/^[A-Za-z]:[\\/]/u.test(path) ? driveFixture.toHost(path) : path)) : paths) };
 });
-vi.mock("node:module", async original =>
-  // The drive fixture switches every path call to win32, so a POSIX checkout path would be a rootless native spelling: the package resolves on the drive.
-  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveModule(await original(), () => driveFixture.enabled));
 // A POSIX host spells the run directory without a drive, so the simulated win32 floor row is put on the simulated drive.
 vi.mock("../mxc-runtime-root.js", async original =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedRuntimeRoot(await original(), driveFixture.nativeHost));
@@ -114,32 +111,12 @@ vi.mock("../sandbox-path-spelling.js", async original => {
     ? paths.win32.normalize(path) : Reflect.apply(actual.normalizePathForSandbox, undefined, [path, ...args]) };
 });
 
-// The package runs outside the module mocks and expands on the host's own fs, where a drive spelling is one over-long relative name.
-// On a POSIX host each drive-spelled row is expanded at its backing file and named back on the drive. A host-spelled row is one the
-// test spells at the backing files itself, and is expanded there as given.
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async original => {
-  const actual = await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>();
-  const onDrive = (path: string): boolean => /^[A-Za-z]:[\\/]/u.test(path);
-  const expandWindowsFsPaths: typeof actual.expandWindowsFsPaths = (patterns, opts) => {
-    if (!driveFixture.enabled || driveFixture.nativeHost === "win32") return actual.expandWindowsFsPaths(patterns, opts);
-    return [...new Set([...patterns].flatMap(entry => {
-      const path = typeof entry === "string" ? entry : entry.path;
-      if (!onDrive(path)) return actual.expandWindowsFsPaths([entry], opts);
-      // An admitted row is already its final drive path and is taken without a lookup.
-      if (typeof entry !== "string" && "admitted" in entry) return actual.expandWindowsFsPaths([entry], opts);
-      const host = driveFixture.toHost(path);
-      return actual.expandWindowsFsPaths([typeof entry === "string" ? host : { ...entry, path: host }], opts).map(driveFixture.toNative);
-    }))];
-  };
-  return { ...actual, expandWindowsFsPaths };
-});
-
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
-import { expandWindowsFsPaths, rankWindowsFsAccess } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import type { FilesystemPathEntry } from "../sandbox-config-types.js";
+import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { buildPerCommandSandboxCustomConfig, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
@@ -361,11 +338,12 @@ describe("hosted write policy spellings", () => {
       const grantedWrites = (target: string, denies: readonly string[]): string[] => rankWindowsFsAccess({
         allowRead: [], allowWrite: [driveFixture.toHost(target)], denyRead: [], denyWrite: denies, credentialDeny: [],
       }).grantWrite;
-      const patternDeny = expandWindowsFsPaths([driveFixture.toHost(join(root, "pattern*"))], { mode: "deny" });
-      expect(patternDeny.length).toBeGreaterThan(0);
+      // The mocked filesystem translates the drive path when the walker reads it.
+      const patternDeny = expandWindowsFsPaths([join(root, "pattern*")], { mode: "deny" }).map(driveFixture.toHost);
+      expect(patternDeny).toContain(driveFixture.toHost(join(root, "pattern-files")));
       const patternProbe = join(root, "pattern-files", "key");
       expect(grantedWrites(patternProbe, patternDeny), JSON.stringify({ patternDeny, probe: driveFixture.toHost(patternProbe) })).toEqual([]);
-      const literalDeny = expandWindowsFsPaths([{ path: driveFixture.toHost(join(literalRoot, ".vscode")), literal: true }], { mode: "deny" });
+      const literalDeny = expandWindowsFsPaths([{ path: join(literalRoot, ".vscode"), literal: true }], { mode: "deny" }).map(driveFixture.toHost);
       expect(grantedWrites(join(literalRoot, ".vscode"), literalDeny)).toEqual([]);
       const bracketSibling = join(root, "literal1", "temp-directory", ".vscode");
       expect(grantedWrites(bracketSibling, literalDeny)).toEqual([driveFixture.toHost(bracketSibling)]);

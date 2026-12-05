@@ -1152,9 +1152,9 @@ describe("installer smoke and packaging discipline", () => {
     expect(buildInstallers).toContain('"arm64->x64": { triple: "x86_64-linux-gnu", gypArch: "x64" }');
     expect(buildInstallers).toContain("requires --skip-native-rebuild");
     expect(buildInstallers).toContain("cross-build: node-pty compiled as");
-    // Only the packed arch's node-pty prebuild and sandbox helper ship.
+    // The node-pty prebuild and shell filter use the package architecture.
     expect(afterPack).toContain("pruneForeignNodePtyPrebuilds(context);");
-    expect(afterPack).toContain("if (archDir !== arch) rmSync(join(keepRoot, archDir), { recursive: true, force: true });");
+    expect(afterPack).toContain("stagePackagedLinuxShellFilter(resources, arch);");
   });
 
   it("builds macOS and Windows installers on pinned hosted images", () => {
@@ -2130,7 +2130,6 @@ describe("installer smoke and packaging discipline", () => {
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatch(/^bun run test --\s/u);
     expect(commands[0]?.split(/\s+/u)).toEqual(expect.arrayContaining([
-      "src/permissions/__tests__/linux-sandbox-wrap.test.ts",
     ]));
   });
 
@@ -2629,7 +2628,7 @@ describe("installer smoke and packaging discipline", () => {
     // The prebuilt spawn-helper ships mode 0644; the installed copy the dev
     // app loads gets its execute bit back before anything else runs.
     expect(packageJson.scripts?.postinstall).toBe(
-      "node scripts/restore-node-pty-exec-bit.mjs && node scripts/prepare-srt-win-receipts.cjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
+      "node scripts/restore-node-pty-exec-bit.mjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
     );
     // afterPack follows node-pty's loader order instead of hardcoding the
     // per-ABI gyp output directory.
@@ -2682,6 +2681,15 @@ describe("installer smoke and packaging discipline", () => {
     expect(packageJson.build.asarUnpack.filter((pattern) =>
       pattern.endsWith("/**") && "node_modules/better-sqlite3/prebuilds/".startsWith(pattern.slice(0, -2)),
     )).toHaveLength(1);
+  });
+
+  it("ships the third-party notices with the referenced sandbox license", () => {
+    const { build: { extraResources } } = JSON.parse(readRepoFile("package.json"));
+    expect(extraResources).toContainEqual({ from: "THIRD-PARTY-NOTICES.md", to: "THIRD-PARTY-NOTICES.md" });
+    expect(extraResources).toContainEqual({
+      from: "resources/licenses/sandbox-runtime/LICENSE",
+      to: "resources/licenses/sandbox-runtime/LICENSE",
+    });
   });
 
   it("ships the palette and color-derivation license notices as resources", () => {

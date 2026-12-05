@@ -1,6 +1,6 @@
 // The violation store re-notifies its whole retained tail; audit each refusal once with invocation attribution.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SandboxViolationStore } from "@anthropic-ai/sandbox-runtime";
+import { TestViolationStore } from "../../__tests__/support/violation-store.js";
 import {
   parseEgressDenyLine,
   noteCallbackDecision,
@@ -19,7 +19,7 @@ import { emitSandboxAudit } from "../../permissions/egress-logging.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { TEST_SHELL_EGRESS_CONTEXT } from "../../__tests__/support/egress-fixture.js";
 
-// What ASRT puts in `encodedCommand` for a key (`encodeSandboxedCommand`).
+// Encode an invocation key as it appears in a violation record.
 const encode = (key: string): string => Buffer.from(key.slice(0, 100)).toString("base64");
 
 const open: EgressInvocation[] = [];
@@ -35,13 +35,13 @@ function invocation(owner: EgressInvocationOwner): EgressInvocation {
 }
 
 async function monitored(): Promise<{
-  store: SandboxViolationStore;
+  store: TestViolationStore;
   rows: SandboxEgressDenyAuditEntry[];
   decisions: SandboxEgressDecisionAuditEntry[];
   failures: SandboxEgressFailureAuditEntry[];
   stop: () => void;
 }> {
-  const store = new SandboxViolationStore();
+  const store = new TestViolationStore();
   const rows: SandboxEgressDenyAuditEntry[] = [];
   const decisions: SandboxEgressDecisionAuditEntry[] = [];
   const failures: SandboxEgressFailureAuditEntry[] = [];
@@ -57,7 +57,7 @@ async function monitored(): Promise<{
   return { store, rows, decisions, failures, stop };
 }
 
-function deny(store: SandboxViolationStore, line: string, key: string | undefined): void {
+function deny(store: TestViolationStore, line: string, key: string | undefined): void {
   store.addViolation({ line, timestamp: new Date("2026-10-19T03:00:00.000Z"), ...(key !== undefined ? { encodedCommand: encode(key) } : {}) });
 }
 
@@ -100,11 +100,11 @@ describe("parseEgressDenyLine", () => {
 });
 
 describe("unparsed and hostile deny lines", () => {
-  it("records a malformed-host deny with control characters as one row, never none", async () => {
+  it("records a malformed-host deny with whitespace as one row, never none", async () => {
     const { store, rows } = await monitored();
     const shell = invocation({ kind: "shell", toolName: "bash", toolUseId: "toolu_04", context: TEST_SHELL_EGRESS_CONTEXT });
-    // ASRT refuses such a host as `malformed host` and records it as sent; the store turns the control characters into spaces.
-    deny(store, "deny network-outbound \u0001evil\u0007\u0000:443 (malformed host)", shell.token);
+    // Relay normalization replaces control characters with spaces before delivery.
+    deny(store, "deny network-outbound  evil :443 (malformed host)", shell.token);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.invocation).toEqual({ kind: "shell", toolName: "bash", toolUseId: "toolu_04" });
     expect(rows[0]!.deny).toMatchObject({ action: "network-outbound", port: null, reason: UNPARSED_DENY_REASON });
@@ -213,7 +213,7 @@ describe("startEgressDenyMonitor", () => {
   });
 
   it("writes one row per deny although the store re-notifies its whole tail, and skips non-network lines", async () => {
-    const store = new SandboxViolationStore();
+    const store = new TestViolationStore();
     const shell = invocation({ kind: "shell", toolName: "bash", toolUseId: "toolu_02", context: TEST_SHELL_EGRESS_CONTEXT });
     // Present before the monitor starts: refused in this process, not yet audited.
     deny(store, "deny network-outbound early.example:80 (domain not allowed)", shell.token);
@@ -230,7 +230,7 @@ describe("startEgressDenyMonitor", () => {
 
   it("logs a transport failure separately from denials without including the destination", async () => {
     const capture = collectPermissionEvents();
-    const store = new SandboxViolationStore();
+    const store = new TestViolationStore();
     const stop = await startEgressDenyMonitor({
       subscribe: async (listener) => store.subscribe(listener),
       emit: emitSandboxAudit,
@@ -246,7 +246,7 @@ describe("startEgressDenyMonitor", () => {
   });
 
   it("keeps the proxy running when the audit sink fails", async () => {
-    const store = new SandboxViolationStore();
+    const store = new TestViolationStore();
     await startEgressDenyMonitor({
       subscribe: async (listener) => store.subscribe(listener),
       emit: async () => { throw new Error("disk full"); },

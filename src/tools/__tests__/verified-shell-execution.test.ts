@@ -6,7 +6,7 @@ import { runWithToolExecutionCwd } from "../execution-context.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
-import { issueFilesystemSandboxBlock, sandboxBlockForResult } from "../../shared/sandbox-block.js";
+import { attachSandboxBlock, issueFilesystemSandboxBlock, sandboxBlockForResult } from "../../shared/sandbox-block.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -326,8 +326,6 @@ function parsedCommandResponse(command: string, argv: string[]) {
 }
 
 function sandboxTransport() {
-  vi.spyOn(sandbox, "wrapToolCommand").mockResolvedValue({ argv: ["controlled-wrapper"], env: {} });
-  vi.spyOn(sandbox, "cleanupAsrtSandboxAfterCommand").mockResolvedValue(undefined);
   vi.spyOn(sandbox, "annotateWithSandboxViolations").mockImplementation(async (_id, text) => text);
 }
 
@@ -648,25 +646,13 @@ it.each((["bash", "powershell"] as const).flatMap((dialect) => [false, true].fla
 });
 
 
-it("preserves trusted filesystem block evidence through native result copies without replay", async () => {
+it("binds trusted filesystem block evidence to the issued result and rejects spread copies", () => {
   const command = "git log HEAD";
-  const { cwd, identity } = await fixture(true, command);
-  vi.spyOn(sandbox, "wrapToolCommand").mockResolvedValue({ argv: ["controlled-wrapper"], env: {} });
-  vi.spyOn(sandbox, "cleanupAsrtSandboxAfterCommand").mockResolvedValue(undefined);
-  vi.spyOn(sandbox, "annotateWithSandboxViolations").mockImplementation(async (_id, text) => text);
-  const block = issueFilesystemSandboxBlock(command, cwd);
-  const observed = vi.spyOn(sandbox, "filesystemSandboxBlockForCommand").mockResolvedValue(block);
-  const spawned = vi.spyOn(childProcess, "spawn").mockImplementation(() => completedChild("partially completed", undefined, "blocked", 1));
-  const result = await new BashTool().execute({ command, timeoutSeconds: 5, run_in_background: true }, {
-    cwd, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: identity.plan,
-    verifiedShellCommand: await prepareVerifiedShellCommand({ command, dialect: "bash", cwd }),
-  });
-  expect(result.isError, result.output).toBe(true);
-  expect(result.metadata?.backgroundUnavailable).toBe(true);
+  const block = issueFilesystemSandboxBlock(command, tmpdir());
+  const result = { output: "blocked", isError: true, metadata: { backgroundUnavailable: true } };
+  attachSandboxBlock(result, block);
   expect(sandboxBlockForResult(result)).toBe(block);
   expect(sandboxBlockForResult({ ...result })).toBeUndefined();
-  expect(spawned).toHaveBeenCalledTimes(1);
-  expect(observed).toHaveBeenCalledTimes(1);
 });
 
 it.each(["bash", "powershell"] as const)("releases no checked %s output when cancelled during the post-run repository inspection", async (dialect) => {

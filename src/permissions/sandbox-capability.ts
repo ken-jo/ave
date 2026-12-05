@@ -32,7 +32,7 @@ import {
 import type { ConversationShellRouteSelection } from "./conversation-shell-route-store.js";
 import { claimHostShellExecutionPlanIssuer, issuedHostShellExecutionPlanGeneration } from "./host-shell-execution-plan-issuance.js";
 
-// RENDERER-SAFETY: this module is imported by the renderer (ToolApprovalContent uses isWeakSandbox / the types), so it MUST NOT statically import `asrt-sandbox.js` — that package (`@anthropic-ai/sandbox-runtime`) pulls Node built-ins (`fs`/`child_process`/`net`) into the renderer webpack bundle. The "is a server genuinely wrapped" signal therefore comes from the MAIN-process wrapped registry below (only StdioTransport, main-only, populates it) plus the active capability snapshot — never a direct gate call into asrt-sandbox.
+// Keep the main-process sandbox module out of the renderer bundle. The wrapped registry and capability snapshot supply the renderer signal.
 
 export type SandboxKind =
   | "none"

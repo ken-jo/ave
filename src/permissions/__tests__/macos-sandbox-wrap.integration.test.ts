@@ -115,6 +115,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
       `mkdir -p deeper/.ave/commands && printf x > deeper/.ave/commands/x.md; echo "nested=$?"`,
     ].join("\n"), project);
     expect(statuses(result.stdout)).toEqual({ agents: "1", "agents-other-case": "1", "rename-into-agents": "1", ave: "1", "rename-into-ave": "1", nested: "0" });
+    expect(result.stderr).not.toContain(`${JSON.stringify(join(project, ".ave"))}: No such file or directory`);
     expect(readdirSync(project).sort()).toEqual(["deeper", "prepared", "staged"]);
   });
 
@@ -367,6 +368,19 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
       `printf x > '${join(aveHomeDirectory, "planted")}' 2>/dev/null; echo "home=$?"`,
     ].join("\n"), project, [project]);
     expect(statuses(result.stdout)).toEqual({ project: "0", "own-home": "0", home: "1" });
+  });
+
+  it("runs a quiet contained command in a workspace with an absent .ave", async () => {
+    const workspace = join(outside, "quiet-workspace");
+    mkdirSync(workspace);
+    const result = await new BashTool().execute({ command: "printf 'contained-control\\n'", timeoutSeconds: 30 }, {
+      cwd: workspace, extraAllowedDirectories: [], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
+    expect(result.isError, result.output).toBe(false);
+    expect(result.metadata?.sandboxed).toBe(true);
+    expect(result.output).toMatch(/^contained-control$/mu);
+    expect(result.output).not.toContain(`${JSON.stringify(join(workspace, ".ave"))}: No such file or directory`);
+    expect(existsSync(join(workspace, ".ave"))).toBe(false);
   });
 });
 

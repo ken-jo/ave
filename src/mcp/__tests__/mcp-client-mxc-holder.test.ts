@@ -680,11 +680,11 @@ describe("MCP transport selection", () => {
       state.selected = false;
       const programs = installProgramsOnPath(["ave-mcp-fs"], "linux");
       try {
-        state.posixWrap.mockRejectedValue(new Error("posix wrap reached"));
-        await expect(client({ sandboxRoot: "/ave/mcp/fs/sandbox" }).connect()).rejects.toThrow("posix wrap reached");
-        const wrap = state.posixWrap.mock.calls[0]?.[0] as { ownPluginReads: string[]; allowWrite: string[] };
-        expect(wrap.ownPluginReads).toEqual(["/ave/mcp/fs", own]);
-        expect(wrap.allowWrite).toEqual(["/ave/mcp/fs/sandbox"]);
+        state.holderSpawn.mockClear();
+        await expect(client({ sandboxRoot: "/ave/mcp/fs/sandbox" }).connect())
+          .rejects.toThrow("MCP confinement requires a container holder");
+        expect(state.holderSpawn).not.toHaveBeenCalled();
+        expect(state.legacySpawn).not.toHaveBeenCalled();
       } finally {
         await programs.restore();
       }

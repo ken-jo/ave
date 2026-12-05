@@ -1,9 +1,9 @@
 import "../../__tests__/support/trusted-powershell.js";
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
@@ -27,15 +27,13 @@ vi.mock("../../main/managed-child-processes.js", () => ({
 }));
 vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
-  wrapToolCommand: vi.fn(async () => ({ argv: ["shell"], env: {} })),
-  cleanupAsrtSandboxAfterCommand: vi.fn(async () => {}),
   getDefaultSensitiveReadDenyPaths: () => [], getDefaultSensitiveWriteDenyEntries: () => [],
 }));
 // The macOS container launch is native-tested; here it is a controlled supervisor whose completion the test settles.
 const containerLaunch = vi.hoisted(() => ({
   settle: undefined as undefined | ((outcome: {
     code: number | null; timedOut: boolean; cancelled: boolean; rejected: boolean; cleanupUnverified: boolean;
-    grantSent?: boolean; startFailed?: true; transportFailed?: true; runFailed?: boolean; environmentFailed?: boolean; cwdChanged?: true; grantWithheld?: true; failure?: { type: "error"; code: string; message: string };
+    cleanupNotice?: string; grantSent?: boolean; startFailed?: true; transportFailed?: true; runFailed?: boolean; environmentFailed?: boolean; cwdChanged?: true; grantWithheld?: true; failure?: { type: "error"; code: string; message: string };
   }) => void),
   // The final check the route handed the supervisor client, called as the client calls it once the workload is ready.
   authorize: undefined as undefined | ((grant: () => boolean) => Promise<boolean>),
@@ -77,14 +75,8 @@ vi.mock("../../permissions/host-shell-execution-permit.js", async (original) => 
     assertHostShellSpawnDirectoryCurrent: vi.fn(actual.assertHostShellSpawnDirectoryCurrent),
   };
 });
-// Real helper image verification has native tests.
-vi.mock("../../permissions/srt-win-integrity.js", async (original) => ({
-  ...await original<typeof import("../../permissions/srt-win-integrity.js")>(),
-  assertSrtWinSpawnIntegrity: vi.fn(),
-}));
 
 import { forceKillManagedChildProcess } from "../../main/managed-child-processes.js";
-import * as sandbox from "../../permissions/asrt-sandbox.js";
 import { __resetActiveSandboxCapabilityForTest, getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import {
   assertHostShellSpawnDirectory, assertHostShellSpawnDirectoryCurrent, buildHostShellExecutionPermitBinding, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR,
@@ -168,32 +160,13 @@ afterEach(() => {
   setProcessPlatform(HOST_PLATFORM);
 });
 
-// The plain route and the ASRT wrap route ("sandbox"). POSIX shells are never ASRT-wrapped: a requested macOS or Linux
-// shell sandbox runs in its container, whose completion has its own block below. The wrap route is live only for bash
-// on Windows, so it runs on a Windows host, as Windows. PowerShell has no live wrap route: on Windows its startup is
-// pinned only in the MXC container (`isPowerShellStartupPinned`), so a wrapped PowerShell is refused before it spawns.
-function routePlatform(route: "plain" | "sandbox", dialect: "bash" | "powershell"): NodeJS.Platform {
-  if (route === "plain") return dialect === "powershell" ? "darwin" : HOST_PLATFORM;
-  return "win32";
-}
-const ROUTES = HOST_PLATFORM === "win32" ? ["plain", "sandbox"] as const : ["plain"] as const;
-
-describe.each(ROUTES)("%s shell completion", (route) => {
-  describe.each(route === "sandbox" ? ["bash"] as const : ["bash", "powershell"] as const)("%s", (dialect) => {
-    beforeEach(() => { setProcessPlatform(routePlatform(route, dialect)); });
-    const temporaryRoots = new Set<string>();
-    async function start(captureFactory?: () => ToolOutputCapture, failure?: "abort" | "empty" | "sync-throw") {
-      setShellSandboxRequestedAtBoot(route === "sandbox");
-      if (route === "sandbox") setActiveSandboxCapability({
-        kind: "asrt", confidence: "verified", platform: process.platform,
-        reason: "Controlled wrapper", confines: { filesystem: true, process: true, network: true },
-      });
+describe("plain shell completion", () => {
+  describe.each(["bash", "powershell"] as const)("%s", (dialect) => {
+    beforeEach(() => { setProcessPlatform(dialect === "powershell" ? "darwin" : HOST_PLATFORM); });
+    async function start(captureFactory?: () => ToolOutputCapture) {
+      setShellSandboxRequestedAtBoot(false);
       const child = childProcess();
       const controller = new AbortController();
-      if (failure !== undefined) vi.mocked(sandbox.wrapToolCommand).mockImplementationOnce(async () => {
-        if (failure === "abort") controller.abort();
-        return { argv: failure === "empty" ? [] : ["shell"], env: {}, notices: ["narrowing reason"], cleanupCompleted: Promise.resolve({ notice: "quarantine restore location" }) };
-      });
       vi.mocked(spawn).mockImplementation((_command, args) => {
         if (args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) {
           const parser = childProcess();
@@ -203,7 +176,6 @@ describe.each(ROUTES)("%s shell completion", (route) => {
           });
           return parser;
         }
-        if (failure === "sync-throw") throw new Error("native spawn refused");
         return child;
       });
       const tool = dialect === "bash" ? new BashTool() : new PowerShellTool();
@@ -211,105 +183,9 @@ describe.each(ROUTES)("%s shell completion", (route) => {
         cwd: process.cwd(), extraAllowedDirectories: [], metadata: captureFactory ? { toolOutputCaptureFactory: captureFactory } : {}, abortSignal: controller.signal,
       });
       await vi.advanceTimersByTimeAsync(0);
-      if (failure === undefined) expect(child.listenerCount("close")).toBeGreaterThan(0);
-      if (failure === undefined && route === "sandbox" && dialect === "bash") {
-        const env = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env;
-        expect(env?.TMPDIR).toBeTypeOf("string");
-        const temporary = env!.TMPDIR!;
-        expect(env!.TMP).toBe(temporary);
-        expect(env!.TEMP).toBe(temporary);
-        expect(dirname(temporary)).toBe(env!.HOME);
-        expect(basename(temporary)).toMatch(/^shell-tmp-/);
-        expect(readdirSync(temporary)).toEqual([]);
-        expect(temporaryRoots.has(temporary)).toBe(false);
-        temporaryRoots.add(temporary);
-      }
+      expect(child.listenerCount("close")).toBeGreaterThan(0);
       return { child, controller, pending };
     }
-
-    it.runIf(route === "sandbox")("spawns the sandbox helper with the host's state location, not the child's", async () => {
-      vi.stubEnv("LOCALAPPDATA", "C:\\Users\\alice\\AppData\\Local");
-      vi.stubEnv("ProgramData", "C:\\ProgramData");
-      try {
-        vi.mocked(sandbox.wrapToolCommand).mockResolvedValueOnce({
-          argv: ["C:\\helper\\bin\\srt-win.exe", "exec"], env: { localappdata: "C:\\Users\\bob\\AppData\\Local", PROGRAMDATA: "C:\\bob" },
-        });
-        const f = await start();
-        const env = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env ?? {};
-        expect(Object.keys(env).filter((key) => ["LOCALAPPDATA", "PROGRAMDATA"].includes(key.toUpperCase())).sort()).toEqual(["LOCALAPPDATA", "ProgramData"]);
-        expect(env).toMatchObject({ LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local", ProgramData: "C:\\ProgramData" });
-        expect(env.HOME).toBeTypeOf("string");
-        expect(env.HOME).not.toBe(homedir());
-        close(f.child, 0, null);
-        await f.pending;
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
-
-    it.runIf(route === "sandbox")("reports cleanup failure despite an exit-zero child", async () => {
-      vi.mocked(sandbox.wrapToolCommand).mockResolvedValueOnce({
-        argv: ["shell"], env: {}, cleanupCompleted: Promise.resolve({ failure: "cleanup refused" }),
-      });
-      const f = await start();
-      close(f.child, 0, null);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(await f.pending).toMatchObject({ isError: true, metadata: { sandboxCleanupFailed: true } });
-    });
-
-    it.runIf(route === "sandbox").each(["abort", "empty", "sync-throw"] as const)("preserves notices on post-wrap %s", async failure => {
-      const f = await start(undefined, failure);
-      const result = await f.pending;
-      expect(result.isError).toBe(true);
-      expect(result.output).toContain("narrowing reason");
-      expect(result.output).toContain("quarantine restore location");
-    });
-
-    it.runIf(route === "sandbox").each([false, true])("preserves notices on an asynchronous child error with live child=%s", async live => {
-      vi.mocked(sandbox.wrapToolCommand).mockResolvedValueOnce({
-        argv: ["shell"], env: {}, notices: ["narrowing reason"],
-        cleanupCompleted: live ? new Promise<sandbox.SandboxCleanupOutcome>(() => {}) : Promise.resolve({ notice: "quarantine restore location" }),
-      });
-      const f = await start();
-      if (live) Object.assign(f.child, { pid: 999_999, exitCode: null, signalCode: null });
-      f.child.emit("error", new Error("native spawn refused"));
-      await vi.advanceTimersByTimeAsync(0);
-      const result = await f.pending;
-      expect(result.isError).toBe(true);
-      expect(result.output).toContain("narrowing reason");
-      expect(result.output).toContain(live ? t("sandboxPolicy.cleanupPending") : "quarantine restore location");
-      close(f.child, null, "SIGKILL");
-    });
-
-    it.runIf(route === "sandbox").each(["timeout", "cancel"] as const)("settles %s while post-exit cleanup remains pending", async stop => {
-      vi.mocked(sandbox.wrapToolCommand).mockResolvedValueOnce({
-        argv: ["shell"], env: {}, cleanupCompleted: new Promise<sandbox.SandboxCleanupOutcome>(() => {}),
-      });
-      const f = await start();
-      Object.assign(f.child, { pid: 999_999, exitCode: null, signalCode: null });
-      if (stop === "cancel") f.controller.abort();
-      else await vi.advanceTimersByTimeAsync(1_000);
-      await vi.advanceTimersByTimeAsync(0);
-      const result = await f.pending;
-      expect(result).toMatchObject({ isError: true, metadata: { sandboxCleanupFailed: true } });
-      expect(result.output).toContain(t("sandboxPolicy.cleanupPending"));
-      close(f.child, null, "SIGKILL");
-    });
-
-    it.runIf(route === "sandbox")("returns narrowed-write and quarantine notices on an exit-zero result", async () => {
-      const notice = 'Sandbox protected Git entries were moved to quarantine (not deleted): "/project/config" -> "/quarantine/slot/config"';
-      vi.mocked(sandbox.wrapToolCommand).mockResolvedValueOnce({
-        argv: ["shell"], env: {}, notices: ["Project too large to scan; write access narrowed to /project/child"],
-        cleanupCompleted: Promise.resolve({ notice }),
-      });
-      const f = await start();
-      close(f.child, 0, null);
-      await vi.advanceTimersByTimeAsync(0);
-      const result = await f.pending;
-      expect(result.isError).toBe(false);
-      expect(result.output).toContain("write access narrowed to /project/child");
-      expect(result.output).toContain(notice);
-    });
 
     it.each(["close", "error", "timeout", "cancel"] as const)("awaits one artifact publication on %s", async (cause) => {
       const chunks: Buffer[] = [];
@@ -388,7 +264,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
       kind: "asrt", confidence: "verified", platform,
-      reason: "Controlled wrapper", confines: { filesystem: true, process: true, network: true },
+      reason: "Controlled holder", confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate(platform, { state: "available" });
     containerLaunch.settle = undefined;
@@ -488,7 +364,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
   it.each([
     ["cancelled", { code: null, cancelled: true }, "sandboxPolicy.containerShellCancelled"],
     ["timed out", { code: null, timedOut: true }, "sandboxPolicy.containerShellTimedOut"],
-    ["cleanup unverified", { code: null, cleanupUnverified: true }, "sandboxPolicy.containerShellCleanupUnverified"],
+    ["cleanup unverified after a zero exit", { code: 0, cleanupUnverified: true }, "sandboxPolicy.containerShellCleanupUnverified"],
     ["failed start", { code: null, cleanupUnverified: true, startFailed: true }, "sandboxPolicy.containerShellStartFailed"],
     ["lost control channel", { code: null, transportFailed: true, failure: { type: "error", code: "contract", message: "x" } },
       "sandboxPolicy.containerShellTransportFailed"],
@@ -525,7 +401,7 @@ describe("linux container run that lost its launcher", () => {
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
       kind: "asrt", confidence: "verified", platform: "linux",
-      reason: "Controlled wrapper", confines: { filesystem: true, process: true, network: true },
+      reason: "Controlled holder", confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate("linux", { state: "available" });
     containerLaunch.settle = undefined;
@@ -533,13 +409,15 @@ describe("linux container run that lost its launcher", () => {
   });
   afterEach(() => { setContainerShellSubstrate("linux", { state: "unavailable", reason: "shell-start-failed" }); });
 
-  it("names the link when a symlinked protected name withheld a write root", async () => {
+  it("reports both a withheld write root and quarantine after a zero exit", async () => {
     containerLaunch.narrowedWriteRoots = [{ root: "/work", reason: "routing-link", link: "/work/.vscode" }, { root: "/other", reason: "entry-budget" }];
     try {
       const pending = new BashTool().execute({ command: "echo ready", timeoutSeconds: 1 }, { cwd: process.cwd(), extraAllowedDirectories: [], metadata: {} });
       await vi.waitFor(() => expect(containerLaunch.settle).toBeTypeOf("function"));
-      containerLaunch.settle?.({ code: 0, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false });
+      containerLaunch.settle?.({ code: 0, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false, cleanupNotice: "protected entry moved to quarantine" });
       const result = await pending;
+      expect(result.isError).toBe(false);
+      expect(result.output).toContain("protected entry moved to quarantine");
       expect(result.output).toContain(t("sandboxPolicy.containerWriteWithheldLink", { root: "/work", link: "/work/.vscode" }));
       expect(result.output).toContain(t("sandboxPolicy.containerWriteWithheld", { root: "/other" }));
     } finally {
@@ -583,7 +461,7 @@ describe.runIf(HOST_PLATFORM !== "win32").each(["darwin", "linux"] as const)("%s
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
       kind: "asrt", confidence: "verified", platform,
-      reason: "Controlled wrapper", confines: { filesystem: true, process: true, network: true },
+      reason: "Controlled holder", confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate(platform, { state: "available" });
     containerLaunch.settle = undefined;

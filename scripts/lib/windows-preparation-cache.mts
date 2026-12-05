@@ -18,7 +18,7 @@ function canonicalJson(value: unknown): string {
 }
 
 export function windowsPreparationKey(manifest: WindowsPreparationManifest) {
-  return `ave-windows-native-helpers-v3-${createHash("sha256").update(canonicalJson(manifest)).digest("hex")}`;
+  return `ave-windows-native-helpers-v4-${createHash("sha256").update(canonicalJson(manifest)).digest("hex")}`;
 }
 
 async function hashFile(path: string) {
@@ -125,8 +125,6 @@ export async function verifyInstalledWindowsPreparation(root: string, key: strin
 }
 
 type RestoreChecks = {
-  verifyIdentity: (directory: string) => void | Promise<void>;
-  verifyInputs?: () => void | Promise<void>;
   stage?: {
     directory: string;
     install: (readVerified: (file: string) => Buffer, manifestDigest: string) => void;
@@ -138,15 +136,10 @@ export async function restoreWindowsPreparation(
   key: string | undefined,
   required: readonly string[],
   exactHit: boolean,
-  { verifyIdentity, verifyInputs, stage }: RestoreChecks,
+  { stage }: RestoreChecks,
 ): Promise<boolean> {
   const directory = stage?.directory ?? store;
   if (key && exactHit) {
-    try { await verifyInputs?.(); }
-    catch (error) {
-      if (stage) rmSync(directory, { recursive: true, force: true });
-      throw error;
-    }
     try {
       if (!lstatSync(store).isDirectory()) throw new Error("Invalid preparation cache root");
       const { manifest: expected, digest } = readOutputManifest(store);
@@ -160,8 +153,6 @@ export async function restoreWindowsPreparation(
           });
         }
       }
-      await verifyWindowsPreparation(directory, key, required, expected);
-      await verifyIdentity(directory);
       await verifyWindowsPreparation(directory, key, required, expected);
       stage?.install(file => {
         assertExpectedFile(expected.files, file);

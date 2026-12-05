@@ -3002,16 +3002,10 @@ defined by the
 
 Linux containers use a pinned seccomp helper and a native launch canary.
 The shell and holder launchers recheck helper identity and the final socket
-directory mask before starting a process. The Windows account backend
-applies its own filesystem ranking:
-
-- Windows: ASRT ranks the filesystem lists in JavaScript before `srt-win` sees
-  them. A write grant at or beneath a `denyWrite` path is handed to `srt-win`
-  as a read grant, and a grant at or beneath a `credentials.files` entry is
-  dropped. So a workspace or plugin root under one of Ave's write-floor paths
-  is read-only on Windows too, as it already is on macOS and Linux.
-  `windows-sandbox-logic.test.ts` pins this ranking. The NSIS drift guard
-  covers only the `srt-win` Rust sources.
+directory mask before starting a process. On Windows, Ave ranks admitted
+filesystem policy before passing it to MXC.
+A write grant at or beneath a write deny becomes read-only. A grant beneath
+the credential read floor is dropped.
 
 Session, per-command, worker, holder, plugin and bundled-process grants enter
 through one filesystem policy admission function. On Windows its order is
@@ -3073,39 +3067,12 @@ and re-allows only the plugin's own directories. On Linux an extension
 container refuses the plugin roots (`<AVE_HOME>/plugins`,
 `<AVE_HOME>/agent-plugin-data`, `<AVE_HOME>/packages/agent-plugin`) and
 re-allows only its own directories.
-On Windows every confined process, every plugin included, runs as the one
-`srt-sandbox` account: the sandbox confines plugins against the host as
-configured, not against each other. A plugin child and a delegated worker each
-reach their own directories through a holder-PID ACL grant held for that
-process's lifetime, and while it is held every confined process reaches them
-too. Because `srt-win` stamps that ACE on whatever a path resolves to, junctions
-followed, a grant names an outermost envelope root and never a path below one
-that the plugin could re-point, containment is asked on the canonical,
-case-folded form admission uses, and a chosen directory inside `data/` is
-folded into `data/` (decision 66). A hard link the sandbox account could
-already write attributes of inherits a grant on `data/`; one to a file it can
-only read cannot be created (measured, decision 66). By owner decision (2026-10-10) third-party plugins run on Windows on those
-terms, an accepted risk pending an ASRT per-plugin identity
-(`docs/history/plugin-hostapi-protocol-migration.md` §9.8 A2, decision 64). Because
-srt-win relays no stdin and delivers none of the spawn's environment, an `entry`
-plugin child there runs under `cmd.exe` with `ELECTRON_RUN_AS_NODE` on the
-command line, its environment in one argument and Node's symlink-preserving
-flags, and speaks to the host over one loopback connection that both ends
-authenticate, each proving it holds a nonce the child announced on stdout with a
-proof bound to that connection (same document, §2.3, §2.4). A plugin worker, a bundled
-hook and an MCP stdio server run through that same launch as a stdio relay: the
-host sends the program, its arguments, its environment and its directory over
-the authenticated connection, and the relay starts it with a real stdin fed from
-the connection, its stdout and stderr carried by srt-win, and exits with its
-code; each holds its own holder-PID grant for its lifetime. Nothing third-party
-reaches the `cmd.exe` line, a batch file (`.cmd`/`.bat`, or a bare name such as
-`npx` that only one answers) is refused with the reason, and a Windows sandboxed spawn that names neither the
-relay nor `cmd.exe` is refused, because srt-win's PowerShell launch loses stdin,
-environment and exit code alike.
-
-The plain direct Windows hook (`startHook`) has no job owner. The Windows
-relay and grant path must wait for `job-empty` evidence from the `srt-win`
-receipt before releasing the grant, HOME, or wrap.
+Eligible Windows extensions run in MXC holders with their own filesystem
+policy and staging directory. Shell and extension readiness are checked
+separately. Extension containment requires a verified build record. If the
+route is unavailable, an eligible extension can start on the host with
+explicit approval. A failed holder start does not retry on the host.
+See the [Windows extension contract](../design/windows-extension-policy-contract.md).
 
 A plugin root holds two state directories. `data/` is the plugin's own: its
 confined child writes there. `storage/` beside it is host-only: the HostApi
@@ -3227,7 +3194,7 @@ helper such as cntlm or px plus the `resolvesNames` opt-in, which covers a
 proxy named in Settings or the environment and never one a PAC or WPAD answer
 names, since that answer is network input). `resolveProxy` runs at most four
 evaluations at once. SOCKS entries
-are skipped with an `egress-route` audit row (ASRT has no SOCKS client); an
+are skipped with an `egress-route` audit row (the relay accepts HTTP and HTTPS upstream proxies); an
 answer with nothing usable refuses, never falls back to direct. Answers are
 cached per (scheme, host, port) for 45 s (Electron has no proxy-change
 event); an upstream proxy settings write advances the routing generation, clears the cache
@@ -3243,18 +3210,6 @@ Sandboxed processes see only Ave's per-invocation proxy in their environment.
 The upstream and its credentials stay on the host. If a macOS invocation's
 profile may still authorize its relay port after use, that port keeps refusing
 new connections until its quarantine ends.
-
-To regenerate `patches/@anthropic-ai%2Fsandbox-runtime@0.0.80.patch`, save its
-explanatory preamble (everything before the first `diff --git`) and run
-`bun patch @anthropic-ai/sandbox-runtime@0.0.80`. Edit the installed package's
-`dist`, save a copy outside the checkout for comparison, then run
-`bun patch --commit node_modules/@anthropic-ai/sandbox-runtime`. Restore the
-updated preamble ahead of the generated diff and run `bun install --lockfile-only`
-to refresh or verify lockfile metadata for the final patch. In a disposable
-clean checkout with the revised manifest, lockfile and patch, run
-`bun install --frozen-lockfile`, then
-`diff -r <saved-dist> node_modules/@anthropic-ai/sandbox-runtime/dist`;
-no differences prove the patch reproduces the edited distribution.
 
 The boot relay starts with no shared allow list, so the callback decides
 every connection: a plugin worker reaches its own extension's declared
@@ -3326,13 +3281,8 @@ selecting the narrowest match.
 `spawnWorker` is the only host primitive that can establish that worker-backed
 plugin substrate. Workers on every platform talk to their plugin over their own
 stdio (worker stdio control v1 or output-only, host protocol 5); none gets a socket
-or a port. On Windows their filesystem access is
-scoped through a per-worker holder PID ACL grant using ASRT's Windows
-`grantWindowsAcl`/`revokeWindowsAcl` primitives, then the command is wrapped
-through srt-win. The holder command must be launched through a pinned System32
-binary and its lifecycle is part of the worker's confinement proof: if the
-holder exits or errors, the host must revoke grants, unmark the worker, and
-terminate the wrapped worker.
+or a port. Windows extension holders keep their own filesystem policy and
+process lifetime.
 
 ### Ave home boundary and protected-name mechanics
 
@@ -3342,11 +3292,16 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 
 **Windows release-gate record trust.** A packaged Windows build may ship `<resources>/mxc-release-gate/<arch>.json`, the native release gate's record of contract fields 8-13. Boot reads it on the native helper's held local-volume handle and refuses it when any component is a reparse point or when the record, its folder, the resources folder or the install root is owned or writable by a principal other than SYSTEM, Administrators and TrustedInstaller, the writers of the per-machine Program Files install. LEAD decision 2026-11-28, pending owner correction: the record is trusted exactly as far as the install directory, and its ACL may be no weaker than the app payload's. Its payload manifest binds it to the build it was measured on but does not authenticate it against those writers, who can equally replace `app.asar` or the launcher; a per-user install mode would use the user and SYSTEM under the same rule and is not implemented; record signing is an owner option for later. The [extension contract](../design/windows-extension-policy-contract.md) ("Current delivery status") specifies the checks.
 
-**Root deny.** The Windows ACL route stamps an inheritable deny on the root, and the explicit allow on a granted child ranks above it. Linux masks the root with tmpfs and binds the granted children back. macOS denies the subpath and allows the granted children inside it. Host features (preview, document observation) and the write floor keep the per-file rows.
+**Root deny.** Windows containers declare the full Ave home read boundary
+at the roots of their filesystem policy. Linux masks the root with tmpfs and
+binds granted children back. macOS denies the subpath and allows the granted
+children inside it. Host features and the write floor retain per-file rows.
 
-**Windows ACL route for a home directly under the OS profile.** On the ACL route, an Ave home directly under the OS profile (the default `%USERPROFILE%\.ave`) gets no root deny, because a stamp also denies `FILE_DELETE_CHILD` inheritably on the target's parent, and on the profile root that propagates through the whole profile and exceeds the init timeout. Instead each existing top-level child directory that is not wholly re-allowed is denied as its own directory row, so the parent stamp lands on the Ave home. File rows inside those children are dropped; `sessions` and `certs` keep their floor rows; granted grandchildren (a plugin or MCP server directory) are re-opened by their explicit allow exactly as under the relocated root. Each composition (one shell command, one extension or worker child spawn) takes one boundary snapshot: it reads the home's top-level entries once (one readdir, no recursion) and pins the home and each entry that is not wholly re-allowed through the shared non-following path facts, and the floor, session policy, masks, evidence, read/write projections and deny targets of that composition all use it. Nothing is cached across commands or spawns; the next invocation takes a fresh snapshot, and a refusal holds for the rest of its composition. Only a home the native walk reports absent projects no child: a home that is, or lies beneath, a link or any other reparse point (dangling or not), a home that cannot be listed or pinned, and an entry that is a link or any other reparse point or vanishes between listing and pinning all refuse confinement instead of launching with fewer denies. The readdir may list a linked home's target before the refusal, but no linked projection is ever accepted or stamped. Residual set: top-level files of the Ave home stay file rows (see the file-row limit below), and a top-level child created after enumeration is not covered by that projection; the next projection denies it. Entry names are case-folded, so case-distinct siblings in a case-sensitive directory are not supported and no coverage is claimed for them. A relocated Ave home gets the root deny. The [Windows container route](#windows-agent-shells-in-microsoft-execution-containers) declares the full Ave home read boundary at its roots.
-
-Limit of file rows (home dotfiles such as `.gitconfig` and `.npmrc`, and the top-level files of a Windows profile-child Ave home on the ACL route): Linux bind masks and the Windows ACL route's stamps are bound to the file object present at spawn, so a long-lived confined child can read a file the host replaces by rename-over, and on Linux can also write a write-protected one (measured: the mask is a mount on the old file, and the rename detaches it). A file absent at spawn has no object to bind; it is held only by that backend's absent-path handling, which this boundary does not change. macOS seatbelt rules follow the path (measured: a read-denied and a write-protected file both stay denied after the replace). The Windows container's write rule follows the path (measured: still not writable); its read-deny case is stated here only once measured. Per-exec shells re-apply masks and stamps on every spawn.
+Linux bind masks refer to the file present at spawn. A rename-over can detach
+the mask from the replacement for a long-lived confined child. macOS rules
+follow the path. The Windows container's write rule was measured to follow
+the path across replacement. The corresponding read-deny case remains
+unverified.
 
 Absent protected names on Windows (owner decision 2026-11-24): an ACL can
 only deny an existing object, and Ave never creates a placeholder in the
@@ -3393,7 +3348,8 @@ remaining holder claim. While that holder is active, the gate refuses
 consumers of the restored name and the holder checks the name again at
 release. macOS seatbelt patterns cover absent names directly.
 
-**Local memory inference.** Local memory inference uses the Windows system directory for its working directory. The sandbox account already has read access there, so inference needs no ACL grant for its fresh process HOME. The active model is under the denied Ave home models directory and the host streams its verified bytes.
+**Local memory inference.** Windows uses the container route when available.
+The host streams verified model bytes from the Ave model store.
 
 **Privacy helper.** The boot category helper-unavailable means the Windows path-kind or ACL helper did not answer.
 
@@ -3845,8 +3801,7 @@ x64 build, shells used the owner's SID at Low Mandatory Level
 (`S-1-16-4096`), with administrator groups deny-only and no AppContainer or
 restricted SIDs. Ranked MXC filesystem grants and denies confine reads and
 writes. Boot validation requires BaseContainer.
-Low integrity alone does not prove read confinement. The `srt-win` account's
-SID-keyed ACE stamps and WFP filters serve plugin confinement, not MXC shells.
+Low integrity alone does not prove read confinement.
 Egress uses MXC network
 policy plus `runtimeConfig.networkProxy` to the invocation's loopback relay
 (DNS exception below). `ingress.default: "allow"` requests private-network
@@ -4022,7 +3977,7 @@ in its directory.
 
 - **Filesystem.** A container working directory inside the runtime root is
   refused, except the launch's own issued HOME (matched by path and file identity).
-  The per-command ASRT lists are ranked for MXC
+  The per-command filesystem lists are ranked for MXC
   (`rankAdmittedMxcFilesystem`): the protected read floor drops grants not under a
   pierce, a user's read deny drops every grant beneath it and refuses a launch
   whose pierce it covers, a write grant under a `denyWrite` path becomes read-only, a deny
@@ -4096,7 +4051,7 @@ in its directory.
   proxy listener (`egress-invocation-listener.ts`). The request scopes the
   proxy endpoint to that port with `egress.default: "deny"` and
   `hostLoopback: "allow"`. The listener forwards
-  to ASRT's proxy and stamps the command's egress token on every request it
+  to Ave's egress relay and stamps the command's egress token on every request it
   forwards, replacing any `Proxy-Authorization` the client sent, so refusals
   are attributed to the command that made them. It refuses loopback and
   unspecified destinations in any numeric spelling, IPv4-mapped and
@@ -4473,99 +4428,9 @@ group rather than by the user. Admission (`assertCodexLocations` in
    depend on the token's default owner. Write access there is judged by the
    access entries, not by the owner.
 
-Two other places create or protect owner-sensitive objects themselves, each
-with its own owner rule:
+Upgrade and uninstall do not remove [legacy sandbox state](../guides/windows-setup.md#5-windows-specific-features).
+Legacy deny entries remain recognized during home privacy checks.
 
-- **The Windows sandbox helper copy is created with its final security
-  descriptor.** `prepareSrtWinExecutable` in
-  `src/permissions/srt-win-integrity.ts` picks a random, unpublished
-  `%TEMP%/ave-srt-win-<random>/bin/srt-win.exe` path. One PowerShell step creates
-  the outer directory with the token user as owner and a protected DACL: full control
-  for the user, read and execute for SYSTEM, `S-1-5-32-544` and `S-1-5-32-545`.
-  It writes `owner.json` there with the host PID and process start time before
-  creating `bin` with the same DACL and an empty `srt-win.exe` inside it. The
-  marker and image are each created with their own descriptor, and each owner is
-  read on the creation handle. Anything already at either directory path, a link
-  included, refuses creation. No step changes the owner or DACL of an object that
-  already exists. The image's
-  bytes are written only after that step. If it fails, the step removes what it
-  made; a later failure removes the copy without following a link.
-  The write-deny target is `bin`, so its parent's inheritable delete-child deny
-  lands on the private outer directory, never `%TEMP%`. Grants inside or writable
-  grants covering that outer directory are refused. Session reset or holder
-  release removes the deny when its final hold ends. A dead holder leaves its
-  ACE until a later native ACL operation prunes its tracked hold.
-  The session reset spawns this copy to revoke and restore the session's ACEs.
-  The quit sequences (`runAppShutdownCleanup` on a clean, failed or timed-out
-  quit, and `runIncompleteBootShutdown`) await `releaseAsrtSandboxForExit` after
-  their confined children are down and before the host closes. The release
-  follows srt-win's own outcome (carried ASRT patch part 12). It fails when
-  srt-win did not run, exited non-zero (srt-win leaves a path it could not
-  release out of its JSON), or answered a status outside its `AceRelease` set.
-  The quit is then `failed` and the runtime keeps the session for a retry.
-  `revoked`, `stillHeld`, `downgraded`, `relocated` and `noRow` are completed
-  releases, as are `restored` and `alreadyOriginal`. `mismatch` and `missing`
-  mean srt-win already dropped the holder row, so a retry would change nothing. They do not fail the quit; Ave logs
-  their counts per step, without paths. A mismatched object's ACE is left as
-  it was, so a deny there stays fail-closed, and the next boot's ACL recovery
-  handles leftovers.
-  Plugin and worker grant release and rollback require a successful native exit
-  and a cleanup result for every admitted volume serial and file ID. The
-  revoker uses the holder's ledger and locates moved grants by file ID. It
-  reports the identity only after verifying it on the ACL handle, including
-  after relocation. Missing, contradictory, or unverified results seal
-  the session against further confinement until
-  the quit reset (in practice, until restart); confined children already
-  running are not stopped.
-  At the first helper preparation, the Windows sweep also reclaims partial copies
-  whose names have the generated hexadecimal suffix. The directories must
-  pass the same ownership and DACL checks as a complete copy and may contain
-  only plain entries from the existing layouts. A surviving marker must name
-  a dead owner, and a surviving image must pass the existing sharing check.
-  The copy's `exit` handler, registered at import and so run before the
-  runtime's own, removes the copy only after a successful release. It shares
-  its one-attempt disposer with test teardown.
-  Otherwise it keeps the copy and writes one line to stderr, since the file log
-  is closed by then. The runtime's `exit` handler then retries the release with
-  the copy still present, the next boot's sweep removes the copy, and ACL
-  recovery remains the fallback for a crash.
-  That recovery runs as `srt-win acl recover --json` (carried ASRT patch part
-  13) at the next initialize that starts an srt-win session. It does not run
-  on the Windows proxy-only path (`windows.externalConfinement`), which sets
-  up no session ACLs. Every srt-win acl command runs the same recovery, so
-  when another live Ave process's acl command recovered first, this run
-  reports 0. The counts went to that process instead, and they reach its log
-  only when its own initialize recover found them. Ave logs the counts,
-  without paths, at INFO when it pruned a dead holder or revoked an ACE. It also warns when a previous
-  session's ACEs had to be revoked, so a crash leftover is visible without
-  `SRT_DEBUG`.
-  Some exits skip the quit sequences and rely on that `exit` handler path:
-  `--plugin-smoke` ends with `app.exit()`, and a desktop GUI boot failure quits
-  before services exist, where `before-quit` returns early.
-  Signals: the headless host claims SIGINT and SIGTERM
-  (`claimAsrtSignalRelease`) before the runtime initializes, so the runtime
-  registers no signal reset and the host's handler runs the quit sequence.
-  While that cleanup runs, the host keeps a listener that only reports
-  "shutdown already in progress", so a repeated signal cannot end the process
-  before the release; without a listener the process would end with no `exit`
-  event at all.
-  In the desktop app the runtime's own signal handler still resets it as soon
-  as the signal arrives, before children are drained. Any later reset, including
-  the one in a quit sequence, finds no ACL session left to release.
-  The stale-copy sweep checks both directory owners and DACLs and accepts the
-  earlier layouts with the marker inside `bin` or both files in the outer
-  directory. Partial copies and the marker-first layout require a generated
-  32-hex name and singly linked files. Allocation and the sweep use the same
-  Windows process creation time as decimal UTC ticks. The sweep requires a
-  valid marker and compares the full stamp exactly for a live PID. A different
-  stamp identifies PID reuse.
-  For new copies, exit and startup remove the image, `bin`, marker and outer
-  directory in that order, without recursion. If the last removal fails, the
-  sweep leaves the empty outer directory alone. A sandbox-account ACE found on
-  the temporary root emits
-  `srt-win-temp-root-acl-owner-action-required`; the sweep never edits that ACL.
-  Any remaining legacy ACE requires owner-approved inspection and repair of the
-  exact explicit ACE or its inheritance source, with active holders accounted for.
 - **Private storage boundaries are protected at creation.**
   On Windows, boot creates `AVE_HOME` and the `secrets`,
   `subscription-runtimes`, `keys`, `certs`, `config` and `runtime` boundaries with
@@ -4596,8 +4461,7 @@ with its own owner rule:
     auth header is dropped on a cross-origin redirect. uv's digest check still
     applies to the downloaded archive.
   - No sandbox grant names `runtime` itself, so a grant entry left by a
-    crash never lands on the boundary's own DACL. The sandbox account
-    crosses the owner-only boundary through bypass-traverse.
+    crash does not land on the boundary's own DACL.
     - A bundled program inside `runtime` (an MCP server or hook) is granted
       read on the children it needs: `runtime\uv`, or its env root's
       `venv` and `python`.
@@ -4632,11 +4496,8 @@ with its own owner rule:
   `bootstrap()`, under the lock, runs the full protection and seals the result.
   RootSafe, OwnerOnly, the extra-principal list and the configuration read
   verification evaluate allow entries only. A deny entry never grants access,
-  so it cannot let another principal in. srt-win confines its sandbox account
-  with them: at init it stamps an inheritable FILE_DELETE_CHILD deny on the
-  home root (the parent of each denied home path) and a deny on each denied
-  path, `config` among them, and removes them at quit. Ave never names such an
-  entry in its `/remove` guidance. Protected-root repair keeps the original deny
+  so it cannot let another principal in. Ave preserves existing legacy deny entries
+  and excludes them from its removal guidance. Protected-root repair keeps the original deny
   ACEs in order. Repair leaves an owner-only boundary as it is, and the
   workspace rewrite keeps an inherited deny. A boundary Repair recreates, or a
   runtime root it claims from Administrators, starts as `D:P` owner-only.
@@ -4781,7 +4642,7 @@ with its own owner rule:
   A certificate already stale before the syscall is verified again from fresh
   DACL facts, as a read would: a root's ChangeTime also moves when an entry is
   created in it (a first boot creates its folders after the first configuration
-  read) or when srt-win stamps its deny. The write proceeds only when that
+  read) or its access-control entries change. The write proceeds only when that
   verification passes on the same certified objects.
   A changed identity, ancestor or other boundary refuses re-keying. Async callback
   completion never re-keys a certificate. Foreign changes after the immediate

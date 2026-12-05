@@ -19,7 +19,6 @@ import {
   initializeAsrtSandbox,
   isAsrtSandboxActive,
   isOfflineHolderConfinementActive,
-  isOfflineProcessConfinementActive,
   isPluginWorkerConfinementActive,
   isShellSandboxActive,
   resetAsrtSandbox,
@@ -72,7 +71,7 @@ describe("scoped sandbox gates", () => {
       await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
       expect(isAsrtSandboxActive()).toBe(true);
       expect(isPluginWorkerConfinementActive()).toBe(false);
-      expect(isOfflineProcessConfinementActive()).toBe(false);
+      expect(isOfflineHolderConfinementActive()).toBe(false);
     } finally {
       linuxRoute.on = false;
     }

@@ -2,23 +2,21 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("node:child_process", { spy: true });
+
 vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
-  wrapToolCommand: vi.fn(async (command: string, options: { binShell: string }) => ({
-    argv: [options.binShell, "-c", command],
-    env: { ...process.env },
-  })),
-  cleanupAsrtSandboxAfterCommand: vi.fn(async () => {}),
   getDefaultSensitiveReadDenyPaths: () => [],
   getDefaultSensitiveWriteDenyEntries: () => [],
 }));
 
 import * as shellResolver from "../../lib/shell-resolver.js";
 import * as windowsJobLauncher from "../../main/windows-job-launcher.js";
-import { wrapToolCommand } from "../../permissions/asrt-sandbox.js";
+import * as childProcess from "node:child_process";
 import { BashTool, backgroundShellManager, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
-import { preparedSandboxBootstrap } from "../prepared-shell-invocation.js";
+import { preparedShellCommand } from "../prepared-shell-invocation.js";
+import { existsSync } from "node:fs";
 
 const COMMAND = 'values=(alpha beta); read -r value <<< "${values[1]}"; printf "%s" "$value"';
 const context = () => ({ hostShellExecutionPlan: getHostShellExecutionPlan(), cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "bash-dialect" } });
@@ -51,15 +49,16 @@ describe("Bash dialect across execution paths", () => {
     expect(output).toBe("beta");
   });
 
-  it("fails before wrapping when Bash is unavailable", async () => {
+  it("fails before spawning when Bash is unavailable", async () => {
     vi.spyOn(shellResolver, "resolveShell").mockImplementationOnce(() => {
       throw new shellResolver.ShellMismatchError("The bash tool requires Bash.");
     });
-    vi.mocked(wrapToolCommand).mockClear();
+    const spawn = vi.mocked(childProcess.spawn);
+    spawn.mockClear();
     const result = await new BashTool().execute({ command: COMMAND }, context());
     expect(result.isError).toBe(true);
     expect(result.output).toContain("requires Bash");
-    expect(wrapToolCommand).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it.skipIf(process.platform !== "win32").each(["wsl", "unknown"] as const)("rejects %s background execution before creating a handle", async (windowsFlavor) => {
@@ -81,13 +80,13 @@ describe("Bash dialect across execution paths", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.skipIf(process.platform === "win32")("passes the same Bash interpreter into the sandbox wrapper", async () => {
+  it.skipIf(process.platform === "win32")("releases prepared Bash resources if the POSIX container route is unavailable", async () => {
     const prepared = prepareSandboxFixture(COMMAND, context().cwd);
-    const bootstrap = preparedSandboxBootstrap(prepared);
+    const home = preparedShellCommand(prepared).homePath;
+    if (home === undefined) throw new Error("Expected a prepared sandbox HOME");
+    expect(existsSync(home)).toBe(true);
     const result = await spawnWithSandbox(COMMAND, context().cwd, [context().cwd], 15, prepared);
-    expect(wrapToolCommand).toHaveBeenLastCalledWith(bootstrap,
-      expect.objectContaining({ binShell: shellResolver.resolveShell("bash").cmd }));
-    expect(result.isError).toBe(false);
-    expect(result.output).toBe("beta");
+    expect(result).toMatchObject({ isError: true, metadata: { isolation: "unavailable" } });
+    expect(existsSync(home)).toBe(false);
   });
 });

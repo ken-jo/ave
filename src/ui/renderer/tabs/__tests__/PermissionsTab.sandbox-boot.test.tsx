@@ -129,33 +129,19 @@ describe("PermissionsTab — boot sandbox outcome notice", () => {
   });
 
   it.each([
-    ["windows-sandbox-missing", "inputActionBar.sandboxCauseWindowsSandboxMissing"],
-    ["windows-sandbox-integrity-failed", "permissionsTab.osSandboxWindowsHelperIntegrityError"],
-  ])("shows the repair notice for boot cause %s", async (cause, key) => {
-    installApi({ action: "degrade", reason: "degrade-windows-not-installed", onSignal: "default-settings", causes: [cause] });
-    await renderTab();
-    expect(screen.getByTestId("os-sandbox-boot-degraded-detail")).toHaveTextContent(t(key));
-    expect(document.body).not.toHaveTextContent("Windows 샌드박스 설정(srt-win)이 완료되지 않음");
-  });
-
-  it("says the sandbox did not start and directs dependency diagnostics to the log", async () => {
-    installApi({
-      action: "degrade",
-      reason: "degrade-windows-not-installed",
-      onSignal: "default-settings",
-      causes: ["windows-setup-incomplete"],
-    });
+    ["degrade-default-cannot-activate", "dependency-check-failed", "permissionsTab.osSandboxDiagnosticHint"],
+    ["degrade-windows-init-failed", "init-failed", "permissionsTab.osSandboxInitFailedHint"],
+  ])("shows the recovery notice for %s", async (reason, cause, key) => {
+    installApi({ action: "degrade", reason, onSignal: "default-settings", causes: [cause] });
     await renderTab();
 
     expect(screen.getByTestId("os-sandbox-boot-degraded")).toBeInTheDocument();
-    expect(screen.getByTestId("os-sandbox-boot-degraded-detail")).toHaveTextContent(
-      "진단",
-    );
+    expect(screen.getByTestId("os-sandbox-boot-degraded-detail")).toHaveTextContent(t(key));
     expect(document.body.textContent).not.toContain("cred=false");
     expect(screen.getByTestId("sandbox-off-status")).toHaveTextContent("샌드박스 꺼짐");
   });
 
-  it("tells a Windows start failure apart from a missing install, without the raw cause", async () => {
+  it("distinguishes a Windows start failure from diagnostics without showing the raw cause", async () => {
     installApi({
       action: "degrade",
       reason: "degrade-windows-init-failed",

@@ -7,35 +7,14 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getManagedChildProcessCount } from "../../main/managed-child-processes.js";
 import type { ToolExecutionResult } from "../base.js";
 
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
-  wrapToolCommand: vi.fn(async (command: string) => ({
-    argv: ["/bin/bash", "-c", command],
-    env: { ...process.env },
-  })),
-  cleanupAsrtSandboxAfterCommand: vi.fn(async () => {}),
-  getDefaultSensitiveReadDenyPaths: () => [],
-  getDefaultSensitiveWriteDenyEntries: () => [],
-}));
-
-import { BashTool, spawnWithSandbox } from "../shell-tools.js";
-import { cleanupAsrtSandboxAfterCommand } from "../../permissions/asrt-sandbox.js";
-import { prepareSandboxFixture } from "./support/prepared-shell.js";
+import { BashTool } from "../shell-tools.js";
 
 describe.skipIf(process.platform === "win32")("foreground shell deadline settlement", () => {
-  it.each([
-    ["plain", "timeout"],
-    ["plain", "cancel"],
-    ["sandbox", "timeout"],
-    ["sandbox", "cancel"],
-    ["plain", "complete"],
-    ["sandbox", "complete"],
-  ] as const)("settles %s %s after the root exits with a detached pipe holder", async (route, stop) => {
+  it.each(["timeout", "cancel", "complete"] as const)("settles %s after the root exits with a detached pipe holder", async (stop) => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "ave-shell-deadline-")));
     const controller = new AbortController();
     const exitedPids = new Set<number>();
     const trackedBefore = getManagedChildProcessCount();
-    const cleanupCalls = vi.mocked(cleanupAsrtSandboxAfterCommand).mock.calls.length;
     // Fixture-owned PIDs self-expire even if explicit cleanup is interrupted.
     writeFileSync(join(dir, "child.cjs"), `
       const { spawn } = require("node:child_process");
@@ -48,7 +27,6 @@ describe.skipIf(process.platform === "win32")("foreground shell deadline settlem
           process.stderr.write("late stderr\\n");
         }, ${stop === "complete" ? 500 : 8_000});
       } else {
-        writeFileSync("profile.path", process.env.HOME);
         process.stdout.write("root stdout\\n");
         process.stderr.write("root stderr\\n");
         spawn(process.execPath, [__filename, "holder"], {
@@ -57,11 +35,9 @@ describe.skipIf(process.platform === "win32")("foreground shell deadline settlem
       }
     `);
     const timeoutSeconds = stop === "timeout" ? 1 : 60;
-    const pending = route === "plain"
-      ? new BashTool().execute({ command: "node child.cjs", timeoutSeconds }, {
-        cwd: dir, extraAllowedDirectories: [], metadata: {}, abortSignal: controller.signal,
-      })
-      : spawnWithSandbox("node child.cjs", dir, [dir], timeoutSeconds, prepareSandboxFixture("node child.cjs", dir), controller.signal);
+    const pending = new BashTool().execute({ command: "node child.cjs", timeoutSeconds }, {
+      cwd: dir, extraAllowedDirectories: [], metadata: {}, abortSignal: controller.signal,
+    });
     let result: ToolExecutionResult | undefined;
     void pending.then((value) => { result = value; });
     try {
@@ -94,11 +70,6 @@ describe.skipIf(process.platform === "win32")("foreground shell deadline settlem
         expect(result?.metadata?.[stop === "timeout" ? "timedOut" : "aborted"]).toBe(true);
         // Releasing inherited pipes must not broaden the owned process group.
         expect(process.kill(holderPid, 0)).toBe(true);
-      }
-      if (route === "sandbox") {
-        const profile = readFileSync(join(dir, "profile.path"), "utf8");
-        expect(existsSync(profile)).toBe(false);
-        expect(vi.mocked(cleanupAsrtSandboxAfterCommand).mock.calls.length).toBe(cleanupCalls + 1);
       }
     } finally {
       controller.abort();

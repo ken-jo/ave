@@ -4,42 +4,20 @@ import { appendFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { duplexPair, PassThrough, Writable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { cleanupAsrtSandboxAfterCommand } from '../../../permissions/asrt-sandbox.js';
+import { PassThrough, Writable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from '../../../__tests__/support/deferred.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
-import type { ConfinedChildSpec } from '../../../permissions/confined-child.js';
-import { parseChildLaunchArgs } from '../../../plugins/isolation/child-loopback-link.js';
-import { TOOL_TIMEOUT_POLICY } from '../../../shared/tool-timeout-policy.js';
-import { forceKillManagedChildProcess, retainUnterminatedChildProcess } from '../../managed-child-processes.js';
 import { runInferenceChild } from '../inference-child.js';
 import { MAX_INFERENCE_TASK_BYTES } from '../inference-request.js';
 import { assertLocalEmbeddingRuntime } from '../local-runtime.js';
 import { MODEL_FILES } from '../model-manifest.js';
 
-const { spawn, grant, createHome, connectLoopback, offline, linuxOffline, holderRoute } = vi.hoisted(() => ({
-  spawn: vi.fn<(spec: ConfinedChildSpec) => unknown>(), grant: vi.fn(), createHome: vi.fn(), connectLoopback: vi.fn(),
-  offline: vi.fn(), linuxOffline: vi.fn(), holderRoute: { on: false },
+const { offline, linuxOffline, holderRoute } = vi.hoisted(() => ({
+  offline: vi.fn(), linuxOffline: vi.fn(), holderRoute: { on: true },
 }));
-vi.mock('../../../permissions/confined-child.js', () => ({
-  spawnConfinedChild: spawn, NODE_PRESERVE_SYMLINK_FLAGS: [], srtWinTargetEnv: (_base: unknown, extra: unknown) => extra,
-}));
-vi.mock('../../../plugins/isolation/child-loopback-link.js', async importOriginal => ({
-  ...await importOriginal<typeof import('../../../plugins/isolation/child-loopback-link.js')>(),
-  connectToAnnouncedChild: connectLoopback,
-}));
-vi.mock('../../../permissions/windows-acl-grant-holder.js', () => ({ holdWindowsFilesystemGrant: grant }));
-vi.mock('../../../permissions/sandbox-process-home.js', () => ({
-  createSandboxProcessHome: createHome,
-  isSandboxHomeUnavailable: (error: unknown) => (error as { code?: unknown } | undefined)?.code === 'sandbox-home-unavailable',
-}));
-vi.mock('../../../permissions/asrt-sandbox.js', () => ({ cleanupAsrtSandboxAfterCommand: vi.fn(), isOfflineHolderConfinementActive: () => holderRoute.on }));
+vi.mock('../../../permissions/asrt-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => holderRoute.on }));
 vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnSeatbeltOfflineHolder: offline, spawnLinuxOfflineHolder: linuxOffline }));
-vi.mock('../../managed-child-processes.js', () => ({
-  forceKillManagedChildProcess: vi.fn(),
-  retainUnterminatedChildProcess: vi.fn(),
-}));
 vi.mock('../local-runtime.js', () => ({ assertLocalEmbeddingRuntime: vi.fn() }));
 vi.mock('../model-manifest.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../model-manifest.js')>();
@@ -59,12 +37,9 @@ const REQUEST_FRAME = Buffer.concat([REQUEST_PREFIX, TASK_BYTES, ...MODEL_BYTES]
 
 beforeEach(async () => {
   setProcessPlatform('darwin');
-  spawn.mockReset();
-  connectLoopback.mockReset();
+  holderRoute.on = true;
   offline.mockReset();
   linuxOffline.mockReset();
-  vi.mocked(forceKillManagedChildProcess).mockReset();
-  vi.mocked(retainUnterminatedChildProcess).mockReset();
   folder = await mkdtemp(join(tmpdir(), 'inference-stream-'));
   for (const file of MODEL_FILES) writeFileSync(join(folder, file.name), Buffer.alloc(file.bytes));
 });
@@ -77,7 +52,7 @@ afterEach(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-function serveReply(beforeWrite?: (received: number) => void, autoClose = true) {
+function serveReply(beforeWrite?: (received: number) => void) {
   let received = 0;
   const stdout = new PassThrough();
   const completed = vi.fn();
@@ -88,7 +63,6 @@ function serveReply(beforeWrite?: (received: number) => void, autoClose = true) 
       if (received === REQUEST_FRAME.length) {
         completed();
         stdout.write('{"kind":"result","value":"embedded"}\n');
-        if (process.platform === 'win32' && autoClose) setImmediate(() => child.emit('close'));
       }
       callback();
     },
@@ -97,32 +71,13 @@ function serveReply(beforeWrite?: (received: number) => void, autoClose = true) 
     stdin, stdout, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
   });
   child.kill.mockImplementation(() => child.emit('close'));
-  spawn.mockResolvedValue({ child });
-  linuxOffline.mockResolvedValue({
+  const holder = {
     process: { ...child, completion: new Promise(() => {}) },
-    release: async () => { child.kill(); },
-  });
-  return { child, completed };
-}
-
-function launchWindowsReply() {
-  setProcessPlatform('win32');
-  vi.stubEnv('SystemRoot', 'C:/Windows');
-  const cleanupHome = vi.fn(async () => {});
-  createHome.mockReturnValue({ env: {}, cleanup: cleanupHome });
-  const { child } = serveReply(undefined, false);
-  const [socket, peer] = duplexPair();
-  onTestFinished(() => { socket.destroy(); peer.destroy(); });
-  peer.pipe(child.stdin);
-  child.stdout.pipe(peer);
-  connectLoopback.mockResolvedValueOnce(socket);
-  spawn.mockImplementationOnce(async spec => {
-    spec.onWrapped?.();
-    return { child };
-  });
-  const stopping = deferred<void>();
-  socket.once('close', () => stopping.resolve());
-  return { child, cleanupHome, stopping: stopping.promise };
+    release: vi.fn(async () => { child.kill(); }),
+  };
+  offline.mockResolvedValue(holder);
+  linuxOffline.mockResolvedValue(holder);
+  return { child, completed, holder };
 }
 
 describe('inference model stream', () => {
@@ -162,7 +117,7 @@ describe('inference model stream', () => {
 
     it('observes a spawn rejection on the third microtask', async () => {
       const failure = new Error('launcher unavailable');
-      (platform === "linux" ? linuxOffline : spawn).mockRejectedValueOnce(failure);
+      (platform === "linux" ? linuxOffline : offline).mockRejectedValueOnce(failure);
       const rejected = vi.fn();
       const request = runInferenceChild(folder, TASK, new AbortController().signal).catch(rejected);
 
@@ -177,19 +132,16 @@ describe('inference model stream', () => {
     it('returns a rejected promise with the reason from an already aborted signal', async () => {
       const reason = new Error('cancelled before inference');
       await expect(runInferenceChild(folder, TASK, AbortSignal.abort(reason))).rejects.toBe(reason);
-      expect(spawn).not.toHaveBeenCalled();
+      expect(offline).not.toHaveBeenCalled();
+      expect(linuxOffline).not.toHaveBeenCalled();
     });
   });
 
-  it.each(['linux', 'darwin', 'win32'] as const)('settles cancellation on %s while the launcher is still open', async platform => {
+  it.each(['linux', 'darwin'] as const)('settles cancellation on %s while holder release is pending', async platform => {
     setProcessPlatform(platform);
-    vi.stubEnv('SystemRoot', 'C:/Windows');
-    const cleanupHome = vi.fn();
-    createHome.mockReturnValue({ env: {}, cleanup: cleanupHome });
-    const { child } = serveReply();
-    const [socket, peer] = duplexPair();
-    connectLoopback.mockResolvedValue(socket);
-    child.kill.mockReturnValue(false);
+    const { holder } = serveReply();
+    const release = deferred<void>();
+    holder.release.mockReturnValueOnce(release.promise);
     const controller = new AbortController();
     const outcome = vi.fn();
     const request = runInferenceChild(folder, TASK, controller.signal).catch(outcome);
@@ -198,116 +150,33 @@ describe('inference model stream', () => {
       controller.abort();
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(outcome).toHaveBeenCalledWith(new Error('Memory worker cancelled'));
-      expect(cleanupHome).not.toHaveBeenCalled();
+      expect(holder.release).toHaveBeenCalledOnce();
     } finally {
-      child.emit('close');
+      release.resolve();
       await request;
-      socket.destroy();
-      peer.destroy();
     }
   });
 
-  it('keeps Windows helper disposal behind launcher close and sandbox cleanup', async () => {
-    const { child, cleanupHome, stopping } = launchWindowsReply();
-    const cleanupCommand = deferred<void>();
-    const removed = deferred<void>();
-    cleanupHome.mockReturnValueOnce(removed.promise);
-    vi.mocked(cleanupAsrtSandboxAfterCommand).mockReturnValueOnce(cleanupCommand.promise);
-    const disposeHelper = vi.fn();
-    const disposal = runInferenceChild(folder, TASK, new AbortController().signal).finally(disposeHelper);
-    try {
-      await stopping;
-      // Let the result promise propagate while the launcher is still open.
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(disposeHelper).not.toHaveBeenCalled();
-      expect(cleanupHome).not.toHaveBeenCalled();
-      child.emit('close');
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(cleanupHome).not.toHaveBeenCalled();
-      expect(disposeHelper).not.toHaveBeenCalled();
-      cleanupCommand.resolve();
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(cleanupHome).toHaveBeenCalledOnce();
-      expect(cleanupHome).toHaveBeenCalledWith({ waitForRemoval: true });
-      expect(disposeHelper).not.toHaveBeenCalled();
-    } finally {
-      child.emit('close');
-      cleanupCommand.resolve();
-      removed.resolve();
-      await disposal;
-    }
-    expect(disposeHelper).toHaveBeenCalledOnce();
-  });
-
-  it('bounds a successful Windows reply when termination fails and releases resources after a late close', async () => {
-    const { child, cleanupHome, stopping } = launchWindowsReply();
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const request = runInferenceChild(folder, TASK, new AbortController().signal);
-    const outcome = expect(request).rejects.toThrow('Inference launcher cleanup did not complete');
-    await stopping;
-    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsInferenceLauncherStopMs);
-    await outcome;
-    expect(retainUnterminatedChildProcess).toHaveBeenCalledWith(child, 'memory-map-inference');
-    expect(forceKillManagedChildProcess).toHaveBeenCalledOnce();
-    expect(cleanupHome).not.toHaveBeenCalled();
-    child.emit('close');
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(cleanupHome).toHaveBeenCalledOnce();
-  });
-
-  it('drains retained pipes for a bounded time after the Windows launcher exits', async () => {
-    const { child, cleanupHome, stopping } = launchWindowsReply();
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    child.stdout.once('close', () => child.emit('close'));
-    const request = runInferenceChild(folder, TASK, new AbortController().signal);
-    await stopping;
-    child.emit('exit', 0, null);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(child.stdout.destroyed).toBe(false);
-    expect(cleanupHome).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.windowsInferenceLauncherPipeDrainMs);
-    await expect(request).resolves.toBe('embedded');
-    expect(child.stdout.destroyed).toBe(true);
-    expect(child.stderr.destroyed).toBe(true);
-    expect(forceKillManagedChildProcess).not.toHaveBeenCalled();
-    expect(cleanupHome).toHaveBeenCalledOnce();
-  });
-
-  it('cancels a Windows reply while containment cleanup is pending', async () => {
-    const { child, cleanupHome, stopping } = launchWindowsReply();
+  it('cancels a request whose holder finishes starting after cancellation', async () => {
+    const { holder } = serveReply();
+    const starting = deferred<typeof holder>();
+    offline.mockReturnValueOnce(starting.promise);
     const controller = new AbortController();
     const request = runInferenceChild(folder, TASK, controller.signal);
     const outcome = expect(request).rejects.toThrow('Memory worker cancelled');
-    await stopping;
     controller.abort();
+    expect(holder.release).not.toHaveBeenCalled();
+    starting.resolve(holder);
     await outcome;
-    expect(cleanupHome).not.toHaveBeenCalled();
-    child.emit('close');
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(cleanupHome).toHaveBeenCalledOnce();
+    expect(holder.release).toHaveBeenCalledOnce();
   });
 
-  it('preserves the Windows handshake failure while the launcher is still open', async () => {
-    setProcessPlatform('win32');
-    vi.stubEnv('SystemRoot', 'C:/Windows');
-    const cleanupHome = vi.fn(async () => {});
-    createHome.mockReturnValue({ env: {}, cleanup: cleanupHome });
-    const { child } = serveReply(undefined, false);
-    child.kill.mockReturnValue(false);
-    const failure = new Error('Fixture handshake failed');
-    connectLoopback.mockRejectedValueOnce(failure);
-    const outcome = vi.fn();
-    const request = runInferenceChild(folder, TASK, new AbortController().signal).catch(outcome);
-    try {
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(outcome).toHaveBeenCalledWith(failure);
-      expect(cleanupHome).not.toHaveBeenCalled();
-    } finally {
-      child.emit('close');
-      await request;
-      await new Promise<void>(resolve => setImmediate(resolve));
-    }
-    expect(cleanupHome).toHaveBeenCalledOnce();
+  it('preserves the holder startup failure and opens no other route', async () => {
+    const failure = new Error('Fixture holder startup failed');
+    offline.mockRejectedValueOnce(failure);
+    await expect(runInferenceChild(folder, TASK, new AbortController().signal)).rejects.toBe(failure);
+    expect(offline).toHaveBeenCalledOnce();
+    expect(linuxOffline).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -315,8 +184,6 @@ describe('inference model stream', () => {
     { platform: 'linux', holder: linuxOffline },
   ] as const)('streams inference through the proven $platform offline holder at the entry shared by attended and headless runs', async ({ platform, holder }) => {
     setProcessPlatform(platform);
-    holderRoute.on = true;
-    onTestFinished(() => { holderRoute.on = false; });
     vi.stubEnv('NODE_CHANNEL_FD', '3');
     const { child, completed } = serveReply();
     const requestWrite = vi.spyOn(child.stdin, 'write');
@@ -336,8 +203,6 @@ describe('inference model stream', () => {
     expect(completed).toHaveBeenCalledOnce();
     expect(Buffer.concat(requestWrite.mock.calls.map(([chunk]) => chunk as Buffer))).toEqual(REQUEST_FRAME);
     expect(holder.mock.calls[0]?.[0].baseEnv).not.toHaveProperty('NODE_CHANNEL_FD');
-    expect(spawn).not.toHaveBeenCalled();
-    expect(connectLoopback).not.toHaveBeenCalled();
     expect(holder === linuxOffline ? offline : linuxOffline).not.toHaveBeenCalled();
     expect(holder).toHaveBeenCalledWith(expect.objectContaining({ label: 'memory-map-inference', command: process.execPath,
       baseEnv: expect.objectContaining({ ELECTRON_RUN_AS_NODE: '1' }) }));
@@ -350,10 +215,10 @@ describe('inference model stream', () => {
     const measure = Buffer.byteLength;
     const byteLength = vi.spyOn(Buffer, 'byteLength').mockImplementation((value, encoding) =>
       value === taskJson ? MAX_INFERENCE_TASK_BYTES + 1 : measure(value, encoding));
-    spawn.mockRejectedValue(new Error('Unexpected child launch'));
     await expect(runInferenceChild(folder, batch, new AbortController().signal)).rejects.toMatchObject({ code: 'catalog-too-large' });
     expect(byteLength).toHaveBeenCalledWith(taskJson, 'utf8');
-    expect(spawn).not.toHaveBeenCalled();
+    expect(offline).not.toHaveBeenCalled();
+    expect(linuxOffline).not.toHaveBeenCalled();
   });
 
   it('refuses a file with a mismatched manifest length before writing any frame bytes', async () => {
@@ -371,50 +236,12 @@ describe('inference model stream', () => {
     await expect(runInferenceChild(folder, TASK, new AbortController().signal)).rejects.toMatchObject({ code });
   });
 
-  it('refuses with the named reason, launching nothing, when no Windows sandbox HOME can be made', async () => {
-    setProcessPlatform('win32');
-    createHome.mockImplementationOnce(() => {
-      throw Object.assign(new Error('sandboxed processes are unavailable'), { code: 'sandbox-home-unavailable' });
-    });
+  it('refuses with the named reason when there is no offline holder', async () => {
+    holderRoute.on = false;
     await expect(runInferenceChild(folder, TASK, new AbortController().signal))
-      .rejects.toMatchObject({ name: 'MemoryMapHostError', code: 'sandbox-home-unavailable' });
-    expect(spawn).not.toHaveBeenCalled();
-  });
-
-  it.each(['darwin', 'win32'] as const)('delivers the request through the protocol transport using exactly three pipes on %s', async platform => {
-    setProcessPlatform(platform);
-    vi.stubEnv('NODE_CHANNEL_FD', '3');
-    const { child, completed } = serveReply();
-    const requestWrite = vi.spyOn(child.stdin, 'write');
-    const processStdin = new PassThrough();
-    const stdioWrite = vi.spyOn(processStdin, 'write');
-    if (platform === 'win32') {
-      vi.stubEnv('SystemRoot', 'C:/Windows');
-      createHome.mockReturnValue({ env: {}, cleanup: vi.fn(async () => {}) });
-      const [socket, peer] = duplexPair();
-      peer.pipe(child.stdin);
-      child.stdout.pipe(peer);
-      connectLoopback.mockResolvedValueOnce(socket);
-      child.stdin = processStdin;
-      child.stdout = new PassThrough();
-    }
-    await expect(runInferenceChild(folder, TASK, new AbortController().signal)).resolves.toBe('embedded');
-    expect(completed).toHaveBeenCalledOnce();
-    expect(spawn).toHaveBeenCalledOnce();
-    const launch = spawn.mock.calls[0]?.[0];
-    expect(launch?.stdio).toStrictEqual(['pipe', 'pipe', 'pipe']);
-    const mode = parseChildLaunchArgs(launch?.args.slice(1) ?? []);
-    const env = { ...launch?.baseEnv, ...launch?.extraEnv, ...launch?.windowsCommandLineEnv, ...(mode.transport === 'loopback' ? mode.env : {}) };
-    expect(Object.keys(env).map(name => name.toUpperCase())).not.toContain('NODE_CHANNEL_FD');
-    expect(Buffer.concat(requestWrite.mock.calls.map(([chunk]) => chunk as Buffer))).toEqual(REQUEST_FRAME);
-    if (platform === 'win32') {
-      expect(mode.transport).toBe('loopback');
-      expect(connectLoopback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stdout: child.stdout }));
-      expect(stdioWrite).not.toHaveBeenCalled();
-    } else {
-      expect(mode.transport).toBe('stdio');
-      expect(connectLoopback).not.toHaveBeenCalled();
-    }
+      .rejects.toMatchObject({ name: 'MemoryMapHostError', code: 'local-runtime-unavailable' });
+    expect(offline).not.toHaveBeenCalled();
+    expect(linuxOffline).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -448,20 +275,4 @@ describe('inference model stream', () => {
     expect(completed).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ code: 'model-integrity-failed' });
   });
-});
-
-it('uses the Windows system directory as cwd without a profile ACL grant', async () => {
-  setProcessPlatform('win32');
-  vi.stubEnv('SystemRoot', 'C:/Windows');
-  const home = { path: 'C:/scratch/inference-home', env: { HOME: 'C:/scratch/inference-home' }, cleanup: vi.fn(async () => {}) };
-  createHome.mockReturnValue(home);
-  grant.mockReturnValue({ release: vi.fn() });
-  const refused = new Error('spawn refused by fixture');
-  spawn.mockRejectedValue(refused);
-  await expect(runInferenceChild(folder, TASK, new AbortController().signal)).rejects.toBe(refused);
-  expect(grant).not.toHaveBeenCalled();
-  expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
-    cwd: 'C:\\Windows\\System32', grantMode: 'deny-only', extraEnv: expect.objectContaining(home.env),
-  }));
-  expect(home.cleanup).toHaveBeenCalledOnce();
 });

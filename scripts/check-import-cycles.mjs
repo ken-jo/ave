@@ -199,10 +199,10 @@ function runCli() {
   const boundary = [];
   const cycles = findRuntimeImportCycles(root, (file, source) => boundary.push(...posixRuntimeBoundaryViolations(file, source)));
   if (boundary.length > 0) {
-    process.stderr.write(`[posix-runtime-boundary] FAIL\n${boundary.join("\n")}\n`);
+    process.stderr.write(`[sandbox-runtime-boundary] FAIL\n${boundary.join("\n")}\n`);
     process.exitCode = 1;
   } else {
-    process.stdout.write("[posix-runtime-boundary] OK\n");
+    process.stdout.write("[sandbox-runtime-boundary] OK\n");
   }
   if (cycles.length === 0) {
     process.stdout.write(`[import-cycles] OK root=${relative(process.cwd(), root) || "."} cycles=0\n`);

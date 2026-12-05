@@ -1,16 +1,7 @@
-import { createRequire } from "node:module";
-import { dirname, resolve, sep } from "node:path";
 
 import type { PolicyFile } from "../policy-store.js";
 import type { PlatformBridgeAuthority } from "../../shared/chat-origin.js";
 import type { ToolInvocationContext } from "../reviewer/risk-classifier.js";
-import {
-  buildSandboxConfig,
-  checkAsrtDependencies,
-  isAsrtSandboxSupported,
-  DEFAULT_WINDOWS_PROXY_PORT_RANGE,
-  getVendoredSrtWinExePath,
-} from "../asrt-sandbox.js";
 import { detectSandboxCapability } from "../sandbox-capability.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../sensitive-paths.js";
 import { inspectHostRisk } from "../reviewer/host-risk-inspector.js";
@@ -40,65 +31,6 @@ export function makeTestPolicy(overrides: Partial<PolicyFile> = {}): PolicyFile 
     updatedAt: new Date().toISOString(),
     ...overrides,
   };
-}
-
-// Windows: `checkAsrtDependencies` only proves the srt-win binary + a provisioned `srt-sandbox` user exist — it does NOT prove the box can actually SPAWN a process as that user. `CreateProcessWithLogonW` is denied on managed Windows where a GPO or EDR blocks secondary-logon-as-another-user, so the account + WFP can be fully provisioned yet every wrapped spawn fails access-denied. Probe the real egress fence once (the same call `SandboxManager.initialize` makes); a throw means the sandbox cannot initialize on THIS machine. Memoized — the capability is machine-level and never changes within a run.
-let _winSpawnProbe: Promise<boolean> | undefined;
-export async function windowsSandboxCanSpawn(): Promise<boolean> {
-  if (_winSpawnProbe === undefined) {
-    _winSpawnProbe = (async () => {
-      const previousCwd = process.cwd();
-      let phase = "locate-runtime";
-      try {
-        // The srt-sandbox probe inherits cwd. Test worktrees can be user-only, while the provisioned runtime directory is explicitly group-readable.
-        const runtimeEntry = createRequire(import.meta.url).resolve(
-          "@anthropic-ai/sandbox-runtime",
-        );
-        phase = "enter-runtime";
-        process.chdir(dirname(runtimeEntry));
-        phase = "load-runtime";
-        const mod = await import("@anthropic-ai/sandbox-runtime");
-        // ASRT 0.0.67: verifyWindowsWfpEgress needs an EXPLICIT srt-win spawn descriptor — the argless resolve throws (no implicit vendored fallback).
-        phase = "resolve-helper";
-        const srtWin = mod.resolveSrtWin({ path: getVendoredSrtWinExePath() });
-        phase = "verify-egress";
-        await mod.verifyWindowsWfpEgress({ proxyPortRange: DEFAULT_WINDOWS_PROXY_PORT_RANGE, srtWin });
-        return true;
-      } catch (error) {
-        // The probe can fail at lookup, bind, spawn or fence verification. Only report bounded error identifiers.
-        const failure = error instanceof Error ? error as NodeJS.ErrnoException : undefined;
-        const code = failure?.code;
-        const kind = typeof code === "string" && /^[a-z0-9_-]{1,64}$/i.test(code) ? code : "unknown";
-        console.warn(`[windows-sandbox-probe] capability unverified phase=${phase} code=${kind} errno=${failure?.errno ?? "unknown"}`);
-        return false;
-      } finally {
-        process.chdir(previousCwd);
-      }
-    })();
-  }
-  return _winSpawnProbe;
-}
-
-// Whether the real ASRT sandbox can actually initialize on this host — supported platform AND no dependency errors (Linux: bwrap + socat + ripgrep), AND (Windows only) the srt-sandbox spawn actually works. Shared by the asrt-sandbox + worker-spawn UDS live tests so each can early-return as a skip on a host that lacks the binaries or is policy-blocked from the sandbox logon. The real boot degrades gracefully to unsandboxed on such a box, and CI covers these live-init paths on Linux/mac + the Windows-logic suite covers win32 logic.
-export async function asrtCanInitialize(): Promise<boolean> {
-  if (!(await isAsrtSandboxSupported())) return false;
-  const deps = await checkAsrtDependencies();
-  if (deps.errors.length > 0) return false;
-  if (process.platform === "win32" && !(await windowsSandboxCanSpawn())) return false;
-  assertNoMachineDenyTargets();
-  return true;
-}
-
-// Real init stamps srt-win ACLs on every deny target, creating missing ones; fail before it can touch a machine-owned directory.
-function assertNoMachineDenyTargets(): void {
-  if (process.platform !== "win32") return;
-  const roots = [process.env.ProgramData, process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.SystemRoot]
-    .filter((root): root is string => Boolean(root?.trim()))
-    .map((root) => caseFoldForMatch(resolve(root)) + sep);
-  const reached = buildSandboxConfig({ allowedDomains: [] }).filesystem.denyWrite
-    .map((entry) => typeof entry === "string" ? entry : entry.path)
-    .filter((path) => roots.some((root) => caseFoldForMatch(resolve(path)).startsWith(root)));
-  if (reached.length > 0) throw new Error(`Real sandbox init would stamp machine-owned paths: ${reached.join(", ")}`);
 }
 
 // A paired-platform controller authority whose revocation guard answers `current`. Shared because two suites need the same fixture for opposite reasons — one drives the away answerer directly, the other drives it through `ApprovalGate` — and a second copy would let the two drift into testing different objects. The guard is the only thing that can retire an already-admitted turn, so tests control it here rather than standing up a whole platform runtime.

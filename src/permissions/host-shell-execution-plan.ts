@@ -37,12 +37,10 @@ export type HostShellFallbackReason =
   | "home-privacy-helper-unavailable";
 
 // Host packages whose installation restores the requested sandbox. Display only; no decision reads it.
-type SandboxInstallHint = "bubblewrap" | "socat" | "ripgrep";
+type SandboxInstallHint = "bubblewrap";
 
 const INSTALL_HINT_BY_CAUSE: Partial<Record<SandboxStartFailureCause, SandboxInstallHint>> = {
   "missing-bwrap": "bubblewrap",
-  "missing-socat": "socat",
-  "missing-ripgrep": "ripgrep",
 };
 
 export interface HostShellExecutionPlan {

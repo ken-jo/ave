@@ -152,7 +152,6 @@
     src/permissions/__tests__/policy-store-windows.test.ts
     src/shared/__tests__/windows-admin-policy.test.ts
     src/__tests__/program-data-isolation.test.ts
-    src/permissions/__tests__/filesystem-policy-boundary.test.ts
     src/shared/__tests__/windows-read-deny-evidence.test.ts
     src/shared/__tests__/ave-home-configuration-owners.test.ts
     src/shared/__tests__/ave-home-configuration-authority.test.ts
@@ -173,7 +172,6 @@
     test/scripts/setup-bun-cache.test.ts
     src/boot/__tests__/sandbox-init-windows-mxc.test.ts
     src/permissions/__tests__/ave-home-read-boundary.test.ts
-    src/permissions/__tests__/egress-runtime-proxy.test.ts
     src/tools/__tests__/shell-windows-partial-plan-b.test.ts
     src/tools/__tests__/shell-windows-mxc.test.ts
     src/tools/__tests__/host-script-policy.test.ts
@@ -304,7 +302,6 @@
     src/permissions/__tests__/base-allowed-directories.test.ts
     src/permissions/__tests__/confined-child.test.ts
     src/permissions/__tests__/egress-grants.test.ts
-    src/permissions/__tests__/linux-sandbox-wrap.test.ts
     src/permissions/__tests__/mxc-confined-child.test.ts
     src/permissions/__tests__/offline-process-sandbox.test.ts
     src/permissions/__tests__/permission-settings-store-workspace-roots.test.ts
@@ -334,7 +331,6 @@
     src/plugins/isolation/__tests__/python-smoke-launcher.test.ts
     src/plugins/runtime/__tests__/out-of-process-routing.test.ts
     src/sandbox/__tests__/path-validator.test.ts
-    src/sandbox/__tests__/windows-bundled-process.test.ts
     src/shared/__tests__/ave-scratch.test.ts
     src/shared/__tests__/home-tilde.test.ts
     src/shared/__tests__/host-git.test.ts

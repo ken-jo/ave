@@ -56,26 +56,17 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
   spawnMxcConfinedChild: spawnNativeChild,
 }));
 
-/** Sandbox liveness is controlled here; shared-config registration is inert because spawns are recorded. */
-const sandbox = vi.hoisted(() => ({ active: false, registeredSocketDirs: [] as string[] }));
+/** Sandbox liveness is controlled independently of the recorded spawns. */
+const sandbox = vi.hoisted(() => ({ active: false }));
 const pierceNotices = vi.hoisted(() => vi.fn((pierces: readonly string[], owner?: string) => pierces.map((pierce) => `deny inside ${pierce} for ${owner}`)));
 vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../permissions/asrt-sandbox.js")>()),
   isAsrtSandboxActive: () => sandbox.active,
   isPluginWorkerConfinementActive: () => sandbox.active,
-  registerWorkerUnixSocketDir: async (dir: string) => {
-    sandbox.registeredSocketDirs.push(dir);
-  },
-  unregisterWorkerUnixSocketDir: async () => undefined,
-  cleanupAsrtSandboxAfterCommand: async () => undefined,
   userDenyInsidePierceNotices: pierceNotices,
 }));
 
 const holdWindowsFilesystemGrant = vi.hoisted(() => vi.fn(() => { throw new Error("Unexpected Windows filesystem grant"); }));
-vi.mock("../../../permissions/windows-acl-grant-holder.js", async importOriginal => ({
-  ...await importOriginal<typeof import("../../../permissions/windows-acl-grant-holder.js")>(),
-  holdWindowsFilesystemGrant,
-}));
 
 /** `on` forces a synthetic home for Windows fixture launches on every host. Otherwise the simulated-win32 factory keeps real profile creation on a native host and gives emulated Windows a host directory instead of cwd-relative profile paths. */
 const fakeSandboxHome = vi.hoisted(() => ({ on: false, own: undefined as OwnResource | undefined }));
@@ -129,7 +120,7 @@ import { type ChildProcess, spawn as spawnProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { resolvePluginSocketDir } from "../../plugin-storage-layout.js";
 import type {
   PluginHostApi,
@@ -171,7 +162,6 @@ import { PLUGIN_INSTANCE_METHODS } from "../plugin-instance-wire.js";
 import { StdioFrameDecoder } from "../../../mcp/stdio-framing.js";
 import { buildSafeChildEnv } from "../../../tools/safe-env.js";
 import { ProcessEntryUnconfinedError } from "../../process-entry.js";
-import { isContainerHolderRouteEnabled } from "../../../shared/container-platform.js";
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
 import { MxcNativeEntryRequiredError, MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
@@ -1134,28 +1124,18 @@ describe("native floor pierces", () => {
     } finally { roots.remove(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it("names a user deny inside a pierce against the plugin only once its child is wrapped", async () => {
+  it("does not report a user deny as withheld for an ordinary child", async () => {
     const roots = spawnableRoots();
     const { dir, entryPath } = writePluginModule();
-    let spawned: { floorPierces?: readonly string[]; onWrapped?: () => void } | undefined;
-    spawnConfinedChild.mockReset().mockImplementationOnce(async (spec: typeof spawned) => {
-      spawned = spec;
-      throw new Error("fixture spawn reached");
-    });
+    spawnConfinedChild.mockReset().mockRejectedValueOnce(new Error("fixture spawn reached"));
     pierceNotices.mockClear();
     factoryWarnings.length = 0;
     try {
       const factory = createOutOfProcessPluginFactory({ manifest: { ...MANIFEST, sandbox: { read: [{ kind: "hostDirectory", segments: ["certs"], why: "Trust anchors." }] } },
         launch: { kind: "entry", entryPath }, registerSandboxEnvelope: () => ({ assertCurrent() {}, dispose() {}, quarantine() {}, terminating() {} }) });
       await expect(factory(hostContext(fakeHostApi(), roots.context))).rejects.toThrow("fixture spawn reached");
-      const certs = join(aveHome(), "certs");
-      expect(spawned?.floorPierces).toEqual([certs]);
-      // An unwrapped spawn never reaches onWrapped, so nothing is withheld and nothing is named.
       expect(pierceNotices).not.toHaveBeenCalled();
       expect(factoryWarnings).toEqual([]);
-      spawned?.onWrapped?.();
-      expect(pierceNotices).toHaveBeenCalledExactlyOnceWith([certs], `plugin:${MANIFEST.id}`);
-      expect(factoryWarnings).toEqual([`[${MANIFEST.id}] deny inside ${certs} for plugin:${MANIFEST.id}`]);
     } finally {
       spawnConfinedChild.mockReset();
       roots.remove();
@@ -1678,9 +1658,6 @@ describe("the factory's launch reaches the spawn as decided", () => {
           extraEnv: expect.objectContaining({ ...launch.env, HOME: expect.any(String) }),
           requireWrap: true,
           requireProcessGroupReaper: true,
-          grantMode: "allow-list",
-          denyPluginsRoot: true,
-          allowRead: expect.arrayContaining([roots.context.pluginRoot]),
         }));
       } finally {
         setProcessPlatform(platform);
@@ -1795,32 +1772,6 @@ describe("the factory's launch reaches the spawn as decided", () => {
     }
   });
 
-  // macOS on its holder route refuses a process launch before spawning (next case); before it, the wrap's result is checked.
-  it.runIf(process.platform === "linux" || (process.platform === "darwin" && !isContainerHolderRouteEnabled("darwin")))(
-    "kills a process launch that comes back unconfined before exposing it to the session",
-    async () => {
-      const roots = spawnableRoots();
-      const kill = vi.fn();
-      const stdin = new PassThrough();
-      const stdout = new PassThrough();
-      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, stdin, stdout, stdio: [stdin, stdout], kill });
-      sandbox.active = true;
-      spawnConfinedChild.mockResolvedValueOnce({ child, confinement: "unconfined" });
-      try {
-        const { pluginRoot } = roots.context;
-        if (!pluginRoot) throw new Error("Missing plugin root");
-        const refused = await attempt(processLaunch(pluginRoot), PROCESS_MANIFEST, roots);
-        expect(refused).toBeInstanceOf(ProcessEntryUnconfinedError);
-        expect(kill).toHaveBeenCalledWith("SIGKILL");
-      } finally {
-        stdin.destroy();
-        stdout.destroy();
-        sandbox.active = false;
-        roots.remove();
-      }
-    },
-  );
-
   it.each(["darwin", "win32"] as const)("checks start authority before refusing a process launch on the %s holder route", async (platform) => {
     const roots = spawnableRoots();
     spawnConfinedChild.mockClear();
@@ -1895,28 +1846,18 @@ describe("the factory's launch reaches the spawn as decided", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")(
-    "grants the child no worker run root: it reads, and holds a Unix-socket allow for, its own socket directory only",
-    async () => {
-      const roots = spawnableRoots();
-      spawnConfinedChild.mockClear();
-      sandbox.registeredSocketDirs.length = 0;
-      sandbox.active = true;
-      try {
-        await attempt({ kind: "entry", entryPath: join(tmpdir(), "never-imported.mjs") }, MANIFEST, roots);
-        expect(spawnConfinedChild).toHaveBeenCalledTimes(1);
-        const pluginDir = dirname(roots.context.pluginDataDir!);
-        // Workers speak stdio (host protocol 5): nothing binds under run/, so the child neither reads it nor may connect there.
-        expect(sandbox.registeredSocketDirs).toEqual([resolvePluginSocketDir(roots.context.pluginDataDir!)]);
-        const spec = spawnConfinedChild.mock.calls[0]![0] as { allowRead?: readonly string[] };
-        expect(spec.allowRead ?? []).not.toContain(join(pluginDir, "run"));
-        expect(spec.allowRead ?? []).not.toContain(join(pluginDir, "workers"));
-      } finally {
-        sandbox.active = false;
-        roots.remove();
-      }
-    },
-  );
+  it("uses the ordinary entry pipe", async () => {
+    const roots = spawnableRoots();
+    spawnConfinedChild.mockClear();
+    try {
+      await attempt({ kind: "entry", entryPath: join(tmpdir(), "never-imported.mjs") }, MANIFEST, roots);
+      expect(spawnConfinedChild).toHaveBeenCalledOnce();
+      const spec = spawnConfinedChild.mock.lastCall?.[0] as { stdio?: readonly string[] } | undefined;
+      expect(spec?.stdio).toEqual(["ignore", "pipe", "pipe", "pipe"]);
+    } finally {
+      roots.remove();
+    }
+  });
 
   it("keeps an entry launch on the reference runtime, as Node", async () => {
     const roots = spawnableRoots();
@@ -2286,30 +2227,6 @@ describe("Windows plugin-child host routing", () => {
     await expect(withRealTimeout(exited, CHILD_EXIT_TIMEOUT_MS, "Real child did not exit after channel EOF")).resolves.toBe("code=0");
   }, 30_000);
 
-  it.skipIf(process.platform === "win32")("makes no ACL grant off Windows, where the wrap carries the allow-list", async () => {
-    const layout = aveLayout();
-    const previousHome = process.env.AVE_HOME;
-    spawnConfinedChild.mockReset();
-    holdWindowsFilesystemGrant.mockClear();
-    spawnConfinedChild.mockImplementation(async () => {
-      const child = fakeChild();
-      setImmediate(() => end(child, 1, null));
-      return { child, confinement: "wrapped" };
-    });
-    sandbox.active = true;
-    process.env.AVE_HOME = layout.home;
-    try {
-      await construct(layout);
-      expect(spawnConfinedChild).toHaveBeenCalledTimes(1);
-      expect(holdWindowsFilesystemGrant).not.toHaveBeenCalled();
-    } finally {
-      sandbox.active = false;
-      if (previousHome === undefined) delete process.env.AVE_HOME;
-      else process.env.AVE_HOME = previousHome;
-      spawnConfinedChild.mockReset();
-      rmSync(layout.home, { recursive: true, force: true });
-    }
-  });
 
 
 });
@@ -2353,11 +2270,16 @@ describe("a stored '~/…' directory value: refused with guidance, and both ways
       tools: [{ name: "cache_where", description: "name the cache directory", inputSchema: EMPTY_SCHEMA }],
     };
     const confinements: string[] = [];
+    const writeGrants: string[][] = [];
     const factory = createOutOfProcessPluginFactory({
       manifest,
       childEntryPath: pluginChildEntryPath(),
       launch: { kind: "entry", entryPath },
       onChildSpawned: (confinement) => { confinements.push(confinement); },
+      registerSandboxEnvelope: (grants) => {
+        writeGrants.push(grants.filter((grant) => grant.access === "write").map((grant) => grant.path));
+        return { assertCurrent() {}, dispose() {}, quarantine() {}, terminating() {} };
+      },
     });
     const hostApi = fakeHostApi();
     // Keep host config and child construction snapshots aligned for the same incarnation.
@@ -2404,10 +2326,7 @@ describe("a stored '~/…' directory value: refused with guidance, and both ways
     own("cleared plugin session", () => cleared.stop?.());
     await expect(cleared.handlers.cache_where!()).resolves.toBe("");
     expect(spawnConfinedChild).toHaveBeenCalledTimes(2);
-    // Clearing config removes the requested grant; only the approved-value child may write the directory.
-    const writes = spawnConfinedChild.mock.calls.map(([spec]) => (spec as { allowWrite?: readonly string[] }).allowWrite ?? []);
-    expect(writes[0]).toContain(approved);
-    expect(writes[1]).not.toContain(approved);
+    expect(writeGrants).toEqual([[approved], []]);
     expect(confinements).toEqual(["unconfined", "unconfined"]);
   });
 });

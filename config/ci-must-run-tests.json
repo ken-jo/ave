@@ -83,6 +83,7 @@
       "src/plugins/isolation/__tests__/host-protocol-schema-parity.test.ts",
       "src/plugins/isolation/__tests__/validation-session.test.ts",
       "src/tools/__tests__/archive-entry-reader-bundle.test.ts",
+      "src/tools/__tests__/bash-sandbox-home.native.test.ts",
       "src/tools/__tests__/document-tools-runtime.test.ts",
       "src/tools/__tests__/file-tools.test.ts",
       "src/main/__tests__/headless-image-qualification.test.ts",

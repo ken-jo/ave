@@ -11,50 +11,9 @@ import {
 } from "../../permissions/sandbox-capability.js";
 import { initSandboxGate } from "../steps/sandbox-init.js";
 
-const stub = vi.hoisted(() => {
-  const imported = vi.fn();
-  return {
-    imported,
-    poison: () => { imported(); throw new Error("POSIX boot reached the wrap package"); },
-    shell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
-  };
-});
-
-vi.mock("@anthropic-ai/sandbox-runtime", stub.poison);
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", stub.poison);
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js", stub.poison);
-// The two Windows ACL imports may evaluate this module. No POSIX path may call its exports.
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", () => ({
-  admittedWindowsEntry: stub.poison,
-  assertWindowsAclPolicyBudget: stub.poison,
-  expandWindowsAclDenyLists: stub.poison,
-  expandWindowsFsPaths: stub.poison,
-  isAdmittedWindowsEntry: stub.poison,
-  setWindowsAclRecoveryListener: stub.poison,
-  WindowsSandboxError: stub.poison,
+const stub = vi.hoisted(() => ({
+  shell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
 }));
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", stub.poison);
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js", stub.poison);
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js", stub.poison);
-
-vi.mock("node:module", async original => {
-  const actual = await original<typeof import("node:module")>();
-  return {
-    ...actual,
-    createRequire: (base: string | URL) => {
-      const requireModule = actual.createRequire(base);
-      const assertSafe = (path: string) => {
-        if (!String(base).includes("/src/__tests__/") && path.startsWith("@anthropic-ai/sandbox-runtime")) stub.poison();
-      };
-      return Object.assign((path: string) => {
-        assertSafe(path);
-        return requireModule(path);
-      }, requireModule, {
-        resolve: (path: string) => { assertSafe(path); return requireModule.resolve(path); },
-      });
-    },
-  };
-});
 
 vi.mock("../../permissions/mxc-linux.js", async original => ({
   ...await original<typeof import("../../permissions/mxc-linux.js")>(),
@@ -103,7 +62,6 @@ afterEach(async () => {
   setProvenLinuxHolderRoute(undefined);
   setProcessPlatform(host);
   vi.unstubAllEnvs();
-  expect(stub.imported).not.toHaveBeenCalled();
 });
 
 describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {

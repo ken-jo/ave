@@ -27,12 +27,12 @@ describe("Windows preparation inputs", () => {
     git("add", "native/helper.cpp", "bun.lock");
     const manifest = await windowsPreparationInputs(root, identity);
     const key = windowsPreparationKey(manifest);
+    expect(key).toMatch(/^ave-windows-native-helpers-v4-[a-f0-9]{64}$/u);
     expect(Object.keys(manifest.files)).toEqual(["bun.lock", "native/helper.cpp"]);
     for (const changed of [
       { ...identity, imageVersion: "2" },
       { ...identity, compiler: { ...identity.compiler, msvc: "14.45" } },
       { ...identity, compiler: { ...identity.compiler, sdk: "10.0.26200" } },
-      { ...identity, srtWin: { nativePatchSha256: "changed" } },
     ]) expect(windowsPreparationKey(await windowsPreparationInputs(root, changed))).not.toBe(key);
     writeFileSync(source, "changed");
     expect(windowsPreparationKey(await windowsPreparationInputs(root, identity))).not.toBe(key);
@@ -78,15 +78,13 @@ describe("Windows preparation output cache", () => {
     await expect(verifySealedWindowsPreparation(root, key, [output], digest)).rejects.toThrow("seal changed");
   });
 
-  it("uses an exact entry after its bytes and identity both pass", async () => {
+  it("installs the checked bytes from an exact entry", async () => {
     const root = await sealed();
     const directory = makeDir();
-    const verifyIdentity = vi.fn();
     const install = vi.fn((readVerified: (file: string) => Buffer) => {
       expect(readVerified(helper).toString()).toBe(helper);
     });
-    expect(await restoreWindowsPreparation(root, key, required, true, { verifyIdentity, stage: { directory, install } })).toBe(true);
-    expect(verifyIdentity).toHaveBeenCalledExactlyOnceWith(directory);
+    expect(await restoreWindowsPreparation(root, key, required, true, { stage: { directory, install } })).toBe(true);
     expect(install).toHaveBeenCalledOnce();
     expect(readFileSync(join(directory, required[1] ?? ""), "utf8")).toBe(required[1]);
   });
@@ -97,7 +95,6 @@ describe("Windows preparation output cache", () => {
     mkdirSync(join(job, "native"));
     let digest: string | undefined;
     expect(await restoreWindowsPreparation(root, key, required, true, {
-      verifyIdentity: () => {},
       stage: { directory, install(readVerified, manifestDigest) {
         digest = manifestDigest;
         for (const [name, destination] of Object.entries(destinations)) writeFileSync(destination, readVerified(name));
@@ -120,30 +117,8 @@ describe("Windows preparation output cache", () => {
     if (problem === "changed") writeFileSync(path, "changed bytes");
     if (problem === "partial") rmSync(path);
     if (problem === "extra") writeFileSync(join(root, "extra"), "extra bytes");
-    const verifyIdentity = vi.fn();
     expect(await restoreWindowsPreparation(root, problem === "wrong key" ? "other-key" : key, required,
-      problem !== "not an exact hit", { verifyIdentity })).toBe(false);
-    expect(verifyIdentity).not.toHaveBeenCalled();
-    expect(existsSync(root)).toBe(false);
-  });
-
-  it("rebuilds when the current signature or identity check rejects sealed bytes", async () => {
-    const root = await sealed();
-    const verifyIdentity = vi.fn(() => { throw new Error("identity changed"); });
-    expect(await restoreWindowsPreparation(root, key, required, true, { verifyIdentity })).toBe(false);
-    expect(verifyIdentity).toHaveBeenCalledOnce();
-    expect(existsSync(root)).toBe(false);
-  });
-
-  it("rebuilds if the output changes during the identity check", async () => {
-    const root = await sealed();
-    const directory = makeDir();
-    const verifyIdentity = vi.fn(path => writeFileSync(join(path, helper), "changed during verification"));
-    const install = vi.fn();
-    expect(await restoreWindowsPreparation(root, key, required, true, { verifyIdentity, stage: { directory, install } })).toBe(false);
-    expect(verifyIdentity).toHaveBeenCalledOnce();
-    expect(install).not.toHaveBeenCalled();
-    expect(existsSync(directory)).toBe(false);
+      problem !== "not an exact hit", {})).toBe(false);
     expect(existsSync(root)).toBe(false);
   });
 
@@ -152,7 +127,6 @@ describe("Windows preparation output cache", () => {
     const directory = makeDir();
     const use = vi.fn();
     expect(await restoreWindowsPreparation(root, key, required, true, {
-      verifyIdentity: () => {},
       stage: { directory, install(readVerified) {
         writeFileSync(join(directory, helper), "changed before copy");
         use(readVerified(helper));
@@ -163,12 +137,10 @@ describe("Windows preparation output cache", () => {
     expect(existsSync(directory)).toBe(false);
   });
 
-  it("rejects __proto__ and never verifies identity for an unmanifested file", async () => {
+  it("rejects an unmanifested __proto__ file", async () => {
     const root = await sealed();
     writeFileSync(join(root, "__proto__"), "unexpected bytes");
-    const verifyIdentity = vi.fn();
-    expect(await restoreWindowsPreparation(root, key, required, true, { verifyIdentity })).toBe(false);
-    expect(verifyIdentity).not.toHaveBeenCalled();
+    expect(await restoreWindowsPreparation(root, key, required, true, {})).toBe(false);
     expect(existsSync(root)).toBe(false);
   });
 

@@ -38,7 +38,7 @@
   },
   "main": "dist/src/main/main.js",
   "scripts": {
-    "postinstall": "node scripts/restore-node-pty-exec-bit.mjs && node scripts/prepare-srt-win-receipts.cjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
+    "postinstall": "node scripts/restore-node-pty-exec-bit.mjs && node scripts/fetch-uv.mjs && node scripts/fetch-mxc.mjs --current && node scripts/hooks/install.mjs",
     "build:main": "node scripts/build-main-esbuild.mjs",
     "build:webpack": "node --import ./scripts/lib/document-consumer-guard.mjs ./node_modules/webpack/bin/webpack.js --config webpack.config.cjs",
     "build:renderer": "node --import ./scripts/lib/document-consumer-guard.mjs ./node_modules/webpack/bin/webpack.js --config webpack.config.cjs --config-name renderer",
@@ -81,12 +81,11 @@
     "check:typecheck-tests:update": "node scripts/check-test-typecheck-baseline.mjs --update-baseline",
     "check:test-duplicates": "node scripts/check-test-duplicates.mjs",
     "check:sot-shapes": "node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/check-sot-shapes.test.mjs && node scripts/check-sot-shapes.mjs",
-    "check:asrt-claims": "node scripts/check-asrt-version-claims.mjs",
     "check:safestorage-sync": "node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/check-safestorage-sync.test.mjs test/scripts/check-safestorage-messages.test.mjs && node scripts/check-safestorage-sync.mjs && node scripts/check-safestorage-messages.mjs",
     "check:retired-name": "node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/retired-name.test.mjs && node scripts/check-retired-name.mjs",
     "check:sot-shapes:update": "node scripts/check-sot-shapes.mjs --update-baseline",
     "check:e2e-window-size": "node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/e2e-window-size.test.mjs && node scripts/check-e2e-window-size.mjs",
-    "check:gate-core": "bun run check:e2e-window-size && bun run check:knip && bun run check:biome && bun run check:test-duplicates -- --fail-on-duplicates && bun run check:sunset-inventory && bun run check:sot-shapes && bun run check:asrt-claims && bun run check:safestorage-sync && bun run check:retired-name && bun run check:a2a-p4-5-contract && bun run check:model-catalog",
+    "check:gate-core": "bun run check:e2e-window-size && bun run check:knip && bun run check:biome && bun run check:test-duplicates -- --fail-on-duplicates && bun run check:sunset-inventory && bun run check:sot-shapes && bun run check:safestorage-sync && bun run check:retired-name && bun run check:a2a-p4-5-contract && bun run check:model-catalog",
     "test:coverage": "bun run test:prepare && bun run test:vitest -- run --coverage",
     "check:test-coverage": "node scripts/run-test-coverage-gate.mjs",
     "test:scripts": "node scripts/run-script-tests.mjs",
@@ -117,7 +116,6 @@
     "dist:linux:fast": "node scripts/build-installers.mjs --linux --fast",
     "dist:win:fast": "node scripts/build-installers.mjs --win --fast",
     "release": "node scripts/release.mjs",
-    "build:srt-win": "node scripts/build-srt-win.mjs",
     "build:windows-job": "node scripts/build-windows-job.mjs",
     "build:windows-path-kind": "node scripts/build-windows-path-kind.mjs"
   },
@@ -129,7 +127,6 @@
     "@ai-sdk/openai": "^4.0.123",
     "@ai-sdk/openai-compatible": "~3.0.94",
     "@ai-sdk/otel": "^1.0.181",
-    "@anthropic-ai/sandbox-runtime": "0.0.80",
     "@ave/shell-parser-runtime": "file:resources/shell-parser",
     "@cosmos.gl/graph": "3.6.0",
     "@huggingface/tokenizers": "0.2.0",
@@ -304,15 +301,12 @@
       "!resources/uv{,/**/*}",
       "!resources/uv-runtime{,/**/*}",
       "!node_modules/@koromix/koffi-win32-*/**/*.{lib,exp}",
-      "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/*.patch",
-      "!node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/*/upstream-srt-win.exe",
       "!node_modules/@microsoft/mxc-sdk/node_modules/.bin{,/**/*}",
       "!node_modules/@microsoft/mxc-sdk/bin/**/dotnet{,/**/*}",
       "!node_modules/@microsoft/mxc-sdk/bin/**/*.{exe,so,dylib}",
       "!node_modules/@microsoft/mxc-sdk/bin/**/{lxc-exec,unix-test-proxy,mxc-wslc-gateway.tar}"
     ],
     "asarUnpack": [
-      "node_modules/@anthropic-ai/sandbox-runtime/vendor/**",
       "node_modules/@vscode/ripgrep*/**",
       "node_modules/node-pty/**",
       "node_modules/better-sqlite3/**",
@@ -349,6 +343,14 @@
       }
     ],
     "extraResources": [
+      {
+        "from": "THIRD-PARTY-NOTICES.md",
+        "to": "THIRD-PARTY-NOTICES.md"
+      },
+      {
+        "from": "resources/licenses/sandbox-runtime/LICENSE",
+        "to": "resources/licenses/sandbox-runtime/LICENSE"
+      },
       {
         "from": "resources/licenses/agent-plugins",
         "to": "licenses/agent-plugins"
@@ -574,7 +576,6 @@
       ],
       "signExts": [
         "!ave-path-kind.exe",
-        "!srt-win.exe",
         "!wxc-exec.exe",
         "!mxc_ffi.dll",
         "!wslcsdk.dll",
@@ -635,7 +636,6 @@
     "beforePack": "scripts/electron-before-pack.cjs"
   },
   "patchedDependencies": {
-    "@anthropic-ai/sandbox-runtime@0.0.80": "patches/@anthropic-ai%2Fsandbox-runtime@0.0.80.patch",
     "app-builder-lib@26.18.0": "patches/app-builder-lib@26.18.0.patch",
     "electron-updater@6.8.11": "patches/electron-updater@6.8.11.patch",
     "electron@45.5.0": "patches/electron@45.5.0.patch",

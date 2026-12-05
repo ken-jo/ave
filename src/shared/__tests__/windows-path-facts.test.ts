@@ -82,7 +82,7 @@ describe("Windows path facts admission and evaluation", () => {
   });
 
   it("keeps every migrated consumer on the common reparse admission rule", () => {
-    for (const path of ["src/permissions/windows-deny-acl.ts", "src/shared/ave-home.ts", "src/shared/windows-admin-policy.ts", "src/shared/windows-read-deny-evidence.ts", "src/permissions/asrt-sandbox.ts"]) {
+    for (const path of ["src/shared/ave-home.ts", "src/shared/windows-admin-policy.ts", "src/shared/windows-read-deny-evidence.ts", "src/permissions/asrt-sandbox.ts"]) {
       const source = readFileSync(resolve(path), "utf8");
       expect(source).toContain("admitWindowsReparse(");
       expect(source).not.toMatch(/reparseTag|FILE_ATTRIBUTE_REPARSE_POINT|isSymbolicLink|FileAttributes\]::ReparsePoint/);

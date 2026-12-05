@@ -932,13 +932,12 @@ separately because the extension release record can be missing even when
 shells can use containers. The packaged background switches depend on
 release eligibility and definitive container absence.
 
-**Known state on previously provisioned PCs.** The old sandbox account,
-Windows Filtering Platform filters and deny access-control entries can
-remain after this change. Leave them in place until the separate cleanup
-change. Ave does not select the account for containment. Home privacy checks
-still recognize existing deny entries. Keep the home privacy diagnostics and
-repair action available in Permissions when the old sandbox setup offer is
-removed.
+**Previously provisioned PCs.** Upgrading to this release or uninstalling it
+leaves any legacy account, group, Windows Filtering Platform entries, registry
+entries, state directories and access-control entries in place. Cleanup uses a
+[separate user-run script](../guides/windows-setup.md#5-windows-specific-features). Home privacy
+checks still recognize existing deny entries and Permissions retains its home
+privacy diagnostics and repair action.
 
 ### Draft catalog entries for the selection change
 

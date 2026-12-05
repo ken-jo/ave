@@ -1,3 +1,4 @@
+import type { ParentProxyRouter, SandboxAskCallback } from "../sandbox-config-types.js";
 import net from "node:net";
 import { EOL } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,7 +8,6 @@ import { configureHostResources } from "../../main/host-resources.js";
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 import * as policyHome from "../../shared/policy-home.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
-import { SandboxManager, type ParentProxyRouter, type SandboxAskCallback } from "@anthropic-ai/sandbox-runtime";
 import {
   annotateWithSandboxViolations,
   closeAllEgressConnections,
@@ -238,19 +238,12 @@ describe.skipIf(process.platform !== "win32")("proxy-only connection revocation"
   });
 
   it("keeps proxy-only boot and revocation on their own relay service", async () => {
-    const initialize = vi.spyOn(SandboxManager, "initialize");
-    const closeAll = vi.spyOn(SandboxManager, "closeAllInvocationConnections");
-    const closeSome = vi.spyOn(SandboxManager, "closeInvocationConnections");
     await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => true);
-    expect(initialize).not.toHaveBeenCalled();
-    expect(SandboxManager.getProxyPort()).toBeUndefined();
     expect(isAsrtSandboxActive()).toBe(true);
     expect(closeAllEgressConnections()).toBe(0);
     expect(closeEgressConnections([TOKEN], DESTINATION.host, DESTINATION.port)).toBe(0);
     await resetAsrtSandbox();
     expect(closeAllEgressConnections()).toBe(0);
-    expect(closeAll).not.toHaveBeenCalled();
-    expect(closeSome).not.toHaveBeenCalled();
     expect(isAsrtSandboxActive()).toBe(false);
   });
 

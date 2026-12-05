@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTmpDir } from "./tmp-dir-teardown.js";
 import { tmpdir } from "node:os";
-import { afterAll } from "vitest";
+import { afterAll, afterEach } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { initializeAsrtSandbox, isAsrtSandboxActive } from "../../permissions/asrt-sandbox.js";
 import { buildNativeShellSupervisor } from "./mxc-shell-supervisor-native.js";
@@ -14,16 +14,21 @@ const ORIGINAL_SANDBOX_BASE = process.env.AVE_TEST_SANDBOX_BASE;
 let linuxSandboxBase: string | undefined;
 let macSupervisor: Promise<Awaited<ReturnType<typeof buildNativeShellSupervisor>>> | undefined;
 
+afterEach(restoreSandboxBase);
+
+function restoreSandboxBase(): void {
+  if (linuxSandboxBase === undefined || process.env.AVE_TEST_SANDBOX_BASE !== linuxSandboxBase) return;
+  if (ORIGINAL_SANDBOX_BASE === undefined) delete process.env.AVE_TEST_SANDBOX_BASE;
+  else process.env.AVE_TEST_SANDBOX_BASE = ORIGINAL_SANDBOX_BASE;
+}
+
 afterAll(async () => {
   // The builder already removes its files if the bundle fails.
   const supervisor = await macSupervisor?.catch(() => undefined);
   supervisor?.dispose();
   macSupervisor = undefined;
   if (linuxSandboxBase !== undefined) {
-    if (process.env.AVE_TEST_SANDBOX_BASE === linuxSandboxBase) {
-      if (ORIGINAL_SANDBOX_BASE === undefined) delete process.env.AVE_TEST_SANDBOX_BASE;
-      else process.env.AVE_TEST_SANDBOX_BASE = ORIGINAL_SANDBOX_BASE;
-    }
+    restoreSandboxBase();
     await cleanupTmpDir(linuxSandboxBase);
     linuxSandboxBase = undefined;
   }

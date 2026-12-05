@@ -3,7 +3,6 @@
 // outputs before it is moved into place. Normalize times for the local
 // stale-build check.
 import { appendFileSync, mkdirSync, readdirSync, renameSync, statSync, utimesSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertWindowsPathKindArtifactDigests, verifyWindowsPathKindReceipt, windowsPathKindHoldFixturePath, windowsPathKindPath, windowsPathKindReceiptPath } from "../../scripts/lib/windows-path-kind-build.mjs";
@@ -11,8 +10,6 @@ import { windowsJobLauncherPath } from "../../scripts/prepare-windows-job.mjs";
 
 const { RUNNER_TEMP: temp, GITHUB_ENV: env } = process.env;
 if (!temp || !env) throw new Error("Windows artifact restore requires runner paths");
-const { TARGETS } = createRequire(import.meta.url)("../../scripts/lib/srt-win-integrity.cjs");
-const vendor = "node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win";
 const launcher = windowsJobLauncherPath();
 const policyReaderFixture = windowsJobLauncherPath(process.arch, true);
 const helpers = [
@@ -22,9 +19,6 @@ const helpers = [
   windowsPathKindPath(process.arch),
   windowsPathKindReceiptPath(process.arch),
   windowsPathKindHoldFixturePath(process.arch),
-  ...Object.keys(TARGETS).flatMap(arch => ["upstream-srt-win.exe", "srt-win.exe", "build-receipt.json"]
-    .map(file => join(vendor, arch, file))),
-  ...["js", "json"].map(extension => `src/permissions/generated/srt-win-build-receipts.${extension}`),
 ];
 assertWindowsPathKindArtifactDigests(".windows-native-inputs", process.arch, {
   binarySha256: process.env.AVE_WINDOWS_PATH_KIND_SHA256,

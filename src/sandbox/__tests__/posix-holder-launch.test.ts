@@ -3,8 +3,16 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MxcExecutableNotAdmissibleError, resolvePosixHolderLaunch } from "../wrap-bundled-command.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch } from "../wrap-bundled-command.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { getLocale, setLocale } from "../../i18n/index.js";
+
+vi.mock("../../permissions/sandbox-capability.js", async (actual) => ({
+  ...await actual<typeof import("../../permissions/sandbox-capability.js")>(),
+  getExtensionBackendPlan: () => ({ selectedBackend: "mxc", readiness: "ready" }),
+  isPluginWorkerConfinementRequestedAtBoot: () => true,
+}));
 
 let root: string;
 let bin: string;
@@ -17,13 +25,39 @@ function program(dir: string, name: string, body: string): string {
   return path;
 }
 
-describe.runIf(process.platform !== "win32")("macOS holder interpreter resolution", () => {
+describe.runIf(process.platform === "darwin" || process.platform === "linux")("POSIX holder executable admission", () => {
   beforeAll(() => {
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "phl-")));
     bin = join(root, "bin");
     program(bin, "fake-node", "\x7fELF-not-a-script");
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it.each([
+    ["darwin", "en", "[Oo]pen a narrower project folder"],
+    ["darwin", "ko", "더 좁은 프로젝트 폴더"],
+    ["linux", "en", "[Oo]pen a narrower project folder"],
+    ["linux", "ko", "더 좁은 프로젝트 폴더"],
+  ] as const)(
+    "uses the %s workspace refusal copy in %s",
+    (platform, locale, guidance) => {
+      const previousPlatform = process.platform;
+      const previous = getLocale();
+      try {
+        setProcessPlatform(platform);
+        setLocale(locale);
+        expect(() => prepareMxcHolderStart({
+          label: "workspace executable", executable: join(bin, "fake-node"), baseEnv: {}, allowWrite: [bin],
+        })).toThrow(expect.objectContaining({
+          code: "executable-not-admissible",
+          message: expect.stringMatching(new RegExp(`^(?!.*%APPDATA%).*${guidance}`, "u")),
+        }));
+      } finally {
+        setLocale(previous);
+        setProcessPlatform(previousPlatform);
+      }
+    },
+  );
 
   it("runs a binary as itself, with no prefix", () => {
     const launch = resolvePosixHolderLaunch(join(bin, "fake-node"), { PATH: bin });

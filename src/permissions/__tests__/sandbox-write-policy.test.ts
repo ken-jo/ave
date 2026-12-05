@@ -24,7 +24,7 @@ import { permissionsFilePath } from "../permissions-store.js";
 import { getAdminPolicyPath, userPolicyPath } from "../policy-store.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
 import { settingsFilePath } from "../../data/settings-store.js";
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
+import type { FilesystemPathEntry } from "../sandbox-config-types.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();

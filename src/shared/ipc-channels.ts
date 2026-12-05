@@ -155,8 +155,6 @@ export const PERMISSIONS = {
   // Main → renderer hint: the sandbox status snapshot changed (for example the Windows MXC start probe settled after boot).
   // Payload-less; listeners re-read `sandboxCapability` rather than trusting a pushed copy.
   sandboxCapabilityChanged: "ave:permissions:sandbox-capability-changed",
-  // Read-only: Windows srt-win install readiness (group + WFP state) + the verbatim ASRT install
-  // instructions. Drives the win32 consent panel in PermissionsTab. Non-win32 returns a clean "not-applicable" shape.
   // Read-only (sender-frame-guarded): the shell egress grants that outlive a conversation ("This workspace" and "Always"). Drives Settings → Permissions → Network "Allowed hosts".
   egressGrantsList: "ave:permissions:egress-grants-list",
   // MUTATING (sender-frame-guarded + user-keyboard intent): revoke one of those grants.

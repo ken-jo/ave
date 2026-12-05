@@ -18,7 +18,7 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => ({
   policyHomeAnchors: () => [hostFixturePath(FIXTURE_HOME)],
 }));
 
-import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths, getVendoredSrtWinExePath } from "../asrt-sandbox.js";
+import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
 import { SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "../sensitive-paths.js";
 
 withSourceHostResources();
@@ -243,7 +243,7 @@ const DARWIN_DROPPED = [
 function writeDenyFloor(platform: NodeJS.Platform, userDataDir?: string): string[] {
   Object.defineProperty(process, "platform", { value: platform, configurable: true });
   try {
-    const vendored = platform === "win32" ? getVendoredSrtWinExePath().replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "") : resolve(BROKER_DIRECTORY);
+    const vendored = resolve(BROKER_DIRECTORY);
     return getDefaultSensitiveWriteDenyPaths(userDataDir === undefined ? undefined : hostFixturePath(userDataDir))
       .map((path) => fixtureSpelling(path.split(vendored).join("<srt-win>")));
   } finally {

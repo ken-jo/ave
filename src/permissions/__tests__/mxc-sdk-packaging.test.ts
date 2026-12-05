@@ -98,15 +98,13 @@ describe("Windows post-sign packaging", () => {
     roots.push(appOutDir);
     const resources = path.join(appOutDir, "resources");
     const productFilename = "Packaged App";
-    mkdirSync(path.join(resources, "app.asar.unpacked", "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win"), { recursive: true });
 
     const require = createRequire(import.meta.url);
     const script = `
       import { createRequire, registerHooks } from "node:module";
 
-      const [hook, legacyVerifier, appOutDir, arch, productFilename] = process.argv.slice(1);
+      const [hook, appOutDir, arch, productFilename] = process.argv.slice(1);
       const require = createRequire(import.meta.url);
-      require(legacyVerifier).assertSrtWinVendor = () => {};
 
       const calls = [];
       globalThis.recordCall = (...args) => calls.push(args);
@@ -128,7 +126,6 @@ describe("Windows post-sign packaging", () => {
     `;
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script,
       require.resolve("../../../scripts/electron-after-sign.cjs"),
-      require.resolve("../../../scripts/lib/srt-win-integrity.cjs"),
       appOutDir, String(arch), productFilename,
     ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", windowsHide: true });
 

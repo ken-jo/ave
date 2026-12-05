@@ -89,7 +89,9 @@ describe("documentation impact policy", () => {
       .split("\0").filter((file) => /\.(?:[cm]?js|tsx?|css|sh|ps1)$/.test(file));
     const referenced = new Set<string>();
     for (const file of sourceFiles) {
-      for (const line of readFileSync(resolve(root, file), "utf8").split("\n")) {
+      const path = resolve(root, file);
+      if (!existsSync(path)) continue;
+      for (const line of readFileSync(path, "utf8").split("\n")) {
         for (const match of line.matchAll(/docs\/[A-Za-z0-9_./-]+\.(?:md|html)\b/g)) {
           if (tracked.has(match[0])) referenced.add(match[0]);
         }
@@ -133,7 +135,7 @@ describe("documentation impact policy", () => {
     const packaged = new Set(packagedDocumentInputs(JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")), root));
     // The hook's own policy suites name documents as fixtures, not reads.
     const codeFiles = tracked.filter((file) => /^(?:src|test|scripts|config)\//.test(file) && /\.(?:[cm]?[jt]sx?|json)$/.test(file) &&
-      file !== "scripts/hooks/documentation-references.json" &&
+      existsSync(resolve(root, file)) && file !== "scripts/hooks/documentation-references.json" &&
       !/^test\/scripts\/pre-push-[^/]+\.test\.ts$/.test(file));
     const identitySuite = "test/scripts/repository-identity.test.ts";
     const identitySource = readFileSync(resolve(root, identitySuite), "utf8");
@@ -319,7 +321,6 @@ describe("documentation impact policy", () => {
           expect(step.run).toContain("git diff --check");
         } else if (step.name === "Check documentation policy") {
           expect(step.if).toContain("steps.docs-impact.outputs.docs_only == 'true'");
-          expect(step.run).toContain("check-asrt-version-claims.mjs");
         } else if (step.name === "Download the test-only suite plan") {
           expect(step.if).toBe("steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.test_only == 'true'");
         } else {
@@ -437,7 +438,6 @@ describe("documentation impact policy", () => {
     const hook = readFileSync(resolve(root, "scripts/hooks/run-local-checks.mjs"), "utf8");
     expect(hook).toContain("classifyDocumentationChanges(entries)");
     expect(hook).toContain("checkPushedDocumentation(dir, plan.documents)");
-    expect(hook).toContain('run(commands.node, ["scripts/check-asrt-version-claims.mjs"], dir)');
     const dispatch = hook.slice(hook.indexOf('if (stage === "pre-commit")'));
     expect(dispatch.indexOf("runStagedSafetyChecks(repoRoot)")).toBeLessThan(dispatch.indexOf("collectPushedChanges(repoRoot,"));
     expect(hook).toContain('run(commands.git, ["diff", "--cached", "--check"], repoRoot)');
@@ -492,17 +492,13 @@ describe("documentation impact policy", () => {
     expect(env.HOME).toBe(resolve(tmpdir(), "git-fixture-home"));
   });
 
-  it("keeps the documentation-wide policy gate on the fast path", () => {
+  it("keeps contract documents in the documentation inventory", () => {
     const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
     };
-    expect(manifest.scripts["check:gate-core"]).toContain("check:asrt-claims");
-    expect(manifest.scripts["check:asrt-claims"]).toContain("check-asrt-version-claims.mjs");
     expect(manifest.scripts["check:a2a-p4-5-contract"]).toContain("check-a2a-p4-5-contract.mjs");
     expect(inventory.consumed).toContain("docs/blueprints/a2a-subagent-messaging.md");
     expect(inventory.consumed).toContain("docs/protocols/ave-a2a-exact-send-replay.md");
-    const policySource = readFileSync(resolve(root, "scripts/check-asrt-version-claims.mjs"), "utf8");
-    expect(policySource).toContain('const SCAN_DIRS = ["src", "scripts", "docs"]');
   });
 
   it("describes the CI test-only selection path", () => {

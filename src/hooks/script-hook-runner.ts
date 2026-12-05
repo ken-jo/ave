@@ -66,10 +66,9 @@ import {
   isMxcExtensionBackendSelected,
   MxcBashIncompatibleError,
   spawnMxcBundledHolder,
-  wrapManagedBundledCommand,
   type MxcBundledHolder,
 } from "../sandbox/wrap-bundled-command.js";
-import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed, type SandboxTargetLaunch } from "../permissions/launcher-environment.js";
+import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 
 const log = createLogger("hook-runner");
 
@@ -369,9 +368,6 @@ export async function runOneHookScript(
   // The owner holds a POSIX hook's sandbox teardown; this runner sees only the handle. A Windows hook gets none, and
   // neither does a contained hook, whose holder owns its own stop.
   const hookResources = process.platform === "win32" || containedRoute ? undefined : createManagedResources();
-  let noteProcessGroup: ((pid: number) => void) | undefined;
-  let targetLaunch: SandboxTargetLaunch | undefined;
-  let sandboxArgv = false;
   let contained: MxcBundledHolder | WindowsExtensionJobHolder | undefined;
   // Bundled hooks require the worker-confinement gate; user hooks use the host-shell plan under which they were admitted, or its live plan.
   const sandboxEnabled = confinement
@@ -495,26 +491,9 @@ export async function runOneHookScript(
     if (abortSignal?.aborted) return deny("Hook execution cancelled");
     return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
   }
-  if (!contained && sandboxEnabled && hookResources) {
-    try {
-      assertConfiguredLauncherEnvironment(runnable.env ?? {});
-      const wrapped = await wrapManagedBundledCommand({ command: spawnCmd, args: spawnArgs,
-        resources: hookResources,
-        targetEnv: childEnvBase,
-        allowWrite: confinement ? [confinement.dataDir] : [projectDir],
-        ownPluginReads: confinement ? [confinement.generationRoot] : userScriptReads,
-        tempPrincipal: confinement ? { kind: "plugin", id: confinement.pluginId }
-          : { kind: "hook", id: sha256Hex(runnable.id) },
-        egressOwner: hookEgressOwner });
-      noteProcessGroup = wrapped.noteProcessGroup;
-      [spawnCmd, ...spawnArgs] = wrapped.argv;
-      sandboxArgv = true;
-      spawnEnv = wrapped.env;
-      targetLaunch = wrapped.targetLaunch;
-    } catch (error) {
-      await abandonManagedLaunch(hookResources).catch(logReleaseFailure(runnable.id));
-      return deny(`sandbox unavailable: ${(error as Error).message}`);
-    }
+  if (!contained && sandboxEnabled) {
+    if (hookResources) await abandonManagedLaunch(hookResources).catch(logReleaseFailure(runnable.id));
+    return deny("sandbox unavailable: container route is unavailable for the admitted hook");
   }
 
   // A prepared holder already owns a process. The remaining managed resources have no child yet.
@@ -558,7 +537,7 @@ export async function runOneHookScript(
   }
 
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
-    const executable = sandboxArgv || /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
+    const executable = /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
     admitHook?.();
     const create = () => {
       if (!userHook && isPosixExtensionConfinementForcedAtBoot()) assertExtensionStartAllowed();
@@ -567,18 +546,16 @@ export async function runOneHookScript(
       }
       return spawnManaged(
         executable, spawnArgs,
-        { cwd, env: spawnEnv, stdio: targetLaunch?.withStdio(["pipe", "pipe", "pipe"]) ?? ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
+        { cwd, env: spawnEnv, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
         { label: "hook:script" }, onSpawn,
       );
     };
     const child = attempt ? attempt.createChild("legacy", create) : create();
-    targetLaunch?.sendEnvironment(child);
     auditLocalStart("stdio");
     return child;
   };
   if (hookResources) {
     return await runPosixHook({ start: startHook, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
-      noteProcessGroup: (pid) => noteProcessGroup?.(pid),
       resources: hookResources,
       outcome: (observed) => hookOutcome(forensics, deny, { ...observed, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start }) });
@@ -811,7 +788,6 @@ async function runPosixHook(input: {
   readonly abortSignal?: AbortSignal;
   readonly hookId: string;
   readonly deny: HookDeny;
-  readonly noteProcessGroup: (pid: number) => void;
   readonly resources: ManagedResources;
   readonly outcome: (observed: ObservedHookRun) => ScriptHookInvocationResult;
 }): Promise<ScriptHookInvocationResult> {
@@ -842,7 +818,6 @@ async function runPosixHook(input: {
           fault ??= `hook process error: ${error.message}`;
           requestStop("hook process error");
         });
-        if (child.pid !== undefined) input.noteProcessGroup(child.pid);
         if (child.stdout) stdout = captureBounded(child.stdout);
         if (child.stderr) stderr = captureBounded(child.stderr);
         child.stdin?.on("error", (error: NodeJS.ErrnoException) => {

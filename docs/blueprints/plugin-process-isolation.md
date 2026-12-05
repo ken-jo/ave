@@ -2,6 +2,11 @@
 
 The code packages described here are called extensions in user-facing copy.
 
+The staged plan records the previous confinement implementation. The current
+[platform sandbox routes](../research/sandbox-isolation.md#31-container-backends)
+use Windows containers for eligible extensions, subject to
+[verified readiness](../design/windows-extension-policy-contract.md).
+
 The UI bridge and event examples below describe the earlier isolation migration.
 The current view contract is MCP Apps, including secondary panels; private module
 mounts and plugin-to-view push are removed. The

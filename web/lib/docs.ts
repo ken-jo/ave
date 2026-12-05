@@ -236,13 +236,13 @@ const ko: Record<DocSlug, DocPage> = {
         id: "sandbox",
         h: "OS 샌드박스",
         blocks: [
-          { p: "셸 실행을 운영체제 수준에서 가둡니다. macOS와 Linux는 기본 켜짐, Windows는 기본 꺼짐이며 저장한 선택은 유지됩니다. 플러그인 작업자 격리는 별도로 켭니다." },
+          { p: "셸 실행을 운영체제 수준에서 가둡니다. 셸 샌드박스는 macOS, Linux, Windows에서 기본으로 켜집니다. 익스텐션 격리는 별도로 켭니다." },
           { dl: [
             ["macOS", "Seatbelt. 파일, 프로세스, 네트워크를 가둡니다."],
             ["Linux", "bwrap. 파일, 프로세스, 네트워크를 가둡니다."],
-            ["Windows", "srt-win. 파일과 네트워크를 가두며, 프로세스 격리는 없습니다."],
+            ["Windows", "지원되는 PC에서 Microsoft Execution Containers(MXC)로 셸 명령의 파일 접근, 프로세스, 송신 네트워크를 격리합니다. 익스텐션 컨테이너에는 검증된 빌드 기록이 필요합니다."],
           ] },
-          { p: "켜져 있으면 네트워크는 기본 차단입니다. 플러그인끼리의 격리는 macOS와 Linux에서만 됩니다." },
+          { p: "Windows 설치 프로그램은 샌드박스 계정을 만들지 않습니다. 이전 설치에서 남은 계정과 관련 시스템 상태를 정리하려면 별도의 정리 스크립트를 직접 실행합니다." },
         ],
       },
       {
@@ -702,13 +702,13 @@ const en: Record<DocSlug, DocPage> = {
         id: "sandbox",
         h: "The OS sandbox",
         blocks: [
-          { p: "Confines shell execution at the operating-system level. It defaults on for macOS and Linux and off for Windows; stored choices are preserved. Plugin worker confinement is enabled separately." },
+          { p: "Confines shell execution at the operating-system level. The shell sandbox defaults on for macOS, Linux and Windows. Extension confinement is enabled separately." },
           { dl: [
             ["macOS", "Seatbelt. Confines files, processes and network."],
             ["Linux", "bwrap. Confines files, processes and network."],
-            ["Windows", "srt-win. Confines files and network, not processes."],
+            ["Windows", "On supported PCs, Microsoft Execution Containers (MXC) restrict shell commands’ file access, processes and outbound network. Extension containers require a verified build record."],
           ] },
-          { p: "With the sandbox on, network is denied by default. Isolation between plugins is available on macOS and Linux only." },
+          { p: "The Windows installer creates no sandbox account. To remove the old account and related system state left by an earlier install, run the separate legacy sandbox cleanup script." },
         ],
       },
       {

@@ -93,7 +93,7 @@ jobs:
       - name: Check documentation policy
         if: steps.docs-impact.outputs.docs_only == 'true'
         working-directory: ave
-        run: node scripts/check-asrt-version-claims.mjs && node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/retired-name.test.mjs && node scripts/check-retired-name.mjs
+        run: node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/retired-name.test.mjs && node scripts/check-retired-name.mjs
       # The pinned bun from .bun-version goes under RUNNER_TEMP, not the runner
       # user's bun home; on Windows it is a checksum-verified release download
       # (see the action).
@@ -176,10 +176,6 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: bun run typecheck
-      - name: Verify Windows sandbox helper pins
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        run: node scripts/check-srt-win-integrity.cjs --upstream --inputs
       - name: Verify bundled runtime archive attestations
         if: steps.docs-impact.outputs.docs_only != 'true'
         env:
@@ -221,8 +217,8 @@ jobs:
           node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
       # Nightly, dispatch and tags select every tier. Pull requests select the
       # census when the diff or the plan reaches the shell rules, and the native
-      # tier when either reaches permissions, sandbox, native helpers, MXC or
-      # srt-win. Main pushes always select the native tier.
+      # tier when either reaches permissions, sandbox, native helpers or MXC.
+      # Main pushes always select the native tier.
       - name: Plan the Vitest tiers
         id: tiers
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1117,38 +1113,15 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: bun run check:plugin-host-protocol-schema
-      - name: Build and test patched Windows sandbox helper
-        if: steps.docs-impact.outputs.docs_only != 'true'
-        working-directory: ave
-        shell: powershell
-        run: |
-          node scripts/check-srt-win-integrity.cjs --upstream --inputs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node .github/scripts/run-in-job.mjs node scripts/build-srt-win.mjs --test-native
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/check-srt-win-integrity.cjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - &windows-provision
-        name: Provision sandbox for native permission tests
+      - &windows-container-runtime
+        name: Fetch the container runtime for native permission tests
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-          if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            throw 'Native sandbox provisioning requires an elevated runner'
-          }
-          node scripts/check-srt-win-integrity.cjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/fetch-mxc.mjs --target win32-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & './node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe' install
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $status = & './node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe' user status | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or !$status.user.exists -or !$status.cred_present) {
-            throw 'Native sandbox provisioning did not produce a usable account'
-          }
       - name: Prepare authenticated interpreter mirror
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1167,9 +1140,6 @@ jobs:
             ave/resources/windows-path-kind/x64/ave-path-kind.exe
             ave/resources/windows-path-kind/x64/ave-path-kind.exe.build.json
             ave/resources/windows-path-kind/x64/ave-path-kind-hold-fixture.exe
-            ave/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/*/*.exe
-            ave/node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/*/build-receipt.json
-            ave/src/permissions/generated/srt-win-build-receipts.*
           if-no-files-found: error
           retention-days: 1
       - name: Upload the interpreter mirror
@@ -1200,11 +1170,8 @@ jobs:
       # stops early still cleans up; cleanup reads no manifest and needs no
       # installed packages. Receipts target accidental lingering writers, not
       # forgery by a test running as the CI account. A receipt covers only the
-      # step's descendants. The sandbox helper's runner and payload start
-      # through the logon service in jobs of their own, so the process scan is
-      # the authoritative check for them: the runner's image is the helper copy
-      # in TEMP under the root, and the payload matches by cwd or argument. One
-      # pass over every process (image, command line, cwd) refuses on a match or
+      # step's descendants. A process scan covers detached processes through
+      # their image, command line and working directory. The scan refuses on a match or
       # an unfinished scan and lists unreadable values. The verified root is
       # renamed to <root>.cleanup-<uuid>, re-verified and removed; a rename or
       # removal failure refuses with its error.
@@ -1296,7 +1263,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-native-helpers
-          path: ave/.windows-native-inputs
+          path: ave/.windows-native-inputs/resources
       - &windows-download-mirror
         name: Download the interpreter mirror
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1313,8 +1280,8 @@ jobs:
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
         run: node .github/scripts/restore-windows-ci-inputs.mjs
-      # The sandbox account and permissions are local to each runner.
-      - *windows-provision
+      # Fetch the container runtime on each runner.
+      - *windows-container-runtime
       - name: Resolve the native interpreter archive key
         if: steps.docs-impact.outputs.docs_only != 'true'
         id: python-archive
@@ -1405,7 +1372,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-native-helpers
-          path: ave/.windows-native-inputs
+          path: ave/.windows-native-inputs/resources
       - name: Download the interpreter mirror
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1420,8 +1387,8 @@ jobs:
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
         run: node .github/scripts/restore-windows-ci-inputs.mjs
-      # The sandbox account and permissions are local to each runner.
-      - *windows-provision
+      # Fetch the container runtime on each runner.
+      - *windows-container-runtime
       - name: Resolve the native interpreter archive key
         if: steps.docs-impact.outputs.docs_only != 'true'
         id: python-archive
@@ -1519,7 +1486,7 @@ jobs:
         working-directory: ave
         shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-job.ps1 -QueryFailureFixture
-      - *windows-provision
+      - *windows-container-runtime
       - *windows-path-kind-rust
       - *download-test-only-plan-after-docs-impact
       - name: Run script tests
@@ -1555,7 +1522,7 @@ jobs:
       - *windows-download-helpers
       - *windows-download-mirror
       - *windows-restore-inputs
-      - *windows-provision
+      - *windows-container-runtime
       - *windows-path-kind-rust
       - name: Build Windows development desktop
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -1804,6 +1771,8 @@ jobs:
           src/main/__tests__/process-group-reaper.test.ts
           src/plugins/isolation/__tests__/adversarial-escapes.test.ts
           src/tools/__tests__/session-read-shell.test.ts
+          src/tools/__tests__/bash-sandbox-home.native.test.ts
+          src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts
           src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts
           src/work-board/workflow/__tests__/host-git.test.ts
@@ -1857,7 +1826,7 @@ jobs:
     needs: build
     if: needs.build.outputs.platform_checks == 'true'
     # The architecture of `build-and-test`, so the native-module cache key below
-    # and ASRT's `arm64` seccomp filter both apply.
+    # and Ave's arm64 seccomp filter both apply.
     # GitHub-hosted runner, as every job is; see workflow-runner-policy.ts.
     runs-on: ubuntu-24.04-arm
     env:
@@ -1884,22 +1853,17 @@ jobs:
           if ! node scripts/hooks/classify-docs-diff.mjs "$BASE_SHA" HEAD "$EVENT_NAME" >> "$GITHUB_OUTPUT"; then
             echo 'docs_only=false' >> "$GITHUB_OUTPUT"
           fi
-      # ASRT's Linux backend checks for `bwrap` and `socat` and scans deny paths
-      # with `rg`; its README lists all three. `xvfb` is for the adversarial
-      # suite's Electron control: a full Electron main process needs a display
-      # driver, and `xvfb-run -a` is Electron's documented answer on a headless
-      # CI host ("Testing on Headless CI Systems").
+      # The MXC Linux backend uses bubblewrap and the native network tools.
+      # Keep socat and ripgrep available for the test suite. Xvfb supplies a
+      # display for the headless main-process control case.
       - name: Install the Linux sandbox backend
         if: steps.docs-impact.outputs.docs_only != 'true'
         uses: ./ave/.github/actions/linux-packages
         with:
           packages: bubblewrap slirp4netns iptables iproute2 openssl python3 curl git socat ripgrep xvfb bash zsh
           commands: bwrap slirp4netns iptables ip socat rg xvfb-run bash zsh
-      # Ubuntu 24.04 restricts unprivileged user namespaces by default, which
-      # strips what bubblewrap needs (ASRT README, "Platform-Specific
-      # Dependencies"). A runner setting, not a product change: the app never
-      # changes a user's sysctl, and on such a host the sandbox fails to
-      # initialise and a `process` entry is refused `process-entry-unconfined`.
+      # Bubblewrap needs unprivileged user namespaces. Enable them on this
+      # runner so the sandbox can initialize and admit process entries.
       - name: Allow unprivileged user namespaces
         if: steps.docs-impact.outputs.docs_only != 'true'
         # Only when the knob exists and is not already 0. The next step proves
@@ -2015,7 +1979,6 @@ jobs:
           AVE_SMOKE_PYTHON: ${{ steps.python.outputs.python-path }}
         run: >
           bun run test --
-          src/permissions/__tests__/linux-sandbox-wrap.test.ts
           src/permissions/__tests__/mxc-posix-ranking.test.ts
           src/permissions/__tests__/mxc-linux.test.ts
           src/permissions/__tests__/mxc-linux-raw-ip.test.ts
@@ -2034,6 +1997,8 @@ jobs:
           src/main/__tests__/process-group-reaper.test.ts
           src/plugins/isolation/__tests__/adversarial-escapes.test.ts
           src/tools/__tests__/session-read-shell.test.ts
+          src/tools/__tests__/bash-sandbox-home.native.test.ts
+          src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts
           src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts
           src/permissions/__tests__/egress-deny-native.test.ts

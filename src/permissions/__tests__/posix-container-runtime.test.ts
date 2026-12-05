@@ -4,10 +4,6 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive } from "../asrt-sandbox.js";
 
 const imports = vi.hoisted(() => ({ manager: vi.fn() }));
-vi.mock("@anthropic-ai/sandbox-runtime", () => {
-  imports.manager();
-  throw new Error("POSIX container initialization loaded the wrap runtime");
-});
 
 installVerifiedAveHomePrivacy();
 const platform = process.platform;
