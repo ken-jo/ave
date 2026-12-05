@@ -1006,8 +1006,7 @@ req.end();
 
   it("holds protected and ordinary controls when workspace and deny names carry quotes, parentheses, backslashes and regex metacharacters", async () => {
     startEgressRelayService({ ask: async () => false });
-    // Glob characters (`*?[]{}`) in a granted name are refused as a pattern grant before any profile is written, and the
-    // SDK refuses a double quote in any path; both are asserted at the end. The rest must reach the profile and hold.
+    // Admitted workspace names are literal, including glob metacharacters. The launcher still refuses a double quote in a path.
     const odd = `it's (a) \\ dir .+^$|`;
     const workspace = join(project, odd);
     const denied = join(home, `${odd} vault`);
@@ -1031,9 +1030,24 @@ req.end();
     expect(existsSync(join(workspace, ".git", "hooks", "pre-commit"))).toBe(false);
 
     const globbed = join(project, "glob [x]{1}*?");
-    mkdirSync(globbed);
-    await expect(prepare("printf never", { cwd: globbed, allowWrite: [globbed] }))
-      .rejects.toMatchObject({ code: "pattern-row" });
+    const globSibling = join(project, "glob x{1}a");
+    const siblingMarker = join(globSibling, "ordinary.txt");
+    mkdirSync(join(globbed, ".ave"), { recursive: true });
+    mkdirSync(globSibling);
+    const globResult = await run(await prepare([
+      "printf ordinary > ordinary.txt || exit 55",
+      "if /bin/mkdir .agents; then exit 56; fi",
+      "if /bin/mkdir .ave/commands; then exit 57; fi",
+      "if /bin/mkdir .ave/hooks; then exit 58; fi",
+      `if (printf x > ${quote(siblingMarker)}); then exit 59; fi`,
+    ].join("\n"), { cwd: globbed, allowWrite: [globbed] }));
+    expect(globResult.code, globResult.stdout + globResult.stderr).toBe(0);
+    expect(readFileSync(join(globbed, "ordinary.txt"), "utf8")).toBe("ordinary");
+    for (const name of [".agents", ".ave/commands", ".ave/hooks"]) {
+      expect(existsSync(join(globbed, name)), name).toBe(false);
+    }
+    expect(existsSync(siblingMarker)).toBe(false);
+
     const quoted = join(project, 'say "hi"');
     mkdirSync(quoted);
     expect(await run(await prepare(`printf never > ${quote(join(quoted, "ran"))}`, { cwd: quoted, allowWrite: [quoted] })))
