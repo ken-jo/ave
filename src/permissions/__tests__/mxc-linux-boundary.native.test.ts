@@ -524,7 +524,8 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
         readFileSync(`/proc/${pid}/task/${task}/children`, "utf8").trim().split(/\s+/u).filter(Boolean).map(Number));
       return [...children, ...children.flatMap(descendants)];
     };
-    const prober = `for i in $(seq 100); do [ -e firewall-open ] && break; sleep 0.05; done\n${LINUX_RAW_IP_PROBER}`;
+    // The canary starts this script only after all availability checks succeed.
+    const prober = `: > availability-checked\nfor i in $(seq 100); do [ -e firewall-open ] && break; sleep 0.05; done\n${LINUX_RAW_IP_PROBER}`;
     const duringRun = async ({ launcherPid, working }: { readonly launcherPid: number | undefined; readonly working: string }) => {
       if (launcherPid === undefined) throw new Error("no launcher pid");
       let inside: number | undefined;
@@ -533,7 +534,7 @@ ${address6 === undefined ? "print('refused')" : `print(tcp(socket.AF_INET6, ('${
           try { return readlinkSync(`/proc/${pid}/ns/net`) !== ownNet && !readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("slirp4netns"); } catch { return false; }
         });
         expect(inside).toBeDefined();
-        expect(existsSync(join(working, "control"))).toBe(true);
+        expect(existsSync(join(working, "availability-checked"))).toBe(true);
       }, { timeout: 5_000 });
       // nsenter here has no --keep-caps: join the user and network namespaces, then carry CAP_NET_ADMIN across exec
       // as an ambient capability, as the launcher's own supervisor holds it.
