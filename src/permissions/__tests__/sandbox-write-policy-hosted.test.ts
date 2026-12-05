@@ -117,11 +117,6 @@ vi.mock("../sandbox-path-spelling.js", async original => {
 // The package runs outside the module mocks and expands on the host's own fs, where a drive spelling is one over-long relative name.
 // On a POSIX host each drive-spelled row is expanded at its backing file and named back on the drive. A host-spelled row is one the
 // test spells at the backing files itself, and is expanded there as given.
-vi.mock("../windows-wrap-utils.js", async () => {
-  const utilities = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js");
-  return { windowsWrapUtils: () => utilities };
-});
-
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async original => {
   const actual = await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>();
   const onDrive = (path: string): boolean => /^[A-Za-z]:[\\/]/u.test(path);

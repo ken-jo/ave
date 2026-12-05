@@ -89,11 +89,6 @@ vi.mock("../windows-stamp-targets.js", async (original) => {
   return (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedStampTargets(actual, needsFixtureGrantPins);
 });
 // Expand literal fixture drive paths so the real pinning code can record their modeled identities.
-vi.mock("../windows-wrap-utils.js", async () => {
-  const utilities = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js");
-  return { windowsWrapUtils: () => utilities };
-});
-
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async (original) => {
   const utils = {
     ...await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>(),

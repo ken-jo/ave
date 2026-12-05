@@ -38,11 +38,6 @@ vi.mock("@anthropic-ai/sandbox-runtime", async original => ({
   grantWindowsAcl: vi.fn(), revokeWindowsAcl: vi.fn(),
   getWindowsSandboxUserStatus: vi.fn(() => ({ provisioned: true, credPresent: true, sid: "S-1-5-21-100-200-300-1001" })),
 }));
-vi.mock("../windows-wrap-utils.js", async () => {
-  const utilities = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js");
-  return { windowsWrapUtils: () => utilities };
-});
-
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async original => ({
   ...await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>(),
   stampWindowsAclAsync: vi.fn().mockResolvedValue(undefined),

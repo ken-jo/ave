@@ -23,7 +23,16 @@ const stub = vi.hoisted(() => {
 vi.mock("@anthropic-ai/sandbox-runtime", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js", stub.poison);
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", stub.poison);
+// The two Windows ACL imports may evaluate this module. No POSIX path may call its exports.
+vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", () => ({
+  admittedWindowsEntry: stub.poison,
+  assertWindowsAclPolicyBudget: stub.poison,
+  expandWindowsAclDenyLists: stub.poison,
+  expandWindowsFsPaths: stub.poison,
+  isAdmittedWindowsEntry: stub.poison,
+  setWindowsAclRecoveryListener: stub.poison,
+  WindowsSandboxError: stub.poison,
+}));
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js", stub.poison);

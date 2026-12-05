@@ -19,14 +19,15 @@ import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, globPatt
 import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { assertWindowsGrantGrammar, expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
-import type { WindowsAclRecoveryReport, WindowsAdmission } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
-import { windowsWrapUtils } from "./windows-wrap-utils.js";
+import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, setWindowsAclRecoveryListener, WindowsSandboxError, type WindowsAclRecoveryReport, type WindowsAdmission } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
 import { readAsrtSignalReleaseClaim } from "./asrt-signal-ownership.js";
 import { getSrtWinArchitecture, getSrtWinIntegrityEpoch, invalidateSrtWinIntegrity, markSrtWinRuntimeReleased, markSrtWinRuntimeReleasePending, prepareSrtWinExecutable, srtWinPrivateDirectories } from "./srt-win-integrity.js";
 import { noteConfinedProcessesMayRun } from "../lib/confined-process-phase.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { listAuthorizedWorkspaceRoots } from "./workspace-authorized-roots.js";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { getConfiguredHostResources } from "../main/host-resources.js";
 import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { EOL, homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
@@ -118,7 +119,14 @@ export function rewriteAsarPathToUnpacked(pathValue: string): string {
   return pathValue.replace(APP_ASAR_PATH_SEGMENT, "$1app.asar.unpacked");
 }
 
-// Every initialization, dependency and grant helper must receive the explicit trusted binary path; implicit resolution could execute a planted workspace broker. Resolve the unpacked architecture payload synchronously and pin layout equality with the package export.
+function posixBrokerWriteDenyPath(): string {
+  const resources = getConfiguredHostResources();
+  const appRoot = resources === undefined ? fileURLToPath(new URL("../..", import.meta.url))
+    : resources.isPackaged ? join(resources.resourcePath, "app.asar.unpacked") : dirname(resources.resourcePath);
+  return join(appRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
+}
+
+// Pin the unpacked broker path to the package layout so execution cannot select a workspace binary.
 export function getVendoredSrtWinExePath(): string {
   if (process.platform !== "win32") throw new Error("The Windows broker requires Windows");
   const packageJson = createRequire(import.meta.url).resolve(
@@ -762,7 +770,7 @@ interface WindowsDenyLists {
 }
 
 function windowsAclBudgetError(error: unknown, configured: boolean): unknown {
-  return process.platform === "win32" && error instanceof windowsWrapUtils().WindowsSandboxError && error.code === "acl_policy_too_large"
+  return process.platform === "win32" && error instanceof WindowsSandboxError && error.code === "acl_policy_too_large"
     ? new Error(t(configured ? "sandboxPolicy.configuredDeniesTooLarge" : "sandboxPolicy.tooLarge"), { cause: error })
     : error;
 }
@@ -774,7 +782,7 @@ function hasConfiguredDenies(filesystem: WindowsDenyLists | undefined): boolean 
 function assertWindowsPolicyBudget(filesystem: WindowsDenyLists, configured = false): void {
   if (process.platform !== "win32") return;
   try {
-    windowsWrapUtils().assertWindowsAclPolicyBudget(filesystem.denyRead, filesystem.denyWrite);
+    assertWindowsAclPolicyBudget(filesystem.denyRead, filesystem.denyWrite);
   } catch (error) {
     throw windowsAclBudgetError(error, configured);
   }
@@ -881,10 +889,10 @@ function finishFilesystemPolicy(
       || row.identity.volumeSerial !== entry.admitted.volumeSerial || row.identity.fileId !== entry.admitted.fileId) {
       throw new Error("Windows runtime grant identity changed during admission");
     }
-    const { admitted: identity } = windowsWrapUtils().admittedWindowsEntry(row.target, { kind: row.kind, ...row.identity });
+    const { admitted: identity } = admittedWindowsEntry(row.target, { kind: row.kind, ...row.identity });
     return Object.freeze({ get path() { return entry.path; }, literal: true, admitted: identity }) satisfies FilesystemPathEntry;
   });
-  if (![...(filesystem.denyRead ?? []), ...denyWrite].every(windowsWrapUtils().isAdmittedWindowsEntry)) {
+  if (![...(filesystem.denyRead ?? []), ...denyWrite].every(isAdmittedWindowsEntry)) {
     throw new Error("Windows runtime policy contains an unadmitted deny");
   }
   return { ...filesystem, allowRead: runtime("read"), allowWrite: runtime("write") };
@@ -2487,7 +2495,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
     .map((entry) => {
       const path = typeof entry === "string" ? entry : entry.path;
       const admission = admissions?.get(admissionKey(path));
-      return admission === undefined ? entry : windowsWrapUtils().admittedWindowsEntry(path, admission) as unknown as T;
+      return admission === undefined ? entry : admittedWindowsEntry(path, admission) as unknown as T;
     });
 }
 
@@ -2698,6 +2706,7 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
     // macOS per-user Launch Agents — launchd runs the plist at login
     join(home, "Library", "LaunchAgents") + (process.platform === "win32" ? sep : ""),
   ]);
+  const posixBroker = process.platform === "win32" ? undefined : posixBrokerWriteDenyPath();
   const writePersistence = [
     ...hostScriptWriteDenyPaths(),
     ...(profiles === undefined ? [] : [...srtWinPrivateDirectories(), ...profiles.paths]),
@@ -2705,17 +2714,18 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
     // Deny cron persistence paths because later scheduler execution escapes the sandbox.
     ...POSIX_CRON_DENIES,
     // Isolated processes cannot replace the Windows broker used to start them.
-    ...(process.platform === "win32" ? [dirname(dirname(getVendoredSrtWinExePath()))] : []),
+    posixBroker ?? dirname(dirname(getVendoredSrtWinExePath())),
   ];
   const seen = new Set<string>();
-  const profilePaths = new Set(profiles?.paths);
+  const literalPaths = new Set(profiles?.paths);
+  if (posixBroker !== undefined && /[*?[\]{}]/u.test(posixBroker)) literalPaths.add(posixBroker);
   const out: FilesystemPathEntry[] = [];
   for (const p of [...readDeny, ...writePersistence]) {
     // Lexical key: a link alias is a separate spelling the sandbox must deny.
     const key = caseFoldForMatch(resolve(p));
     if (!seen.has(key)) {
       seen.add(key);
-      out.push(profilePaths.has(p) ? Object.freeze({ path: p, literal: true }) : p);
+      out.push(literalPaths.has(p) ? Object.freeze({ path: p, literal: true }) : p);
     }
   }
   return { entries: out, bounded: profiles?.bounded ?? true };
@@ -3136,10 +3146,10 @@ function checkWindowsSandboxStampTargets(filesystem: Partial<FilesystemConfig> |
   assertWindowsDenyTargetsPresent(denyStampSpellings([...(filesystem?.denyRead ?? []), ...(filesystem?.denyWrite ?? [])]));
   if (!AVE_HOME_ISOLATION_GUARD_ACTIVE) return;
   // Check the deny path's runtime expansion without subjecting protective rows to grant admission.
-  const targets = [...windowsWrapUtils().expandWindowsFsPaths([
+  const targets = [...expandWindowsFsPaths([
     ...(filesystem?.denyRead ?? []),
     ...(filesystem?.allowWrite ?? []), ...(filesystem?.allowRead ?? []),
-  ], { mode: "deny" }), ...windowsWrapUtils().expandWindowsAclDenyLists([], filesystem?.denyWrite).denyWrite].filter(path => !isUncPath(path));
+  ], { mode: "deny" }), ...expandWindowsAclDenyLists([], filesystem?.denyWrite).denyWrite].filter(path => !isUncPath(path));
   checkSandboxStampTargets(targets);
 }
 
@@ -3252,7 +3262,7 @@ async function initializeSandboxRuntime(
     }
     // Installed before the proxy starts, so no connection is routed without it; reset (including a failed initialization's) clears it.
     SandboxManager.setParentProxyRouter(trustedSettings.upstreamRouter);
-    windowsWrapUtils().setWindowsAclRecoveryListener(logWindowsAclRecovery);
+    setWindowsAclRecoveryListener(logWindowsAclRecovery);
     // A host that claimed its signals (asrt-signal-ownership.ts) drains confined children before it resets the runtime; the runtime's own signal
     // handler would reset it, and revoke its ACEs, while they still run (carried patch part 12).
     if (readAsrtSignalReleaseClaim()) SandboxManager.setSignalCleanupOwnedByHost(true);
@@ -3895,7 +3905,7 @@ async function grantWindowsWorkerFilesystemAccessTurnBody(
     for (const kind of ["denyRead", "denyWrite"] as const) {
       for (const entry of pending.filesystem[kind]) {
         // A simulated Windows layout on another host admits no identities, so its rows are judged by spelling alone.
-        const admitted = windowsWrapUtils().isAdmittedWindowsEntry(entry) ? entry.admitted : undefined;
+        const admitted = isAdmittedWindowsEntry(entry) ? entry.admitted : undefined;
         if (admitted === undefined && windowsObligationsApply()) throw new Error("Windows worker grant requires admitted deny rows");
         const path = typeof entry === "string" ? entry : entry.path;
         const overlaps = allowWrite.some(grant => lexicalWindowsOverlap(grant, path)) || requiredRows.has(windowsReadDenyKey(path))
