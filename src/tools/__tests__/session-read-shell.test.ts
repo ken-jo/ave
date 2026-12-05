@@ -3,12 +3,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
-import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
+import { detectNativePosixShellSupport, initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { detectHostMxcMacShellSupport } from "../../permissions/mxc-macos.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import { appOwnedSandboxHomeRoot, cleanupAsrtSandboxAfterCommand, getBuiltinShellSessionReadPolicy, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, useAppOwnedSandboxTempRoot } from "../../permissions/asrt-sandbox.js";
@@ -92,14 +90,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const nestedSecret = join(defaultSessions, ".env");
     writeFileSync(ordinaryHomeFile, "ordinary-home-fixture");
     writeFileSync(nestedSecret, "private-nested-fixture");
-    const userData = join(root, "user-data");
-    const protectedProject = join(userData, "project");
-    const protectedFile = join(protectedProject, "private.txt");
-    mkdirSync(protectedProject, { recursive: true });
-    writeFileSync(protectedFile, "private-user-data-fixture");
     vi.stubEnv("AVE_HOME", defaultProfile);
     useAppOwnedSandboxTempRoot();
-    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const command = "/bin/cat " + shellQuote(defaultTranscript);
     const read = await nativeShell(command, cwd, [cwd, ...baseAllowedDirectories()]);
     expect(read.isError, read.output).toBe(false);
@@ -118,10 +111,44 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const write = await nativeShell(writeCommand, cwd, [cwd, ...baseAllowedDirectories()]);
     expect(write.isError, write.output).toBe(true);
     expect(readFileSync(defaultTranscript, "utf8")).toBe(CONTENT);
-    const protectedCommand = "/bin/cat " + shellQuote(protectedFile);
-    const protectedRead = await nativeShell(protectedCommand, protectedProject, [protectedProject, ...baseAllowedDirectories()]);
-    expect(protectedRead.isError, protectedRead.output).toBe(true);
-    expect(protectedRead.output).not.toContain("private-user-data-fixture");
+  });
+
+  it("refuses a protected working directory before starting the shell", async (test) => {
+    await requireSandboxCases(test);
+    const userData = join(root, "user-data");
+    const protectedProject = join(userData, "project");
+    mkdirSync(protectedProject, { recursive: true });
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+    const command = "echo child-started";
+    const refusal = "Container shell working directory is outside its filesystem grants";
+    const pending = runNativePosixShell({ command, cwd: protectedProject });
+    const namedRefusal = process.platform === "darwin"
+      ? { name: "SeatbeltShellRequestError", code: "cwd-ungranted", message: expect.stringContaining(refusal) }
+      : { message: expect.stringContaining(refusal) };
+    await expect(pending).rejects.toMatchObject(namedRefusal);
+
+    const result = await new BashTool().execute({ command }, {
+      cwd: protectedProject, extraAllowedDirectories: [], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining(refusal),
+      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
+    });
+    expect(result.output).not.toContain("child-started");
+  });
+
+  it("denies reading protected user data from an ordinary working directory", async (test) => {
+    await requireSandboxCases(test);
+    const userData = join(root, "user-data");
+    const protectedFile = join(userData, "private.txt");
+    mkdirSync(userData);
+    writeFileSync(protectedFile, "private-user-data-fixture");
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+    const result = await runNativePosixShell({ command: "echo child-started; /bin/cat " + shellQuote(protectedFile), cwd });
+    expect(result.status, result.output).toBe(1);
+    expect(result.stdout).toContain("child-started");
+    expect(result.output).not.toContain("private-user-data-fixture");
   });
 
   it("preserves explicit workspace and private temporary writes after a broad root exhausts discovery", async (test) => {
@@ -131,15 +158,21 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     for (let index = 0; index < 16_385; index++) writeFileSync(join(entries, String(index)), "");
     useAppOwnedSandboxTempRoot();
     await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
-    const compose = vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicy");
+    const compose = process.platform === "darwin"
+      ? vi.spyOn(sandboxWritePolicy, "buildSeatbeltSandboxWritePolicy")
+      : vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicy");
     const command = [
+      'test -n "$TMPDIR"',
       "printf workspace-written > workspace-result",
       'printf temporary-written > "$TMPDIR/private-result"',
-      '/bin/cat workspace-result "$TMPDIR/private-result"',
+      'cat workspace-result "$TMPDIR/private-result"',
       'printf "\\nprivate-temp:%s\\n" "$TMPDIR"',
-    ].join("; ");
-    const result = await nativeShell(command, cwd, [cwd, ...baseAllowedDirectories(), root]);
+    ].join(" && ");
+    const result = await new BashTool().execute({ command }, {
+      cwd, extraAllowedDirectories: [...baseAllowedDirectories(), root], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
     expect(result.isError, result.output).toBe(false);
+    expect(result.metadata?.sandboxed).toBe(true);
     expect(result.output).toContain("workspace-writtentemporary-written");
     expect(readFileSync(join(cwd, "workspace-result"), "utf8")).toBe("workspace-written");
     expect(compose).toHaveBeenCalledOnce();
@@ -225,12 +258,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability(posixContainerOnlyCapability(process.platform === "linux" ? "linux" : "darwin"));
     if (process.platform === "darwin") {
-      // A supervisor bundled from this source, never a stale dist.
-      const supervisor = await buildNativeShellSupervisor();
-      test.onTestFinished(supervisor.dispose);
-      configureHostResources(supervisor.resources);
-      establishMxcRuntimeRoot();
-      const support = await detectHostMxcMacShellSupport(supervisor.resources);
+      const { support } = await detectNativePosixShellSupport();
       // The boot canary also measures raw IP; its verdict rides on the available state.
       expect(support).toMatchObject({ state: "available", rawIpProbe: { rawIp: expect.stringMatching(/^(?:blocked|unknown)$/u) } });
       setContainerShellSubstrate("darwin", support);
@@ -254,6 +282,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     expect(builtin.output).toContain(CONTENT.trim());
     const ordinary = join(cwd, "ordinary.txt"); writeFileSync(ordinary, "ordinary-child-fixture");
     if (MAC_HOLDER_ROUTE || LINUX_HOLDER_ROUTE) {
+      // The shell and holder fixtures each own a relay. The shell read is settled before switching owners.
+      await resetAsrtSandbox();
       // macOS and Linux on their holder routes: the confined child is a holder, granted the same reads; the session floor still holds.
       const route = MAC_HOLDER_ROUTE ? provenMacHolderRoute() : await provenLinuxHolderRouteFixture();
       try {
