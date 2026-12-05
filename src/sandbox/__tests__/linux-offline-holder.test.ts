@@ -15,7 +15,12 @@ vi.mock("../../permissions/asrt-sandbox.js", async importOriginal => ({
 }));
 vi.mock("../../permissions/mxc-runtime-root.js", async importOriginal => ({
   ...await importOriginal<typeof import("../../permissions/mxc-runtime-root.js")>(),
+  requireMxcContainerStartRoot: () => "/fixture/runtime",
   createMxcRunStaging: hooks.create, removeMxcRunStaging: hooks.remove,
+}));
+vi.mock("../../permissions/mxc-linux-holder-launch.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../../permissions/mxc-linux-holder-launch.js")>(),
+  assertLinuxCaptureFolder: vi.fn(), assertLinuxHolderBwrapIdentity: vi.fn(),
 }));
 vi.mock("../../permissions/holder-admission-linux.js", async importOriginal => ({
   ...await importOriginal<typeof import("../../permissions/holder-admission-linux.js")>(),

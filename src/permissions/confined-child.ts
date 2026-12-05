@@ -76,6 +76,7 @@ import type { PluginWorkerControl } from "../plugins/public-contract.js";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { assertMxcHolderLifetimeAdmissionOpen, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
+import { requireLinuxOnlineHolderLaunchReadiness } from "./mxc-linux.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
@@ -400,16 +401,17 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const posixHolder = darwin || linux;
   // Linux has no extension plan: its holders run only on the route the boot holder canary proved this app run, and a
   // start is admitted against that proof as Windows and macOS starts are against their plan.
-  const linuxRoute = linux ? provenLinuxHolderRoute() : undefined;
+  const linuxReadiness = linux ? requireLinuxOnlineHolderLaunchReadiness() : undefined;
+  const linuxRoute = linuxReadiness?.route;
   const currentBackend = (): unknown => linux ? provenLinuxHolderRoute() : getExtensionBackendPlan();
-  // Loaded only where it runs: the Linux launch brings the container modules no other platform's start needs.
+  // Load the Linux holder admission code only on its own route.
   const linuxAdmission = linux ? await import("./holder-admission-linux.js") : undefined;
   const backend = linux ? linuxRoute : plan;
   // A macOS user hook follows the shell setting: the holder route this run proved admits it with extensions off.
   const userHookOnHolderRoute = darwin && userHookOwner && isContainerHolderRouteEnabled("darwin") && getMacHolderCapability()?.state === "ready";
   const extensionReady = plan !== undefined && plan.selectedBackend === "mxc" && plan.readiness === "ready";
-  if (linux ? linuxRoute === undefined : plan === undefined || !(extensionReady || userHookOnHolderRoute)
-    || (darwin ? !isMacExtensionPlan(plan) : process.platform !== "win32" || isMacExtensionPlan(plan))) {
+  if (!linux && (plan === undefined || !(extensionReady || userHookOnHolderRoute)
+    || (darwin ? !isMacExtensionPlan(plan) : process.platform !== "win32" || isMacExtensionPlan(plan)))) {
     throw new MxcProcessContractError("Extension container backend is not ready");
   }
   const route = darwin ? provenSeatbeltHolderRoute() : undefined;
@@ -432,7 +434,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     };
   };
   // A runtime root that was not proved private refuses every container start.
-  const runtimeRoot = requireMxcContainerStartRoot();
+  const runtimeRoot = linuxReadiness?.runtimeRoot ?? requireMxcContainerStartRoot();
   spec = Object.freeze({ ...spec, args: Object.freeze([...spec.args]),
     baseEnv: Object.freeze({ ...spec.baseEnv }), egressOwner: Object.freeze({ ...spec.egressOwner }),
     holderEnv: Object.freeze({ ...(spec.holderEnv ?? {}) }),

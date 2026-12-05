@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import {
   _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _LINUX_HOLDER_BRIDGE_CHECK_FOR_TEST, _runLinuxHolderCanaryForTest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport,
@@ -59,7 +60,8 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     vi.stubEnv("AVE_TEST_SANDBOX_BASE", root);
     cache = currentMxcRuntimeHost().cacheHome;
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await stopEgressRelayService();
     __resetActiveSandboxCapabilityForTest();
     __resetContainerShellSubstrateForTest();
     __resetSandboxRequestedAtBootForTest();
@@ -104,6 +106,7 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     setShellSandboxRequestedAtBoot(true);
     expect(isLinuxSocketFilterProven()).toBe(false);
     setActiveSandboxCapability({ kind: "asrt", platform: "linux", confidence: "verified", reason: "Runtime ready" });
+    startEgressRelayService({ ask: async () => false });
     expect(isLinuxSocketFilterProven()).toBe(shell.state === "available");
     const { route, support } = await detectHostMxcLinuxHolderSupport(resources);
     expect(support.state).toBe("available");
