@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
+import type { FilesystemPathEntry } from "../../permissions/sandbox-config-types.js";
 import { admittedWindowsEntry, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, rankWindowsFsAccess } from "../../permissions/windows-fs-policy.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -162,7 +162,7 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
     removeHarness();
   });
 
-  it("observes the installed sandbox runtime's own lookups", () => {
+  it("observes lookups made by the Windows filesystem policy", () => {
     const canary = join(root, "canary");
     mkdirSync(canary);
     probes.calls.length = 0;

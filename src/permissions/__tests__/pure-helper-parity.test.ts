@@ -1,11 +1,5 @@
-// Each helper runs one table against the in-tree module and the installed runtime's helper; a few literals pin the expected values.
 import { BlockList } from "node:net";
 import os from "node:os";
-import type { ParentProxyRoute, ParentProxyRouter } from "@anthropic-ai/sandbox-runtime";
-import * as runtimeAddress from "@anthropic-ai/sandbox-runtime/dist/sandbox/address.js";
-import * as runtimePattern from "@anthropic-ai/sandbox-runtime/dist/sandbox/domain-pattern.js";
-import * as runtimeHost from "@anthropic-ai/sandbox-runtime/dist/sandbox/parent-proxy.js";
-import * as runtimePath from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { egressDestinationNetwork } from "../egress-grants.js";
 import * as address from "../egress-relay/address-set.js";
@@ -15,7 +9,9 @@ import {
 } from "../egress-relay/destination.js";
 import { matchesDomainPatternWithPort } from "../egress-relay/domain-pattern.js";
 import type { EgressRelayRoute, EgressRelayRouter } from "../egress-relay/relay.js";
+import type { ParentProxyRouter } from "../sandbox-config-types.js";
 import * as spelling from "../sandbox-path-spelling.js";
+import golden from "./fixtures/pure-helper-golden.json" with { type: "json" };
 
 const ADDRESSES = [
   "127.0.0.1", "127.255.255.254", "128.0.0.1", "126.255.255.255", "0.0.0.0", "10.1.2.3", "169.254.169.254", "192.168.0.1", "8.8.8.8", "255.255.255.255",
@@ -74,20 +70,30 @@ const PATHS = [
   "C:/Users/alice/**", "C:/Users/alice/dir/f*.txt", "C:/*", "C:*", "/home/alice/файл", "/home/alice/a b/c",
 ];
 
-function both<Args extends unknown[], Out>(ours: (...args: Args) => Out, theirs: (...args: Args) => Out, rows: readonly Args[]): void {
-  for (const row of rows) expect({ row, out: ours(...row) }).toEqual({ row, out: theirs(...row) });
+function expectGolden<Args extends unknown[], Out>(
+  helper: (...args: Args) => Out,
+  expected: readonly (Out | null)[],
+  rows: readonly Args[],
+): void {
+  expect(expected).toHaveLength(rows.length);
+  rows.forEach((row, index) => {
+    expect({ row, out: helper(...row) }).toEqual({
+      row,
+      out: expected[index] === null ? undefined : expected[index],
+    });
+  });
 }
 
 const one = <T,>(values: readonly T[]): [T][] => values.map((value) => [value]);
 
 describe("address ranges", () => {
   it("names the same loopback ranges", () => {
-    expect(address.LOOPBACK_RANGES).toEqual(runtimeAddress.LOOPBACK_RANGES);
+    expect(address.LOOPBACK_RANGES).toEqual(golden.loopbackRanges);
     expect(address.LOOPBACK_RANGES).toEqual(["127.0.0.0/8", "::1"]);
   });
 
   it("finds the same IPv4 address inside an IPv6 literal", () => {
-    both(address.embeddedIPv4, runtimeAddress.embeddedIPv4, one(ADDRESSES));
+    expectGolden(address.embeddedIPv4, golden.embeddedIPv4, one(ADDRESSES));
     expect(address.embeddedIPv4("::ffff:127.0.0.1")).toBe("127.0.0.1");
     expect(address.embeddedIPv4("::ffff:0:127.0.0.1")).toBe("127.0.0.1");
     expect(address.embeddedIPv4("64:ff9b::7f00:1")).toBe("127.0.0.1");
@@ -100,24 +106,23 @@ describe("address ranges", () => {
   it("classifies loopback addresses and names alike", () => {
     // The helper judges a spelling as written; the runtime's drops a zone first, so the two part on a zoned spelling that is not an address.
     const zonedNonAddress = ["127.0.0.1%eth0", "::1%"];
-    both(address.isLoopbackAddress, runtimeAddress.isLoopbackAddress, one(ADDRESSES.filter((spelled) => !zonedNonAddress.includes(spelled))));
-    expect(zonedNonAddress.map((spelled) => [address.isLoopbackAddress(spelled), runtimeAddress.isLoopbackAddress(spelled)])).toEqual([[false, true], [false, true]]);
-    both(address.isLoopbackName, runtimeAddress.isLoopbackName, one([...HOST_NAMES, ...HOSTS]));
+    expectGolden(address.isLoopbackAddress, golden.isLoopbackAddress.filter((_, index) => !zonedNonAddress.includes(ADDRESSES[index])), one(ADDRESSES.filter((spelled) => !zonedNonAddress.includes(spelled))));
+    expect(zonedNonAddress.map((spelled) => [address.isLoopbackAddress(spelled), golden.isLoopbackAddress[ADDRESSES.indexOf(spelled)]])).toEqual([[false, true], [false, true]]);
+    expectGolden(address.isLoopbackName, golden.isLoopbackName, one([...HOST_NAMES, ...HOSTS]));
     expect(ADDRESSES.filter(address.isLoopbackAddress)).toEqual(["127.0.0.1", "127.255.255.254", "::1", "0:0:0:0:0:0:0:1", "::1%lo0", "::ffff:127.0.0.1", "::ffff:7f00:1"]);
     expect(HOST_NAMES.filter(address.isLoopbackName)).toEqual(["localhost", "LOCALHOST", "localhost.", "LocalHost.", "a.localhost", "A.B.LOCALHOST.", ".localhost"]);
   });
 
   it("accepts the same range entries and matches the same addresses", () => {
     const accepted: string[] = [];
-    for (const range of RANGES) {
+    for (const [rangeIndex, range] of RANGES.entries()) {
       const ours = new BlockList();
-      const theirs = new BlockList();
+      const expected = golden.ranges[rangeIndex];
       const added = address.addRange(ours, range);
-      expect({ range, added }).toEqual({ range, added: runtimeAddress.addRange(theirs, range) });
+      expect({ range, added }).toEqual({ range, added: expected.added });
       if (added) accepted.push(range);
-      for (const probe of ADDRESSES) {
-        expect({ range, probe, hit: address.addressInSet(ours, probe) }).toEqual({ range, probe, hit: runtimeAddress.addressInSet(theirs, probe) });
-        expect({ range, probe, hit: address.addressInSet(ours, probe) }).toEqual({ range, probe, hit: runtimeAddress.addressInSet(ours, probe) });
+      for (const [probeIndex, probe] of ADDRESSES.entries()) {
+        expect({ range, probe, hit: address.addressInSet(ours, probe) }).toEqual({ range, probe, hit: expected.hits[probeIndex] });
       }
     }
     expect(accepted).toEqual([
@@ -134,7 +139,7 @@ describe("address ranges", () => {
 
 describe("host spelling", () => {
   it("canonicalizes hosts alike", () => {
-    both(canonicalRelayHost, runtimeHost.canonicalizeHost, one(HOSTS));
+    expectGolden(canonicalRelayHost, golden.canonicalRelayHost, one(HOSTS));
     expect(canonicalRelayHost("Example.COM.")).toBe("example.com");
     expect(canonicalRelayHost("bücher.example")).toBe("xn--bcher-kva.example");
     expect(canonicalRelayHost("2130706433")).toBe("127.0.0.1");
@@ -144,7 +149,7 @@ describe("host spelling", () => {
   });
 
   it("validates hosts alike", () => {
-    both(isValidRelayHost, runtimeHost.isValidHost, one(HOSTS));
+    expectGolden(isValidRelayHost, golden.isValidRelayHost, one(HOSTS));
     expect(isValidRelayHost("_dmarc.example.com")).toBe(true);
     expect(isValidRelayHost("fe80::1%eth0")).toBe(false);
     expect(isValidRelayHost("a\r\nb")).toBe(false);
@@ -152,7 +157,7 @@ describe("host spelling", () => {
   });
 
   it("formats authorities alike", () => {
-    both(formatAuthority, runtimeHost.formatAuthority, AUTHORITIES);
+    expectGolden(formatAuthority, golden.formatAuthority, AUTHORITIES);
     expect(formatAuthority("::1", 8443, 443)).toBe("[::1]:8443");
     expect(formatAuthority("example.com", 443, 443)).toBe("example.com");
   });
@@ -161,7 +166,7 @@ describe("host spelling", () => {
 describe("destination patterns", () => {
   it("matches hosts and ports alike", () => {
     const rows = PATTERNS.flatMap((pattern) => PATTERN_HOSTS.flatMap((host) => PATTERN_PORTS.map((port): [string, number, string] => [host, port, pattern])));
-    both(matchesDomainPatternWithPort, runtimePattern.matchesDomainPatternWithPort, rows);
+    expectGolden(matchesDomainPatternWithPort, golden.matchesDomainPatternWithPort, rows);
     const admits = (host: string, port: number, pattern: string): boolean => matchesDomainPatternWithPort(host, port, pattern);
     expect(admits("API.example.com", 443, "*.Example.com")).toBe(true);
     expect(admits("example.com", 443, "*.example.com")).toBe(false);
@@ -188,16 +193,16 @@ describe("path spelling", () => {
     }
   };
 
-  it("answers alike for every helper", () => withHome("C:\\Users\\alice", () => {
+  it("matches the recorded spellings for every helper", () => withHome("C:\\Users\\alice", () => {
     const rows = one(PATHS);
-    both(spelling.normalizeCaseForComparison, runtimePath.normalizeCaseForComparison, rows);
-    both(spelling.containsGlobChars, runtimePath.containsGlobChars, rows);
-    both(spelling.containsGlobCharsWin, runtimePath.containsGlobCharsWin, rows);
-    both(spelling.stripExtendedPathPrefix, runtimePath.stripExtendedPathPrefix, rows);
-    both(spelling.isUncPath, runtimePath.isUncPath, rows);
-    both(spelling.expandWindowsEnvRefs, runtimePath.expandWindowsEnvRefs, rows);
-    both(spelling.globPatternBaseDir, runtimePath.globPatternBaseDir, rows);
-    both(spelling.toForwardSlashes, runtimePath.toForwardSlashes, rows);
+    expectGolden(spelling.normalizeCaseForComparison, golden.normalizeCaseForComparison, rows);
+    expectGolden(spelling.containsGlobChars, golden.containsGlobChars, rows);
+    expectGolden(spelling.containsGlobCharsWin, golden.containsGlobCharsWin, rows);
+    expectGolden(spelling.stripExtendedPathPrefix, golden.stripExtendedPathPrefix, rows);
+    expectGolden(spelling.isUncPath, golden.isUncPath, rows);
+    expectGolden(spelling.expandWindowsEnvRefs, golden.expandWindowsEnvRefs, rows);
+    expectGolden(spelling.globPatternBaseDir, golden.globPatternBaseDir, rows);
+    expectGolden(spelling.toForwardSlashes, golden.toForwardSlashes[process.platform === "win32" ? "win32" : "posix"], rows);
   }));
 
   it("pins the expected spellings", () => {
@@ -227,7 +232,7 @@ describe("path spelling", () => {
   });
 
   it("strips the same extended prefixes", () => {
-    both(spelling.stripExtendedPathPrefix, runtimePath.stripExtendedPathPrefix, one([
+    expectGolden(spelling.stripExtendedPathPrefix, golden.extendedPrefixes, one([
       "\\\\?\\unc", "\\\\?\\UNC", "\\\\?\\UNC\\\\?\\x", "\\\\?\\\\\\?\\C:\\x", "\\\\?\\UNC\\server", "//?/C:/x", "//?/UNC/server/share", "\\\\.\\C:\\x",
       "\\\\?\\c:\\Users\\ALICE", "\\\\?\\uNc\\Server\\Share\\a", "x\\\\?\\C:\\x", " \\\\?\\C:\\x",
     ]));
@@ -237,8 +242,8 @@ describe("path spelling", () => {
 
   it.each([
     "C:\\Users\\alice", "c:\\users\\bob", "D:\\", "\\\\server\\share\\alice", "/home/alice", "relative",
-  ])("expands env refs alike with the home at %s", (home) => withHome(home, () => {
-    both(spelling.expandWindowsEnvRefs, runtimePath.expandWindowsEnvRefs, one(PATHS));
+  ] as const)("expands env refs alike with the home at %s", (home) => withHome(home, () => {
+    expectGolden(spelling.expandWindowsEnvRefs, golden.envRefsByHome[home], one(PATHS));
   }));
 
   it.each([
@@ -299,8 +304,8 @@ describe("relay resolved-address check", () => {
 });
 
 describe("route types", () => {
-  it("are interchangeable with the installed runtime's", () => {
-    expectTypeOf<EgressRelayRoute>().toEqualTypeOf<ParentProxyRoute>();
+  it("match the sandbox configuration contract", () => {
+    expectTypeOf<EgressRelayRoute>().toEqualTypeOf<Awaited<ReturnType<ParentProxyRouter>>["routes"][number]>();
     expectTypeOf<EgressRelayRouter>().toEqualTypeOf<ParentProxyRouter>();
   });
 });

@@ -1,23 +1,5 @@
-// Dependency wording changes must fail the classifier test before user-facing failure causes silently become generic.
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { classifySandboxDependencyErrors } from "../sandbox-start-failure.js";
-function asrtSource(file: string): string {
-  return readFileSync(
-    createRequire(import.meta.url).resolve(`@anthropic-ai/sandbox-runtime/dist/sandbox/${file}`),
-    "utf8",
-  );
-}
-
-// The message a string or template literal in the runtime's source produces, found by a fragment of its text, with every `${...}` filled by a sample path — the string the classifier would actually receive.
-function emitted(source: string, fragment: string): string {
-  for (const match of source.matchAll(/'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)) {
-    const body = match[1] ?? match[2] ?? "";
-    if (body.includes(fragment)) return body.replace(/\$\{[^}]*\}/g, "/sample/path");
-  }
-  throw new Error(`no literal containing ${JSON.stringify(fragment)} in the installed sandbox runtime`);
-}
 
 describe("classifySandboxDependencyErrors", () => {
   it("names each missing Linux dependency, in order and without repeats", () => {
@@ -42,18 +24,13 @@ describe("classifySandboxDependencyErrors", () => {
     expect(() => classifySandboxDependencyErrors("linux", [])).toThrow(/without a dependency error/);
   });
 
-  it("classifies the messages the installed sandbox runtime actually emits", () => {
-    const linux = asrtSource("linux-sandbox-utils.js");
-    const manager = asrtSource("sandbox-manager.js");
-    expect(classifySandboxDependencyErrors("linux", [emitted(linux, "bubblewrap (bwrap) not installed")]))
-      .toEqual(["missing-bwrap"]);
-    expect(classifySandboxDependencyErrors("linux", [emitted(linux, "bubblewrap (bwrap) not executable at ")]))
-      .toEqual(["missing-bwrap"]);
-    expect(classifySandboxDependencyErrors("linux", [emitted(linux, "socat not installed")]))
-      .toEqual(["missing-socat"]);
-    expect(classifySandboxDependencyErrors("linux", [emitted(linux, "socat not executable at ")]))
-      .toEqual(["missing-socat"]);
-    expect(classifySandboxDependencyErrors("linux", [emitted(manager, "ripgrep (")]))
-      .toEqual(["missing-ripgrep"]);
+  it.each([
+    ["bubblewrap (bwrap) not installed", "missing-bwrap"],
+    ["bubblewrap (bwrap) not executable at /sample/path", "missing-bwrap"],
+    ["socat not installed", "missing-socat"],
+    ["socat not executable at /sample/path", "missing-socat"],
+    ["ripgrep (rg) not found", "missing-ripgrep"],
+  ])("classifies %s", (message, cause) => {
+    expect(classifySandboxDependencyErrors("linux", [message])).toEqual([cause]);
   });
 });

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { win32 } from "node:path";
-import { normalizePathForSandbox } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
+import { normalizePathForSandbox } from "../sandbox-path-spelling.js";
 import { expandWindowsFsPaths } from "../windows-fs-policy.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";

@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import * as vendor from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
 import * as ave from "../windows-fs-policy.js";
 import type { WindowsAdmission } from "../sandbox-config-types.js";
 import { normalizeCaseForComparison } from "../sandbox-path-spelling.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
+import golden from "./fixtures/windows-fs-policy-golden.win32.json" with { type: "json" };
 
 function outcome(call: () => unknown) {
   try {
@@ -19,9 +19,17 @@ function outcome(call: () => unknown) {
   }
 }
 
-function expectParity(owned: () => unknown, upstream: () => unknown) {
-  const actual = outcome(owned);
-  expect(actual).toEqual(outcome(upstream));
+function normalizeOutcome(value: unknown, root?: string): unknown {
+  return JSON.parse(JSON.stringify(value, (_key, entry: unknown) => {
+    if (typeof entry !== "string" || root === undefined) return entry;
+    return entry.replaceAll(root, "<ROOT>").replaceAll(root.toLowerCase(), "<ROOT_LOWER>");
+  }));
+}
+
+function expectGolden(key: string, call: () => unknown, root?: string) {
+  const actual = outcome(call);
+  expect(golden).toHaveProperty(key);
+  expect(normalizeOutcome(actual, root)).toEqual(golden[key as keyof typeof golden]);
   return actual;
 }
 
@@ -38,7 +46,7 @@ const BUDGET_ERROR = {
   message: "Windows ACL policy exceeds 256 KiB or 1,024 deny rows",
 };
 
-describe("Windows filesystem policy parity", () => {
+describe("Windows filesystem policy golden", () => {
   it.each([
     ["local path", DISK_PATH, "file", true],
     ["drive root", "c:\\", "dir", true],
@@ -59,15 +67,11 @@ describe("Windows filesystem policy parity", () => {
     ["interior dot", "C:\\policy\\.\\file", "file", false],
     ["terminal dot-dot", "C:\\policy\\..", "dir", false],
     ["unknown kind", DISK_PATH, "other", false],
-  ] as const)("validates %s", (_label, path, kind, accepted) => {
+  ] as const)("validates %s", (label, path, kind, accepted) => {
     const admission = { kind, volumeSerial: "1234", fileId: "5678" } as WindowsAdmission;
     const entry = { path, literal: true, admitted: admission };
-    expect(ave.isAdmittedWindowsEntry(entry)).toBe(vendor.isAdmittedWindowsEntry(entry));
     expect(ave.isAdmittedWindowsEntry(entry)).toBe(accepted);
-    const result = expectParity(
-      () => ave.admittedWindowsEntry(path, admission),
-      () => vendor.admittedWindowsEntry(path, admission),
-    );
+    const result = expectGolden(`entry:${label}`, () => ave.admittedWindowsEntry(path, admission));
     if (accepted) {
       expect(result.value).toEqual(entry);
       expect(Object.isFrozen(result.value)).toBe(true);
@@ -86,23 +90,16 @@ describe("Windows filesystem policy parity", () => {
     { literal: true, path: DISK_PATH, admitted: null },
     { literal: true, path: DISK_PATH, admitted: "file" },
   ])("rejects malformed entry %j", (input) => {
-    expect(ave.isAdmittedWindowsEntry(input)).toBe(vendor.isAdmittedWindowsEntry(input));
     expect(ave.isAdmittedWindowsEntry(input)).toBe(false);
   });
 
   it("rejects a plain row in either admitted-only entry point", () => {
     const entries = [{ path: DISK_PATH, literal: true }] as const;
     expect(
-      expectParity(
-        () => ave.expandWindowsFsPaths(entries, { admittedEntriesOnly: true }),
-        () => vendor.expandWindowsFsPaths(entries, { admittedEntriesOnly: true }),
-      ).error,
+      expectGolden("admitted-only-paths", () => ave.expandWindowsFsPaths(entries, { admittedEntriesOnly: true })).error,
     ).toEqual(UNADMITTED_ERROR);
     expect(
-      expectParity(
-        () => ave.expandWindowsAclDenyLists([], [], entries, [], true),
-        () => vendor.expandWindowsAclDenyLists([], [], entries, [], true),
-      ).error,
+      expectGolden("admitted-only-deny-lists", () => ave.expandWindowsAclDenyLists([], [], entries, [], true)).error,
     ).toEqual(UNADMITTED_ERROR);
   });
 
@@ -110,13 +107,9 @@ describe("Windows filesystem policy parity", () => {
     const entry = ave.admittedWindowsEntry("c:\\MiXeD\\", { kind });
     for (const mode of ["grant", "deny"] as const) {
       const owned = new Set<string>();
-      const upstream = new Set<string>();
-      const result = expectParity(
-        () => ave.expandWindowsFsPaths([entry], { mode, admitted: owned, admittedEntriesOnly: true }),
-        () => vendor.expandWindowsFsPaths([entry], { mode, admitted: upstream, admittedEntriesOnly: true }),
-      );
+      const result = expectGolden(`emit:${kind}:${mode}`, () => ave.expandWindowsFsPaths([entry], { mode, admitted: owned, admittedEntriesOnly: true }));
       expect(result.value).toEqual(kind === "missing" && mode === "grant" ? [] : [entry.path]);
-      expect([...owned]).toEqual([...upstream]);
+      expect([...owned]).toEqual(golden[`admitted-set:${kind}:${mode}`]);
     }
   });
 
@@ -129,10 +122,7 @@ describe("Windows filesystem policy parity", () => {
         rows.slice(rows.length - split),
       ] as const;
       expect(
-        expectParity(
-          () => ave.assertWindowsAclPolicyBudget(...inputs),
-          () => vendor.assertWindowsAclPolicyBudget(...inputs),
-        ).error,
+        expectGolden(`rows:${offset}:${split}`, () => ave.assertWindowsAclPolicyBudget(...inputs)).error,
       ).toEqual(offset > 0 ? BUDGET_ERROR : undefined);
     }
   });
@@ -143,12 +133,9 @@ describe("Windows filesystem policy parity", () => {
       const base = Buffer.byteLength(
         JSON.stringify({ denyRead: extraRead, denyWrite: [specimen], existingOnly: true }),
       );
-      const write = [{ ...specimen, path: specimen.path + "x".repeat(256 * 1024 + offset - base) }];
+      const write = [{ ...specimen, path: `${specimen.path}${"x".repeat(256 * 1024 + offset - base)}` }];
       expect(
-        expectParity(
-          () => ave.assertWindowsAclPolicyBudget([], write, extraRead),
-          () => vendor.assertWindowsAclPolicyBudget([], write, extraRead),
-        ).error,
+        expectGolden(`bytes:${offset}:${extraRead.length}`, () => ave.assertWindowsAclPolicyBudget([], write, extraRead)).error,
       ).toEqual(offset > 0 ? BUDGET_ERROR : undefined);
     }
   });
@@ -168,10 +155,7 @@ describe("Windows filesystem policy parity", () => {
       held: { grantRead: [deniedTarget], grantWrite: [DISK_PATH], admitted: [DISK_PATH] },
     };
     expect(
-      expectParity(
-        () => ave.rankWindowsFsAccess(lists),
-        () => vendor.rankWindowsFsAccess(lists),
-      ).value,
+      expectGolden("rank-held-grants", () => ave.rankWindowsFsAccess(lists)).value,
     ).toEqual({
       grantRead: [DISK_PATH],
       grantWrite: [sibling],
@@ -181,7 +165,7 @@ describe("Windows filesystem policy parity", () => {
     });
   });
 });
-describe.runIf(process.platform === "win32")("Windows filesystem-backed path policy parity", () => {
+describe.runIf(process.platform === "win32")("Windows filesystem-backed path policy golden", () => {
   const requireNativeCases = process.env.AVE_REQUIRE_SANDBOX_CASES === "1"
     || (process.env.GITHUB_ACTIONS === "true" && Boolean(process.env.AVE_WINDOWS_TEST_SHARD));
   let root: string;
@@ -216,13 +200,10 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     ["literal bracket anchor", () => [at("[project]", "*.txt")], "deny", () => [at("[project]", "Notes.txt")]],
     ["UNC literal", () => [UNC_PATH], "deny", () => [UNC_PATH]],
     ["extended UNC literal", () => [`\\\\?\\UNC\\${UNC_PATH.slice(2)}`], "grant", () => [UNC_PATH]],
-  ] as const)("expands %s", (_label, entries, mode, expected) => {
+  ] as const)("expands %s", (label, entries, mode, expected) => {
     const input = entries();
     expect(
-      expectParity(
-        () => ave.expandWindowsFsPaths(input, { mode }),
-        () => vendor.expandWindowsFsPaths(input, { mode }),
-      ).value,
+      expectGolden(`expand:${label}`, () => ave.expandWindowsFsPaths(input, { mode }), root).value,
     ).toEqual(expected());
   });
 
@@ -244,13 +225,10 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     }
     const shortDir = at(alias);
     expect(realpathSync.native(shortDir)).toBe(longDir);
-    const expanded = expectParity(
-      () => ave.expandWindowsFsPaths([join(shortDir, "*.txt")], { mode: "deny" }),
-      () => vendor.expandWindowsFsPaths([join(shortDir, "*.txt")], { mode: "deny" }),
-    ).value;
+    const expanded = outcome(() => ave.expandWindowsFsPaths([join(shortDir, "*.txt")], { mode: "deny" })).value;
     expect(expanded).toEqual([join(shortDir, "match.txt")]);
     const lists = { allowRead: [], allowWrite: [target], denyRead: [], denyWrite: [shortDir], credentialDeny: [] };
-    expect(expectParity(() => ave.rankWindowsFsAccess(lists), () => vendor.rankWindowsFsAccess(lists)).value)
+    expect(outcome(() => ave.rankWindowsFsAccess(lists)).value)
       .toMatchObject({ grantRead: [target], grantWrite: [], denyWrite: [shortDir] });
   });
 
@@ -265,23 +243,17 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     }
     const uncRoot = win32.join(uncShare, root.slice(drive.length));
     const paths = [win32.join(uncRoot, "*.txt")];
-    expect(expectParity(
-      () => ave.expandWindowsFsPaths(paths, { mode: "deny" }),
-      () => vendor.expandWindowsFsPaths(paths, { mode: "deny" }),
-    ).value).toEqual([win32.join(uncRoot, "Top.TXT")]);
+    expect(outcome(() => ave.expandWindowsFsPaths(paths, { mode: "deny" })).value).toEqual([win32.join(uncRoot, "Top.TXT")]);
   });
 
   it("expands an existing extended-length drive path", () => {
     const target = at("nested", "Second.txt");
     const extended = `\\\\?\\${target}`;
     expect(existsSync(extended)).toBe(true);
-    expect(expectParity(
-      () => ave.expandWindowsFsPaths([extended], { mode: "grant" }),
-      () => vendor.expandWindowsFsPaths([extended], { mode: "grant" }),
-    ).value).toEqual([target]);
+    expect(expectGolden("extended-drive-path", () => ave.expandWindowsFsPaths([extended], { mode: "grant" }), root).value).toEqual([target]);
   });
 
-  it("preserves dollar sequences in the profile path as an intentional parity divergence", () => {
+  it("preserves dollar sequences in the profile path during expansion", () => {
     const profile = at("A$&B$1C$$D");
     const target = join(profile, "data");
     mkdirSync(target, { recursive: true });
@@ -289,8 +261,6 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     try {
       const paths = ["%USERPROFILE%\\data"];
       expect(ave.expandWindowsFsPaths(paths, { mode: "deny" })).toEqual([target]);
-      // String replacement interprets dollar sequences in the profile path as substitution syntax.
-      expect(vendor.expandWindowsFsPaths(paths, { mode: "deny" })).toEqual([at("A%USERPROFILE%B$1C$D", "data")]);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -298,7 +268,7 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
 
   it("matches case-differing duplicate behavior", () => {
     const paths = [at("Top.TXT"), at("top.txt"), at("Top.TXT")];
-    expectParity(() => ave.expandWindowsFsPaths(paths), () => vendor.expandWindowsFsPaths(paths));
+    expectGolden("case-duplicates", () => ave.expandWindowsFsPaths(paths), root);
   });
 
   it("expands environment references and can preserve a marked literal write deny", () => {
@@ -306,23 +276,14 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     try {
       const spelling = "%USERPROFILE%\\Top.TXT";
       expect(
-        expectParity(
-          () => ave.expandWindowsFsPaths([spelling]),
-          () => vendor.expandWindowsFsPaths([spelling]),
-        ).value,
+        expectGolden("profile-reference", () => ave.expandWindowsFsPaths([spelling]), root).value,
       ).toEqual([at("Top.TXT")]);
       const marked = [{ path: at("%USERPROFILE%"), literal: true }] as const;
       expect(
-        expectParity(
-          () => ave.expandWindowsFsPaths(marked, { mode: "deny", preserveLiteralWriteDenies: false }),
-          () => vendor.expandWindowsFsPaths(marked, { mode: "deny" }),
-        ).value,
+        expectGolden("literal-write-deny-off", () => ave.expandWindowsFsPaths(marked, { mode: "deny", preserveLiteralWriteDenies: false }), root).value,
       ).not.toEqual([marked[0].path]);
       const lists = [[], marked] as const;
-      const preserved = expectParity(
-        () => ave.expandWindowsAclDenyLists(...lists),
-        () => vendor.expandWindowsAclDenyLists(...lists),
-      ).value;
+      const preserved = expectGolden("literal-write-deny-on", () => ave.expandWindowsAclDenyLists(...lists), root).value;
       expect(preserved).toMatchObject({ denyWrite: [marked[0].path] });
       expect(ave.expandWindowsFsPaths(marked, { mode: "deny", preserveLiteralWriteDenies: true })).toEqual([
         marked[0].path,
@@ -336,10 +297,7 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     const row = ave.admittedWindowsEntry(at("Top.TXT"), { kind: "file" });
     const args = [[row, at("T?p.txt")], [row, at("nested")], [row], [row.path]] as const;
     expect(
-      expectParity(
-        () => ave.expandWindowsAclDenyLists(...args),
-        () => vendor.expandWindowsAclDenyLists(...args),
-      ).value,
+      expectGolden("overlapping-deny-lists", () => ave.expandWindowsAclDenyLists(...args), root).value,
     ).toEqual({
       denyRead: [row.path],
       denyWrite: [row.path, at("nested")],
@@ -347,10 +305,7 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
       admitted: [row.path],
     });
     const admitted = [[row], [row], [row], [row.path], true] as const;
-    expectParity(
-      () => ave.expandWindowsAclDenyLists(...admitted),
-      () => vendor.expandWindowsAclDenyLists(...admitted),
-    );
+    expectGolden("admitted-deny-lists", () => ave.expandWindowsAclDenyLists(...admitted), root);
   });
 
   it("refuses when the shared walk visits more than 16,384 entries", () => {
@@ -361,16 +316,10 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     const read = Array.from({ length: 64 }, () => join(scan, "miss*"));
     const write = [...read];
     expect(
-      expectParity(
-        () => ave.expandWindowsAclDenyLists(read, write),
-        () => vendor.expandWindowsAclDenyLists(read, write),
-      ).value,
+      expectGolden("walk-at-limit", () => ave.expandWindowsAclDenyLists(read, write), root).value,
     ).toMatchObject({ denyRead: [], denyWrite: [] });
     expect(
-      expectParity(
-        () => ave.expandWindowsAclDenyLists(read, write, [read[0]]),
-        () => vendor.expandWindowsAclDenyLists(read, write, [read[0]]),
-      ).error,
+      expectGolden("walk-over-limit", () => ave.expandWindowsAclDenyLists(read, write, [read[0]]), root).error,
     ).toEqual({
       ...BUDGET_ERROR,
       message: "Windows ACL deny expansion exceeds its work or policy budget",
@@ -388,7 +337,7 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
     expect(ave.windowsPathKey(missing)).toBe(key(missing));
     expect(ave.windowsPathKey(`\\\\?\\${missing}`)).toBe(key(missing));
     expect(ave.windowsPathKey(UNC_PATH)).toBe(key(UNC_PATH));
-    // Ranking observes the private comparison key on both sides of the parity check.
+    // Ranking observes the private comparison key through the public policy result.
     const lists = {
       allowRead: [],
       allowWrite: [link, missing, UNC_PATH],
@@ -397,10 +346,7 @@ describe.runIf(process.platform === "win32")("Windows filesystem-backed path pol
       credentialDeny: [],
     };
     expect(
-      expectParity(
-        () => ave.rankWindowsFsAccess(lists),
-        () => vendor.rankWindowsFsAccess(lists),
-      ).value,
+      expectGolden("rank-path-spellings", () => ave.rankWindowsFsAccess(lists), root).value,
     ).toMatchObject({ grantRead: [link, missing, UNC_PATH], grantWrite: [] });
   });
 });

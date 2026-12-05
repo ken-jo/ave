@@ -1,0 +1,44 @@
+{
+  "normalization": [
+    "<HOME>/child",
+    "<ROOT>/target/child",
+    "<ROOT>/link/**/child",
+    "<ROOT>/link/name[1]",
+    "<ROOT>/link/missing"
+  ],
+  "walks": {
+    "**/secrets/**": {
+      "yields": [
+        null,
+        null,
+        null
+      ],
+      "masks": [
+        "<ROOT>/root[1]/a/secrets",
+        "<ROOT>/root[1]/a/secrets/key"
+      ],
+      "unlisted": []
+    },
+    "**/secrets/k?y": {
+      "yields": [
+        null,
+        null,
+        null
+      ],
+      "masks": [
+        "<ROOT>/root[1]/a/secrets/key"
+      ],
+      "unlisted": []
+    },
+    "a/sec[rs]ets/*": {
+      "yields": [
+        null,
+        null
+      ],
+      "masks": [
+        "<ROOT>/root[1]/a/secrets/key"
+      ],
+      "unlisted": []
+    }
+  }
+}

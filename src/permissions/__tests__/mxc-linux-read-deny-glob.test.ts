@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync,
 import { tmpdir } from "node:os";
 import { join, relative, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import golden from "./fixtures/mxc-linux-read-deny-glob-golden.json" with { type: "json" };
 
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
@@ -182,11 +183,12 @@ describe("Linux read-deny glob expansion", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("matches source path normalization for literal names, patterns and symlinked parents", async () => {
-    const source = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js");
+  it.skipIf(process.platform === "win32")("matches recorded path normalization for literal names, patterns and symlinked parents", async () => {
     const local = await import("../sandbox-path-spelling.js");
     const target = join(root, "target");
     const link = join(root, "link");
+    const home = join(root, "home");
+    mkdirSync(home);
     mkdirSync(target);
     writeFileSync(join(target, "name[1]"), "");
     symlinkSync(target, link, "dir");
@@ -197,13 +199,17 @@ describe("Linux read-deny glob expansion", () => {
       [join(link, "name[1]"), { literal: true }],
       [join(link, "missing")],
     ] as const;
-    for (const [path, opts] of rows) {
-      expect(local.normalizePathForSandbox(path, opts)).toBe(source.normalizePathForSandbox(path, opts));
+    vi.stubEnv("HOME", home);
+    try {
+      expect(rows.map(([path, opts]) => local.normalizePathForSandbox(path, opts)
+        .replaceAll(home, "<HOME>").replaceAll(root, "<ROOT>"))).toEqual(golden.normalization);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });
 
-it("matches the source glob walker steps and masks on anchored names and re-exposed roots", async () => {
+it.skipIf(process.platform === "win32")("matches recorded glob walker steps and masks on anchored names and re-exposed roots", async () => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "ave-glob-parity-"));
   try {
     const anchor = join(root, "root[1]");
@@ -211,20 +217,18 @@ it("matches the source glob walker steps and masks on anchored names and re-expo
     mkdirSync(nested, { recursive: true });
     writeFileSync(join(nested, "key"), "");
     symlinkSync(nested, join(anchor, "secrets"), "dir");
-    const original = await vi.importActual<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js")>(
-      "@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js",
-    );
-    const vendored = await import("../linux-read-deny-glob.js");
-    for (const tail of ["**/secrets/**", "**/secrets/k?y", "a/sec[rs]ets/*"]) {
-      const pattern = `${anchor}/${tail}`;
-      const expectedUnread = new Set<string>();
-      const actualUnread = new Set<string>();
-      const expected = original.expandReadDenyGlobLinuxSteps(pattern, [nested], expectedUnread, { anchor });
-      const actual = vendored.expandReadDenyGlobLinuxSteps(pattern, [nested], actualUnread, { anchor });
-      let next = expected.next();
-      for (; !next.done; next = expected.next()) expect(actual.next()).toEqual(next);
-      expect(actual.next()).toEqual(next);
-      expect(actualUnread).toEqual(expectedUnread);
+    const { expandReadDenyGlobLinuxSteps } = await import("../linux-read-deny-glob.js");
+    const normalize = (path: string) => path.replaceAll(root, "<ROOT>");
+    for (const [tail, expected] of Object.entries(golden.walks)) {
+      const unlisted = new Set<string>();
+      const steps = expandReadDenyGlobLinuxSteps(`${anchor}/${tail}`, [nested], unlisted, { anchor });
+      const yields: null[] = [];
+      let step = steps.next();
+      for (; !step.done; step = steps.next()) {
+        expect(step.value).toBeUndefined();
+        yields.push(null);
+      }
+      expect({ yields, masks: step.value.map(normalize), unlisted: [...unlisted].map(normalize) }).toEqual(expected);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
