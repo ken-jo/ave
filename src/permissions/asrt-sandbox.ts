@@ -19,7 +19,8 @@ import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, globPatt
 import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { assertWindowsGrantGrammar, expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
-import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, setWindowsAclRecoveryListener, WindowsSandboxError, type WindowsAclRecoveryReport } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import { setWindowsAclRecoveryListener, type WindowsAclRecoveryReport } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
 import { readAsrtSignalReleaseClaim } from "./asrt-signal-ownership.js";
 import { getSrtWinArchitecture, getSrtWinIntegrityEpoch, invalidateSrtWinIntegrity, markSrtWinRuntimeReleased, markSrtWinRuntimeReleasePending, prepareSrtWinExecutable, srtWinPrivateDirectories } from "./srt-win-integrity.js";
 import { noteConfinedProcessesMayRun } from "../lib/confined-process-phase.js";
@@ -98,7 +99,6 @@ import type {
   FilesystemConfig,
   FilesystemPathEntry,
   WindowsConfig,
-  WindowsAdmission,
   WindowsBinShell,
   SandboxAskCallback,
   ParentProxyRouter,
@@ -778,7 +778,10 @@ interface WindowsDenyLists {
 }
 
 function windowsAclBudgetError(error: unknown, configured: boolean): unknown {
-  return process.platform === "win32" && error instanceof WindowsSandboxError && error.code === "acl_policy_too_large"
+  const legacyError = error as { name?: string; code?: string } | null | undefined;
+  return process.platform === "win32"
+    && (error instanceof WindowsSandboxError || legacyError?.name === "WindowsSandboxError")
+    && legacyError?.code === "acl_policy_too_large"
     ? new Error(t(configured ? "sandboxPolicy.configuredDeniesTooLarge" : "sandboxPolicy.tooLarge"), { cause: error })
     : error;
 }

@@ -4,7 +4,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
-import { admittedWindowsEntry, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, rankWindowsFsAccess } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import { admittedWindowsEntry, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, rankWindowsFsAccess } from "../../permissions/windows-fs-policy.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.js";

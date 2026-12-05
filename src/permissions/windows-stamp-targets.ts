@@ -1,6 +1,6 @@
 // Sandbox runtime package types stay here on purpose: this module builds or feeds a package config. They go when the package dependency goes.
 import type { AdmittedWindowsEntry, FilesystemConfig, FilesystemPathEntry } from "./sandbox-config-types.js";
-import { admittedWindowsEntry, expandWindowsFsPaths } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import { admittedWindowsEntry, expandWindowsFsPaths } from "./windows-fs-policy.js";
 import { win32 } from "node:path";
 import { routeLocality, withLocalityDecision } from "../shared/local-path-io.js";
 import { admitWindowsReparse, pinWindowsPaths, windowsObjectKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";

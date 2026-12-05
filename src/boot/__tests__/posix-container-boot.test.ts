@@ -23,7 +23,7 @@ const stub = vi.hoisted(() => {
 vi.mock("@anthropic-ai/sandbox-runtime", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js", stub.poison);
-// The two Windows ACL imports may evaluate this module. No POSIX path may call its exports.
+// The recovery import can evaluate this module. Every Windows export must stay unreachable from POSIX boot.
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", () => ({
   admittedWindowsEntry: stub.poison,
   assertWindowsAclPolicyBudget: stub.poison,
@@ -32,6 +32,8 @@ vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", (
   isAdmittedWindowsEntry: stub.poison,
   setWindowsAclRecoveryListener: stub.poison,
   WindowsSandboxError: stub.poison,
+  assertWindowsEntriesAdmitted: stub.poison,
+  rankWindowsFsAccess: stub.poison,
 }));
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", stub.poison);
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js", stub.poison);

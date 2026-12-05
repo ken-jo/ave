@@ -215,3 +215,133 @@ export function globTokenToRegex(token: GlobToken) {
 export function globToRegex(globPattern: string) {
   return `^${parseGlob(globPattern).map(globTokenToRegex).join("")}$`;
 }
+
+export function removeTrailingGlobSuffix(pathPattern: string) {
+  const stripped = pathPattern.replace(/\/\*\*$/, "");
+  return stripped || "/";
+}
+
+export function globPositions(normalizedPattern: string, flags: string) {
+  const regex = new RegExp(globToRegex(normalizedPattern), flags);
+  const directoryForm = removeTrailingGlobSuffix(normalizedPattern);
+  const directoryRegex =
+    directoryForm !== normalizedPattern ? new RegExp(globToRegex(directoryForm), flags) : undefined;
+  const unsplit = {
+    splits: false,
+    start: [0],
+    next: () => [0],
+    matches: (_positions: number[], _name: string, spelled: string) => regex.test(spelled),
+    matchesDirectoryForm: (_positions: number[], _name: string, spelled: string) =>
+      directoryRegex?.test(spelled) === true,
+  };
+  type GlobState = { nextState: number | undefined } | { edges: { regex: RegExp; to: number | undefined }[] };
+  const states: GlobState[] = [];
+  const star = globTokenToRegex({ kind: GlobTokenKind.Star });
+  /** The automaton of one pattern, as the position it starts at. */
+  const build = (pieces: GlobToken[]) => {
+    const sources = pieces.map(globTokenToRegex);
+    const memo = new Map<string, number>();
+    const globstar = (nextState: number | undefined) => states.push({ nextState }) - 1;
+    /** The position of a component that starts at `pieces[i]`, after a
+     *  `[^/]*` when `lead`. */
+    const componentAt = (i: number, lead: boolean): number => {
+      const key = `${i}${lead ? "*" : ""}`;
+      const known = memo.get(key);
+      if (known !== undefined) return known;
+      if (!lead && pieces[i]?.kind === GlobTokenKind.GlobstarSlash) {
+        const state: { nextState: number | undefined } = { nextState: undefined };
+        const id = states.push(state) - 1;
+        memo.set(key, id);
+        state.nextState = componentAt(i + 1, false);
+        return id;
+      }
+      if (!lead && pieces[i]?.kind === GlobTokenKind.Globstar && i === pieces.length - 1) {
+        const id = globstar(undefined);
+        memo.set(key, id);
+        return id;
+      }
+      const component: { edges: { regex: RegExp; to: number | undefined }[] } = { edges: [] };
+      const id = states.push(component) - 1;
+      memo.set(key, id);
+      const endsWith = (source: string, to: number | undefined) => {
+        component.edges.push({ regex: new RegExp(`^${source}$`, flags), to });
+      };
+      let source = lead ? star : "";
+      for (let j = i; ; j++) {
+        const piece = pieces[j];
+        if (piece === undefined) {
+          endsWith(source, undefined);
+          break;
+        }
+        if (piece.kind === GlobTokenKind.Separator) {
+          endsWith(source, componentAt(j + 1, false));
+          break;
+        }
+        if (piece.kind === GlobTokenKind.Globstar) {
+          // Spanning separators: `X*` / `**` / `*Y`. Or not: `X*Y`.
+          endsWith(source + star, globstar(componentAt(j + 1, true)));
+          source += star;
+        } else if (piece.kind === GlobTokenKind.GlobstarSlash) {
+          // Spanning: `X*` / `**` / what follows. Or X run into it.
+          endsWith(source + star, globstar(componentAt(j + 1, false)));
+        } else if (piece.kind === GlobTokenKind.Set && piece.matchesSeparator) {
+          endsWith(source, componentAt(j + 1, false));
+          source += `(?!/)${sources[j]}`;
+        } else {
+          source += sources[j];
+        }
+      }
+      return id;
+    };
+    return componentAt(0, false);
+  };
+  let starts: number[];
+  let firstOfDirectoryForm: number;
+  try {
+    starts = [build(parseGlob(normalizedPattern))];
+    firstOfDirectoryForm = states.length;
+    if (directoryRegex) starts.push(build(parseGlob(directoryForm)));
+  } catch {
+    // More components than the build can nest.
+    return unsplit;
+  }
+  const open = (into: Set<number>, position: number) => {
+    for (let p: number | undefined = position; p !== undefined && !into.has(p); ) {
+      into.add(p);
+      const state: GlobState = states[p];
+      p = "nextState" in state ? state.nextState : undefined;
+    }
+  };
+  const sorted = (positions: Set<number>) => [...positions].sort((x, y) => x - y);
+  const endsAt = (positions: number[], name: string, ofDirectoryForm: boolean) =>
+    positions.some((p) => {
+      if (p >= firstOfDirectoryForm !== ofDirectoryForm) return false;
+      const state = states[p];
+      return "nextState" in state
+        ? state.nextState === undefined
+        : state.edges.some((e) => e.to === undefined && e.regex.test(name));
+    });
+  const start = new Set<number>();
+  for (const p of starts) open(start, p);
+  return {
+    splits: true,
+    start: sorted(start),
+    next: (positions: number[], name: string) => {
+      const next = new Set<number>();
+      for (const p of positions) {
+        const state = states[p];
+        if ("nextState" in state) open(next, p);
+        else {
+          for (const edge of state.edges) {
+            if (edge.to !== undefined && edge.regex.test(name)) {
+              open(next, edge.to);
+            }
+          }
+        }
+      }
+      return sorted(next);
+    },
+    matches: (positions: number[], name: string, _spelled: string) => endsAt(positions, name, false),
+    matchesDirectoryForm: (positions: number[], name: string, _spelled: string) => endsAt(positions, name, true),
+  };
+}

@@ -114,32 +114,12 @@ vi.mock("../sandbox-path-spelling.js", async original => {
     ? paths.win32.normalize(path) : Reflect.apply(actual.normalizePathForSandbox, undefined, [path, ...args]) };
 });
 
-// The package runs outside the module mocks and expands on the host's own fs, where a drive spelling is one over-long relative name.
-// On a POSIX host each drive-spelled row is expanded at its backing file and named back on the drive. A host-spelled row is one the
-// test spells at the backing files itself, and is expanded there as given.
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async original => {
-  const actual = await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>();
-  const onDrive = (path: string): boolean => /^[A-Za-z]:[\\/]/u.test(path);
-  const expandWindowsFsPaths: typeof actual.expandWindowsFsPaths = (patterns, opts) => {
-    if (!driveFixture.enabled || driveFixture.nativeHost === "win32") return actual.expandWindowsFsPaths(patterns, opts);
-    return [...new Set([...patterns].flatMap(entry => {
-      const path = typeof entry === "string" ? entry : entry.path;
-      if (!onDrive(path)) return actual.expandWindowsFsPaths([entry], opts);
-      // An admitted row is already its final drive path and is taken without a lookup.
-      if (typeof entry !== "string" && "admitted" in entry) return actual.expandWindowsFsPaths([entry], opts);
-      const host = driveFixture.toHost(path);
-      return actual.expandWindowsFsPaths([typeof entry === "string" ? host : { ...entry, path: host }], opts).map(driveFixture.toNative);
-    }))];
-  };
-  return { ...actual, expandWindowsFsPaths };
-});
-
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
-import { expandWindowsFsPaths, rankWindowsFsAccess } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
+import type { FilesystemPathEntry } from "../sandbox-config-types.js";
+import { expandWindowsFsPaths, rankWindowsFsAccess } from "../windows-fs-policy.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { buildPerCommandSandboxCustomConfig, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";

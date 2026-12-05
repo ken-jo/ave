@@ -148,13 +148,16 @@ test("requires literal specifiers and exact Windows package sites", async (t) =>
   const { posixRuntimeBoundaryViolations } = await import("../../scripts/lib/posix-runtime-boundary.mjs");
   const packageName = "@anthropic-ai/sandbox-runtime";
   const aclImport = `import { admittedWindowsEntry, expandWindowsFsPaths } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
+  const recoveryImport = `import { setWindowsAclRecoveryListener, type WindowsAclRecoveryReport } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
+  const recoverySource = parseSourceTexts(new Map([["permissions/asrt-sandbox.ts", recoveryImport]])).get("permissions/asrt-sandbox.ts");
+  assert.deepEqual(posixRuntimeBoundaryViolations("permissions/asrt-sandbox.ts", recoverySource), []);
   const cases = [
     ["additional Windows-guarded loader", "permissions/asrt-sandbox.ts", `async function extraWindowsLoad() {
       if (process.platform !== "win32") throw new Error("Windows required");
       return await import("${packageName}");
     }`, /outside an allowed site/u],
-    ["additional import in an ACL owner", "permissions/windows-stamp-targets.ts",
-      `${aclImport}\nimport "${packageName}";`, /outside an allowed site/u],
+    ["retired policy import", "permissions/windows-stamp-targets.ts", aclImport, /outside an allowed site/u],
+    ["retired policy import in the recovery owner", "permissions/asrt-sandbox.ts", aclImport, /outside an allowed site/u],
     ["assembled import specifier", "permissions/assembled.ts",
       'const scope = "@anthropic-ai"; void import(scope + "/sandbox-runtime");', /non-literal module specifier/u],
     ["non-literal require alias", "permissions/assembled-require.ts",
