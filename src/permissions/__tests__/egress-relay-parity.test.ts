@@ -9,6 +9,7 @@ import type { ParentProxyRouter, SandboxAskCallback } from "@anthropic-ai/sandbo
 import { openHostInvocationProxy, SandboxManager, setDestinationResolverForTesting } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js";
 import { useTempDirs as tempDirs } from "../../__tests__/test-helpers.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as relayDestination from "../egress-relay/destination.js";
 import { buildSandboxConfig, type AsrtViolationRecord } from "../asrt-sandbox.js";
@@ -843,4 +844,24 @@ describe.each([today, next])("egress relay parity: $name relay", (adapter) => {
       expect(ask).not.toHaveBeenCalled();
     });
   });
+});
+
+it("closes existing tunnels to a newly reserved Tailnet port and refuses new requests before asking", async () => {
+  const upstream = await startUpstream();
+  const ask = vi.fn(async () => true);
+  await next.start({ ask, router: upstream.router, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+  cleanups.push(() => next.stop());
+  const relay = await next.open(newToken());
+  const blocked = await openTunnel(relay, "asked.example:443");
+  const retained = await openTunnel(relay, "asked.example:8443");
+  const release = reserveTailnetListenerPort(443);
+  try {
+    await expect.poll(() => blocked.socket.destroyed).toBe(true);
+    expect(retained.socket.destroyed).toBe(false);
+    ask.mockClear();
+    expect(await refused(relay, "another.example:443")).toContain("403");
+    expect(ask).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
 });
