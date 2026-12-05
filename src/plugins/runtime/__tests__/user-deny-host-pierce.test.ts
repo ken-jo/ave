@@ -1,6 +1,6 @@
 /** End to end through the runtime, the real out-of-process factory and envelope, and the real container admission and rank:
  * a plugin whose reviewed certs host directory a user's read deny covers does not start, and another plugin started with it does. */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,32 +12,17 @@ import { aveHome } from "../../../shared/ave-home.js";
 import * as policyHome from "../../../shared/policy-home.js";
 import { makeTestPluginRuntime, servedAgentPluginsDocument } from "../../__tests__/test-helpers.js";
 import { nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
-import { mxcStagingParentFor } from "../../../__tests__/support/mxc-staging-parent.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../isolation/plugin-child-main.js";
 import { createOutOfProcessPluginFactory, type ChosenSandboxGrant } from "../../isolation/out-of-process-plugin.js";
 import { initializeAsrtSandbox, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcStagingParent } from "../../../permissions/mxc-runtime-root.js";
 import type { MxcConfinedChildSpec } from "../../../permissions/confined-child.js";
 import type { PluginRuntime } from "../../runtime.js";
 import type { PluginManifest } from "../../types.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
-afterAll(async () => { await rm(stagingParent(), { recursive: true, force: true }); });
 
-vi.mock("@anthropic-ai/sandbox-runtime", () => ({ SandboxManager: {
-  setParentProxyRouter: () => undefined,
-  initialize: async () => undefined,
-  updateConfig: () => undefined,
-  getConfig: () => undefined,
-  reset: async () => undefined,
-  cleanupAfterCommand: () => undefined,
-  openInvocationListener: async () => ({ socketPath: "/configured/proxy.sock" }),
-  closeInvocationListener: () => undefined,
-} }));
-vi.mock("../../../permissions/mxc-runtime-root.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../../permissions/mxc-runtime-root.js")>(),
-  mxcStagingParent: (await import("../../../__tests__/support/mxc-staging-parent.js")).mxcStagingParentFor(),
-}));
 vi.mock("../../../permissions/workspace-authorized-roots.js", () => ({ listAuthorizedWorkspaceRoots: () => [] }));
 
 const spawnNativeChild = vi.hoisted(() => vi.fn());
@@ -52,11 +37,11 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
     const ranked = rankMxcFilesystem(sandbox.admitMxcExtensionFilesystem({
       allowRead: [...spec.allowRead ?? []], allowWrite: [...spec.allowWrite ?? []], denyWrite: sandbox.getDefaultSensitiveWriteDenyEntries(),
       floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
-    }, spec.filesystemOwnership).model);
+    }, spec.filesystemOwnership, spec.stagingRoot).model);
     rankedDenies.push([...ranked.denied]);
     return admittedMxcChild(await spawnNativeChild(spec));
   },
-  spawnConfinedChild: () => { throw new Error("account route reached"); },
+  spawnConfinedChild: () => { throw new Error("ordinary route reached"); },
 }));
 
 const runtimeErrors = vi.hoisted(() => [] as string[]);
@@ -83,7 +68,6 @@ vi.mock("../../../lib/logger.js", async (importOriginal) => {
 const CERTS_PLUGIN = "certsreader";
 const OTHER_PLUGIN = "plainreader";
 const SECOND_CERTS_PLUGIN = "certsreadertwo";
-const stagingParent = mxcStagingParentFor();
 const hostPlatform = process.platform;
 
 function ownedChild() {
@@ -117,7 +101,7 @@ function routeNative(runtime: PluginRuntime): void {
       // The production launch's ownership: the envelope's writes beside the synthetic staging root.
       prepareMxcChild: async (intent) => {
         if (admission.refused) throw new Error("native child admission refused");
-        const launch = nativePluginLaunch({}, stagingParent());
+        const launch = nativePluginLaunch({}, mxcStagingParent());
         for (const directory of [launch.home, launch.temp]) mkdirSync(directory, { recursive: true });
         return { ...launch, filesystemOwnership: { ...launch.filesystemOwnership, readRoots: [intent.cwd],
           writeRoots: [...intent.envelope.write, ...launch.filesystemOwnership.writeRoots] } };
@@ -131,6 +115,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
   let testDir: string;
   let installedDir: string;
   let registryPath: string;
+  let runtimeCache: string;
   const certs = () => join(aveHome(), "certs");
 
   beforeEach(() => {
@@ -145,6 +130,9 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
     // The default floor anchors on every home, the account's included; the session's homes are a fixture profile.
     const profile = join(testDir, "profile");
     mkdirSync(profile);
+    vi.stubEnv("AVE_TEST_SANDBOX_BASE", join(testDir, "sandbox-runtime"));
+    runtimeCache = currentMxcRuntimeHost().cacheHome;
+    establishMxcRuntimeRoot();
     vi.stubEnv("HOME", profile);
     vi.stubEnv("USERPROFILE", profile);
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([profile]);
@@ -154,6 +142,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await resetAsrtSandbox();
+    _forgetMxcRuntimeRootForTest(runtimeCache);
     await rm(testDir, { recursive: true, force: true });
   });
 
@@ -189,7 +178,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
       const card = (id: string) => runtime.listPluginCards().find((entry) => entry.id === id);
       expect(card(CERTS_PLUGIN)?.loadStatus).toBe("failed");
       // The card carries the refusal, rule named, not only the lifecycle log.
-      expect(card(CERTS_PLUGIN)?.installFailureMessage).toBe(
+      expect(card(CERTS_PLUGIN)?.installFailureMessage, runtimeErrors.join("\n")).toBe(
         `Your read deny ${certs()} covers ${certs()}, which this launch needs to read; the launch is refused (user-deny-covers-pierce)`);
       expect(card(OTHER_PLUGIN)?.installFailureMessage).toBeUndefined();
       expect(runtime.listPluginIds()).not.toContain(CERTS_PLUGIN);
@@ -220,7 +209,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
       routeNative(runtime);
       await runtime.startAll();
       try {
-        expect(runtime.listPluginIds()).toEqual(expect.arrayContaining([CERTS_PLUGIN, SECOND_CERTS_PLUGIN]));
+        expect(runtime.listPluginIds(), runtimeErrors.join("\n")).toEqual(expect.arrayContaining([CERTS_PLUGIN, SECOND_CERTS_PLUGIN]));
         await expect(runtime.call("certs_reader_ping")).resolves.toBe("pong");
         await expect(runtime.call("certs_second_ping")).resolves.toBe("pong");
       } finally {
@@ -251,7 +240,7 @@ describe.runIf(hostPlatform === "win32")("a user's read deny over a plugin's cer
       routeNative(runtime);
       try {
         await runtime.startAll();
-        expect(runtime.listPluginIds().includes(CERTS_PLUGIN)).toBe(!refused);
+        expect(runtime.listPluginIds().includes(CERTS_PLUGIN), runtimeErrors.join("\n")).toBe(!refused);
         expect(warnings.filter((line) => line === tagged)).toEqual(refused ? [] : [tagged]);
       } finally {
         admission.refused = false;

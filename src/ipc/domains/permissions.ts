@@ -353,22 +353,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       process.env,
       false,
     );
-    // Report potential confinement independently of activation: full on macOS/Linux, filesystem and network only on Windows.
-    const kind: "full" | "partial" | "none" =
-      platform === "linux" || platform === "darwin"
-        ? "full"
-        : platform === "win32"
-          ? "partial"
-          : "none";
+    const kind = platform === "darwin" || platform === "linux" || platform === "win32" ? "full" : "none";
     const available = kind !== "none";
-    // Meaningful, platform-honest reason surfaced to the UI alongside the capability. This describes PLATFORM POTENTIAL only. Runtime registration is boot-time, so it is reported separately below. On Windows the filesystem
-    // confinement is against the host only: every confined process runs as the one `srt-sandbox` account, so plugins are not isolated from each other there (owner decision 2026-10-10, plugin-hostapi-protocol-migration.md §9.8 A2).
-    const potentialReason =
-      platform === "darwin" || platform === "linux"
-        ? "Shell commands and extensions use individual containers when their routes are proven"
-          : platform === "win32"
-            ? "Agent shell commands run each in its own Microsoft Execution Containers container where Windows offers it (filesystem, process and network confined; no admin install). The sandbox account (srt-win) confines plugin processes' filesystem access and network egress against the host after a one-time admin install; every confined plugin runs as one shared sandbox account, so plugins are not isolated from each other"
-            : "OS sandbox is fail-closed on this platform; tools run unconfined";
+    const potentialReason = available
+      ? "Shell commands and extensions use individual containers when their routes are proven"
+      : "OS sandbox is unavailable on this platform";
     // Per scope: ASRT is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
     const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
     const boot = getSandboxBootOutcome();

@@ -2130,7 +2130,6 @@ describe("installer smoke and packaging discipline", () => {
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatch(/^bun run test --\s/u);
     expect(commands[0]?.split(/\s+/u)).toEqual(expect.arrayContaining([
-      "src/permissions/__tests__/linux-sandbox-wrap.test.ts",
     ]));
   });
 

@@ -6,8 +6,6 @@ import { readWindowsDirectoryDacls } from "../ave-home.js";
 import { resolveManualShell } from "../../main/terminal/manual-shell.js";
 import { sanitizedAcpSubscriptionEnvironment } from "../../main/acp-subscription-runtime-client.js";
 import { sanitizedCodexConversationEnvironment } from "../../main/codex-conversation-runtime.js";
-import { grantAsrtWindowsBackendAcl } from "../../permissions/asrt-windows-support.js";
-import { startWindowsAclGrantHolder } from "../../permissions/windows-acl-grant-holder.js";
 import { powerShellMxcCommandLine } from "../../permissions/mxc-windows.js";
 import { claimPrivateOwnership, _resetWindowsAclHostForTest } from "../../main/codex-executable-location.js";
 import * as pathKindLauncher from "../../main/windows-path-kind-launcher.js";
@@ -42,22 +40,20 @@ describe("system executable admission", () => {
     }
   });
 
-  it("fails closed at executable and child-environment callers without a system root", async () => {
+  it("fails closed at executable and child-environment callers without a system root", () => {
     for (const key of ["SystemRoot", "SYSTEMROOT", "windir", "WINDIR"]) vi.stubEnv(key, undefined);
     expect(() => win32SystemBinary("icacls")).toThrow(/system root/i);
     expect(readWindowsDirectoryDacls(["fixture"])).toEqual([expect.objectContaining({ category: "system-root-missing", error: expect.any(String) })]);
     expect(() => resolveManualShell("win32", {})).toThrow(/system root/i);
     expect(() => sanitizedAcpSubscriptionEnvironment("grok-build", "C:\\fixture\\runtime", {}, "win32")).toThrow(/system root/i);
     expect(() => sanitizedCodexConversationEnvironment("C:\\fixture\\runtime", "C:\\fixture\\sqlite", "C:\\fixture\\tmp", {}, "win32")).toThrow(/system root/i);
-    await expect(grantAsrtWindowsBackendAcl()).rejects.toThrow(/system root/i);
-    expect(() => startWindowsAclGrantHolder("fixture")).toThrow(/system root/i);
     expect(() => powerShellMxcCommandLine("", "exit 0", "C:\\fixture")).toThrow(/system root/i);
   });
 
   it("keeps former executable resolvers on the shared fail-closed boundary", () => {
     for (const file of ["main/acp-subscription-runtime-client.ts", "main/codex-conversation-runtime.ts",
-      "main/managed-child-processes.ts", "main/terminal/manual-shell.ts", "permissions/asrt-windows-support.ts", "permissions/confined-child.ts",
-      "permissions/srt-win-integrity.ts", "permissions/windows-acl-grant-holder.ts", "permissions/mxc-windows.ts", "tools/mxc-shell-launch.ts", "tools/shell-tools.ts", "shared/ave-home.ts",
+      "main/managed-child-processes.ts", "main/terminal/manual-shell.ts",
+      "permissions/srt-win-integrity.ts", "permissions/mxc-windows.ts", "tools/mxc-shell-launch.ts", "tools/shell-tools.ts", "shared/ave-home.ts",
       "shared/powershell-executable.ts"]) {
       const source = readFileSync(resolve("src", file), "utf8");
       expect(source, file).toContain("windows-system-path.js");

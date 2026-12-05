@@ -311,7 +311,7 @@ describe("host shell execution plan", () => {
     expect(Object.isFrozen(hinted.installHints)).toBe(true);
     expect(getHostShellExecutionPlanAuditProjection(hinted).installHints).toEqual(["bubblewrap", "socat", "ripgrep"]);
     expect(requiresUnsandboxedShellAsk(hinted)).toBe(true);
-    for (const causes of [undefined, [], ["linux-runtime-probe-failed"], ["init-failed"], ["windows-setup-incomplete"]] as const) {
+    for (const causes of [undefined, [], ["linux-runtime-probe-failed"], ["init-failed"]] as const) {
       expect(unavailable(causes)).not.toHaveProperty("installHints");
       expect(getHostShellExecutionPlanAuditProjection(unavailable(causes))).not.toHaveProperty("installHints");
     }

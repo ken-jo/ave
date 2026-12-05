@@ -47,7 +47,7 @@
       "owner": "permissions",
       "introduced": "2026-11-25",
       "introducedBy": "refactor/pm1-policy-model",
-      "rationale": "toSrtConfig projects the backend-neutral policy rows onto the sandbox runtime package's four filesystem lists, so the package-shaped config is an adapter output while Ave still launches through that package.",
+      "rationale": "toSrtConfig projects the backend-neutral policy rows onto the sandbox runtime package's four filesystem lists, so the package-shaped config remains an adapter output for policy composition and validation.",
       "codeReferences": [
         "src/permissions/srt-policy-adapter.ts",
         "src/permissions/asrt-sandbox.ts"

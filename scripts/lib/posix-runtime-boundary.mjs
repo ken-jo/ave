@@ -1,5 +1,5 @@
 import {
-  isBlock, isCallExpression, isConditionalExpression, isExportDeclaration, isExpressionStatement, isFunctionDeclaration,
+  isBlock, isCallExpression, isConditionalExpression, isExportDeclaration, isFunctionDeclaration,
   isExternalModuleReference, isIfStatement, isImportDeclaration, isImportEqualsDeclaration, isImportTypeNode,
   isNamedExports, isNamedImports, isNamespaceImport,
   isLiteralTypeNode, isNoSubstitutionTemplateLiteral, isPropertyAssignment, isPropertySignatureDeclaration,
@@ -7,28 +7,8 @@ import {
 } from "typescript/unstable/ast";
 
 const RUNTIME_PACKAGE = "@anthropic-ai/sandbox-runtime";
-const ACL_MODULE = `${RUNTIME_PACKAGE}/dist/sandbox/windows-sandbox-utils.js`;
 const WRAP_OWNER = "permissions/asrt-sandbox.ts";
-const WINDOWS_SUPPORT = "permissions/asrt-windows-support.ts";
-const ACL_IMPORTS = new Map([
-  [WRAP_OWNER, `import { setWindowsAclRecoveryListener, type WindowsAclRecoveryReport } from "${ACL_MODULE}";`],
-]);
-const RUNTIME_IMPORT = `import("${RUNTIME_PACKAGE}")`;
-const WINDOWS_CALLS = new Map([
-  [WRAP_OWNER, [
-    ["getVendoredSrtWinExePath", `createRequire(import.meta.url).resolve( "${RUNTIME_PACKAGE}/package.json", )`],
-    ["loadSandboxManager", RUNTIME_IMPORT],
-    ["loadWindowsSandboxRuntime", RUNTIME_IMPORT],
-    ["checkAsrtDependencies", RUNTIME_IMPORT],
-    ["grantWindowsWorkerFilesystemAccessTurnBody", RUNTIME_IMPORT],
-    ["grantWindowsWorkerFilesystemAccessTurnBody", `import("${ACL_MODULE}")`],
-  ]],
-  [WINDOWS_SUPPORT, [
-    ["resolveAsrtPackageRoot", `require.resolve("${RUNTIME_PACKAGE}/package.json")`],
-    ["loadSrtWin", RUNTIME_IMPORT],
-    ["readAsrtWindowsStatus", RUNTIME_IMPORT],
-  ]],
-]);
+const WINDOWS_PACKAGE_RESOLUTION = `createRequire(import.meta.url).resolve( "${RUNTIME_PACKAGE}/package.json", )`;
 
 // These loaders take installed native paths or a validated plugin entry, not arbitrary package specifiers.
 const COMPUTED_CALLS = new Map([
@@ -85,11 +65,9 @@ export function posixRuntimeBoundaryViolations(file, source) {
   const terminal = file.startsWith("main/terminal/") || file === "shared/terminal-session.ts";
   const violations = [];
   const text = (node) => node.getText(source);
-  const windowsCalls = new Set((WINDOWS_CALLS.get(file) ?? []).map(([scope, call]) => `${scope}: ${call}`));
   const computedCalls = new Set(COMPUTED_CALLS.get(file));
   const requireFactories = new Set(["createRequire"]);
   const requireBindings = new Set(["require", "module.require"]);
-  let aclImport = ACL_IMPORTS.get(file);
   for (const statement of source.statements) {
     if (!isImportDeclaration(statement) || !["module", "node:module"].includes(statement.moduleSpecifier?.text)) continue;
     const bindings = statement.importClause?.namedBindings;
@@ -117,27 +95,15 @@ export function posixRuntimeBoundaryViolations(file, source) {
       || (callee.endsWith(".resolve") && (requireBindings.has(callee.slice(0, -".resolve".length))
         || (expression.expression !== undefined && isRequireFactory(expression.expression))));
   }
-  const functionBody = (name) => source.statements.find(node =>
-    isFunctionDeclaration(node) && node.name?.text === name)?.body?.getText(source) ?? "";
-  const absenceGuard = file === WRAP_OWNER &&
-    /^\{\s*return process\.platform !== ["']win32["'] \|\| containerOnlyConfig !== undefined;\s*\}$/u
-      .test(functionBody("wrapRuntimeAbsent"));
-  const assertionGuard = absenceGuard && /^\{\s*if \(wrapRuntimeAbsent\(\)\) \{\s*throw new Error\(/u
-    .test(functionBody("assertWrapRuntime"));
-  const isWrapAbsentCheck = (condition) => absenceGuard && condition === "wrapRuntimeAbsent()";
-
   function visit(node, windowsOnly, scope) {
     if (typeOnly(node)) return;
     if (isFunctionDeclaration(node)) scope = node.name?.text;
-    if (isImportDeclaration(node) && text(node) === aclImport) {
-      aclImport = undefined;
-      return;
-    }
     const moduleCall = isCallExpression(node) && loadsModule(node.expression);
     if (moduleCall) {
       const specifier = node.arguments[0];
       const call = text(node).replace(/\s+/gu, " ");
-      if (namesPackage(specifier) && windowsOnly && windowsCalls.delete(`${scope}: ${call}`)) return;
+      if (namesPackage(specifier) && windowsOnly && file === WRAP_OWNER && scope === "getVendoredSrtWinExePath"
+        && call === WINDOWS_PACKAGE_RESOLUTION) return;
       if (!isLiteralSpecifier(specifier) && !computedCalls.delete(call)) {
         violations.push(`${file}: non-literal module specifier in ${call}`);
       }
@@ -152,8 +118,8 @@ export function posixRuntimeBoundaryViolations(file, source) {
     } else if (namesPackage(node)) {
       violations.push(`${file}: runtime access to ${node.text} outside an allowed site`);
     }
-    if (isCallExpression(node) && text(node.expression) === "loadSandboxManager" && (!windowsOnly || file !== WRAP_OWNER)) {
-      violations.push(`${file}: loadSandboxManager call outside a Windows guard`);
+    if (isCallExpression(node) && text(node.expression) === "loadSandboxManager") {
+      violations.push(`${file}: retired sandbox manager call`);
     }
     if (terminal && (isPropertyAssignment(node) || isPropertySignatureDeclaration(node))) {
       const value = isPropertyAssignment(node) ? node.initializer
@@ -169,10 +135,7 @@ export function posixRuntimeBoundaryViolations(file, source) {
         visit(statement, afterWindowsGuard, scope);
         if (isIfStatement(statement) && exits(statement.thenStatement)) {
           const condition = text(statement.expression);
-          if (NON_WINDOWS.test(condition) || isWrapAbsentCheck(condition)) afterWindowsGuard = true;
-        } else if (assertionGuard && isExpressionStatement(statement) && isCallExpression(statement.expression)
-          && text(statement.expression.expression) === "assertWrapRuntime") {
-          afterWindowsGuard = true;
+          if (NON_WINDOWS.test(condition)) afterWindowsGuard = true;
         }
       }
       return;
@@ -184,7 +147,7 @@ export function posixRuntimeBoundaryViolations(file, source) {
       const whenFalse = isIfStatement(node) ? node.elseStatement : node.whenFalse;
       visit(condition, windowsOnly, scope);
       visit(whenTrue, windowsOnly || WINDOWS.test(conditionText), scope);
-      if (whenFalse) visit(whenFalse, windowsOnly || NON_WINDOWS.test(conditionText) || isWrapAbsentCheck(conditionText), scope);
+      if (whenFalse) visit(whenFalse, windowsOnly || NON_WINDOWS.test(conditionText), scope);
       return;
     }
     node.forEachChild(child => { visit(child, windowsOnly, scope); });

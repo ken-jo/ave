@@ -1260,10 +1260,6 @@ export function PermissionsTab({
                           reason: homePrivacyReasonText(sandboxCapability.homePrivacyError),
                         }), sandboxCapability.homePrivacyError)
                       : `${t("permissionsTab.homePrivacyBootFailed")}.`
-                    : sandboxBoot.causes.includes("windows-sandbox-integrity-failed")
-                    ? t("permissionsTab.osSandboxWindowsHelperIntegrityError")
-                    : sandboxBoot.causes.includes("windows-sandbox-missing")
-                    ? t("inputActionBar.sandboxCauseWindowsSandboxMissing")
                     : sandboxBoot.reason === "degrade-windows-init-failed"
                     ? t("permissionsTab.osSandboxInitFailedHint")
                     : t("permissionsTab.osSandboxDiagnosticHint")}

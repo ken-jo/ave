@@ -1,7 +1,7 @@
 /** Sandbox-required jobs must fail when confinement cannot initialize; optional local runs report a skip. */
 import type { TestContext } from "vitest";
 import { detectNativePosixShellSupport } from "../../../__tests__/support/native-sandbox.js";
-import { asrtCanInitialize } from "../../../permissions/__tests__/test-helpers.js";
+import { detectHostMxcPrerequisites } from "../../../permissions/mxc-windows.js";
 
 /** Required measurement flag for confinement jobs. */
 export function sandboxCasesRequired(): boolean {
@@ -17,7 +17,7 @@ export async function sandboxCasesRun(): Promise<boolean> {
     }
     return false;
   }
-  if (await asrtCanInitialize()) return true;
+  if (process.platform === "win32" && (await detectHostMxcPrerequisites()).state === "available") return true;
   if (sandboxCasesRequired()) {
     throw new Error(
       "AVE_REQUIRE_SANDBOX_CASES=1 but the native confinement route is unavailable on this "

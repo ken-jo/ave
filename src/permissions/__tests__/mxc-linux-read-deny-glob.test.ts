@@ -3,9 +3,6 @@ import { tmpdir } from "node:os";
 import { join, relative, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", () => {
-  throw new Error("Linux container planning reached the wrap runtime glob module");
-});
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
   return { ...fs, readdirSync: vi.fn(fs.readdirSync) };

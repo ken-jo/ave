@@ -139,7 +139,7 @@ test("rejects package imports, re-exports, lazy access and retired terminal rout
   for (const [file, source] of sources) {
     const errors = posixRuntimeBoundaryViolations(file, source);
     assert.equal(errors.length, file === "main/terminal/route.ts" ? 2
-      : file === "permissions/types.ts" || file === "permissions/asrt-sandbox.ts" ? 0 : 1, file);
+      : file === "permissions/types.ts" ? 0 : 1, file);
   }
 });
 
@@ -150,7 +150,7 @@ test("requires literal specifiers and exact Windows package sites", async (t) =>
   const aclImport = `import { admittedWindowsEntry, expandWindowsFsPaths } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
   const recoveryImport = `import { setWindowsAclRecoveryListener, type WindowsAclRecoveryReport } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
   const recoverySource = parseSourceTexts(new Map([["permissions/asrt-sandbox.ts", recoveryImport]])).get("permissions/asrt-sandbox.ts");
-  assert.deepEqual(posixRuntimeBoundaryViolations("permissions/asrt-sandbox.ts", recoverySource), []);
+  assert.equal(posixRuntimeBoundaryViolations("permissions/asrt-sandbox.ts", recoverySource).length, 1);
   const cases = [
     ["additional Windows-guarded loader", "permissions/asrt-sandbox.ts", `async function extraWindowsLoad() {
       if (process.platform !== "win32") throw new Error("Windows required");

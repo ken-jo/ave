@@ -6,7 +6,7 @@
  * path in it, the Ave home or a parent of it, under a relocated Ave home and the default profile-child one, including a process whose
  * projection was taken before the folder existed. */
 import { PassThrough } from "node:stream";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, inject, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkSandboxStampTargets } from "../../__tests__/support/ave-home-isolation-guard.js";
 import { withProvidedContext } from "../../__tests__/support/provided-context.js";
 import { mxcFixtureBootstrapPath } from "../../__tests__/support/mxc-supervisor.js";
@@ -14,11 +14,8 @@ import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/
 import { claimRunDir, STALE_RUN_DIR_AGE_MS, sweepStaleRunDirs } from "../../__tests__/support/test-run-dirs.js";
 import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources, getHostResources } from "../../main/host-resources.js";
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsCommandLine } from "../../shared/windows-command-line.js";
 import { mxcHolderCommand } from "../mxc-holder-command.js";
-import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
-import { win32SystemBinary } from "../../shared/windows-system-path.js";
 
 const { hostPlatform } = vi.hoisted(() => ({ hostPlatform: process.platform }));
 const resourceLifecycle = vi.hoisted(() => ({ events: [] as ("configured" | "identity")[] }));
@@ -31,14 +28,13 @@ const drive = vi.hoisted(() => ({
   pins: new Map<string, { stamp: string; facts: import("../../shared/windows-path-facts.js").WindowsPathFacts }>(),
 }));
 const runtime = vi.hoisted(() => ({
-  initialize: vi.fn(), wrap: vi.fn(), update: vi.fn(), grant: vi.fn(), stamp: vi.fn(), revoke: vi.fn(), spawn: vi.fn(), nativeSpawn: vi.fn(),
+  nativeSpawn: vi.fn(),
   identityQuery: vi.fn(), openMxcEgressLease: vi.fn(),
   containerBackend: false,
-  aclHolderGrants: false,
   policyFrames: [] as Buffer[],
   policyPayloads: [] as { bytes: Buffer; pipe: string }[],
 }));
-const needsFixtureGrantPins = () => runtime.containerBackend || (hostPlatform !== "win32" && runtime.aclHolderGrants);
+const needsFixtureGrantPins = () => runtime.containerBackend;
 
 // Faked win32 on a POSIX host: no backend state to check here; a Windows host keeps its own.
 vi.mock("../confinement-state-paths.js", async (original) => {
@@ -87,23 +83,6 @@ vi.mock("node:module", async (original) => {
 vi.mock("../windows-stamp-targets.js", async (original) => {
   const actual = await original<typeof import("../windows-stamp-targets.js")>();
   return (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedStampTargets(actual, needsFixtureGrantPins);
-});
-// Expand literal fixture drive paths so the real pinning code can record their modeled identities.
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js", async (original) => {
-  const utils = {
-    ...await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js")>(),
-    stampWindowsAclAsync: async (opts: unknown) => runtime.stamp(opts),
-  };
-  const { win32 } = await vi.importActual<typeof import("node:path")>("node:path");
-  return { ...utils, expandWindowsFsPaths: (entries: Parameters<typeof utils.expandWindowsFsPaths>[0], options: Parameters<typeof utils.expandWindowsFsPaths>[1]) => {
-    if (process.platform !== "win32" || !needsFixtureGrantPins()) return utils.expandWindowsFsPaths(entries, options);
-    if (options?.mode !== "deny") throw new Error("The drive fixture requires literal deny-mode expansion");
-    return entries.map((entry) => {
-      const path = typeof entry === "string" ? entry : entry.path;
-      if (!/^[a-z]:[\\/]/iu.test(path) || /[*?]/u.test(path)) throw new Error("The drive fixture requires an absolute literal path");
-      return win32.normalize(path).replace(/^[a-z]:/u, drive => drive.toUpperCase());
-    });
-  } };
 });
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original(), "linux"));
 // A foreign host's drive-letter paths exist only once the fixture creates them; win32 uses its real scratch filesystem.
@@ -367,41 +346,14 @@ vi.mock("../mxc-windows.js", async (original) => ({
   resolveHostWxcExecPath: async () => launcherPath,
 }));
 
-// The srt-win runtime's native edge: what it is initialized with, what each wrap hands it, and its ACL grant, stamp and revoke calls.
-vi.mock("@anthropic-ai/sandbox-runtime", async (original) => {
-  const actual = await original<typeof import("@anthropic-ai/sandbox-runtime")>();
-  return {
-    ...actual,
-    SandboxManager: {
-      ...actual.SandboxManager,
-      initialize: runtime.initialize,
-      wrapWithSandboxArgv: runtime.wrap,
-      reset: vi.fn(async () => undefined),
-      updateConfig: runtime.update,
-      openInvocationListener: vi.fn(async () => undefined),
-      closeInvocationListener: vi.fn(),
-      cleanupAfterCommand: vi.fn(),
-      setParentProxyRouter: vi.fn(),
-      setSignalCleanupOwnedByHost: vi.fn(),
-      getProxyPort: () => undefined,
-      getSocksProxyPort: () => undefined,
-    },
-    resolveSrtWin: () => ({ path: srtPath }),
-    getWindowsSandboxUserStatus: () => ({ provisioned: true, credPresent: true, sid: "S-1-5-21-100-200-300-2002" }),
-    grantWindowsAcl: runtime.grant,
-    revokeWindowsAcl: runtime.revoke,
-  };
-});
 vi.mock("../srt-win-integrity.js", async (original) => ({
   ...await original<typeof import("../srt-win-integrity.js")>(),
-  prepareSrtWinExecutable: () => srtPath,
   srtWinPrivateDirectories: () => [fixturePrivateSrtWin],
 }));
-// The ACL grant holder is a pinned System32 process; a stand-in with a pid.
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   const { createPolicyPipeHelper } = await import("../../__tests__/support/policy-pipe-helper.js");
-  return { ...actual, spawn: (...args: unknown[]) => runtime.spawn(...args), default: { ...actual,
+  return { ...actual, default: { ...actual,
     spawn: (command: string, args: readonly string[], options: import("node:child_process").SpawnOptions) => {
       if (args[0] !== "--mxc-policy") return actual.spawn(command, args, options);
       const helper = createPolicyPipeHelper(new actual.ChildProcess());
@@ -458,7 +410,6 @@ const fixtureProgramData = resourcePath.join(resourceRoot, "program-data");
 const fixtureExternalKey = resourcePath.join(resourceRoot, "external-key");
 const fixtureGlobalGitConfig = resourcePath.join(resourceRoot, "user.gitconfig");
 const fixtureSystemGitConfig = resourcePath.join(resourceRoot, "system.gitconfig");
-const srtPath = resourcePath.join(fixturePrivateSrtWin, "srt-win.exe");
 const originalExecPath = Object.getOwnPropertyDescriptor(process, "execPath");
 if (originalExecPath === undefined) throw new Error("The host runtime path descriptor is missing");
 const profileRoot = nativeRoot === null ? "C:\\Users\\alice" : hostPath.join(nativeRoot, "profile");
@@ -483,17 +434,11 @@ function writeDriveFile(path: string): void {
 
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 const {
-  cleanupAsrtSandboxAfterCommand, getBuiltinShellReadPolicy, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries, getDefaultSensitiveWriteDenyPaths,
-  initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, wrapWorkerCommand,
+  getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, isAsrtSandboxActive, resetAsrtSandbox,
 } = await import("../asrt-sandbox.js");
-const { holdWindowsFilesystemGrant } = await import("../windows-acl-grant-holder.js");
-const { createAveHomeBoundarySnapshot } = await import("../ave-home-boundary-snapshot.js");
-const { openEgressInvocation } = await import("../egress-invocations.js");
-const { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } = await import("../../shared/ave-home.js");
-const { TEST_WORKER_EGRESS_OWNER } = await import("../../__tests__/support/egress-fixture.js");
+const { _resetAveHomePrivacyForTest, aveHome } = await import("../../shared/ave-home.js");
 const { buildMandatorySandboxWritePolicy } = await import("../sandbox-write-policy.js");
-const { pinWindowsPaths, windowsObjectKey, windowsPathKey } = await import("../../shared/windows-path-facts.js");
-const { assertWindowsGrantGrammar, pinWindowsGrantTargets } = await import("../windows-grant-targets.js");
+const { pinWindowsPaths, windowsPathKey } = await import("../../shared/windows-path-facts.js");
 const { prepareOwnedMxcShellLaunch } = await import("../../__tests__/support/contained-shell-launch.js");
 const { existsSync, mkdirSync, mkdtempSync, rmdirSync, writeFileSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
@@ -607,7 +552,6 @@ afterEach(async () => {
     drive.readable.clear();
     drive.pins.clear();
     windowsAdmission.native = false;
-    runtime.aclHolderGrants = false;
     runtime.policyFrames.length = 0;
     runtime.policyPayloads.length = 0;
   }
@@ -816,404 +760,6 @@ describe("the browser download staging folder in a container shell's launch requ
 // srt-win confines a separate sandbox account: a read deny ACE (inheritable on a directory row) on a path or an ancestor denies reading
 // and listing it; otherwise the path's own DACL decides, and the Ave home's is private to its owner (boot verifies it, and the grant
 // ceiling below refuses every grant that would add the sandbox account to it).
-type DenyList = readonly (string | { path: string })[];
-const spelledRows = (rows: DenyList): string[] => rows.map((row) => (typeof row === "string" ? row : row.path));
-function deniedBy(rows: DenyList, path: string): string | undefined {
-  return spelledRows(rows).find((row) => fold(row) === fold(path) || (/[\\/]$/.test(row) && atOrUnder(path, row)));
-}
-// A directory row: the deny is inherited by everything created inside it later.
-function directoryRow(rows: DenyList, path: string): string | undefined {
-  return spelledRows(rows).find((row) => /[\\/]$/.test(row) && fold(row) === fold(path));
-}
-
-/** Boot's session initialization on Windows: the shared floor handed to the runtime. */
-async function sessionFloor(): Promise<{ denyRead: DenyList; denyWrite: DenyList }> {
-  setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: aveHome(), sid: "S-1-5-21-100-200-300-1001" });
-  await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-  return (lastCall(runtime.initialize)[0] as { filesystem: { denyRead: DenyList; denyWrite: DenyList } }).filesystem;
-}
-
-/** A deny-only worker wrap, as `spawnConfinedChild` composes it for an srt-win MCP server, hook or plugin child: the floor restated under
- * one boundary snapshot, handed to the runtime's wrap. */
-async function workerWrap(
-  compose: () => { denyRead: DenyList; denyWrite: DenyList } = () => ({ denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: getDefaultSensitiveWriteDenyEntries() }),
-): Promise<{ denyRead: DenyList; denyWrite: DenyList }> {
-  const egress = openEgressInvocation(TEST_WORKER_EGRESS_OWNER);
-  try {
-    const boundarySnapshot = createAveHomeBoundarySnapshot();
-    runtime.wrap.mockResolvedValueOnce({ argv: [srtPath, "node", "server.js"], env: {} });
-    await wrapWorkerCommand("node server.js", {
-      commandId: egress.token, boundarySnapshot,
-      filesystem: boundarySnapshot.run(compose) as Parameters<typeof wrapWorkerCommand>[1]["filesystem"],
-    });
-    return (lastCall(runtime.wrap)[2] as { filesystem: { denyRead: DenyList; denyWrite: DenyList } }).filesystem;
-  } finally {
-    try {
-      await cleanupAsrtSandboxAfterCommand();
-    } finally {
-      egress.release();
-    }
-  }
-}
-
-describe("the browser download staging folder in the srt-win session floor and worker wraps", () => {
-  beforeEach(() => {
-    runtime.initialize.mockResolvedValue(undefined);
-  });
-
-  it.each([
-    { checkout: "/private/tmp/ave", scratch: "/private/tmp/ave-test-1000/t-run/resource" },
-    { checkout: "C:\\ave", scratch: "C:\\Users\\alice\\.ave-test-tmp\\t-run\\resource" },
-  ])("accepts default scratch beside $checkout and refuses its scripts", ({ checkout, scratch }) => {
-    // Preserve each layout's ancestry inside the run's scratch on either host.
-    const project = (path: string) => hostPath.join(
-      resourceScratch, ...path.slice(hostPath.win32.parse(path).root.length).split(/[\\/]/u),
-    );
-    const checkoutPath = project(checkout);
-    const scratchPath = project(scratch);
-    const checkoutScripts = hostPath.join(checkoutPath, "dist", "skill-scripts");
-    // The modeled layouts use default scratch, with no explicit root allowance.
-    withProvidedContext("explicitTestTmpRoot", null, () => {
-      expect(() => checkCheckoutStampTargets([scratchPath], checkoutPath)).not.toThrow();
-      expect(() => checkCheckoutStampTargets([checkoutScripts], checkoutPath)).toThrow(/under the real/);
-    });
-  });
-
-  it("keeps application write-deny targets isolated when the checkout lies under the account home", async () => {
-    const checkoutScripts = hostPath.join(originalCwd, "dist", "skill-scripts");
-    withProvidedContext("explicitTestTmpRoot", null, () => {
-      expect(() => checkCheckoutStampTargets([checkoutScripts])).toThrow(/under the real/);
-    });
-    useLayout(PROFILE_CHILD, { staged: false });
-    const filesystem = await sessionFloor();
-    const writeDenies = spelledRows(filesystem.denyWrite).map(fold);
-    for (const target of [
-      fixtureScripts, fixtureRuntime, fixtureVendoredSrtWin, fixturePrivateSrtWin, fixtureExternalKey,
-      fixtureGlobalGitConfig, fixtureSystemGitConfig,
-    ]) {
-      expect(writeDenies).toContain(fold(target));
-    }
-  });
-
-  it("refuses a worker wrap whose protected deny target disappears before the runtime stamps it", async () => {
-    useLayout(OUTSIDE_PROFILE, { staged: false });
-    await sessionFloor();
-    const secrets = `${aveHome()}\\secrets`;
-    const egress = openEgressInvocation(TEST_WORKER_EGRESS_OWNER);
-    try {
-      const boundarySnapshot = createAveHomeBoundarySnapshot();
-      runtime.wrap.mockImplementationOnce(async (...args: unknown[]) => {
-        const { filesystem } = args[2] as { filesystem: { denyRead: DenyList; denyWrite: DenyList } };
-        expect([...spelledRows(filesystem.denyRead), ...spelledRows(filesystem.denyWrite)].map(fold)).toContain(fold(secrets));
-        rmdirSync(secrets);
-        return { argv: [srtPath, "node", "server.js"], env: {} };
-      });
-      await expect(wrapWorkerCommand("node server.js", {
-        commandId: egress.token, boundarySnapshot,
-        filesystem: boundarySnapshot.run(() => ({ denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: getDefaultSensitiveWriteDenyPaths() })),
-      })).rejects.toThrow(/Windows deny target is absent and would be created: .*secrets/u);
-    } finally {
-      try {
-        await cleanupAsrtSandboxAfterCommand();
-      } finally {
-        egress.release();
-      }
-    }
-  });
-
-  it("proves missing grant targets through the drive's existing ancestor identities", () => {
-    useLayout(PROFILE_CHILD, { staged: false });
-    const missing = `${PROFILE_CHILD.home}\\plugins\\cache`;
-    const [row] = pinWindowsPaths([missing]);
-    expect(row?.exists).toBe(false);
-    const { root } = hostPath.win32.parse(PROFILE_CHILD.home);
-    const parts = PROFILE_CHILD.home.slice(root.length).split("\\");
-    const chain = [root, ...parts.map((_part, index) => hostPath.win32.join(root, ...parts.slice(0, index + 1)))];
-    expect(row?.ancestors.map((ancestor) => ancestor.canonical === null ? null : windowsPathKey(ancestor.canonical)))
-      .toEqual([...chain.map(windowsPathKey), null]);
-    const parent = row?.ancestors.at(-2);
-    const [home] = pinWindowsPaths([PROFILE_CHILD.home]);
-    expect(parent).toMatchObject({ exists: true, directory: true, volumeSerial: home?.volumeSerial, fileId: home?.fileId });
-    expect(windowsPathKey(parent?.canonical ?? "")).toBe(windowsPathKey(PROFILE_CHILD.home));
-    expect(parent?.volumeSerial).toMatch(/^0x[0-9a-f]+$/u);
-    expect(parent?.fileId).toMatch(/^0x[0-9a-f]+$/u);
-    const granted = pinWindowsGrantTargets([missing], { allowMissing: true, validatePath: assertWindowsGrantGrammar })[0]?.canonical;
-    expect(windowsPathKey(granted ?? "")).toBe(windowsPathKey(missing));
-  });
-
-  it("keeps foreign drive projections outside a checkout's account home while refusing real home targets", async () => {
-    const { join } = await vi.importActual<typeof import("node:path")>("node:path");
-    const targets = [`${OUTSIDE_PROFILE.home}\\secrets\\`, `${PROFILE_CHILD.home}\\browser-downloads\\`];
-    withProvidedContext("realAccountHome", originalCwd, () => {
-      expect(() => checkSandboxStampTargets(targets)).not.toThrow();
-    });
-    expect(() => checkSandboxStampTargets([join(inject("realAccountHome"), "secrets")])).toThrow(/under the real/);
-    expect(runtime.stamp).not.toHaveBeenCalled();
-  });
-
-  it("denies reading and listing it, with a staged file, before and after it exists, and denies writing it once it does, for an Ave home outside the profile", async () => {
-    useLayout(OUTSIDE_PROFILE, { staged: false });
-    const session = await sessionFloor();
-    const before = await workerWrap();
-    // Taken before the folder existed: the home's root deny is inheritable, so the folder the browser creates later is covered.
-    stage();
-    for (const floor of [session, before]) {
-      const root = directoryRow(floor.denyRead, aveHome());
-      expect(root).toBeDefined();
-      for (const path of [staging(), stagedFile()]) expect(deniedBy(floor.denyRead, path), path).toBe(root);
-    }
-    // A wrap taken once it exists also stamps the folder on the write floor, which the home root is not part of.
-    const after = await workerWrap();
-    expect(deniedBy(after.denyRead, stagedFile())).toBeDefined();
-    const row = directoryRow(after.denyWrite, staging());
-    expect(row).toBeDefined();
-    for (const path of [staging(), stagedFile()]) expect(deniedBy(after.denyWrite, path), path).toBe(row);
-    expect(deniedBy(after.denyWrite, `${aveHome()}\\logs\\main.log`)).toBeUndefined();
-  });
-
-  it("restates only the session floor's absent rows in a worker wrap, so its policy does not grow with them, while existing rows keep their deny", async () => {
-    useLayout(OUTSIDE_PROFILE, { staged: true });
-    const session = await sessionFloor();
-    const absentRows = (rows: DenyList) => spelledRows(rows)
-      .filter((row) => !/[*?]/.test(row) && !existsSync(row.replace(/[\\/]+$/, ""))).map(fold).sort();
-    const certs = `${aveHome()}\\certs`;
-    const before = await workerWrap();
-    expect(existsSync(certs)).toBe(false);
-    expect(absentRows(before.denyRead)).toEqual(absentRows(session.denyRead));
-    expect(absentRows(before.denyWrite)).toEqual(absentRows(session.denyWrite));
-    const root = directoryRow(before.denyRead, aveHome());
-    expect(root).toBeDefined();
-    expect(deniedBy(before.denyRead, certs)).toBe(root);
-    mkdirSync(certs);
-    const after = await workerWrap();
-    expect(directoryRow(after.denyWrite, certs)).toBeDefined();
-    expect(deniedBy(after.denyRead, certs)).toBeDefined();
-    expect(directoryRow(after.denyWrite, staging())).toBeDefined();
-  });
-
-  it("freezes generated floor lists, so a list derived from one keeps an added row as its own deny and never creates an absent one", async () => {
-    // Only an admitted request row is kept by its origin.
-    windowsAdmission.native = true;
-    useLayout(OUTSIDE_PROFILE, { staged: false });
-    await sessionFloor();
-    // A floor write row inside the profile that no grant reaches is dropped; the request's own row is kept.
-    const own = `${profileRoot}\\extra-own`;
-    writeDriveFile(own);
-    const absent = `${aveHome()}-extra-absent`;
-    expect(existsSync(absent)).toBe(false);
-    expect(() => (getDefaultSensitiveReadDenyPaths() as string[]).push(own)).toThrow(TypeError);
-    expect(() => (getDefaultSensitiveWriteDenyEntries() as unknown[]).push(own)).toThrow(TypeError);
-    const derived = await workerWrap(() => ({
-      denyRead: [...getDefaultSensitiveReadDenyPaths(), own, absent],
-      denyWrite: [...getDefaultSensitiveWriteDenyEntries(), own, absent],
-    }));
-    expect(deniedBy(derived.denyWrite, own)).toBeDefined();
-    // An absent row is never stamped: the stamp would create it.
-    expect(deniedBy(derived.denyRead, absent)).toBeUndefined();
-    expect(deniedBy(derived.denyWrite, absent)).toBeUndefined();
-    expect(existsSync(absent)).toBe(false);
-  });
-
-  it("restates the session floor's absent rows in a worker wrap under a profile-child Ave home", async () => {
-    useLayout(PROFILE_CHILD, { staged: false });
-    const session = await sessionFloor();
-    const absentRows = (rows: DenyList) => spelledRows(rows)
-      .filter((row) => !/[*?]/.test(row) && !existsSync(row.replace(/[\\/]+$/, ""))).map(fold).sort();
-    const wrap = await workerWrap();
-    expect(absentRows(wrap.denyRead)).toEqual(absentRows(session.denyRead));
-    expect(absentRows(wrap.denyWrite)).toEqual(absentRows(session.denyWrite));
-  });
-
-  it("stamps a read deny on the folder under a profile-child Ave home where its DACL would let the sandbox account read it", async () => {
-    useLayout(PROFILE_CHILD, { staged: true });
-    // A folder whose DACL was widened: its own deny row has to hold it.
-    drive.readable.add(staging());
-    const session = await sessionFloor();
-    const wrap = await workerWrap();
-    for (const floor of [session, wrap]) {
-      const row = directoryRow(floor.denyRead, staging());
-      expect(row).toBeDefined();
-      for (const path of [staging(), stagedFile()]) expect(deniedBy(floor.denyRead, path), path).toBe(row);
-      // No profile-root or home-root row: a stamp there would walk the whole profile.
-      for (const row of spelledRows(floor.denyRead)) expect([fold(profileRoot), fold(aveHome())]).not.toContain(fold(row));
-    }
-  });
-});
-
-describe("the browser download staging folder at the srt-win ACL holder's grant turn", () => {
-  const grantReleaseRows = ({ read }: { read: readonly string[] }) => {
-    const pins = pinWindowsPaths(read);
-    return read.map((path, index) => {
-      const pin = pins[index];
-      if (!pin) throw new Error(`no pin for ${path}`);
-      return { path, status: "revoked" as const, objectIdentity: windowsObjectKey(pin) };
-    });
-  };
-  let releaseRows: ReturnType<typeof grantReleaseRows>;
-
-  beforeEach(() => {
-    runtime.aclHolderGrants = true;
-    runtime.initialize.mockResolvedValue(undefined);
-    releaseRows = [];
-    // The holder: a pinned System32 process that only has to stay alive.
-    runtime.spawn.mockImplementation(() => {
-      const child = Object.assign(new PassThrough(), { pid: 4321, exitCode: null, signalCode: null as NodeJS.Signals | null, stdin: new PassThrough() });
-      return Object.assign(child, { kill: (signal: NodeJS.Signals) => {
-        queueMicrotask(() => {
-          child.signalCode = signal;
-          child.stdin.destroy();
-          child.destroy();
-          child.emit("exit", null, signal);
-        });
-        return true;
-      } });
-    });
-    runtime.grant.mockImplementation((request: Parameters<typeof grantReleaseRows>[0]) => {
-      releaseRows = grantReleaseRows(request);
-    });
-    runtime.revoke.mockImplementation(() => releaseRows.splice(0));
-  });
-  afterEach(() => {
-    runtime.grant.mockReset();
-    runtime.revoke.mockReset();
-  });
-
-  // The grants an MCP server, hook or plugin child asks srt-win for (`spawnWindowsBundledProcess` hands its roots to the holder as is).
-  const requests = (): Array<[string, { allowRead: string[]; allowWrite: string[] }, RegExp]> => [
-    ["a read of the folder", { allowRead: [staging()], allowWrite: [] }, /protected sensitive target/],
-    ["a read of a staged file", { allowRead: [stagedFile()], allowWrite: [] }, /protected sensitive target/],
-    ["a write to the folder", { allowRead: [], allowWrite: [staging()] }, /protected sensitive target/],
-    ["a read of the Ave home", { allowRead: [aveHome()], allowWrite: [] }, /ancestor of the workspace or Ave home/],
-    ["a write to the Ave home's parent", { allowRead: [], allowWrite: [aveHome().replace(/\\[^\\]+$/, "")] }, /ancestor of the workspace or Ave home/],
-  ];
-
-  async function expectGrantRefused(request: Parameters<typeof holdWindowsFilesystemGrant>[0], reason: RegExp, label?: string): Promise<void> {
-    let held: Awaited<ReturnType<typeof holdWindowsFilesystemGrant>> | undefined;
-    try {
-      await expect(async () => { held = await holdWindowsFilesystemGrant(request); }, label).rejects.toThrow(reason);
-    } finally {
-      held?.release();
-    }
-  }
-
-  it("revokes and closes a grant when an assertion fails after acquisition", async () => {
-    useLayout(OUTSIDE_PROFILE, { staged: false });
-    await sessionFloor();
-    const own = `${aveHome()}\\mcp\\fs\\sandbox`;
-    mkdirSync(own, { recursive: true });
-    const directory = nativeDirectories.track(hostFs.mkdtempSync(hostPath.join(runTmp, "grant-cleanup-")));
-    const marker = hostPath.join(directory, "held");
-    const sid = "S-1-5-21-100-200-300-2002";
-    const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    const { readWindowsDacls } = await vi.importActual<typeof import("../../shared/windows-path-facts.js")>("../../shared/windows-path-facts.js");
-    let modeledDeny = false;
-    let denyPending = false;
-    let descriptor: number | undefined;
-    let opened: number | undefined;
-    const hasDeny = (): boolean => {
-      if (hostPlatform !== "win32") return modeledDeny;
-      const dacl = readWindowsDacls([marker])[0]?.dacl;
-      if (!dacl) throw new Error("The fixture's DACL could not be read");
-      return dacl.aces.some(ace => ace.type === 1 && ace.sid === sid);
-    };
-    const setDeny = (present: boolean): void => {
-      if (hostPlatform === "win32") {
-        const method = present ? "AddAccessRule" : "RemoveAccessRuleSpecific";
-        const command = `$ErrorActionPreference='Stop'; $path='${marker.replace(/'/g, "''")}';
-          $sid=[Security.Principal.SecurityIdentifier]::new('${sid}');
-          $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::Delete, 'Deny');
-          $acl=Get-Acl -LiteralPath $path; $acl.${method}($rule); Set-Acl -LiteralPath $path -AclObject $acl;`;
-        execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", command],
-          { env: windowsPowerShellEnv(), windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
-      } else {
-        modeledDeny = present;
-      }
-    };
-    const restore = (): void => {
-      try {
-        if (denyPending) {
-          setDeny(false);
-          denyPending = false;
-        }
-      } finally {
-        if (descriptor !== undefined) {
-          hostFs.closeSync(descriptor);
-          descriptor = undefined;
-        }
-      }
-    };
-    try {
-      checkSandboxStampTargets([marker]);
-      hostFs.writeFileSync(marker, "fixture");
-      expect(hasDeny()).toBe(false);
-      runtime.grant.mockImplementationOnce((request: Parameters<typeof grantReleaseRows>[0]) => {
-        releaseRows = grantReleaseRows(request);
-        opened = descriptor = hostFs.openSync(marker, "r");
-        denyPending = true;
-        setDeny(true);
-        expect(hasDeny()).toBe(true);
-        expect(hostFs.fstatSync(descriptor).isFile()).toBe(true);
-      });
-      runtime.revoke.mockImplementationOnce(() => {
-        restore();
-        return releaseRows.splice(0);
-      });
-      // The allowed grant makes the inner refusal assertion fail after acquisition.
-      await expect(expectGrantRefused({ label: "mcp:fs", allowRead: [own], allowWrite: [] }, /protected sensitive target/))
-        .rejects.toThrow(/resolved.*instead of rejecting/s);
-      const closed = opened;
-      if (closed === undefined) throw new Error("The fixture did not open a descriptor");
-      expect(hasDeny()).toBe(false);
-      expect(() => hostFs.fstatSync(closed)).toThrow(expect.objectContaining({ code: "EBADF" }));
-      const child = runtime.spawn.mock.results[0]?.value;
-      expect(child?.signalCode).toBe("SIGTERM");
-      expect(child?.stdin.destroyed).toBe(true);
-      hostFs.rmSync(directory, { recursive: true });
-      expect(hostFs.existsSync(directory)).toBe(false);
-    } finally {
-      restore();
-    }
-  });
-
-  it.each([PROFILE_CHILD, OUTSIDE_PROFILE])("refuses every grant that would open the folder, a staged file, the Ave home or its parent under $name, before any native grant or stamp", async (layout) => {
-    useLayout(layout, { staged: true });
-    await sessionFloor();
-    for (const [label, request, refusal] of requests()) {
-      await expectGrantRefused({ label: `mcp:fs:${label}`, ...request }, refusal, label);
-    }
-    expect(runtime.grant).not.toHaveBeenCalled();
-    expect(runtime.stamp).not.toHaveBeenCalled();
-    // A refused turn starts no holder.
-    expect(runtime.spawn).not.toHaveBeenCalled();
-  });
-
-  it("refuses a grant on the folder while it does not exist yet, and leaves it denied in the session floor a re-allowed child's grant updates", async () => {
-    useLayout(OUTSIDE_PROFILE, { staged: false });
-    await sessionFloor();
-    await expectGrantRefused({ label: "mcp:fs:absent", allowRead: [staging()], allowWrite: [] }, /protected sensitive target|identity is unproven/);
-    expect(runtime.grant).not.toHaveBeenCalled();
-    // The control: a server's own sandbox root, a re-allowed child, is granted.
-    const own = `${aveHome()}\\mcp\\fs\\sandbox`;
-    mkdirSync(own, { recursive: true });
-    const held = await holdWindowsFilesystemGrant({ label: "mcp:fs", allowRead: [own], allowWrite: [] });
-    try {
-      expect(runtime.grant).toHaveBeenCalledTimes(1);
-      const granted = lastCall(runtime.grant)[0] as { read: string[]; write: string[] };
-      expect(granted.read.map(fold)).toEqual([fold(own)]);
-      expect(granted.write).toEqual([]);
-      // The session floor the runtime is updated with while the grant is held still denies the folder the browser creates next.
-      stage();
-      const updated = (lastCall(runtime.update)[0] as { filesystem: { denyRead: DenyList } }).filesystem;
-      for (const path of [staging(), stagedFile()]) expect(deniedBy(updated.denyRead, path), path).toBe(directoryRow(updated.denyRead, aveHome()));
-    } finally {
-      held.release();
-    }
-    // Once the browser has created it, the same grant is refused as a protected target, not only for having no identity to pin.
-    await expectGrantRefused({ label: "mcp:fs:created", allowRead: [staging()], allowWrite: [] }, /protected sensitive target/);
-    expect(runtime.grant).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe("the browser download staging folder in a container holder's native request", () => {
   let unregister: (() => void) | undefined;
   beforeEach(async () => {
@@ -1287,9 +833,6 @@ describe("the browser download staging folder in a container holder's native req
     await expect(containedServer(request), label).rejects.toThrow(message);
     expect(runtime.nativeSpawn).toHaveBeenCalledTimes(starts);
     expect(runtime.openMxcEgressLease).toHaveBeenCalledTimes(leases);
-    expect(runtime.stamp).not.toHaveBeenCalled();
-    expect(runtime.grant).not.toHaveBeenCalled();
-    expect(runtime.revoke).not.toHaveBeenCalled();
   }
 
   it.each(["read", "write"])("refuses a missing %s holder grant before the native entry", async (kind) => {

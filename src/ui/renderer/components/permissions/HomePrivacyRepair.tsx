@@ -1,9 +1,9 @@
 import { Button } from "../../../../components/ui/button.js";
 import { t } from "../../../../i18n/runtime.js";
-import type { SandboxWindowsStatusInfo } from "../../../../shared/sandbox-capability-info.js";
+import type { SandboxWindowsDiagnostics } from "../../../../shared/sandbox-capability-info.js";
 import { useCopyFlash } from "../../hooks/use-copy-flash.js";
 
-type HomePrivacyError = NonNullable<SandboxWindowsStatusInfo["homePrivacyError"]>;
+type HomePrivacyError = NonNullable<SandboxWindowsDiagnostics["homePrivacyError"]>;
 
 /** The localized cause of an AVE_HOME privacy failure, shared by Permissions and Doctor. */
 export function homePrivacyReasonText(error: HomePrivacyError): string {

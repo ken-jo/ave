@@ -1,8 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-vi.mock("@anthropic-ai/sandbox-runtime", () => ({
-  SandboxManager: { annotateStderrWithSandboxFailures: (_id: string, text: string) => text },
-}));
 
 import { annotateWithSandboxViolations } from "../asrt-sandbox.js";
 

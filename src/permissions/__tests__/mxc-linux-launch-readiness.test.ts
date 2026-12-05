@@ -24,7 +24,7 @@ const MASK_CHECK = "checkLinuxSocketNamespaceForMask";
 const OTHER_CONSUMERS: Readonly<Record<string, readonly string[]>> = {
   [MANAGED_SEAL]: [
     "hooks/script-hook-runner.ts", "main/managed-child-processes.ts", "main/python-runtime.ts", "mcp/mcp-client.ts",
-    "permissions/mxc-policy-pipe.ts", "permissions/mxc-shell-supervisor-client.ts", "permissions/windows-acl-grant-holder.ts",
+    "permissions/mxc-policy-pipe.ts", "permissions/mxc-shell-supervisor-client.ts", "permissions/child-termination.ts",
     "permissions/windows-extension-launch.ts", "permissions/worker-spawn.ts",
   ],
   [RUNTIME_ROOT]: ["permissions/mxc-extension-process.ts", "permissions/mxc-macos.ts", "permissions/mxc-windows.ts", "tools/mxc-shell-launch.ts"],

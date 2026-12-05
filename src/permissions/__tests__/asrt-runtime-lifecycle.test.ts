@@ -4,15 +4,13 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
 import { spawnWithSandbox } from "../../tools/shell-tools.js";
 import {
-  annotateWithSandboxViolations, cleanupAsrtSandboxAfterCommand, filesystemSandboxBlockForCommand,
+  annotateWithSandboxViolations,
   getUserReadDenies, getUserWriteDenies, initializeAsrtSandbox, isAsrtSandboxActive,
-  releaseAsrtSandboxForExit, resetAsrtSandbox, subscribeAsrtViolations, wrapToolCommand, wrapWorkerCommand,
+  releaseAsrtSandboxForExit, resetAsrtSandbox, subscribeAsrtViolations,
 } from "../asrt-sandbox.js";
 import { openEgressRelay, startEgressRelayService } from "../egress-relay/relay.js";
 import { posixContainerOnlyCapability, setActiveSandboxCapability } from "../sandbox-capability.js";
 
-vi.mock("@anthropic-ai/sandbox-runtime", () => { throw new Error("The wrap runtime loaded on POSIX"); });
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", () => { throw new Error("The wrap manager loaded on POSIX"); });
 
 installVerifiedAveHomePrivacy();
 const hostPlatform = process.platform;
@@ -44,8 +42,6 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
       const result = await annotateWithSandboxViolations(commandId, "permission denied", "true", ["policy notice"]);
       expect(result).toContain("policy notice");
       expect(result).toContain("refused for this invocation");
-      expect(await filesystemSandboxBlockForCommand(commandId, "true", process.cwd())).toBeUndefined();
-      await cleanupAsrtSandboxAfterCommand();
     } finally {
       await relay.close();
     }
@@ -72,13 +68,6 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
     expect(isAsrtSandboxActive()).toBe(false);
   });
 
-  it("refuses legacy wrap entry points without a manager or a child start", async () => {
-    setProcessPlatform(platform);
-    await initializeAsrtSandbox({}, async () => false);
-    const options = { commandId, filesystem: { allowWrite: [], allowRead: [] } };
-    await expect(wrapToolCommand("true", options)).rejects.toThrow("requires a host-issued container plan");
-    await expect(wrapWorkerCommand("true", options)).rejects.toThrow("wrap runtime is unavailable");
-  });
 
   it("does not open a relay without an ask callback", async () => {
     setProcessPlatform(platform);

@@ -31,9 +31,6 @@ const NATIVE_REFERENCE = /\b(?:spawnMxcExtensionProcess|spawnMxcExtensionProcess
 const producers = [
   ["permissions/asrt-sandbox.ts", "buildSandboxConfig", "admitFilesystemPolicy"],
   ["permissions/asrt-sandbox.ts", "buildPerCommandSandboxCustomConfig", "admitFilesystemPolicy"],
-  ["permissions/asrt-sandbox.ts", "grantWindowsWorkerFilesystemAccess", "grantWindowsWorkerFilesystemAccessInTurn"],
-  ["permissions/asrt-sandbox.ts", "grantWindowsWorkerFilesystemAccessInTurn", "grantWindowsWorkerFilesystemAccessTurnBody"],
-  ["permissions/asrt-sandbox.ts", "grantWindowsWorkerFilesystemAccessTurnBody", "admitFilesystemPolicy"],
   ["permissions/worker-spawn.ts", "spawnWorker", "spawnContainedWorker"],
   ["permissions/worker-spawn.ts", "spawnContainedWorker", "spawnMxcBundledHolder"],
   ["plugins/isolation/out-of-process-plugin.ts", "createOutOfProcessPluginFactory", "spawnMxcPluginChild"],
@@ -43,8 +40,6 @@ const producers = [
   ["permissions/confined-child.ts", "composeFilesystem", "admitMxcExtensionFilesystem"],
   ["permissions/asrt-sandbox.ts", "admitMxcExtensionFilesystem", "admitMxcExtensionFilesystemInSnapshot"],
   ["permissions/asrt-sandbox.ts", "admitMxcExtensionFilesystemInSnapshot", "admitFilesystemPolicy"],
-  ["permissions/windows-acl-grant-holder.ts", "holdWindowsFilesystemGrant", "grantWindowsWorkerFilesystemAccess"],
-  ["sandbox/wrap-bundled-command.ts", "spawnWindowsBundledProcess", "holdWindowsFilesystemGrant"],
 ];
 const tracked = execFileSync("git", ["ls-files", "-z", "src", "tools", "scripts"], { cwd: ROOT, encoding: "utf8" });
 for (const file of tracked.split("\0")) {
@@ -55,7 +50,7 @@ for (const file of tracked.split("\0")) {
   const module = file.slice("src/".length);
   if (text.includes("grantWindowsAcl")) nativeModules.push(module);
   if (text.includes("SandboxManager.updateConfig")) configModules.push(module);
-  if (text.includes("grantWindowsAcl") || producers.some(([source]) => source === module)) texts.set(module, text);
+  if (producers.some(([source]) => source === module)) texts.set(module, text);
 }
 const sources = parseSourceTexts(texts);
 assert.equal(sources.size, texts.size, "Every boundary source must parse");
@@ -84,26 +79,12 @@ function callName(call) {
 function callsIn(module, name) {
   return descendants(implementation(sources.get(module), name)).filter(isCallExpression).map(callName);
 }
-test("native ACL grants have one producer admitted before account lookup", () => {
-  assert.deepEqual(nativeModules, ["permissions/asrt-sandbox.ts"]);
-  assert.deepEqual(configModules, ["permissions/asrt-sandbox.ts"]);
-  const references = descendants(sources.get(nativeModules[0])).filter(node => (isIdentifier(node) || isStringLiteral(node)) && node.text === "grantWindowsAcl");
-  // One import binding and one call: aliasing, namespace calls and additional native producers change this inventory.
-  assert.equal(references.length, 2);
-  const wrapper = callsIn(nativeModules[0], "grantWindowsWorkerFilesystemAccess");
-  assert.ok(wrapper.includes("windowsGrantTurns"));
-  assert.ok(wrapper.includes("grantWindowsWorkerFilesystemAccessInTurn"));
-  const calls = callsIn(nativeModules[0], "grantWindowsWorkerFilesystemAccessTurnBody");
-  assert.equal(calls.filter(name => name === "grantWindowsAcl").length, 1);
-  for (const effect of ["getWindowsSandboxUserStatus", "grantWindowsAcl"]) {
-    assert.ok(calls.indexOf("admitFilesystemPolicy") >= 0 && calls.indexOf("admitFilesystemPolicy") < calls.indexOf(effect), effect);
-  }
-  assert.ok(calls.includes("windowsRuntimeGrants"));
-  assert.ok(!calls.includes("pinWindowsGrantTargets"));
-  assert.ok(calls.indexOf("windowsRuntimeGrants") < calls.indexOf("assertWindowsGrantPins"));
-  assert.ok(calls.indexOf("assertWindowsGrantPins") < calls.indexOf("grantWindowsAcl"));
-  assert.ok(calls.indexOf("grantWindowsAcl") < calls.lastIndexOf("assertWindowsGrantPins"));
-  const admission = callsIn(nativeModules[0], "admitFilesystemPolicy");
+test("the host has no legacy ACL or configuration producer", () => {
+  assert.deepEqual(nativeModules, []);
+  assert.deepEqual(configModules, []);
+});
+test("filesystem policy pins Windows grants before checking machine-root writes", () => {
+  const admission = callsIn("permissions/asrt-sandbox.ts", "admitFilesystemPolicy");
   assert.ok(admission.indexOf("expandWindowsGrantRequests") >= 0);
   assert.ok(admission.indexOf("expandWindowsGrantRequests") < admission.indexOf("pinWindowsGrantRequests"));
   assert.ok(admission.indexOf("pinWindowsGrantRequests") < admission.indexOf("assertWindowsMachineRootWriteGrants"));

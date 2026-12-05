@@ -2015,7 +2015,6 @@ jobs:
           AVE_SMOKE_PYTHON: ${{ steps.python.outputs.python-path }}
         run: >
           bun run test --
-          src/permissions/__tests__/linux-sandbox-wrap.test.ts
           src/permissions/__tests__/mxc-posix-ranking.test.ts
           src/permissions/__tests__/mxc-linux.test.ts
           src/permissions/__tests__/mxc-linux-raw-ip.test.ts

@@ -3,22 +3,6 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { classifySandboxDependencyErrors } from "../sandbox-start-failure.js";
-import { SrtWinIntegrityError } from "../srt-win-integrity.js";
-
-it.each([
-  ["srt-win-not-found", "windows-sandbox-missing"],
-  ["srt-win-integrity-mismatch", "windows-sandbox-integrity-failed"],
-] as const)("classifies %s by code across wrapping layers", (code, cause) => {
-  const failure = new Error("wrapper", { cause: new Error("inner", { cause: new SrtWinIntegrityError(code) }) });
-  expect(classifySandboxDependencyErrors("win32", ["unrelated wording"], failure)).toEqual([cause]);
-});
-
-it("terminates on an unknown cyclic cause chain", () => {
-  const failure = new Error("cycle");
-  failure.cause = failure;
-  expect(classifySandboxDependencyErrors("win32", ["setup"], failure)).toEqual(["windows-setup-incomplete"]);
-});
-
 function asrtSource(file: string): string {
   return readFileSync(
     createRequire(import.meta.url).resolve(`@anthropic-ai/sandbox-runtime/dist/sandbox/${file}`),
@@ -50,17 +34,8 @@ describe("classifySandboxDependencyErrors", () => {
       .toEqual(["dependency-check-failed"]);
   });
 
-  it("reads Windows user and WFP errors as incomplete srt-win setup", () => {
-    expect(classifySandboxDependencyErrors("win32", [
-      "Sandbox user is not provisioned (user=false, cred=false)",
-      "WFP filters not installed under sublayer x",
-    ])).toEqual(["windows-setup-incomplete"]);
-  });
-
-  it("names a missing bundled srt-win binary apart from incomplete setup", () => {
-    expect(classifySandboxDependencyErrors("win32", [
-      "windows.srtWin.path is set to 'C:\\Program Files\\Ave\\srt-win.exe' but the file does not exist",
-    ])).toEqual(["windows-sandbox-missing"]);
+  it("uses the generic cause for a Windows dependency check", () => {
+    expect(classifySandboxDependencyErrors("win32", ["Container dependency check failed"])).toEqual(["dependency-check-failed"]);
   });
 
   it("refuses to classify a check that did not fail", () => {
@@ -70,7 +45,6 @@ describe("classifySandboxDependencyErrors", () => {
   it("classifies the messages the installed sandbox runtime actually emits", () => {
     const linux = asrtSource("linux-sandbox-utils.js");
     const manager = asrtSource("sandbox-manager.js");
-    const windows = asrtSource("windows-sandbox-utils.js");
     expect(classifySandboxDependencyErrors("linux", [emitted(linux, "bubblewrap (bwrap) not installed")]))
       .toEqual(["missing-bwrap"]);
     expect(classifySandboxDependencyErrors("linux", [emitted(linux, "bubblewrap (bwrap) not executable at ")]))
@@ -81,13 +55,5 @@ describe("classifySandboxDependencyErrors", () => {
       .toEqual(["missing-socat"]);
     expect(classifySandboxDependencyErrors("linux", [emitted(manager, "ripgrep (")]))
       .toEqual(["missing-ripgrep"]);
-    expect(classifySandboxDependencyErrors("win32", [emitted(windows, "no srt-win path configured")]))
-      .toEqual(["windows-sandbox-missing"]);
-    expect(classifySandboxDependencyErrors("win32", [
-      emitted(windows, "windows.srtWin.path is set to ") + emitted(windows, "not exist"),
-    ])).toEqual(["windows-sandbox-missing"]);
-    expect(classifySandboxDependencyErrors("win32", [emitted(windows, "Sandbox user is not provisioned (user=")]))
-      .toEqual(["windows-setup-incomplete"]);
   });
-;
 });

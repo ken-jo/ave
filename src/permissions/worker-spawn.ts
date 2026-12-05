@@ -40,12 +40,11 @@ import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
-import { terminateChildBestEffort } from "./windows-acl-grant-holder.js";
+import { terminateChildBestEffort } from "./child-termination.js";
 import { createSandboxProcessHome } from "./sandbox-process-home.js";
 import {
   assertExtensionStartAllowed,
   isPluginWorkerConfinementActive,
-  cleanupAsrtSandboxAfterCommand,
   pluginGrantPathsBeyondOwnRoots,
 } from "./asrt-sandbox.js";
 import { extensionStartIdentity, workerStartKey, type ExtensionStartAuthority } from "./extension-start-consent.js";
@@ -381,7 +380,6 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
       if (cleanupRan) return;
       cleanupRan = true;
       unmarkPluginWorkerWrapped(safePlugin, safeWorker);
-      void cleanupAsrtSandboxAfterCommand();
     };
     const finalizeOnce = (): void => {
       cleanupOnce();
@@ -397,7 +395,6 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     // FAIL CLOSED: wrap/spawn setup failed. If the wrap had SUCCEEDED (failure was the post-wrap spawn / empty-argv), also decrement ASRT's per-command state and drop the reviewer marker — `cleanupOnce` never wired up, so the catch owns that teardown.
     if (wrapped) {
       unmarkPluginWorkerWrapped(safePlugin, safeWorker);
-      void cleanupAsrtSandboxAfterCommand();
     }
     sandboxHome.cleanup();
     releaseWorkerReservation();

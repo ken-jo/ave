@@ -26,10 +26,7 @@ const SANDBOX_ROOT_NAME = vi.hoisted(() => `ave-sandbox-init-windows-mxc-sandbox
 const h = vi.hoisted(() => ({
   initialize: vi.fn(),
   checkDeps: vi.fn(),
-  accountInventory: vi.fn(),
-  accountDependencies: vi.fn(),
   offlineConfinement: vi.fn(),
-  accountOperational: vi.fn(),
   requireLauncher: vi.fn(),
   verifyLauncher: vi.fn(),
   runtimeActive: vi.fn(),
@@ -85,17 +82,6 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
 
 vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxcReleaseGateRecord: h.loadRecord }));
 
-vi.mock("@anthropic-ai/sandbox-runtime", () => ({
-  resolveSrtWin: ({ path }: { path: string }) => ({ exe: path, prependArgs: [] }),
-  checkWindowsDependenciesAsync: h.accountDependencies,
-  checkWindowsSandboxStatusAsync: h.accountInventory,
-  windowsInstallInstructions: () => "Complete Windows sandbox setup.",
-}));
-vi.mock("../../permissions/srt-win-integrity.js", async original => ({
-  ...await original<typeof import("../../permissions/srt-win-integrity.js")>(),
-  getVerifiedSrtWinExePath: () => "C:/example/resources/srt-win.exe",
-}));
-
 vi.mock("../../permissions/asrt-sandbox.js", async () => {
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -106,7 +92,6 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
     isAsrtSandboxActive: h.runtimeActive,
     isWindowsBackgroundConfinementRuntimeActive: h.runtimeActive,
     isOfflineProcessConfinementActive: h.offlineConfinement,
-    isWindowsAccountConfinementOperational: async () => h.accountOperational(),
     getWindowsConfinementRoute: () => [h.runtimeActive(), h.offlineConfinement()],
     getWindowsAccountConfinementHelperIdentity: () => undefined,
     appOwnedSandboxHomeRoot: () => join(roots, "home"),
@@ -173,11 +158,6 @@ const SRT_WIN_MISSING = { errors: ["no srt-win path configured"], warnings: [] }
 const MXC_OK = { state: "available", windowsBuild: "10.0.26300.9711" };
 const MXC_OLD = { state: "unavailable", reason: "container-unavailable", windowsBuild: "10.0.22631.4317", detail: "no container API" };
 const NO_CONTAINER = { ...MXC_OLD, baseContainerApiPresent: false, containerBackendAbsent: true };
-const EMPTY_ACCOUNT_INVENTORY = {
-  user: { provisioned: false, groupExists: false, credPresent: false, inBuiltinUsers: false,
-    inSandboxGroup: false, hiddenFromLogon: false, realUserSid: "S-1-5-21-1000" },
-  wfp: { state: "absent", filters: 0 },
-};
 const NO_ACCOUNT_BACKEND = { errors: [], warnings: [], accountBackendAbsent: true };
 const RELEASE_EVIDENCE = {
   ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
@@ -205,7 +185,6 @@ beforeEach(() => {
   h.initialize.mockReset();
   h.initialize.mockImplementation(async () => { h.runtimeActive.mockReturnValue(true); });
   h.offlineConfinement.mockReset().mockReturnValue(false);
-  h.accountOperational.mockReset().mockImplementation(() => h.offlineConfinement());
   h.requireLauncher.mockReset().mockReturnValue("C:/example/resources/wxc-exec.exe");
   h.verifyLauncher.mockReset().mockImplementation(async () => h.requireLauncher());
   h.runtimeActive.mockReset().mockReturnValue(false);
@@ -777,12 +756,7 @@ it.each([
   { label: "duplicate raw API fact", response: JSON.stringify(HOST_CONTAINER_ABSENCE_PROBE).replace(
     '"baseContainerApiPresent":false', '"baseContainerApiPresent":true,"baseContainerApiPresent":false',
   ) },
-  { label: "definitive host absence", response: HOST_CONTAINER_ABSENCE_PROBE, available: true, inventory: EMPTY_ACCOUNT_INVENTORY },
-  { label: "account group remains", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, user: { ...EMPTY_ACCOUNT_INVENTORY.user, groupExists: true } } },
-  { label: "account setup marker remains", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, user: { ...EMPTY_ACCOUNT_INVENTORY.user, markerVersion: 1 } } },
-  { label: "network filters remain", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "absent", filters: 1 } } },
-  { label: "network inventory unreadable", mxc: NO_CONTAINER, available: true, inventory: { ...EMPTY_ACCOUNT_INVENTORY, wfp: { state: "cannot-read", filters: 0 } } },
-  { label: "account inventory probe failed", mxc: NO_CONTAINER, available: true, inventory: new Error("inventory unavailable") },
+  { label: "definitive host absence", response: HOST_CONTAINER_ABSENCE_PROBE, available: true },
   { label: "container API present", mxc: { ...MXC_OLD, baseContainerApiPresent: true }, deps: NO_ACCOUNT_BACKEND },
   { label: "container API fact missing", mxc: MXC_OLD, deps: NO_ACCOUNT_BACKEND },
   { label: "contradictory container facts", mxc: { ...NO_CONTAINER, baseContainerApiPresent: true }, deps: NO_ACCOUNT_BACKEND },
@@ -790,29 +764,12 @@ it.each([
   { label: "launcher mismatched", mxc: { ...MXC_OLD, reason: "launcher-mismatch" }, deps: NO_ACCOUNT_BACKEND },
   { label: "probe failed", mxc: { ...MXC_OLD, reason: "probe-failed" }, deps: NO_ACCOUNT_BACKEND },
   { label: "runtime root unproved", mxc: NO_CONTAINER, deps: NO_ACCOUNT_BACKEND, rootFailed: true },
-  { label: "account dependency missing", mxc: NO_CONTAINER, available: true, deps: SRT_WIN_MISSING },
-  { label: "account dependency integrity failed", mxc: NO_CONTAINER, available: true, deps: {
-    errors: ["helper integrity check failed"], warnings: [], dependencyFailure: { code: "srt-win-integrity-mismatch" },
-  } },
-  { label: "account setup failed", mxc: NO_CONTAINER, available: true, deps: { errors: ["setup failed"], warnings: [] } },
-  { label: "contradictory account result", mxc: NO_CONTAINER, available: true, deps: { ...NO_ACCOUNT_BACKEND, errors: ["setup failed"] } },
-  { label: "backend ready", mxc: NO_CONTAINER, available: true, deps: { errors: [], warnings: [] } },
-])("projects settings and admits unconfined inference only with boot evidence: $label", async ({ mxc, deps, response, available, rootFailed, inventory }) => {
+])("projects settings and admits unconfined inference only with boot evidence: $label", async ({ mxc, deps, response, available, rootFailed }) => {
   const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
   try {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
     if (rootFailed) h.establishHomesError = new Error("root not private");
     h.checkDeps.mockResolvedValue(deps ?? NO_ACCOUNT_BACKEND);
-    if (inventory !== undefined) {
-      h.accountDependencies.mockReset().mockResolvedValue({ errors: ["Sandbox account is not provisioned"], warnings: [] });
-      h.accountInventory.mockReset().mockImplementation(async () => {
-        if (inventory instanceof Error) throw inventory;
-        return inventory;
-      });
-      h.checkDeps.mockImplementation((await vi.importActual<typeof import("../../permissions/asrt-sandbox.js")>(
-        "../../permissions/asrt-sandbox.js",
-      )).checkAsrtDependencies);
-    }
     const run = vi.fn(async () => ({
       code: 0, stdout: typeof response === "string" ? response : JSON.stringify(response), stderr: "",
     }));
@@ -827,9 +784,6 @@ it.each([
     }
     await initSandboxGate(harness.context(false, false));
     if (response) expect(run).toHaveBeenCalledOnce();
-    if (inventory !== undefined) {
-      expect(h.accountInventory).not.toHaveBeenCalled();
-    }
 
     const settingsService = {
       getAll: () => DEFAULT_SETTINGS,
@@ -844,7 +798,6 @@ it.each([
     expect.soft(Object.hasOwn(embeddingSettings, "localInferenceWithoutSandbox")).toBe(Boolean(available));
     if (available) {
       expect(assertLocalEmbeddingRuntime(undefined, await refreshWindowsBackgroundAdmission())).toBe("unconfined");
-      expect(h.accountInventory).not.toHaveBeenCalled();
       h.detectMxc.mockResolvedValue(MXC_OLD);
       expect((await refreshWindowsBackgroundAdmission()).areSwitchesAvailable()).toBe(false);
     }

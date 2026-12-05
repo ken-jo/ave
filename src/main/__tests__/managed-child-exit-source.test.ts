@@ -33,13 +33,10 @@ import {
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const RAW_DEFINITIONS: Readonly<Record<string, readonly string[]>> = {
-  "src/permissions/asrt-sandbox.ts": ["cleanupAsrtSandboxAfterCommand", "releaseAsrtSandboxForExit", "resetAsrtSandbox"],
+  "src/permissions/asrt-sandbox.ts": ["releaseAsrtSandboxForExit", "resetAsrtSandbox"],
   "src/permissions/egress-invocations.ts": ["releaseEgressInvocation"],
   // Returns the raw egress invocation, whose release the caller would own.
-  "src/sandbox/wrap-bundled-command.ts": ["wrapBundledCommand"],
   "src/permissions/sandbox-process-home.ts": ["createSandboxProcessHome"],
-  "src/permissions/windows-acl-grant-holder.ts": ["holdWindowsFilesystemGrant"],
-  "@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js": ["cleanupBwrapMountPoints"],
   "src/main/managed-child-processes.ts": ["recordManagedCleanup", "createManagedRelayResources", "observeManagedWindowsRelayExit"],
 };
 const RAW_NAMES = new Set(Object.values(RAW_DEFINITIONS).flat());
@@ -68,7 +65,7 @@ function ownerCallSites(source: string): Record<string, number> {
 const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   // Registering wrap modules.
   "src/sandbox/wrap-bundled-command.ts": [
-    "cleanupAsrtSandboxAfterCommand", "createManagedRelayResources", "createSandboxProcessHome", "holdWindowsFilesystemGrant",
+    "createManagedRelayResources", "createSandboxProcessHome",
     "observeManagedWindowsRelayExit", "recordManagedCleanup",
   ],
   // The Linux dependency check's unbound dynamic import of the module; it calls only checkLinuxDependencies.
@@ -76,14 +73,12 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   // Out of scope for this owner: other launch sites with their own lifetime contracts, and boot/shutdown wiring.
   "src/boot/steps/marketplace-setup.ts": ["src/permissions/asrt-sandbox.ts:*"],
   "src/main/app-shutdown.ts": ["releaseAsrtSandboxForExit"],
-  "src/main/memory-map/inference-child.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
-  "src/mcp/mcp-client.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome", "wrapBundledCommand"],
-  "src/permissions/worker-spawn.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
-  "src/plugins/isolation/out-of-process-plugin.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
+  "src/permissions/worker-spawn.ts": ["createSandboxProcessHome"],
+  "src/plugins/isolation/out-of-process-plugin.ts": ["createSandboxProcessHome"],
   "src/tools/powershell-launch.ts": ["createSandboxProcessHome"],
   "src/tools/prepared-shell-invocation.ts": ["createSandboxProcessHome"],
   "src/tools/shell-egress-admission.ts": ["releaseEgressInvocation"],
-  "src/tools/shell-tools.ts": ["cleanupAsrtSandboxAfterCommand", "createSandboxProcessHome"],
+  "src/tools/shell-tools.ts": ["createSandboxProcessHome"],
 };
 
 function sourceFiles(): string[] {
@@ -238,7 +233,6 @@ function statements(source: string): string {
 
 const hook = readRepoFile("src/hooks/script-hook-runner.ts");
 const confined = readRepoFile("src/permissions/confined-child.ts");
-const grant = readRepoFile("src/sandbox/wrap-bundled-command.ts");
 const managed = readRepoFile("src/main/managed-child-processes.ts");
 const engine = readRepoFile("src/observation/libreoffice-process.ts");
 
@@ -248,7 +242,6 @@ const windowsHook = section(hook, "return await new Promise<ScriptHookInvocation
 const hookReleaseObserver = section(hook, "async function observeHookRelease", "async function stopPreparedHolder");
 const preparedHolderRelease = section(hook, "async function stopPreparedHolder", "type HookResultForensics");
 const posixHook = section(hook, "async function runPosixHook", "async function runContainedHook");
-const windowsGrant = section(grant, "export async function spawnWindowsBundledProcess", "export function hostRuntimeReads");
 const managedExit = section(managed, "async function waitForManagedProcessGroupExit", "export function observeManagedProcessGroup");
 const managedEngineStop = "const proof = await running.exit.confirmExit(reason);";
 const preparedHolderStop = "if (contained) await stopPreparedHolder(contained, runnable.id);";
@@ -301,25 +294,12 @@ function containedHookAwaitsRelease(source: string): boolean {
     'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
 }
 
-function relayWatchesExitAndStopsOnFailure(source: string): boolean {
-  const noteSpawn = section(source, "const noteSpawn =", "if (spec.refreshStillValid)");
-  return noteSpawn.includes("spec.onSpawn?.(running);")
-    && appearsInOrder(source, 'assertStillValid(process.platform === "win32" ? "create" : undefined);',
-      "const create = () => {", "return spawn(program, args, options);", "spec.windowsAttempt?.createChild(",
-    "noteSpawn(child)", "trackManagedChildProcess(child", "const exited = new Promise", 'child.once("exit", (code, signal) => resolve(',
-    'child.once("error", (error) => resolve(error.message))', "relayStdioOverLoopback(", "    exited,",
-    "timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS", "onFailure: (error)", "child.kill();", "stdin: relayed.stdin");
-}
-
-function grantStopsBeforeCleanup(source: string): boolean {
-  const settle = section(source, "const settleHold", "const acquire");
-  return directTeardownCalls(source).length === 0
-    && settle.includes("const release = exit ? exit.then(receipt => releaseManagedResources(resources, receipt)) : abandonManagedLaunch(resources);")
-    && appearsInOrder(source, "const resources = createManagedRelayResources();", "recordManagedCleanup(resources,",
-      "() => grant?.release(), sandboxHome.cleanup);", "const acquire", "exit = observeManagedWindowsRelayExit(running, resources);",
-      "onSpawn: acquire", "held.onLost(", "terminateChildBestEffort(running);", 'running.once("error"',
-      "if (running.pid === undefined) settleHold();", "if (child !== undefined) terminateChildBestEffort(child);",
-      "launchFailed = true;", "settleHold();", "throw error");
+function ordinarySpawnKeepsAdmissionAndTracking(source: string): boolean {
+  return appearsInOrder(source, "await spec.refreshStillValid?.();", "spec.assertStillValid?.(",
+    "assertManagedChildProcessAdmissionOpen(spec.label);", "const program = resolveHostProgram",
+    "const create = () =>", "assertExtensionStartAllowed(spec.extensionStart", "return spawn(program",
+    'spec.windowsAttempt?.createChild("legacy", create)', "spec.onSpawn?.(child);",
+    "trackManagedChildProcess(child", 'confinement: "unconfined"') && directTeardownCalls(source).length === 0;
 }
 
 function managedGroupRequiresProof(source: string): boolean {
@@ -357,8 +337,8 @@ const LIFETIME_MUTATIONS = [
 ] as const;
 
 const WINDOWS_RELEASE_PATHS = [
-  ["Windows relay handshake", section(confined, "export async function spawnConfinedChild", "function assertRelayableSpec"),
-    relayWatchesExitAndStopsOnFailure, "child.kill();"],
+  ["ordinary child admission", confined.slice(confined.indexOf("export async function spawnConfinedChild")), ordinarySpawnKeepsAdmissionAndTracking,
+    "trackManagedChildProcess(child"],
   ["Windows hook authority refresh", hookRefresh, hookStopsAfterAuthorityRefresh,
     preparedHolderStop],
   ["prepared Windows hook release", preparedHolderRelease,
@@ -374,7 +354,6 @@ const WINDOWS_RELEASE_PATHS = [
     containedHookAwaitsRelease, 'if (await observeHookRelease(releaseOnce()) === "pending")'],
   ["contained Windows hook completion", section(hook, "async function runContainedHook", "function normalizeRunnable"),
     containedHookAwaitsRelease, "await Promise.race([owned.completion, unsettled, cancellation])"],
-  ["Windows grant teardown", windowsGrant, grantStopsBeforeCleanup, "if (child !== undefined) terminateChildBestEffort(child);"],
 ] as const;
 
 const LOCAL_CHILD_WAIT = /\.\s*(?:once|on|addListener)\(\s*["'](?:close|exit)["']|\bawait\s+closed\b/u;
@@ -437,14 +416,11 @@ describe("managed child ownership by import graph", () => {
 
   it("detects named, namespace, re-exported and dynamic imports of a raw primitive", () => {
     const probe = (source: string) => rawImports("src/hooks/probe.ts", source);
-    expect(probe('import { cleanupAsrtSandboxAfterCommand as tidy } from "../permissions/asrt-sandbox.js";')).toEqual(["cleanupAsrtSandboxAfterCommand"]);
+    expect(probe('import { resetAsrtSandbox as tidy } from "../permissions/asrt-sandbox.js";')).toEqual(["resetAsrtSandbox"]);
     expect(probe('import * as asrt from "../permissions/asrt-sandbox.js";')).toEqual(["src/permissions/asrt-sandbox.ts:*"]);
     expect(probe('export { recordManagedCleanup } from "../main/managed-child-processes.js";')).toEqual(["recordManagedCleanup"]);
-    expect(probe('const { cleanupBwrapMountPoints } = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js");'))
-      .toEqual(["cleanupBwrapMountPoints"]);
     expect(probe('const home = await import("../permissions/sandbox-process-home.js");')).toEqual(["src/permissions/sandbox-process-home.ts:*"]);
     expect(probe('import { releaseEgressInvocation } from "../permissions/egress-invocations.js";')).toEqual(["releaseEgressInvocation"]);
-    expect(probe('import { wrapBundledCommand as wrap } from "../sandbox/wrap-bundled-command.js";')).toEqual(["wrapBundledCommand"]);
     expect(probe('import { resetAsrtSandbox, releaseAsrtSandboxForExit } from "../permissions/asrt-sandbox.js";'))
       .toEqual(["releaseAsrtSandboxForExit", "resetAsrtSandbox"]);
   });

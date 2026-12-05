@@ -2,8 +2,6 @@ import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-
 import type { ContainerBackend } from "./container-platform.js";
 import type { WindowsReadDenyPrincipal } from "./windows-read-deny-evidence.js";
 
-/** Report actual confinement only: full filesystem/process/network on macOS/Linux; filesystem and egress on Windows.
- * Windows uses one sandbox account, so filesystem confinement protects the host and does not isolate plugins from each other. */
 
 /** What the sandbox confines, by platform. `network` is false where egress is not contained. */
 import type { AveHomePrincipal, AveHomePrivacyFailureCategory } from "./ave-home.js";
@@ -14,22 +12,8 @@ export interface SandboxConfinement {
   network: boolean;
 }
 
-/** Windows readiness requires both the sandbox user and packet filters; shells may independently use containers.
- * Non-Windows or unobservable states are null; instructions preserve the runtime's install text. */
-export interface SandboxWindowsStatusInfo {
-  /** True only on win32. Non-win32 → false, with null state fields. */
-  applicable: boolean;
-  /** `absent` | `incomplete` | `ready`, or null when not observed. */
-  userState: "absent" | "incomplete" | "ready" | null;
-  /** `absent` | `installed` | `cannot-read`, or null when not observed. */
-  wfpState: "absent" | "installed" | "cannot-read" | null;
-  /** Inclusive loopback permit bounds observed in the installed WFP state. */
-  wfpPortRange?: readonly [number, number];
-  /** True when the sandbox user is ready and WFP is either directly observed as installed or
-   * `cannot-read` plus ASRT behavioral egress verification succeeds. Always false off-win32. */
-  ready: boolean;
-  /** Expected helper resolution failure; never a readiness or provisioning claim. */
-  helperError?: "srt-win-not-found" | "srt-win-integrity-mismatch";
+/** Windows filesystem diagnostics for the contained routes. */
+export interface SandboxWindowsDiagnostics {
   /** Confinement is refused until this private directory verifies at restart. */
   homePrivacyError?: {
     path: string;
@@ -40,34 +24,7 @@ export interface SandboxWindowsStatusInfo {
     path: string;
     principals?: readonly WindowsReadDenyPrincipal[];
   }[];
-  /** Verbatim ASRT install instructions. Empty off-win32. */
-  instructions: string;
-}
 
-/** Validate gesture before status or elevation; skip elevation when already ready.
- * Successful setup still needs verification; cancellation changes nothing, timeout may leave partial setup, and failures carry stable codes. */
-type SandboxWindowsInstallOutcome =
-  | "ready"
-  | "installed-unverified"
-  | "already-ready"
-  | "cancelled"
-  | "timed-out"
-  | "failed";
-
-/** Result of the user-consented Windows install (one self-elevating UAC). `outcome` is always set; the other fields add detail to it. It carries
- * no free-text diagnostic: ASRT's messages hold srt-win output and local paths (including the user name), so they stay in the main-process log. */
-export interface SandboxWindowsInstallResult {
-  outcome: SandboxWindowsInstallOutcome;
-  /** Set with `outcome: "cancelled"` (kept for older readers). */
-  cancelled?: true;
-  /** Sandbox user state after the install (or the pre-check, for `already-ready`). */
-  userState?: "absent" | "incomplete" | "ready";
-  /** WFP state after the install (or the pre-check, for `already-ready`). */
-  wfpState?: "absent" | "installed" | "cannot-read";
-  /** Readiness, using the same WFP verification rule as status. */
-  ready?: boolean;
-  /** With `outcome: "failed"`: a stable machine code. */
-  errorCode?: string;
 }
 
 /** Which branch the boot-time sandbox gate took. */
@@ -100,9 +57,6 @@ export type SandboxStartFailureCause =
   | "missing-socat"
   | "missing-ripgrep"
   | "dependency-check-failed"
-  | "windows-setup-incomplete"
-  | "windows-sandbox-missing"
-  | "windows-sandbox-integrity-failed"
   | "linux-runtime-probe-failed"
   | "windows-deny-unenforceable"
   | "windows-deny-path-unenforceable"
@@ -535,8 +489,8 @@ export interface SandboxRuntimeCapabilityInfo {
 export interface SandboxCapabilityInfo {
   /** Host-issued default shell route, distinct from the platform potential. */
   shellExecutionPlan?: HostShellExecutionPlanAuditProjection;
-  homePrivacyError?: SandboxWindowsStatusInfo["homePrivacyError"];
-  profileReadDenyWarnings?: SandboxWindowsStatusInfo["profileReadDenyWarnings"];
+  homePrivacyError?: SandboxWindowsDiagnostics["homePrivacyError"];
+  profileReadDenyWarnings?: SandboxWindowsDiagnostics["profileReadDenyWarnings"];
   platform: NodeJS.Platform;
   /** Whether the shell sandbox setting (`features.osToolSandbox`, or its env escape-hatch `AVE_SANDBOX_ENABLED=1`) is currently enabled. */
   enabled: boolean;

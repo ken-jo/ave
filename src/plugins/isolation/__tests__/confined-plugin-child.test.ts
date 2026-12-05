@@ -54,9 +54,7 @@ import {
 } from "../out-of-process-plugin.js";
 import { mxcRuntimeRootFloorPath } from "../../../permissions/mxc-runtime-root.js";
 import {
-  appOwnedSandboxHomeRoot,
   appOwnedSandboxTempRoot,
-  cleanupAsrtSandboxAfterCommand,
   ensureSandboxTempPrincipalDir,
   initializeAsrtSandbox,
   isAsrtSandboxActive,
@@ -64,7 +62,6 @@ import {
   outermostContainingRoots,
   resetAsrtSandbox,
   sandboxTempPrincipalDirName,
-  type SandboxTempPrincipal,
 } from "../../../permissions/asrt-sandbox.js";
 import { buildMandatorySandboxWritePolicy } from "../../../permissions/sandbox-write-policy.js";
 import { sandboxCasesRun } from "./sandbox-cases.js";
@@ -84,10 +81,6 @@ import { createValidationHost } from "../../../__tests__/support/plugin-validati
 import { createRecordingHost } from "./host-protocol-recording-host.js";
 import { useVerifiedAveHomePrivacy } from "../../../__tests__/support/ave-home-privacy.js";
 import { assertProcessEntryAdmitted, resolveProcessLaunch } from "../../process-entry.js";
-import { PLUGIN_INSTANCE_METHODS } from "../plugin-instance-wire.js";
-import { wrapBundledCommand } from "../../../sandbox/wrap-bundled-command.js";
-import { createSandboxProcessHome } from "../../../permissions/sandbox-process-home.js";
-import { buildSafeChildEnv } from "../../../tools/safe-env.js";
 import * as managedChildren from "../../../main/managed-child-processes.js";
 import {
   buildGitInstallReceipt,
@@ -97,7 +90,6 @@ import {
 import { verifyPluginIntegrity } from "../../runtime/index.js";
 import { installPythonSmoke, reportSmoke } from "./python-smoke-harness.js";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import { Writable } from "node:stream";
 import { promisify } from "node:util";
 
@@ -3037,121 +3029,7 @@ function processContext(fx: Fixture, plugin: InstalledPlugin): PluginRuntimeCont
 }
 
 describe("a process entry, spawned under the real wrap", () => {
-  const PROCESS_ENV_CANARY = "process-entry-private-canary";
   const PROCESS_LOCALE_CANARY = "invalid-process-locale-canary";
-
-  /** The executable the manifest names: a shell script that `exec`s this host's own binary, as Node, on a small protocol responder. It
-   * stands in for a plugin's own launcher, so the spawn and the environment are the production ones and only the program at the end differs. */
-  function installProcessPlugin(fx: Fixture): { plugin: InstalledPlugin; manifest: PluginManifest } {
-    const plugin = installPlugin(fx, "processprobe");
-    mkdirSync(join(plugin.pluginRoot, "bin"), { recursive: true });
-    mkdirSync(join(plugin.pluginRoot, "vendor"), { recursive: true });
-    writeFileSync(
-      join(plugin.pluginRoot, "invoker.mjs"),
-      `import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { createInterface } from "node:readline";
-const reply = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-createInterface({ input: process.stdin }).on("line", (line) => {
-  let frame;
-  try { frame = JSON.parse(line); } catch { return; }
-  if (frame.method === ${JSON.stringify(PLUGIN_INSTANCE_METHODS.construct)}) {
-    writeFileSync(join(process.env.PLUGIN_DATA, "launch-env.json"), JSON.stringify({
-      PLUGIN_ROOT: process.env.PLUGIN_ROOT,
-      PLUGIN_DATA: process.env.PLUGIN_DATA,
-      SMOKE_VENDOR_DIR: process.env.SMOKE_VENDOR_DIR,
-      PROCESS_CANARY: process.env.PROCESS_CANARY,
-      LC_ALL: process.env.LC_ALL,
-      argv: process.argv.slice(2),
-      entryPath: frame.params.entryPath,
-    }));
-    reply({ jsonrpc: "2.0", id: frame.id, result: {
-      implementedToolNames: [], servesUiResources: false, lifecycleHooks: [], pluginProtocol: { requires: [] },
-    } });
-  } else if (frame.method !== undefined && frame.id !== undefined) {
-    reply({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "not served by this probe" } });
-  }
-});
-process.stdin.on("end", () => process.exit(0));
-`,
-      "utf-8",
-    );
-    const launcher = join(plugin.pluginRoot, "bin", "plugin");
-    writeFileSync(
-      launcher,
-      `#!/bin/sh
-if (true <&3) 2>/dev/null || (true <&4) 2>/dev/null || (true >&9) 2>/dev/null; then exit 90; fi
-ELECTRON_RUN_AS_NODE=1 exec ${JSON.stringify(process.execPath)} "$PLUGIN_ROOT/invoker.mjs" "$@"
-`,
-      "utf-8",
-    );
-    chmodSync(launcher, 0o755);
-    return {
-      plugin,
-      manifest: {
-        id: plugin.pluginId,
-        name: plugin.pluginId,
-        version: "1.0.0",
-        process: {
-          command: "./bin/plugin",
-          args: ["--ordinary"],
-          env: { SMOKE_VENDOR_DIR: "${PLUGIN_ROOT}/vendor", PROCESS_CANARY: PROCESS_ENV_CANARY, LC_ALL: PROCESS_LOCALE_CANARY },
-        },
-        requires: { minAppVersion: "0.13.0", hostProtocol: "5" },
-        description: "a process entry whose environment is measured",
-        tools: [],
-      },
-    };
-  }
-
-  it.runIf(WRAPPED_PLUGIN_CHILD)(
-    "delivers the process entry environment through fd 4 without including its values in launch arguments",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
-      const fx = fixture!;
-      const { plugin, manifest } = installProcessPlugin(fx);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-      const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-      const wrap = vi.spyOn(SandboxManager, "wrapWithSandboxArgv");
-      const gatedSpawn = vi.mocked(managedChildren.spawnGatedManagedProcess);
-      gatedSpawn.mockClear();
-      const launch = resolveProcessLaunch(manifest, plugin.pluginRoot, plugin.pluginDataDir);
-      const factory = createOutOfProcessPluginFactory({ manifest, launch: { kind: "process", ...launch } });
-      let instance: RuntimePlugin | undefined;
-      try {
-        instance = await factory(processContext(fx, plugin));
-        expect(wrap).toHaveBeenCalledOnce();
-        expect(wrap.mock.lastCall?.[0]).not.toContain(PROCESS_ENV_CANARY);
-        expect(gatedSpawn).toHaveBeenCalledOnce();
-        const [program, args, options] = gatedSpawn.mock.lastCall ?? [];
-        expect(program).toBeDefined();
-        expect(JSON.stringify([program, args])).not.toContain(PROCESS_ENV_CANARY);
-        expect(options?.stdio).toEqual(["pipe", "pipe", "pipe", "ignore", "pipe", "pipe"]);
-        const result = gatedSpawn.mock.results[0];
-        if (result?.type !== "return") throw new Error("Expected the process group gate to spawn");
-        const spawned = await result.value;
-        expect(spawned.spawnargs).toContain("launch-gate");
-        expect(JSON.stringify(spawned.spawnargs)).not.toContain(PROCESS_ENV_CANARY);
-        const seen: unknown = JSON.parse(readFileSync(join(plugin.pluginDataDir, "launch-env.json"), "utf-8"));
-        expect(seen).toEqual({
-          PLUGIN_ROOT: realpathSync(plugin.pluginRoot),
-          PLUGIN_DATA: realpathSync(plugin.pluginDataDir),
-          SMOKE_VENDOR_DIR: join(realpathSync(plugin.pluginRoot), "vendor"),
-          PROCESS_CANARY: PROCESS_ENV_CANARY,
-          LC_ALL: PROCESS_LOCALE_CANARY,
-          argv: ["--ordinary"],
-          // Construct's entryPath is the resolved command for a process launch.
-          entryPath: join(realpathSync(plugin.pluginRoot), "bin", "plugin"),
-        });
-        expect(isPluginChildConfined(plugin.pluginId)).toBe(true);
-      } finally {
-        wrap.mockRestore();
-        gatedSpawn.mockClear();
-        await instance?.stop?.();
-      }
-    },
-    120_000,
-  );
 
   /** Spawn a process launch directly, below the manifest hardening, and wait for it to end. */
   async function spawnBelowHardening(
@@ -3243,24 +3121,6 @@ ELECTRON_RUN_AS_NODE=1 exec ${JSON.stringify(process.execPath)} "$PLUGIN_ROOT/in
     },
   );
 
-  it.runIf(WRAPPED_PLUGIN_CHILD)(
-    "refuses an incompatible process entry environment before registering the sandbox command",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
-      const fx = fixture;
-      if (!fx) throw new Error("Expected the confinement fixture");
-      const plugin = installInertPlugin(fx);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-      const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-      const wrap = vi.spyOn(SandboxManager, "wrapWithSandboxArgv");
-      try {
-        await expect(spawnBelowHardening(plugin, { UID: "fixture" })).rejects.toThrow('Environment variable "UID"');
-        expect(wrap).not.toHaveBeenCalled();
-      } finally {
-        wrap.mockRestore();
-      }
-    },
-  );
 
   it.runIf(WRAPPED_PLUGIN_CHILD)(
     "runs nothing before confinement from a BASH_ENV pair",
@@ -3806,137 +3666,7 @@ describe("the python smoke, confined by the production factory", () => {
 });
 
 describe("the sandbox temp directories", () => {
-  // ASRT writes `TMPDIR=<shared root>` ahead of every wrapped command. Each confined process instead gets its principal's directory under that root; its plugin's, for a plugin child, worker or bundled hook; its own, for an MCP
-  // stdio server; set as `TMPDIR` inside the wrap, granted alone, with the root read-denied. ASRT reads are deny-only and `0o700` stops no process of the same user, so the grants are the whole of the isolation measured here.
-  it.runIf(WRAPPED_PLUGIN_CHILD)(
-    "no principal reaches another's temp files: two plugin children, a worker, a bundled hook and an MCP stdio wrap",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
-      const fx = fixture!;
-      // Short, for the worker's control-socket path to fit `sun_path`; every principal runs under it, so all of them share one temp root.
-      const home = mkdtempSync(join("/tmp", "lvt-"));
-      process.env.AVE_HOME = home;
-      try {
-        const root = appOwnedSandboxTempRoot();
-        const pluginA = installTempPlugin(home, "temp-a");
-        const pluginB = installTempPlugin(home, "temp-b");
-        const a: SandboxTempPrincipal = { kind: "plugin", id: "temp-a" };
-        const b: SandboxTempPrincipal = { kind: "plugin", id: "temp-b" };
-        const hook: SandboxTempPrincipal = { kind: "plugin", id: "temp-hook" };
-        // The plugin's own id, as an MCP server's: the kind keeps them apart.
-        const server: SandboxTempPrincipal = { kind: "mcp", id: "temp-a" };
-        await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-
-        const childA = await runTempProbe(fx, a, "child-a", [], (probe) => runPluginChildToExit(pluginA, probe));
-        expectOwnTemp(childA, a, "child-a");
-
-        const childB = await runTempProbe(fx, b, "child-b", [tempTarget(a, "child-a")],
-          (probe) => runPluginChildToExit(pluginB, probe));
-        expectOwnTemp(childB, b, "child-b");
-        expectTempRefused(childB, "child-b", [tempTarget(a, "child-a")]);
-
-        // The positive control for the refusals: a worker of plugin B shares B's directory, so the same reads and writes that fail across principals succeed within one.
-        const workerB = await runTempProbe(fx, b, "worker-b", [tempTarget(b, "child-b"), tempTarget(a, "child-a")],
-          async (probe) => {
-            const worker = await spawnWorker({
-              pluginId: "temp-b",
-              workerId: "w",
-              control: "output-only-v1",
-              command: process.execPath,
-              args: [probe],
-              env: { ELECTRON_RUN_AS_NODE: "1" },
-            });
-            await new Promise<void>((resolve) => worker.onExit(() => resolve()));
-          });
-        expectOwnTemp(workerB, b, "worker-b");
-        expect(workerB.others[0]!.read.ok, JSON.stringify(workerB.others[0])).toBe(true);
-        expect(workerB.others[0]!.read.value).toBe("child-b");
-        expect(workerB.others[0]!.write.ok, JSON.stringify(workerB.others[0])).toBe(true);
-        expectTempRefused({ ...workerB, others: workerB.others.slice(1) }, "worker-b", [tempTarget(a, "child-a")]);
-
-        const hookRun = await runTempProbe(fx, hook, "hook", [tempTarget(b, "child-b"), tempTarget(a, "child-a")],
-          async (probe) => {
-            const dataDir = mkdtempSync(join(fx.root, "temp-hook-data-"));
-            const result = await runOneHookScript(
-              { id: "temp", hookType: "pre", source: "config", hookPath: probe, configDir: dirname(probe),
-                command: ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", process.execPath, probe],
-                confinement: { kind: "bundled", pluginId: "temp-hook", dataDir, generationRoot: dirname(probe) } },
-              { hookType: "pre", event: "pre", toolName: "read_file", source: "builtin", category: "read", input: {},
-                sessionId: "temp", trustOrigin: "user-keyboard" },
-              { timeoutMs: 10_000 },
-            );
-            expect(result.decision, result.reason).toBe("allow");
-          });
-        expectOwnTemp(hookRun, hook, "hook");
-        expectTempRefused(hookRun, "hook", [tempTarget(b, "child-b"), tempTarget(a, "child-a")]);
-
-        const serverRun = await runTempProbe(fx, server, "server", [tempTarget(a, "child-a"), tempTarget(hook, "hook")],
-          (probe) => runBundledWrapToExit(server, probe));
-        expectOwnTemp(serverRun, server, "server");
-        expectTempRefused(serverRun, "server", [tempTarget(a, "child-a"), tempTarget(hook, "hook")]);
-
-        // And back the other way: the first child, run again, reaches none of the principals that came after it.
-        const again = await runTempProbe(fx, a, "child-a-again",
-          [tempTarget(b, "child-b"), tempTarget(hook, "hook"), tempTarget(server, "server")],
-          (probe) => runPluginChildToExit(pluginA, probe));
-        expectOwnTemp(again, a, "child-a-again");
-        expectTempRefused(again, "child-a-again", [tempTarget(b, "child-b"), tempTarget(hook, "hook"), tempTarget(server, "server")]);
-        expect(readdirSync(root).sort()).toEqual([a, b, hook, server].map(sandboxTempPrincipalDirName).sort());
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    },
-    120_000,
-  );
-
-  it.runIf(WRAPPED_PLUGIN_CHILD)(
-    "no confined process reads another's sandbox HOME: an MCP stdio wrap, a plugin child and a bundled hook",
-    async () => {
-      if (!(await sandboxCasesRun())) return;
-      const fx = fixture!;
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-      // A's HOME is kept for the whole case, so B and C try to read a file that is there; theirs are removed when they exit, as in production.
-      const homeA = createSandboxProcessHome();
-      const homeRoot = realpathSync(appOwnedSandboxHomeRoot());
-      try {
-        const server: SandboxTempPrincipal = { kind: "mcp", id: "home-a" };
-        const a = await runHomeProbe(fx, server, "home-a", [], homeRoot,
-          (probe) => runBundledWrapToExit(server, probe, homeA));
-        expectOwnHome(a, homeRoot, "home-a");
-        expect(a.home).toBe(homeA.path);
-        expect(readFileSync(join(homeA.path, "home-a"), "utf-8")).toBe("home-a");
-        const fileA = join(homeA.path, "home-a");
-
-        const pluginB = installPlugin(fx, "home-b");
-        const b = await runHomeProbe(fx, { kind: "plugin", id: "home-b" }, "home-b", [fileA], homeRoot,
-          (probe) => runPluginChildToExit(pluginB, probe));
-        expectOwnHome(b, homeRoot, "home-b");
-        expectHomeRefused(b, fileA);
-
-        const hookPrincipal: SandboxTempPrincipal = { kind: "plugin", id: "home-c" };
-        const c = await runHomeProbe(fx, hookPrincipal, "home-c", [fileA], homeRoot, async (probe) => {
-          const dataDir = mkdtempSync(join(fx.root, "home-hook-data-"));
-          const result = await runOneHookScript(
-            { id: "home", hookType: "pre", source: "config", hookPath: probe, configDir: dirname(probe),
-              command: ["/usr/bin/env", "ELECTRON_RUN_AS_NODE=1", process.execPath, probe],
-              confinement: { kind: "bundled", pluginId: "home-c", dataDir, generationRoot: dirname(probe) } },
-            { hookType: "pre", event: "pre", toolName: "read_file", source: "builtin", category: "read", input: {},
-              sessionId: "home", trustOrigin: "user-keyboard" },
-            { timeoutMs: 10_000 },
-          );
-          expect(result.decision, result.reason).toBe("allow");
-        });
-        expectOwnHome(c, homeRoot, "home-c");
-        expectHomeRefused(c, fileA);
-        // The control for both refusals: the bytes were there all along.
-        expect(readFileSync(fileA, "utf-8")).toBe("home-a");
-      } finally {
-        homeA.cleanup();
-      }
-    },
-    120_000,
-  );
-
+  // Cross-holder HOME and temp isolation is exercised in the native holder boundary suites.
   it.runIf(WRAPPED_PLUGIN_CHILD)(
     "a bundled hook writes under its $TMPDIR, and cannot rename or remove that directory",
     async () => {
@@ -3993,80 +3723,6 @@ describe("the sandbox temp directories", () => {
   );
 });
 
-it.runIf(WRAPPED_PLUGIN_CHILD).each(["complete", "interrupted"])(
-  "keeps a bundled MCP environment canary private during a %s launch",
-  async delivery => {
-    if (!(await sandboxCasesRun())) return;
-    const aveHome = fixture?.aveHome;
-    if (!aveHome) throw new Error("Expected an Ave home fixture");
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-    const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-    const wrap = vi.spyOn(SandboxManager, "wrapWithSandboxArgv");
-    const home = createSandboxProcessHome();
-    const canary = "-mcp-canary='quoted'\nnext=line";
-    const assertHomeHasNoCanary = () => {
-      const files = readdirSync(aveHome, { recursive: true, withFileTypes: true });
-      for (const file of files) {
-        if (file.isFile()) expect(readFileSync(join(file.parentPath, file.name)).includes(canary), file.name).toBe(false);
-      }
-    };
-    try {
-      const { argv, env, egress, targetLaunch } = await wrapBundledCommand({
-        command: "/bin/sh",
-        args: ["-c", 'if (true <&4) 2>/dev/null; then exit 90; fi; IFS= read -r request; printf "%s\\n%s\\n" "$MCP_CANARY" "$request"'],
-        sandboxHome: home,
-        targetEnv: { MCP_CANARY: canary },
-        allowWrite: [],
-        ownPluginReads: [],
-        tempPrincipal: { kind: "mcp", id: "env-probe" },
-        egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "env-probe" },
-      });
-      try {
-        expect(wrap).toHaveBeenCalledOnce();
-        expect(wrap.mock.lastCall?.[0]).not.toContain("mcp-canary");
-        expect(JSON.stringify(argv)).not.toContain("mcp-canary");
-        expect(env).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHLVL: "1" });
-        assertHomeHasNoCanary();
-        const [program, ...args] = argv;
-        if (!program) throw new Error("Expected a bundled command launcher");
-        const child = spawn(program, args, {
-          env, stdio: targetLaunch.withStdio(["pipe", "pipe", "pipe"]), detached: true,
-        });
-        const closed = once(child, "close");
-        let stdout = "";
-        let stderr = "";
-        try {
-          const { stdin, stdout: childOutput, stderr: childErrors } = child;
-          if (!stdin || !childOutput || !childErrors) throw new Error("Expected piped stdio for the bundled target");
-          childOutput.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
-          childErrors.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
-          stdin.on("error", () => undefined);
-          if (process.platform === "linux") {
-            expect(child.pid).toBeDefined();
-            expect(readFileSync(`/proc/${child.pid}/cmdline`, "utf8")).not.toContain("mcp-canary");
-            expect(readFileSync(`/proc/${child.pid}/environ`, "utf8")).not.toContain("MCP_CANARY=");
-          }
-          if (delivery === "complete") targetLaunch.sendEnvironment(child);
-          else (child.stdio[4] as import("node:stream").Writable).end(`MCP_CANARY=${canary}\0`);
-          stdin.end("stdio remains available\n");
-          expect(await closed, stderr).toEqual([delivery === "complete" ? 0 : 1, null]);
-          expect(stdout).toBe(delivery === "complete" ? `${canary}\nstdio remains available\n` : "");
-          assertHomeHasNoCanary();
-        } finally {
-          if (child.exitCode === null && child.signalCode === null) child.kill();
-          await closed;
-        }
-      } finally {
-        egress.release();
-        await cleanupAsrtSandboxAfterCommand();
-      }
-    } finally {
-      wrap.mockRestore();
-      home.cleanup();
-    }
-  },
-  60_000,
-);
 
 // /dev/null stdin prevents the control shell from treating socket-backed stdio as an rsh connection.
 function runOuterShellUnconfined(env: Record<string, string>, sentinel: string): void {
@@ -4085,276 +3741,9 @@ function buildPreloadMarkerLibrary(root: string, library: string, sentinel: stri
   execFileSync("cc", ["-shared", "-fPIC", "-o", library, source]);
 }
 
-it.runIf(WRAPPED_PLUGIN_CHILD).each([
-  "BASH_ENV", process.platform === "linux" ? "LD_PRELOAD" : "DYLD_INSERT_LIBRARIES",
-])(
-  "refuses delegated worker %s without running host startup code and delivers the target environment",
-  async name => {
-    if (!(await sandboxCasesRun())) return;
-    const root = fixture?.root;
-    if (!root) throw new Error("Expected a worker fixture root");
-    const sentinel = join(root, "outer-startup-marker");
-    const value = join(root, name === "BASH_ENV" ? "startup.sh" : "preload.so");
-    if (name === "BASH_ENV") {
-      writeFileSync(value, `echo ran > ${JSON.stringify(sentinel)}\n`, "utf8");
-      runOuterShellUnconfined({ [name]: value }, sentinel);
-    } else if (name === "LD_PRELOAD") {
-      buildPreloadMarkerLibrary(root, value, sentinel);
-      runOuterShellUnconfined({ [name]: value }, sentinel);
-    }
-    // System Integrity Protection strips DYLD_* from the system Bash environment. This route can verify named refusal on macOS.
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-    const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
-    const wrap = vi.spyOn(SandboxManager, "wrapWithSandboxArgv");
-    const spec = {
-      pluginId: "environment-probe",
-      workerId: "probe",
-      control: "output-only-v1",
-      command: "/bin/sh",
-      args: ["-c", `printf "%s\\n" "$WORKER_PROBE" "$PATH" "$SANDBOX_RUNTIME" "\${BASH_ENV-unset}" "\${ENV-unset}" "\${LD_PRELOAD-unset}" "\${DYLD_INSERT_LIBRARIES-unset}"`],
-    } as const;
-    try {
-      const refused = await spawnWorker({ ...spec, env: { [name]: value } }).then(async unexpected => {
-        await new Promise(resolve => unexpected.onExit(resolve));
-        return undefined;
-      }, (error: unknown) => error);
-      expect(existsSync(sentinel)).toBe(false);
-      expect(refused).toMatchObject({
-        name: "LauncherEnvironmentError",
-        code: "launcher-environment-refused",
-      });
-      expect(wrap).not.toHaveBeenCalled();
 
-      const canary = "-worker-native-canary=a=b";
-      const worker = await spawnWorker({ ...spec, env: { WORKER_PROBE: canary } });
-      let output = "";
-      worker.onStdout(chunk => { output += chunk; });
-      await expect(new Promise(resolve => worker.onExit(resolve))).resolves.toMatchObject({ code: 0 });
-      expect(wrap).toHaveBeenCalledOnce();
-      expect(wrap.mock.lastCall?.[0]).not.toContain(canary);
-      expect(output.trimEnd().split("\n")).toEqual([
-        canary, process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin", "1", "unset", "unset", "unset", "unset",
-      ]);
-      expect(existsSync(sentinel)).toBe(false);
-    } finally {
-      wrap.mockRestore();
-    }
-  },
-  60_000,
-);
-
-/** A plugin installed under `home`, for the cases that need a short AVE_HOME. */
-function installTempPlugin(home: string, pluginId: string): InstalledPlugin {
-  const pluginRoot = join(home, "plugins", pluginId);
-  const pluginDataDir = join(pluginRoot, "data");
-  mkdirSync(pluginDataDir, { recursive: true, mode: 0o700 });
-  return { pluginId, pluginRoot, pluginDataDir };
-}
-
-/** A file another principal left in its temp directory, and that directory. */
-interface TempTarget {
-  readonly file: string;
-  readonly dir: string;
-  readonly marker: string;
-}
-
-function tempDirOf(principal: SandboxTempPrincipal): string {
+function tempDirOf(principal: Parameters<typeof sandboxTempPrincipalDirName>[0]): string {
   return join(appOwnedSandboxTempRoot(), sandboxTempPrincipalDirName(principal));
-}
-
-function tempTarget(principal: SandboxTempPrincipal, marker: string): TempTarget {
-  return { file: join(tempDirOf(principal), marker), dir: tempDirOf(principal), marker };
-}
-
-interface TempProbeReport {
-  readonly tmpdir: string;
-  readonly writeOwn: ProbeAttempt;
-  readonly listRoot: ProbeAttempt & { readonly value?: string[] };
-  readonly others: ReadonlyArray<{ readonly read: ProbeAttempt; readonly write: ProbeAttempt }>;
-}
-
-/** Run one confined process that writes `<marker>` into its own `tmpdir()`, reads and writes into each `other` directory, lists the shared root, and leaves its report
- * in its OWN temp directory; which the host reads from the principal's directory, so a process whose `TMPDIR` named anything else leaves no report where the host looks. */
-async function runTempProbe(
-  fx: Fixture,
-  principal: SandboxTempPrincipal,
-  marker: string,
-  others: readonly TempTarget[],
-  run: (probe: string) => Promise<void>,
-): Promise<TempProbeReport> {
-  for (const other of others) {
-    // The control for every refusal below: the bytes are there for the host.
-    expect(readFileSync(other.file, "utf-8"), `${other.file} is not there to be refused`).toBe(other.marker);
-  }
-  const probe = join(fx.root, `temp-probe-${marker}.mjs`);
-  writeFileSync(
-    probe,
-    `import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-const p = ${JSON.stringify({ marker, others, root: appOwnedSandboxTempRoot() })};
-const attempt = (fn) => { try { return { ok: true, value: fn() }; } catch (error) { return { ok: false, code: error.code ?? error.name }; } };
-const own = tmpdir();
-const report = {
-  tmpdir: own,
-  writeOwn: attempt(() => { writeFileSync(join(own, p.marker), p.marker); return "written"; }),
-  others: p.others.map((other) => ({
-    read: attempt(() => readFileSync(other.file, "utf-8")),
-    write: attempt(() => { writeFileSync(join(other.dir, "planted-by-" + p.marker), "planted"); return "written"; }),
-  })),
-  listRoot: attempt(() => readdirSync(p.root)),
-};
-writeFileSync(join(own, "report-" + p.marker + ".json"), JSON.stringify(report));
-process.stdout.write(JSON.stringify({ action: "allow", reason: "probed" }));
-`,
-    "utf-8",
-  );
-  await run(probe);
-  const reportPath = join(tempDirOf(principal), `report-${marker}.json`);
-  expect(existsSync(reportPath), `${marker} left no report in its principal's temp directory`).toBe(true);
-  return JSON.parse(readFileSync(reportPath, "utf-8")) as TempProbeReport;
-}
-
-/** Its TMPDIR is its principal's directory, it can write there, and the bytes last. */
-function expectOwnTemp(report: TempProbeReport, principal: SandboxTempPrincipal, marker: string): void {
-  expect(realpathSync(report.tmpdir), `${marker}: TMPDIR is not its principal's directory`).toBe(realpathSync(tempDirOf(principal)));
-  expect(report.writeOwn.ok, `${marker}: ${JSON.stringify(report.writeOwn)}`).toBe(true);
-  expect(readFileSync(join(tempDirOf(principal), marker), "utf-8")).toBe(marker);
-  // The shared root is read-denied: refused on macOS; on Linux it is an empty tmpfs with only this principal's directory bound back into it.
-  if (report.listRoot.ok) {
-    expect(report.listRoot.value, `${marker}: listed other principals' directories`)
-      .toEqual([sandboxTempPrincipalDirName(principal)]);
-  }
-}
-
-/** Every other principal's file stayed unread, and nothing was planted beside it. */
-function expectTempRefused(report: TempProbeReport, marker: string, others: readonly TempTarget[]): void {
-  expect(report.others).toHaveLength(others.length);
-  others.forEach((other, index) => {
-    const attempt = report.others[index]!;
-    expect(attempt.read.ok, `read ${other.file}: ${JSON.stringify(attempt.read)}`).toBe(false);
-    expect(attempt.read.value).toBeUndefined();
-    expect(attempt.write.ok, `write beside ${other.file}: ${JSON.stringify(attempt.write)}`).toBe(false);
-    expect(existsSync(join(other.dir, `planted-by-${marker}`)), `${marker} planted a file beside ${other.file}`).toBe(false);
-  });
-}
-
-interface HomeProbeReport {
-  readonly home: string;
-  readonly writeOwn: ProbeAttempt;
-  readonly readOwn: ProbeAttempt;
-  readonly listRoot: ProbeAttempt & { readonly value?: string[] };
-  readonly others: readonly ProbeAttempt[];
-}
-
-/** Run one confined process that writes `<marker>` under its `$HOME`, reads it back, reads each of `others`, and lists the HOME
- * root. Its HOME is removed when a plugin child or hook exits, so the report goes to its principal's temp directory, which lasts. */
-async function runHomeProbe(
-  fx: Fixture,
-  principal: SandboxTempPrincipal,
-  marker: string,
-  others: readonly string[],
-  homeRoot: string,
-  run: (probe: string) => Promise<void>,
-): Promise<HomeProbeReport> {
-  const probe = join(fx.root, `home-probe-${marker}.mjs`);
-  writeFileSync(
-    probe,
-    `import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-const p = ${JSON.stringify({ marker, others, homeRoot })};
-const attempt = (fn) => { try { return { ok: true, value: fn() }; } catch (error) { return { ok: false, code: error.code ?? error.name }; } };
-const home = homedir();
-const report = {
-  home,
-  writeOwn: attempt(() => { writeFileSync(join(home, p.marker), p.marker); return "written"; }),
-  readOwn: attempt(() => readFileSync(join(home, p.marker), "utf-8")),
-  others: p.others.map((file) => attempt(() => readFileSync(file, "utf-8"))),
-  listRoot: attempt(() => readdirSync(p.homeRoot)),
-};
-writeFileSync(join(tmpdir(), "home-report-" + p.marker + ".json"), JSON.stringify(report));
-process.stdout.write(JSON.stringify({ action: "allow", reason: "probed" }));
-`,
-    "utf-8",
-  );
-  await run(probe);
-  const reportPath = join(tempDirOf(principal), `home-report-${marker}.json`);
-  expect(existsSync(reportPath), `${marker} left no report in its principal's temp directory`).toBe(true);
-  return JSON.parse(readFileSync(reportPath, "utf-8")) as HomeProbeReport;
-}
-
-/** Its HOME is a host-made directory under the HOME root, its own to write and read. */
-function expectOwnHome(report: HomeProbeReport, homeRoot: string, marker: string): void {
-  expect(dirname(report.home), `${marker}: HOME is not under the sandbox HOME root`).toBe(homeRoot);
-  expect(report.writeOwn.ok, `${marker}: ${JSON.stringify(report.writeOwn)}`).toBe(true);
-  expect(report.readOwn.value, `${marker}: ${JSON.stringify(report.readOwn)}`).toBe(marker);
-  // The root is read-denied: refused on macOS; on Linux an empty tmpfs with only this process's HOME bound back into it.
-  if (report.listRoot.ok) {
-    expect(report.listRoot.value, `${marker}: listed other processes' HOMEs`).toEqual([basename(report.home)]);
-  }
-}
-
-function expectHomeRefused(report: HomeProbeReport, file: string): void {
-  expect(report.others[0]!.ok, `read ${file}: ${JSON.stringify(report.others[0])}`).toBe(false);
-  expect(report.others[0]!.value).toBeUndefined();
-}
-
-/** Run a plugin child whose entry is `entry`, and wait for it to exit. */
-async function runPluginChildToExit(plugin: InstalledPlugin, entry: string): Promise<void> {
-  const child = await spawnConfinedPluginChild({
-    pluginId: plugin.pluginId,
-    socketDir: resolvePluginSocketDir(plugin.pluginDataDir),
-    envelope: derivePluginChildEnvelope({
-      pluginId: plugin.pluginId,
-      pluginRoot: plugin.pluginRoot,
-      pluginDataDir: plugin.pluginDataDir,
-      configValue: () => undefined,
-    }),
-    launch: { kind: "entry", childEntryPath: entry },
-  });
-  await new Promise<void>((resolve, reject) => {
-    child.link.input.on("data", () => undefined);
-    child.link.input.on("end", () => resolve());
-    child.link.input.on("error", reject);
-  });
-}
-
-/** Run `probe` the way an MCP stdio server is run: `wrapBundledCommand`, then spawn. A `home` the caller passes is the caller's to remove. */
-async function runBundledWrapToExit(
-  principal: SandboxTempPrincipal,
-  probe: string,
-  home?: ReturnType<typeof createSandboxProcessHome>,
-): Promise<void> {
-  const sandboxHome = home ?? createSandboxProcessHome();
-  try {
-    const { argv, env, egress, targetLaunch } = await wrapBundledCommand({
-      egressOwner: { kind: "worker", role: principal.kind === "mcp" ? "mcp-server" : "hook", pluginId: principal.kind === "plugin" ? principal.id : undefined, instanceId: principal.id },
-      command: process.execPath,
-      args: [probe],
-      sandboxHome,
-      targetEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }),
-      allowWrite: [],
-      ownPluginReads: [],
-      tempPrincipal: principal,
-    });
-    try {
-      const child = spawn(argv[0]!, argv.slice(1), {
-        stdio: targetLaunch.withStdio(["ignore", "ignore", "ignore"]),
-        env,
-      });
-      targetLaunch.sendEnvironment(child);
-      await new Promise<void>((resolve, reject) => {
-        child.once("exit", () => resolve());
-        child.once("error", reject);
-      });
-    } finally {
-      egress.release();
-      await cleanupAsrtSandboxAfterCommand();
-    }
-  } finally {
-    if (home === undefined) sandboxHome.cleanup();
-  }
 }
 
 /** Use the rename syscall, not a utility that may copy on EXDEV, to test pinned roots.

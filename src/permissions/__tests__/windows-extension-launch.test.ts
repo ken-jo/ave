@@ -271,10 +271,6 @@ vi.mock("../confined-child.js", async original => ({
   spawnConfinedChild: (spec: ConfinedChildSpec) => runtime.accountSpawn(spec),
   spawnMxcConfinedChild: (spec: MxcConfinedChildSpec) => mockMxcStart(spec => runtime.spawnPluginChild(spec), spec),
 }));
-vi.mock("../windows-acl-grant-holder.js", async original => ({
-  ...await original<typeof import("../windows-acl-grant-holder.js")>(),
-  holdWindowsFilesystemGrant: () => runtime.accountGrant(),
-}));
 vi.mock("../mxc-runtime-root.js", async original => ({
   ...await original<typeof import("../mxc-runtime-root.js")>(),
   mxcStagingParent: () => SYNTHETIC_MXC_STAGING_PARENT,

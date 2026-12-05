@@ -61,7 +61,6 @@ const LAUNCH_FILES = [
   "marketplace/git/ssh-preflight.ts",
   "mcp/mcp-client.ts",
   "observation/libreoffice-process.ts",
-  "permissions/asrt-windows-support.ts",
   "permissions/confined-child.ts",
   "permissions/holder-label-sweep.ts", // macOS holder sweep: the pinned helper's absolute resource path, empty env
   "permissions/judge/external-judge.ts",
@@ -77,7 +76,6 @@ const LAUNCH_FILES = [
   "permissions/srt-win-integrity.ts",
   "permissions/verified-shell-command.ts",
   "permissions/rules/verified-read-inputs.ts", // Fixed system mount query with an owned environment
-  "permissions/windows-acl-grant-holder.ts",
   "permissions/windows-extension-job.ts",
   "permissions/windows-process-start-time.ts",
   "permissions/worker-spawn.ts",
@@ -123,6 +121,12 @@ describe("host program launch source guard", () => {
     for (const { path, text } of terminal) {
       expect(text, path).not.toMatch(/lane:\s*"agent"|substrate:\s*"asrt"|\b(?:wrapTerminalCommand|wrapWorkerCommand|isShellSandboxActive|cleanupAsrtSandboxAfterCommand)\b/u);
     }
+  });
+
+  it("keeps managed child termination outside the launch boundary", () => {
+    const file = files.find(({ path }) => path === "permissions/child-termination.ts");
+    expect(file?.text).toContain("terminateChildProcess(child,");
+    expect(file?.text).not.toMatch(LAUNCH_IMPORT);
   });
 
   it("finds no literal bare program name in a launch call", () => {

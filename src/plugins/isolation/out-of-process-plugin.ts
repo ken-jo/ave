@@ -33,14 +33,11 @@ import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.
 import { runWithWindowsMxcWorkerParent } from "../../permissions/worker-spawn.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
-  cleanupAsrtSandboxAfterCommand,
   isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
   appOwnedSandboxPrivateRoots,
   aveHomeReadBoundaryCovering,
   protectedReadDenyCovering,
-  registerWorkerUnixSocketDir,
-  unregisterWorkerUnixSocketDir,
   userDenyInsidePierceNotices,
 } from "../../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
@@ -474,23 +471,9 @@ export async function spawnConfinedPluginChild(
   const admitStart = bindAveHomeAuthority();
   admitStart();
   const sandboxHome = createSandboxProcessHome();
-  const socketDir = spec.socketDir;
-  let socketDirRegistered = false;
-  const socketHolder = {};
-  let wrapped = false;
   const releaseSandboxState = (): void => {
     // Reviewer no-leak: the confined marker must not outlive the child. Runs unconditionally (idempotent) so a spawn that failed AFTER onWrapped and a normal exit both clear it.
     unmarkPluginChildConfined(spec.pluginId);
-    if (socketDirRegistered) {
-      socketDirRegistered = false;
-      // The ALLOW is a SHARED-config entry, so it outlives the child that needed it and would accumulate one
-      // `(subpath <dir>)` per plugin ever loaded. Removed on the same unconditional path the confined marker is.
-      void unregisterWorkerUnixSocketDir(socketDir, socketHolder);
-    }
-    if (wrapped) {
-      wrapped = false;
-      void cleanupAsrtSandboxAfterCommand();
-    }
     sandboxHome.cleanup();
   };
   try {
@@ -503,12 +486,6 @@ export async function spawnConfinedPluginChild(
     }
     for (const directory of [...spec.envelope.read, ...spec.envelope.write]) {
       bindAveHomeFilesSync(directory).mkdir(directory, { recursive: true, mode: 0o700 });
-    }
-    // Register Unix-socket directories before wrapping because profiles read shared configuration at generation time.
-    // Use the directory, not the socket file, for every confined child within its own namespace.
-    if (process.platform !== "win32" && isPluginWorkerConfinementActive()) {
-      await registerWorkerUnixSocketDir(socketDir, socketHolder);
-      socketDirRegistered = true;
     }
     const command = processLaunch ? launch.command : process.execPath;
     const args = processLaunch ? launch.args : [launch.childEntryPath];
@@ -541,7 +518,6 @@ export async function spawnConfinedPluginChild(
       // The reference runtime's fd 0 is inert. Its owner reads fd 3 or the authenticated socket.
       stdio: referenceStdio ? ["ignore", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
       onWrapped: () => {
-        wrapped = true;
         // Only a wrapped child has the deny withheld; an unwrapped one reads nothing through the pierce rules.
         logUserDeniesInsidePierces(spec.pluginId, floorPierces);
         // Reviewer signal (sandbox-capability registry): tools owned by this plugin now execute in a genuinely ASRT-confined child, so

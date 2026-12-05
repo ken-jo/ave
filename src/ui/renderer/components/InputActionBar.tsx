@@ -531,7 +531,6 @@ function PermissionQuickPicker({
         ) : null}
         <SandboxCheckboxRow
           onRestartRequired={() => setSandboxRestartOpen(true)}
-          onOpenPermissions={onOpenPermissions ? () => { setOpen(false); onOpenPermissions(); } : undefined}
         />
         {conversationRouteSlot}
       </PopoverContent>
@@ -578,9 +577,6 @@ const SANDBOX_CAUSE_KEYS: Record<ShellSandboxUnavailableCause, string> = {
   "missing-socat": "inputActionBar.sandboxCauseMissingSocat",
   "missing-ripgrep": "inputActionBar.sandboxCauseMissingRipgrep",
   "dependency-check-failed": "inputActionBar.sandboxCauseDependencyCheckFailed",
-  "windows-setup-incomplete": "inputActionBar.sandboxCauseWindowsSetupIncomplete",
-  "windows-sandbox-missing": "inputActionBar.sandboxCauseWindowsSandboxMissing",
-  "windows-sandbox-integrity-failed": "inputActionBar.sandboxCauseWindowsSandboxIntegrityFailed",
   "linux-runtime-probe-failed": "inputActionBar.sandboxCauseLinuxRuntimeProbeFailed",
   "windows-deny-unenforceable": "inputActionBar.sandboxCauseWindowsDenyUnenforceable",
   "windows-deny-path-unenforceable": "inputActionBar.sandboxCauseWindowsDenyPathUnenforceable",
@@ -624,7 +620,7 @@ const SANDBOX_STATUS_TONE: Record<ShellSandboxStatusInfo["state"], string> = {
 
 /** The shell sandbox checkbox at the foot of the permission card (design I3: a silent off or a sandbox that did not start is visible here and one click away). The host decides the state; `sandboxCapability().shell`; and this row renders
  * it; a click writes `features.osToolSandbox` and nothing else, the same write Settings → Permissions makes for the shell toggle. The sandbox starts once at boot, so a change shows as pending until a restart instead of claiming it applied. */
-function SandboxCheckboxRow({ onOpenPermissions, onRestartRequired }: { onOpenPermissions?: () => void; onRestartRequired: () => void }) {
+function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => void }) {
   const { t } = useTranslation();
   const checkboxId = useId();
   const statusId = useId();
@@ -695,10 +691,6 @@ function SandboxCheckboxRow({ onOpenPermissions, onRestartRequired }: { onOpenPe
   const checked = status !== null && (status.setting || status.envForced);
   const disabled =
     busy || status === null || status.state === "unsupported" || status.envForced;
-  // The one-time Windows administrator setup lives in Settings → Permissions (it raises a UAC prompt on an
-  // explicit click there), so a card that says the setup is incomplete leads to it rather than leaving the user stuck.
-  const needsWindowsSetup =
-    status?.state === "unavailable" && status.causes.includes("windows-setup-incomplete");
 
   return (
     <div
@@ -732,16 +724,6 @@ function SandboxCheckboxRow({ onOpenPermissions, onRestartRequired }: { onOpenPe
         <p role="alert" data-testid="permission-quick-picker-sandbox-error" className="mt-1 pl-6 text-caption text-destructive">
           {t("inputActionBar.sandboxToggleFailed")}
         </p>
-      ) : null}
-      {needsWindowsSetup && onOpenPermissions ? (
-        <button
-          type="button"
-          onClick={onOpenPermissions}
-          data-testid="permission-quick-picker-sandbox-setup"
-          className="mt-1 ml-6 text-caption text-primary underline-offset-2 hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus"
-        >
-          {t("inputActionBar.sandboxOpenWindowsSetup")}
-        </button>
       ) : null}
       {status?.envForced ? (
         <EnvForcedNotice

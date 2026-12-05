@@ -387,6 +387,16 @@ describe("executable rule", () => {
     expect(spec.allowRead).toEqual(["C:\\ave\\plugins\\fs\\gen", "C:\\Program Files\\nodejs"]);
   });
 
+  it("finds a Windows executable after a directory that supplies only a batch shim", async () => {
+    state.dirs.add("C:\\Program Files\\scripts");
+    state.files.add("C:\\Program Files\\scripts\\node.cmd");
+    await spawnMxcBundledHolder(input({
+      baseEnv: { PATH: "C:\\Program Files\\scripts;C:\\Program Files\\nodejs", SystemRoot: "C:\\Windows" },
+    }));
+    expect(lastSpec().command).toBe(NODE);
+    expect(lastSpec().allowRead).not.toContain("C:\\Program Files\\scripts");
+  });
+
   it.each([
     ["a relative path", ".\\tool.exe", /is a relative path/u],
     ["a script shim", "npx.cmd", /is not a Windows executable \(\.exe\)/u],

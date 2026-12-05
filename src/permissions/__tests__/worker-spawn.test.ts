@@ -1,17 +1,13 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 
-// Stubbed wiring verifies wrap-before-spawn, the absence of any socket, exact worker grants (state dir included), live wrap markers, the stdio-control hello and idempotent cleanup; native enforcement is covered in worker-spawn-stdio.smoke.test.ts.
+// Launch admission, direct worker streams and control handshakes use the ordinary adapter. Native lifetime belongs to the holder tests.
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
-import { egressInvocationOwner } from "../egress-invocations.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import { join, sep } from "node:path";
-import { cleanupBwrapMountPoints, wrapCommandWithSandboxLinux } from "@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js";
-import { wrapCommandWithSandboxMacOS } from "@anthropic-ai/sandbox-runtime/dist/sandbox/macos-sandbox-utils.js";
-import { parseSandboxWrappedWords } from "../sandbox-wrapped-command.js";
 
 // Lifecycle fixtures intercept the launch; real image verification has native tests.
 vi.mock("../srt-win-integrity.js", async (original) => ({
@@ -65,20 +61,6 @@ const sandboxHomeFixture = () => ({
   },
   cleanup: sandboxHomeCleanupMock,
 });
-const workerWarnings = vi.hoisted((): string[] => []);
-vi.mock("../../lib/logger.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../../lib/logger.js")>();
-  return {
-    ...original,
-    createLogger: (name: string) => {
-      const real = original.createLogger(name);
-      return name === "worker-spawn"
-        ? new Proxy(real, { get: (target, key) => (key === "warn" ? (message: string) => workerWarnings.push(message) : Reflect.get(target, key)) })
-        : real;
-    },
-  };
-});
-
 // child_process mock
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown
@@ -95,66 +77,17 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: () => () => {},
 }));
 
-// ASRT mock — gate + wrap controllable per test
 let gateActive = false;
-const wrapWorkerCommandMock = vi.fn<
-  (command: string, options?: unknown) => Promise<{ argv: string[]; env: NodeJS.ProcessEnv }>
->();
-const cleanupMock = vi.fn(() => Promise.resolve());
-const registerUdsMock = vi.fn<(dir: string) => Promise<void>>(() => Promise.resolve());
-const unregisterUdsMock = vi.fn<(dir: string) => Promise<void>>(() => Promise.resolve());
-const grantReleaseMock = vi.fn<() => void>();
-const grantWindowsWorkerFilesystemAccessMock = vi.fn<
-  (opts: unknown) => Promise<{ allowRead: readonly string[]; allowWrite: readonly string[]; release: () => void }>
->(() =>
-  Promise.resolve({
-    allowRead: [],
-    allowWrite: [],
-    release: grantReleaseMock,
-  }),
-);
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
-  assertExtensionStartAllowed: (await importOriginal<typeof import("../asrt-sandbox.js")>()).assertExtensionStartAllowed,
-  pluginGrantPathsBeyondOwnRoots: (await importOriginal<typeof import("../asrt-sandbox.js")>()).pluginGrantPathsBeyondOwnRoots,
-  // The real launcher and naming; the directory itself is not created.
-  sandboxTempEnvLaunch: (await importOriginal<typeof import("../asrt-sandbox.js")>()).sandboxTempEnvLaunch,
-  ensureSandboxTempPrincipalDir: (principal: { kind: string; id: string }) => ({
-    dir: `/tmp/ave-test-sandbox-tmp/${principal.kind}-${Buffer.from(principal.id).toString("hex")}`,
-    root: "/tmp/ave-test-sandbox-tmp",
-  }),
-  isAsrtSandboxActive: () => gateActive,
+vi.mock("../asrt-sandbox.js", async original => ({
+  ...await original<typeof import("../asrt-sandbox.js")>(),
   isPluginWorkerConfinementActive: () => gateActive,
-  runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
-  wrapWorkerCommand: (command: string, options?: unknown) =>
-    wrapWorkerCommandMock(command, options),
-  cleanupAsrtSandboxAfterCommand: () => cleanupMock(),
-  registerWorkerUnixSocketDir: (dir: string) => registerUdsMock(dir),
-  unregisterWorkerUnixSocketDir: (dir: string) => unregisterUdsMock(dir),
-  grantWindowsWorkerFilesystemAccess: (opts: unknown) =>
-    grantWindowsWorkerFilesystemAccessMock(opts),
-  // The host-secret read floor restated on the worker wrap SOT). With the sandbox private roots, as the real floor carries them on POSIX.
-  getDefaultSensitiveReadDenyPaths: () => [
-    "/home/u/.ave/secrets",
-    "/home/u/.ssh",
-    "/tmp/ave-test-sandbox-tmp",
-    "/home/u/.ave/sandbox/home",
-  ],
-  // The persistence-vector write floor restated on the worker wrap SOT).
-  getDefaultSensitiveWriteDenyEntries: () => [
-    "/home/u/.ave/secrets",
-    "/home/u/.ssh",
-    "/home/u/.zshrc",
-    "/home/u/.config",
-    "/home/u/Library/LaunchAgents",
-  ],
 }));
 
 // Module imports AFTER the mocks.
-import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, waitForPluginWorkersStopped, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
+import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
 import { aveHome } from "../../shared/ave-home.js";
 import {
   resolveReviewerSandboxCapability,
-  setActiveSandboxCapability,
   __resetActiveSandboxCapabilityForTest,
   __resetWrappedPluginWorkersForTest,
   __resetWindowsSandboxSubstrateForTest,
@@ -167,7 +100,6 @@ import { installProgramsOnPath, withPlantedProgram } from "../../__tests__/suppo
 import type { MxcConfinedChildSpawn } from "../confined-child.js";
 import { registerMxcPluginChildHolder } from "../mxc-holder-lifetime.js";
 import { HostApiDispatcher, HOSTAPI_DISPATCH_TABLE, defineHostApiPath } from "../../plugins/isolation/host-api-dispatcher.js";
-import { PluginHostApiError } from "../../plugins/isolation/host-api-wire.js";
 import { hostApiRequest, settleHostApiReply } from "../../__tests__/support/host-protocol-wire.js";
 
 // A minimal child-process double (NOT a shared helper — local to this file).
@@ -222,13 +154,7 @@ beforeEach(() => {
   vi.stubEnv("LOCALAPPDATA", "C:\\Users\\alice\\AppData\\Local");
   vi.stubEnv("ProgramData", "C:\\ProgramData");
   spawnMock.mockReset();
-  wrapWorkerCommandMock.mockReset();
-  cleanupMock.mockClear();
   sandboxHomeCleanupMock.mockClear();
-  registerUdsMock.mockClear();
-  unregisterUdsMock.mockClear();
-  grantReleaseMock.mockClear();
-  grantWindowsWorkerFilesystemAccessMock.mockClear();
   mkdirMock.mockClear();
   unlinkSyncMock.mockClear();
   rmdirSyncMock.mockClear();
@@ -323,7 +249,7 @@ describe("spawnWorker — gate OFF (default)", () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it("plain-spawns the worker UNCHANGED, no wrap, no socket, reviewer none", async () => {
+  it("launches the ordinary worker and reports no confinement", async () => {
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
 
@@ -332,7 +258,6 @@ describe("spawnWorker — gate OFF (default)", () => {
     }));
 
     // No wrap, no directory created (no state dir was asked for).
-    expect(wrapWorkerCommandMock).not.toHaveBeenCalled();
     expect(mkdirMock).not.toHaveBeenCalled();
     // Plain spawn with the EXACT command + args, shell:false. stdin is piped: it is the host's liveness pipe, the one EOF a worker of a crashed or killed host ever gets.
     expect(spawnMock).toHaveBeenCalledTimes(1);
@@ -364,62 +289,17 @@ describe("spawnWorker — gate OFF (default)", () => {
 // Gate ON (macOS) — wrapped spawn + state directory + reviewer; no socket on any platform
 
 describe("spawnWorker — launcher environment", () => {
-  it.each(["linux", "darwin"] as const)("keeps worker environment inside the %s wrap", async platform => {
-    setProcessPlatform(platform);
-    gateActive = true;
-    vi.stubEnv("BASH_ENV", "inert-fixture");
-    vi.stubEnv("LD_PRELOAD", "inert-fixture");
-    vi.stubEnv("DYLD_INSERT_LIBRARIES", "inert-fixture");
-    wrapWorkerCommandMock.mockImplementationOnce(async command => {
-      const options = {
-        command,
-        needsNetworkRestriction: false,
-        readConfig: undefined,
-        writeConfig: undefined,
-        setEnvVars: { SANDBOX_RUNTIME: "1" },
-        binShell: process.execPath.replaceAll("\\", "/"),
-      };
-      const wrapper = platform === "linux"
-        ? await wrapCommandWithSandboxLinux({ ...options, bwrapPath: "/usr/bin/bwrap", allowAllUnixSockets: true, allowNestedUserNamespaces: true })
-        : wrapCommandWithSandboxMacOS(options);
-      return { argv: ["/bin/bash", "-c", wrapper], env: process.env };
-    });
-    const child = new StubWorkerChild();
-    spawnMock.mockReturnValueOnce(child);
 
-    try {
-      const canary = "-worker-canary=quoted ' value\nnext line";
-      await spawnWorker(workerOptions({ env: { WORKER_PROBE: canary } }));
-      const [, args, launch] = spawnMock.mock.calls[0] ?? [];
-      const options = launch as { env: NodeJS.ProcessEnv; stdio: unknown } | undefined;
-      expect(options?.env).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHLVL: "1" });
-      expect(options?.stdio).toEqual(["pipe", "pipe", "pipe", "ignore", "pipe", "pipe"]);
-      const cmdline = wrapWorkerCommandMock.mock.calls[0]?.[0];
-      expect(cmdline).not.toContain("worker-canary");
-      expect(JSON.stringify(args)).not.toContain("worker-canary");
-      expect(child.stdio[4]?.read()?.toString().split("\0")).toContain(`WORKER_PROBE=${canary}`);
-      const words = parseSandboxWrappedWords(args?.[1] ?? "").map(word => word.value);
-      expect(words).toContain(platform === "linux" ? "/usr/bin/bwrap" : "/usr/bin/sandbox-exec");
-      expect(words.at(-1)).toBe(cmdline);
-    } finally {
-      child.emit("exit", 0, null);
-      if (platform === "linux") cleanupBwrapMountPoints();
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it.each(["BASH_ENV", "ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "bad=name"])("refuses %s before wrapping", async name => {
+  it.each(["BASH_ENV", "ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "bad=name"])("refuses %s before launch", async name => {
     setProcessPlatform("linux");
     gateActive = true;
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
-    wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "wrapped"], env: {} });
     try {
       await expect(spawnWorker(workerOptions({ env: { [name]: "inert-fixture" } }))).rejects.toMatchObject({
         name: "LauncherEnvironmentError",
         code: "launcher-environment-refused",
       });
-      expect(wrapWorkerCommandMock).not.toHaveBeenCalled();
       expect(spawnMock).not.toHaveBeenCalled();
     } finally {
       child.emit("exit", 0, null);
@@ -435,7 +315,7 @@ describe("spawnWorker — launcher environment", () => {
   });
 });
 
-describe("spawnWorker — gate ON (macOS)", () => {
+describe("spawnWorker — executable and state admission", () => {
   it.each([false, true])("resolves the same POSIX worker from PATH with confinement %s", async (confined) => {
     setProcessPlatform("darwin");
     gateActive = confined;
@@ -443,12 +323,16 @@ describe("spawnWorker — gate ON (macOS)", () => {
     const programs = installProgramsOnPath([command], "darwin");
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
-    wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "wrapped"], env: {} });
     try {
       vi.stubEnv("PATH", `:.:relative:${programs.dir}`);
+      if (confined) {
+        await expect(spawnWorker(workerOptions({ command }))).rejects.toMatchObject({ code: "native-entry-required" });
+        expect(spawnMock).not.toHaveBeenCalled();
+        expect(sandboxHomeCleanupMock).toHaveBeenCalledOnce();
+        return;
+      }
       const worker = await spawnWorker(workerOptions({ command }));
-      if (confined) expect(wrapWorkerCommandMock.mock.calls[0]?.[0]).toContain(`'${programs.program(command)}'`);
-      else expect(spawnMock.mock.calls[0]?.[0]).toBe(programs.program(command));
+      expect(spawnMock.mock.calls[0]?.[0]).toBe(programs.program(command));
       worker.stop();
       child.emit("exit", 0, null);
     } finally {
@@ -465,7 +349,6 @@ describe("spawnWorker — gate ON (macOS)", () => {
       await expect(spawnWorker(workerOptions({ command })))
         .rejects.toThrow(/was not found on PATH/u);
     });
-    expect(wrapWorkerCommandMock).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
@@ -475,160 +358,39 @@ describe("spawnWorker — gate ON (macOS)", () => {
     await expect(spawnWorker(workerOptions({ command: "\\Tools\\worker.exe", stateDirectory: true })))
       .rejects.toThrow(/use an absolute path or a program name on PATH/iu);
     expect(mkdirMock).not.toHaveBeenCalled();
-    expect(wrapWorkerCommandMock).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it("refuses a relative command with guidance before allocating or wrapping a worker", async () => {
+  it("refuses a relative command with guidance before allocating or launching a worker", async () => {
     setProcessPlatform("darwin");
     gateActive = true;
     await expect(spawnWorker(workerOptions({ command: "./worker", stateDirectory: true })))
       .rejects.toThrow(/use an absolute path or a program name on PATH/iu);
     expect(mkdirMock).not.toHaveBeenCalled();
-    expect(wrapWorkerCommandMock).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["a setup failure byte", true],
-    ["no status byte", false],
-  ])("logs a setup failure only from the target status pipe: %s", async (_name, failed) => {
-    workerWarnings.length = 0;
+  it.each([false, true])("allocates and supplies state only when requested (%s)", async stateDirectory => {
     setProcessPlatform("darwin");
-    gateActive = true;
-    setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform: "darwin", reason: "test",
-      confines: { filesystem: true, process: true, network: true },
-    });
-    wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "wrapped"], env: { ...process.env } });
     const child = new StubWorkerChild();
-    const status = new PassThrough();
-    child.stdio = [child.stdin, child.stdout, child.stderr, null, new PassThrough(), status];
     spawnMock.mockReturnValueOnce(child);
-    await spawnWorker(workerOptions({ args: [] }));
-
-    child.exitCode = 1;
-    child.emit("exit", 1, null);
-    status.end(failed ? Buffer.from([1]) : undefined);
-    await new Promise(resolve => setTimeout(resolve, 10));
-    const reported = workerWarnings.some(message => message.includes("sandbox target environment setup failed"));
-    expect(reported).toBe(failed);
-    child.emit("close", 1, null);
-  });
-
-  it("wraps with the FS jail only, grants the host-made state dir, registers no socket, marks wrapped", async () => {
-    setProcessPlatform("darwin");
-    gateActive = true;
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
-      confines: { filesystem: true, process: true, network: true },
-    });
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "sandbox-exec … /opt/worker --serve"],
-      env: { ...process.env },
-    });
-    const child = new StubWorkerChild();
-    let capturedEnv: NodeJS.ProcessEnv = {};
-    spawnMock.mockImplementationOnce((_c, _a, opts) => {
-      capturedEnv = (opts as { env: NodeJS.ProcessEnv }).env;
-      return child;
-    });
-
-    const worker = await spawnWorker(workerOptions({
-      args: ["--serve"],
-      allowReadPaths: ["/opt/worker", "/opt/scripts/embed.py"],
-      allowWritePaths: ["/data/index"],
-      stateDirectory: true,
-    }));
-
-    const commandId = (wrapWorkerCommandMock.mock.calls[0]![1] as { commandId: string }).commandId;
-    expect(egressInvocationOwner(commandId)).toEqual({ kind: "worker", role: "worker", pluginId: "local-indexer", instanceId: "embed" });
-    // The state dir is a sibling of the plugin's data dir, created 0o700 by the host and named to the worker.
+    const worker = await spawnWorker(workerOptions({ stateDirectory, args: ["--serve"] }));
     const stateDir = join(aveHome(), "plugins", "local-indexer", "workers", "embed");
-    expect(mkdirMock).toHaveBeenCalledWith(stateDir, { mode: 0o700 });
-    expect(chmodSyncMock).toHaveBeenCalledWith(stateDir, 0o700);
-    expect(capturedEnv).toEqual({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHLVL: "1" });
-
-    // No platform registers a control socket any more: the channel is the worker's own stdin/stdout.
-    expect(registerUdsMock).not.toHaveBeenCalled();
-    expect(unlinkSyncMock).not.toHaveBeenCalled();
-
-    expect(wrapWorkerCommandMock).toHaveBeenCalledTimes(1);
-    const [cmdline, options] = wrapWorkerCommandMock.mock.calls[0] as [
-      string,
-      { filesystem: { allowWrite: string[]; allowRead: string[]; denyRead?: string[]; denyWrite?: string[] }; allowUnixSocketPath?: string; allowAllUnixSockets?: boolean },
-    ];
-    // The confinement primitive prepends the temp directory of the worker's PLUGIN — the one its child and hooks get too.
-    const pluginTempDir = `/tmp/ave-test-sandbox-tmp/plugin-${Buffer.from("local-indexer").toString("hex")}`;
-    expect(options.filesystem.allowWrite[0]).toBe(pluginTempDir);
-    expect(options.filesystem.allowWrite).toContain(stateDir);
-    expect(options.filesystem.allowRead).toContain(stateDir);
-    expect(options.filesystem.allowWrite).not.toContain("/tmp/ave-test-sandbox-tmp");
-    expect(options.filesystem.denyRead).toContain("/tmp/ave-test-sandbox-tmp");
-    expect(cmdline).toContain(`'${pluginTempDir}'`);
-    const assignments = child.stdio[4]?.read()?.toString().split("\0");
-    expect(assignments).toContain(`${WORKER_STATE_DIR_ENV}=${stateDir}`);
-    expect(assignments).toContain(`HOME=${SANDBOX_HOME}`);
-    expect(options.filesystem.allowWrite).toContain(SANDBOX_HOME);
-    expect(options.filesystem.allowRead).toContain(SANDBOX_HOME);
-    expect(options.filesystem.allowWrite).toContain("/data/index");
-    // A plugin worker is plugin-owned code: its write roots are pinned.
-    expect((options.filesystem as { pinWriteRoots?: boolean }).pinWriteRoots).toBe(true);
-    // And it reads no plugin's directory but the grants it was given: the plugins root is refused, those grants re-allowed inside it.
-    expect((options.filesystem as { denyPluginsRoot?: boolean }).denyPluginsRoot).toBe(true);
-    expect(options.filesystem.allowRead).toContain("/opt/worker");
-    expect(options.filesystem.allowRead).toContain("/opt/scripts/embed.py");
-    expect(options.allowUnixSocketPath).toBeUndefined();
-    expect(options.allowAllUnixSockets).toBeUndefined();
-    // The host-secret read floor MUST be restated on the worker wrap — a per-command denyRead REPLACES (not unions) the shared boot array in ASRT.
-    expect(Array.isArray(options.filesystem.denyRead)).toBe(true);
-    expect(options.filesystem.denyRead?.length ?? 0).toBeGreaterThan(0);
-    // The sensitive write floor is also restated.
-    expect(options.filesystem.denyWrite).toContain("/home/u/.zshrc");
-    expect(options.filesystem.denyWrite).toContain("/home/u/.ssh");
-    expect(options.filesystem.denyWrite).toContain("/home/u/.config");
-    expect(options.filesystem.denyWrite).toContain("/home/u/Library/LaunchAgents");
-    // The argv is the plugin's own: nothing names a socket.
-    expect(cmdline).toContain("--serve");
-    expect(cmdline).not.toMatch(/--uds/);
-
-    // Spawn ran the WRAPPED argv, shell:false, stdin piped (the liveness pipe reaches the worker through the wrapper on this path too).
-    const [scmd, sargs, sopts] = spawnMock.mock.calls[0] as [string, string[], { shell: boolean; stdio: unknown[] }];
-    expect(scmd).toBe("/bin/bash");
-    expect(sargs[0]).toBe("-c");
-    expect(sopts.shell).toBe(false);
-    expect(sopts.stdio).toEqual(["pipe", "pipe", "pipe", "ignore", "pipe", "pipe"]);
-
+    const env = (spawnMock.mock.lastCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+    if (stateDirectory) {
+      expect(mkdirMock).toHaveBeenCalledWith(stateDir, { mode: 0o700 });
+      expect(chmodSyncMock).toHaveBeenCalledWith(stateDir, 0o700);
+      expect(env?.[WORKER_STATE_DIR_ENV]).toBe(stateDir);
+    } else {
+      expect(mkdirMock).not.toHaveBeenCalled();
+      expect(env?.[WORKER_STATE_DIR_ENV]).toBeUndefined();
+    }
+    expect(spawnMock).toHaveBeenCalledWith(workerCommand(), ["--serve"], expect.objectContaining({
+      shell: false, stdio: ["pipe", "pipe", "pipe"],
+    }));
     expect(worker.control).toBe("output-only-v1");
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(true);
-    const cap = resolveReviewerSandboxCapability("plugin", "index_search", undefined, "embed", "local-indexer");
-    expect(cap.kind).toBe("asrt");
-    expect(cap.reason).toContain("plugin worker 'local-indexer/embed' ASRT-wrapped");
     worker.stop();
-    expect(egressInvocationOwner(commandId)).toBeDefined();
     child.emit("exit", 0, null);
-    expect(egressInvocationOwner(commandId)).toBeUndefined();
-  });
-
-  it("allocates no state dir and names none when the spec does not ask for one", async () => {
-    setProcessPlatform("darwin");
-    gateActive = true;
-    wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "wrapped"], env: { ...process.env } });
-    let capturedEnv: NodeJS.ProcessEnv = {};
-    spawnMock.mockImplementationOnce((_c, _a, opts) => {
-      capturedEnv = (opts as { env: NodeJS.ProcessEnv }).env;
-      return new StubWorkerChild();
-    });
-
-    await spawnWorker(workerOptions());
-
-    expect(mkdirMock).not.toHaveBeenCalled();
-    const [, options] = wrapWorkerCommandMock.mock.calls[0] as [string, { filesystem: { allowWrite: string[] } }];
-    expect(options.filesystem.allowWrite.some((path) => path.includes(join("local-indexer", "workers")))).toBe(false);
-    expect(capturedEnv[WORKER_STATE_DIR_ENV]).toBeUndefined();
   });
 
   it("refuses a spec that sets the state-dir variable itself: the host alone names that directory", async () => {
@@ -672,7 +434,6 @@ describe("spawnWorker — a symlinked state directory", () => {
     await expect(spawnWorker(workerOptions({ stateDirectory: true })))
       .rejects.toThrow(/refusing symlinked worker state directory/);
     expect(chmodSyncMock).not.toHaveBeenCalled();
-    expect(wrapWorkerCommandMock).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
   });
 });
@@ -736,120 +497,9 @@ describe("spawnWorker — control mode", () => {
   });
 });
 
-describe("spawnWorker — gate ON (linux)", () => {
-  it("does not report plugin workers stopped until their process exits", async () => {
-    setProcessPlatform("linux");
-    gateActive = true;
-    wrapWorkerCommandMock.mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "wrapped"], env: { ...process.env } });
-    const child = new StubWorkerChild();
-    spawnMock.mockReturnValueOnce(child);
-    const worker = await spawnWorker({ pluginId: "sandbox-candidate", workerId: "index", command: workerCommand(), control: "output-only-v1" });
-    let completed = false;
-    const waiting = waitForPluginWorkersStopped("sandbox-candidate").then(() => { completed = true; });
-    worker.stop();
-    await Promise.resolve();
-    expect(completed).toBe(false);
-    child.emit("exit", 0, null);
-    await waiting;
-    expect(completed).toBe(true);
-  });
-
-  it("wraps with the FS jail only and registers no socket (no per-command UDS option)", async () => {
-    setProcessPlatform("linux");
-    gateActive = true;
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
-    spawnMock.mockReturnValueOnce(new StubWorkerChild());
-
-    await spawnWorker(workerOptions());
-
-    expect(registerUdsMock).not.toHaveBeenCalled();
-    const [, options] = wrapWorkerCommandMock.mock.calls[0] as [
-      string,
-      { allowUnixSocketPath?: string; allowAllUnixSockets?: boolean },
-    ];
-    expect(options.allowUnixSocketPath).toBeUndefined();
-    expect(options.allowAllUnixSockets).toBeUndefined();
-  });
-});
-
-// Idempotent any-exit cleanup
-
-describe("spawnWorker — idempotent any-exit cleanup", () => {
-  it("unmarks the worker + cleans up ONCE on child exit, then reviewer is none", async () => {
-    setProcessPlatform("darwin");
-    gateActive = true;
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "darwin",
-      reason: "ASRT active",
-      confines: { filesystem: true, process: true, network: true },
-    });
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
-    const child = new StubWorkerChild();
-    spawnMock.mockReturnValueOnce(child);
-
-    const worker = await spawnWorker(workerOptions());
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(true);
-
-    // Child dies unexpectedly → exit fires cleanup.
-    child.emit("exit", 1, null);
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(false);
-    expect(cleanupMock).toHaveBeenCalledTimes(1);
-    // There is no socket allow to release.
-    expect(unregisterUdsMock).not.toHaveBeenCalled();
-    // Reviewer falls back to none (no stale asrt) after the worker is gone.
-    expect(resolveReviewerSandboxCapability("plugin", "index_search", undefined, "embed", "local-indexer").kind).toBe("none");
-
-    // stop after exit must NOT double-run cleanup.
-    worker.stop();
-    expect(cleanupMock).toHaveBeenCalledTimes(1);
-    expect(unregisterUdsMock).not.toHaveBeenCalled();
-  });
-
-  it("stop() retains confinement and HOME ownership until exit", async () => {
-    setProcessPlatform("linux");
-    gateActive = true;
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
-    const child = new StubWorkerChild();
-    spawnMock.mockReturnValueOnce(child);
-
-    const worker = await spawnWorker(workerOptions());
-
-    worker.stop();
-    expect(cleanupMock).not.toHaveBeenCalled();
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(true);
-    expect(sandboxHomeCleanupMock).not.toHaveBeenCalled();
-
-    child.emit("exit", 0, "SIGTERM");
-    expect(cleanupMock).toHaveBeenCalledTimes(1);
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(false);
-    expect(sandboxHomeCleanupMock).toHaveBeenCalledTimes(1);
-  });
-
+describe("spawnWorker — ordinary output and lifecycle", () => {
   it("onExit forwards the child's exit (code + signal) to the consumer", async () => {
     setProcessPlatform("darwin");
-    gateActive = true;
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "darwin",
-      reason: "ASRT active",
-      confines: { filesystem: true, process: true, network: true },
-    });
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
 
@@ -866,18 +516,6 @@ describe("spawnWorker — idempotent any-exit cleanup", () => {
 
   it("replays output and exit that happened before the consumer subscribed", async () => {
     setProcessPlatform("darwin");
-    gateActive = true;
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "darwin",
-      reason: "ASRT active",
-      confines: { filesystem: true, process: true, network: true },
-    });
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
 
@@ -984,18 +622,6 @@ describe("spawnWorker — idempotent any-exit cleanup", () => {
     ["events", () => Array.from({ length: 257 }, () => Buffer.from("x"))],
   ])("refuses a pre-listener stdout backlog past the %s bound", async (_name, chunks) => {
     setProcessPlatform("darwin");
-    gateActive = true;
-    setActiveSandboxCapability({
-      kind: "asrt",
-      confidence: "verified",
-      platform: "darwin",
-      reason: "ASRT active",
-      confines: { filesystem: true, process: true, network: true },
-    });
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
     const child = new StubWorkerChild();
     spawnMock.mockReturnValueOnce(child);
 
@@ -1004,76 +630,6 @@ describe("spawnWorker — idempotent any-exit cleanup", () => {
 
     expect(() => worker.onStdout(() => {})).toThrow(/pre-listener buffer/);
     expect(child.killCalls).toHaveLength(1);
-  });
-
-  it("keeps a live worker confined when a process operation emits error", async () => {
-    setProcessPlatform("darwin");
-    gateActive = true;
-    wrapWorkerCommandMock.mockResolvedValueOnce({
-      argv: ["/bin/bash", "-c", "wrapped"],
-      env: { ...process.env },
-    });
-    const child = new StubWorkerChild();
-    spawnMock.mockReturnValueOnce(child);
-
-    await spawnWorker(workerOptions());
-
-    child.emit("error", new Error("kill failed"));
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(true);
-    expect(cleanupMock).not.toHaveBeenCalled();
-    expect(sandboxHomeCleanupMock).not.toHaveBeenCalled();
-
-    child.emit("close", null, null);
-    expect(isPluginWorkerWrapped("local-indexer", "embed")).toBe(false);
-    expect(cleanupMock).toHaveBeenCalledTimes(1);
-    expect(sandboxHomeCleanupMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("rejects a same-key replacement until the old wrapped worker exits", async () => {
-    setProcessPlatform("darwin");
-    gateActive = true;
-    wrapWorkerCommandMock
-      .mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "old"], env: { ...process.env } })
-      .mockResolvedValueOnce({ argv: ["/bin/bash", "-c", "replacement"], env: { ...process.env } });
-    const oldChild = new StubWorkerChild();
-    const replacementChild = new StubWorkerChild();
-    spawnMock.mockReturnValueOnce(oldChild).mockReturnValueOnce(replacementChild);
-    const spec = workerOptions();
-
-    const oldWorker = await spawnWorker(spec);
-    const dispatcher = new HostApiDispatcher({
-      pluginId: spec.pluginId,
-      isActive: () => true,
-      notifications: { deliver: () => {} },
-      reportUnknownField: () => {},
-      table: {
-        ...HOSTAPI_DISPATCH_TABLE,
-        spawnWorker: defineHostApiPath("spawnWorker", async () => {
-          await spawnWorker(spec);
-          throw new Error("reservation unexpectedly succeeded");
-        }),
-      },
-    });
-    const expectConflict = async () => {
-      const reply = await dispatcher.handle(hostApiRequest("spawnWorker", [{
-        workerId: spec.workerId, command: spec.command, control: spec.control,
-      }]));
-      expect(() => settleHostApiReply(reply)).toThrow(PluginHostApiError);
-      expect(() => settleHostApiReply(reply)).toThrow(expect.objectContaining({
-        code: "worker-already-running",
-        message: `[worker-spawn] worker ${spec.pluginId}/${spec.workerId} is already running or stopping`,
-      }));
-    };
-    await expectConflict();
-    oldWorker.stop();
-    await expectConflict();
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-
-    oldChild.emit("exit", 0, "SIGTERM");
-    const replacement = await spawnWorker(spec);
-    expect(replacement.pid).toBe(replacementChild.pid);
-    expect(spawnMock).toHaveBeenCalledTimes(2);
-    replacementChild.emit("exit", 0, null);
   });
 
   it("keeps unclassified worker failures opaque to the plugin", async () => {
@@ -1098,7 +654,6 @@ describe("spawnWorker — idempotent any-exit cleanup", () => {
   });
 });
 
-// Windows + gate ON → holder ACL grant + srt-win wrapped TCP ─
 
 it("refuses a Windows worker on a stale confinement gate before any spawn", async () => {
   setProcessPlatform("win32");

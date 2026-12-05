@@ -41,7 +41,6 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
  */
 
 import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
-import { assertSrtWinSpawnIntegrity, srtWinSpawnEnvironment } from "../permissions/srt-win-integrity.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve as pathResolve, win32 as win32Path } from "node:path";
@@ -60,8 +59,8 @@ import {
   type ToolExecutionContext,
   type ToolExecutionResult,
 } from "./base.js";
-import { buildHostShellChildEnv, buildSafeChildEnv, buildSandboxedChildEnv } from "./safe-env.js";
-import { assertPreparedShellAvailable, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, preparedSandboxBootstrap, preparedSandboxEnvironment, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
+import { buildHostShellChildEnv, buildSafeChildEnv } from "./safe-env.js";
+import { assertPreparedShellAvailable, prepareShellInvocation, matchesPreparedShellInvocation, preparedShellFacts, preparedShellToolUseId, preparedShellCommand, preparedShellCwdProbe, bindPreparedShellExecutableReadPaths, preparedShellExecutableReadPaths, disposePreparedShellInvocation, claimPreparedShellInvocation, transferPreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { POWER_SHELL_AST_PARSER, normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -93,18 +92,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
-import {
-  wrapToolCommand,
-  PosixShellPlanRequiredError,
-  annotateWithSandboxViolations,
-  filesystemSandboxBlockForCommand,
-  cleanupAsrtSandboxAfterCommand,
-  getBuiltinShellReadPolicy,
-  getDefaultSensitiveWriteDenyEntries,
-  getDefaultSensitiveWriteDenyPaths,
-  runWithSandboxWritePreflight,
-  type SandboxWrapResult,
-} from "../permissions/asrt-sandbox.js";
+import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
@@ -2945,32 +2933,6 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   return refusal === undefined ? { result, refused: false, observation: leases.at(-1) } : { result: refusal, refused: true };
 }
 
-/**
- * Execute a shell command under the ASRT (Anthropic sandbox-runtime) sandbox.
- *
- * ASRT does not spawn the workload: {@link wrapToolCommand} returns the
- * `{ argv, env }` for the OS-confined wrapper (macOS Seatbelt profile, Linux
- * bwrap+seccomp) and the host spawns it here with `shell: false` (the wrapper
- * argv already contains the shell invocation; a second shell would double-parse
- * the command). Windows ASRT is not shell-contained and cannot accept the
- * per-exec allowRead/allowWrite grants this path needs, so executeTyped refuses
- * before reaching this function on win32. After exit,
- * {@link cleanupAsrtSandboxAfterCommand} releases the per-command proxy/helper
- * state.
- *
- * Filesystem jail (per-command, trust-safe — see asrt-sandbox.PerCommandFilesystem):
- *   - `allowWrite: writePaths` — the namespace-scoped write-jail derived by
- *     {@link ../permissions/sandbox-write-jail.js deriveSandboxWritePaths}
- *     (owner plugin sandbox root ∪ allowed directories), NOT the bare cwd.
- *     On Linux the wrap withholds a root under a protected read deny, because
- *     a bubblewrap write bind would reopen the deny
- *     (asrt-sandbox.ts buildPerCommandSandboxCustomConfig).
- * Reads retain the sensitive and private-session floors; other files are
- * broadly readable. The invocation's own proxy listener applies domain grants
- * or asks the host approval callback for an unknown destination.
- *
- * @internal — only exported for testing.
- */
 async function refreshShellRemoteAuthority(): Promise<void> {
   const gate = currentEffectGateContext();
   if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
@@ -2996,19 +2958,6 @@ function ambientShellEgressContext(): ShellEgressContext {
   };
 }
 
-async function annotateSandboxCommandResult(
-  commandId: string, wrapped: SandboxWrapResult, text: string, command: string, terminated: boolean,
-  policyNotices: readonly string[] = [],
-): Promise<{ output: string; sandboxCleanupFailed: boolean }> {
-  const outcome = wrapped.cleanupCompleted && !terminated
-    ? { failure: t("sandboxPolicy.cleanupPending") }
-    : await wrapped.cleanupCompleted;
-  const notices = [...policyNotices, ...(wrapped.notices ?? []), ...(outcome?.notice ? [outcome.notice] : []), ...(outcome?.failure ? [outcome.failure] : [])];
-  return {
-    output: await annotateWithSandboxViolations(commandId, text, command, notices),
-    sandboxCleanupFailed: outcome?.failure !== undefined,
-  };
-}
 
 // Failure text copied into a result or log: at most four messages from up to two aggregate levels, each redacted and cut to 500 bytes.
 // A message too long to redact whole is left out, since a cut could split what a redactor must see whole.
@@ -3137,13 +3086,6 @@ function carrySandboxBlock<T extends object>(source: object, target: T): T {
   return target;
 }
 
-async function attachFilesystemBlock(result: SpawnResult, commandId: string, command: string, cwd: string): Promise<SpawnResult> {
-  const block = await filesystemSandboxBlockForCommand(commandId, command, cwd);
-  if (block !== undefined) attachSandboxBlock(result, block);
-  return result;
-}
-
-// Release failures make the result an error, like an ASRT cleanup failure.
 function withReleaseFailures<T extends ToolExecutionResult>(result: T, failures: readonly unknown[], systemErrors: SystemErrorText = "shown"): T {
   if (failures.length === 0) return result;
   return carrySandboxBlock(result, {
@@ -3474,9 +3416,6 @@ async function runPosixContainerShell(input: {
           metadata: { ...artifact, returncode: exit.code, timedOut: exit.timedOut, sandboxed: true,
             ...(exit.cancelled ? { aborted: true } : {}) },
         };
-        if (!interrupted && exit.code !== null && exit.code !== 0) {
-          result = await attachFilesystemBlock(result, egress.token, input.command, input.cwd);
-        }
       }
     } catch (error) {
       lifecycle.revoke();
@@ -3529,7 +3468,7 @@ export async function spawnWithSandbox(
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
-  waitForClose = false,
+  _waitForClose = false,
   sessionId?: string,
   spawnAuthorization?: HostShellSpawnAuthorization,
   suppliedPlan?: HostShellExecutionPlan,
@@ -3539,13 +3478,20 @@ export async function spawnWithSandbox(
   const releaseClaim = claimPreparedShellInvocation(prepared);
   let cwdHold: HostShellSpawnDirectoryHold | undefined;
   try {
-  signal?.throwIfAborted();
-  const directoryHold = await holdHostShellSpawnDirectory(spawnAuthorization).catch(directoryHoldRefusal);
-  if (directoryHold instanceof HostShellDirectoryHoldError) return { output: `spawn failed: ${directoryHold.message}`, isError: true, metadata: {} };
-  cwdHold = directoryHold;
-  const { shell, homePath, hostHome: home, environment } = preparedShellCommand(prepared);
-  if (!homePath) throw new Error("Sandbox shell preparation has no owned HOME");
-  if (suppliedPlan !== undefined && (plan.platform === "darwin" || plan.platform === "linux") && plan.substrate === "mxc") {
+    signal?.throwIfAborted();
+    if (suppliedPlan === undefined || plan.substrate !== "mxc" || (plan.platform !== "linux" && plan.platform !== "darwin")) {
+      return {
+        output: t(plan.platform === "linux" ? "sandboxPolicy.linuxContainerShellRefused" : "sandboxPolicy.containerShellRefused",
+          { reason: "POSIX container shell route is unavailable" }),
+        isError: true,
+        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
+      };
+    }
+    const directoryHold = await holdHostShellSpawnDirectory(spawnAuthorization).catch(directoryHoldRefusal);
+    if (directoryHold instanceof HostShellDirectoryHoldError) return { output: `spawn failed: ${directoryHold.message}`, isError: true, metadata: {} };
+    cwdHold = directoryHold;
+    const { shell, homePath, environment } = preparedShellCommand(prepared);
+    if (!homePath) throw new Error("Sandbox shell preparation has no owned HOME");
     const { argv, probe } = preparedShellCwdProbe(prepared);
     return await runPosixContainerShell({
       command, plan, commandLine: `exec ${[shell.cmd, ...argv].map(shellQuote).join(" ")}`, cwd: resolvedCwd,
@@ -3554,221 +3500,6 @@ export async function spawnWithSandbox(
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,
       ...(background === undefined ? {} : { background, transferPreparation: () => transferPreparedShellInvocation(prepared) }),
     });
-  }
-  const timeoutSeconds = requestedTimeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS;
-  // Compose broad reads while retaining protected paths and private sessions.
-  const sandboxWritePaths = [...writePaths, homePath];
-  // One Ave home boundary snapshot serves this command's read policy and its wrap.
-  const boundarySnapshot = createAveHomeBoundarySnapshot(sessionId);
-  const { allowRead, denyRead, floorPierces, policyNotices } = getBuiltinShellReadPolicy(
-    [resolvedCwd, ...sandboxWritePaths, ...preparedShellExecutableReadPaths(prepared)], home, homePath, boundarySnapshot,
-  );
-  const abortController = new AbortController();
-  const wrapAbortSignal = signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal;
-  const egress = openEgressInvocation(
-    { kind: "shell", toolName: "bash", toolUseId: preparedShellToolUseId(prepared), context: ambientShellEgressContext() },
-    { abortSignal: wrapAbortSignal },
-  );
-  let wrapped: SandboxWrapResult;
-  try {
-    const binShell = shell.cmd;
-    wrapped = await runWithSandboxWritePreflight(wrapAbortSignal, () => wrapToolCommand(preparedSandboxBootstrap(prepared, { cwdProbe: true }), {
-      filesystem: {
-        allowWrite: sandboxWritePaths,
-        allowRead,
-        denyRead,
-        denyWrite: getDefaultSensitiveWriteDenyEntries(),
-        floorPierces,
-      },
-      boundarySnapshot,
-      abortSignal: wrapAbortSignal,
-      commandId: egress.token,
-      denyUnixSockets: true,
-      binShell,
-    }));
-  } catch (err) {
-    const released = await runReleaseSteps([() => egress.release()]);
-    if (err instanceof PosixShellPlanRequiredError) {
-      logReleaseFailures("tool:bash:asrt", released);
-      throw err;
-    }
-    return withReleaseFailures({
-      output: `spawn failed: ${(err as Error).message}`,
-      isError: true,
-      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-    }, released);
-  }
-
-  const [cmd, ...args] = wrapped.argv;
-  if (signal?.aborted) {
-    const released = await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]);
-    const annotated = await annotateSandboxCommandResult(egress.token, wrapped, "Shell command cancelled.", command, true, policyNotices);
-    const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-    return withReleaseFailures({ output: annotated.output, isError: true, metadata: { ...cleanupMetadata, aborted: true, sandboxed: false } }, released);
-  }
-  if (cmd === undefined) {
-    const released = await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]);
-    const annotated = await annotateSandboxCommandResult(egress.token, wrapped, "spawn failed: ASRT returned an empty argv", command, true, policyNotices);
-    const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-    return withReleaseFailures({
-      output: annotated.output,
-      isError: true,
-      metadata: { ...cleanupMetadata, sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-    }, released);
-  }
-
-  // Per-platform env: on win32 ASRT returns a REAL env carrying the proxy
-  // set (srt-win's own; its child gets only the variables its argv names, and
-  // srtWinSpawnEnvironment gives srt-win the host's state location; on mac/linux
-  // `wrapped.env` IS process.env).
-  // buildSandboxedChildEnv composes the SAME secret-stripped result on both: the
-  // safe whitelist baseline + ONLY the allow-listed proxy/CA/SANDBOX_RUNTIME
-  // keys ASRT set/changed. So the Windows proxy set is propagated (the "spread")
-  // while mac/linux gains nothing extra, and host secrets stay stripped on both.
-  const gate = currentEffectGateContext();
-  if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) {
-    await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]);
-    throw new Error("remote-controller-revoked");
-  }
-  const childEnv = preparedSandboxEnvironment(prepared, wrapped.env);
-  let observation: AgentTerminalObservationLease | undefined;
-  try {
-    observation = startShellObservation(command, resolvedCwd, egress.token);
-  } catch (error) {
-    observation?.finish({ kind: "not-run", reason: "container-refused" });
-    logReleaseFailures("tool:bash:asrt", await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]));
-    throw error;
-  }
-
-  return await new Promise<SpawnResult>((resolveResult, rejectResult) => {
-    // CRITICAL: shell:false — the wrapper argv is the literal program+args; a
-    // shell here would re-parse and break quoting / inject a second shell.
-    let child: PipedChild | undefined;
-    let held: HeldWindowsRun | undefined;
-    try {
-      if (!isRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
-      assertManagedChildProcessAdmissionOpen("tool:bash:asrt");
-      assertSrtWinSpawnIntegrity(cmd);
-      assertHostShellSpawnDirectory(spawnAuthorization);
-      directoryHold.assertHeld();
-      const target = directoryHold.command(cmd, args);
-      if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      child = spawn(target.executable, target.args, {
-        windowsHide: true,
-        detached: process.platform !== "win32",
-        cwd: resolvedCwd,
-        stdio: directoryHold.stdio ?? ["ignore", "pipe", "pipe"],
-        shell: false,
-        env: srtWinSpawnEnvironment(cmd, childEnv),
-      }) as PipedChild;
-      held = bindForegroundShellHold(directoryHold, child, sessionId);
-    } catch (err) {
-      observation?.finish(shellProcessOutcome(child, "container-refused", { exitCode: null, status: "failed" }));
-      if (err instanceof ConversationShellRouteChangedError) {
-        void runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]).then(released => {
-          logReleaseFailures("tool:bash:asrt", released);
-          rejectResult(err);
-        }, rejectResult);
-        return;
-      }
-      void (async () => {
-        const released = await runReleaseSteps([() => egress.release(), () => cleanupAsrtSandboxAfterCommand()]);
-        const annotated = await annotateSandboxCommandResult(egress.token, wrapped, `spawn failed: ${(err as Error).message}`, command, true, policyNotices);
-        const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-        resolveResult(withReleaseFailures({
-          output: annotated.output,
-          isError: true,
-          metadata: { ...cleanupMetadata, sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-        }, released));
-      })().catch(finalizationFault("tool:bash:asrt", resolveResult));
-      return;
-    }
-    const closed = checkedShellClose(child, waitForClose, held);
-    const cleanupPreparedAfterTermination = transferPreparedShellInvocation(prepared);
-    if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:bash:asrt" });
-    // Detached, the child leads its own process group: the sandbox keeps the
-    // ended invocation's listener port while anything in that group lives.
-    if (process.platform !== "win32" && child.pid !== undefined) egress.noteProcessGroup(child.pid);
-
-    const outputCollector = createOutputCollector(child, {
-      captureFactory: outputCaptureFactory,
-      cwdProbe: preparedShellCwdProbe(prepared).probe,
-      progress,
-      observation,
-    });
-    child.stdout.on("data", outputCollector.collect);
-    child.stderr.on("data", outputCollector.collectStderr);
-
-    let settled = false;
-
-    let lifecycleCleaned = false;
-    const cleanupAfterTermination = async (): Promise<unknown[]> => {
-      if (lifecycleCleaned) return [];
-      // A verdict means the hold was released, which leaves nothing of the run alive.
-      if (held === undefined && child.pid !== undefined && child.exitCode === null && child.signalCode === null) return [];
-      lifecycleCleaned = true;
-      return await runReleaseSteps([() => egress.release(), cleanupPreparedAfterTermination, () => cleanupAsrtSandboxAfterCommand()]);
-    };
-    const lifetime = watchShellLifetime(child, timeoutSeconds, signal, () => abortController.abort(), held);
-
-    const finish = async (code: number | null, signal: NodeJS.Signals | null = null, pin?: WindowsHoldVerdict): Promise<void> => {
-      if (closed !== undefined) await closed;
-      if (lifetime.termination) await lifetime.termination;
-      const released = await cleanupAfterTermination();
-      lifetime.dispose();
-      if (settled) {
-        logReleaseFailures("tool:bash:asrt", released);
-        return;
-      }
-      settled = true;
-      const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
-      // Per-command cleanup (proxy/helper state) after the wrapped command ends.
-      const { output: formatted, sandboxCleanupFailed } = await annotateSandboxCommandResult(egress.token, wrapped, lifetime.output(outputCollector.format(
-        lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
-      )), command, lifecycleCleaned, policyNotices);
-      outputCollector.finishObservation(shellProcessOutcome(child, "container-refused", observedShellExit(code, signal, lifetime, sandboxCleanupFailed || failedPin(pin))));
-      if (lifetime.timedOut) {
-        resolveResult(withCwdPinOutcome(withReleaseFailures({
-          output: formatTimeoutOutput(formatted, command, timeoutSeconds),
-          isError: true,
-          metadata: { ...artifactMetadata, ...lifetime.metadata(), ...commandExitMetadata(code, pin), timedOut: true, sandboxed: true,
-            ...(sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {}) },
-        }, released), pin, true));
-      } else {
-        const result = withCwdPinOutcome(withReleaseFailures({
-          output: formatted,
-          isError: lifetime.aborted || code !== 0 || sandboxCleanupFailed,
-          metadata: { ...artifactMetadata, ...lifetime.metadata(), ...commandExitMetadata(code, pin), sandboxed: true,
-            ...(sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {}) },
-          ...reportedHostCwd(shell, lifetime.aborted ? undefined : outputCollector.reportedCwd()),
-        }, released), pin, lifetime.aborted);
-        resolveResult(!lifetime.aborted && code !== null && code !== 0
-          ? await attachFilesystemBlock(result, egress.token, command, resolvedCwd) : result);
-      }
-    };
-    const finishFailedObservation = () => outputCollector.finishObservation(shellProcessOutcome(child, "container-refused", { exitCode: null, status: "failed" }));
-    const fault = finalizationFault("tool:bash:asrt", resolveResult, "", () => held, finishFailedObservation);
-
-    onShellEnd(child, lifetime, held, finish, (err, pin) => {
-      void (async () => {
-        if (closed !== undefined) await closed;
-        if (settled) return;
-        settled = true;
-        const artifactMetadata = await outputCollector.finish(true);
-        // Node can emit `error` for a failed process operation while the child
-        // remains alive. The later `close` event owns ASRT/HOME finalization.
-        const released = await cleanupAfterTermination();
-        const annotated = await annotateSandboxCommandResult(egress.token, wrapped, `spawn failed: ${err.message}`, command, lifecycleCleaned, policyNotices);
-        finishFailedObservation();
-        const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-        resolveResult(withReleaseFailures(withCwdPinOutcome({
-          output: annotated.output,
-          isError: true,
-          metadata: { ...artifactMetadata, ...cleanupMetadata, sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-        }, pin, true), released));
-      })().catch(fault);
-    }, fault);
-  });
   } finally { releaseClaim(); await cwdHold?.dispose(); }
 }
 
@@ -5118,10 +4849,17 @@ async function spawnPowerShellWithSandbox(
   verified?: VerifiedPowerShellExecution,
   sessionId?: string,
   spawnAuthorization: HostShellSpawnAuthorization | undefined = undefined,
-  commandReadPaths: readonly string[] = [],
-  workbookIdentity?: string,
+  _commandReadPaths: readonly string[] = [],
+  _workbookIdentity?: string,
 ): Promise<ToolExecutionResult> {
-  const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
+  if (plan.substrate !== "mxc" || (plan.platform !== "linux" && plan.platform !== "darwin")) {
+    return {
+      output: t(plan.platform === "linux" ? "sandboxPolicy.linuxContainerShellRefused" : "sandboxPolicy.containerShellRefused",
+        { reason: "POSIX container shell route is unavailable" }),
+      isError: true,
+      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
+    };
+  }
   signal?.throwIfAborted();
   const cwdHold = await holdHostShellSpawnDirectory(spawnAuthorization).catch(directoryHoldRefusal);
   if (cwdHold instanceof HostShellDirectoryHoldError) return { output: `PowerShell spawn failed: ${cwdHold.message}`, isError: true };
@@ -5139,224 +4877,20 @@ async function spawnPowerShellWithSandbox(
       metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
     };
   }
-  const isWindows = process.platform === "win32";
   let powerShellLaunch: ReturnType<typeof preparePowerShellLaunch>;
   try { powerShellLaunch = preparePowerShellLaunch(verified?.command ?? command, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env })), sandboxHome); }
   catch (error) { sandboxHome.cleanup(); throw error; }
-  const sandboxCommand = isWindows ? powerShellLaunch.args.at(-1)!
-    : [executable, ...powerShellLaunch.args].map(posixSingleQuote).join(" ");
-  if ((plan.platform === "darwin" || plan.platform === "linux") && plan.substrate === "mxc") {
-    try {
-      return await runPosixContainerShell({
-        command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
-        readPaths: [executable, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])],
-        homePath: sandboxHome.path, env: powerShellExecutionEnvironment(verified, powerShellLaunch.env),
-        timeoutSeconds, toolName: "powershell", toolUseId, sessionId, signal, outputCaptureFactory, progress, spawnAuthorization,
-      });
-    } finally {
-      sandboxHome.cleanup();
-    }
-  }
-  const binShell = isWindows
-    ? { exe: executable, args: powerShellLaunch.args.slice(0, -1) } : undefined;
-
-  const home = getPolicyHome();
-  const sandboxWritePaths = [...writePaths, sandboxHome.path];
-  const boundarySnapshot = createAveHomeBoundarySnapshot(sessionId);
-  const { allowRead, denyRead, floorPierces, withheldSessionReadRoot, policyNotices: readNotices } = getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])], home, sandboxHome.path, boundarySnapshot);
-  const policyNotices = [...readNotices, ...savedSessionReadNotices(withheldSessionReadRoot, commandReadPaths)];
-  const abortController = new AbortController();
-  const wrapAbortSignal = signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal;
-  const egress = openEgressInvocation(
-    { kind: "shell", toolName: "powershell", toolUseId, context: ambientShellEgressContext() },
-    { abortSignal: wrapAbortSignal },
-  );
-  let wrapped: SandboxWrapResult;
+  const sandboxCommand = [executable, ...powerShellLaunch.args].map(posixSingleQuote).join(" ");
   try {
-    wrapped = await runWithSandboxWritePreflight(wrapAbortSignal, () => wrapToolCommand(sandboxCommand, {
-      filesystem: {
-        allowWrite: sandboxWritePaths,
-        allowRead,
-        denyRead,
-        denyWrite: getDefaultSensitiveWriteDenyEntries(),
-        floorPierces,
-      },
-      boundarySnapshot,
-      abortSignal: wrapAbortSignal,
-      commandId: egress.token,
-      denyUnixSockets: true,
-      ...(binShell !== undefined ? { binShell } : {}),
-    }));
-  } catch (err) {
-    return withReleaseFailures({
-      output: `PowerShell spawn failed: ${(err as Error).message}`,
-      isError: true,
-      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-    }, await runReleaseSteps([() => egress.release(), () => sandboxHome.cleanup()]));
+    return await runPosixContainerShell({
+      command, plan, commandLine: `exec ${sandboxCommand}`, cwd, writePaths,
+      readPaths: [executable, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])],
+      homePath: sandboxHome.path, env: powerShellExecutionEnvironment(verified, powerShellLaunch.env),
+      timeoutSeconds, toolName: "powershell", toolUseId, sessionId, signal, outputCaptureFactory, progress, spawnAuthorization,
+    });
+  } finally {
+    sandboxHome.cleanup();
   }
-
-  const releaseSandboxResources = (): Promise<unknown[]> =>
-    runReleaseSteps([() => egress.release(), () => sandboxHome.cleanup(), () => cleanupAsrtSandboxAfterCommand()]);
-  const [cmd, ...args] = wrapped.argv;
-  if (signal?.aborted) {
-    const released = await releaseSandboxResources();
-    const annotated = await annotateSandboxCommandResult(egress.token, wrapped, "Shell command cancelled.", command, true, policyNotices);
-    const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-    return withReleaseFailures({ output: annotated.output, isError: true, metadata: { ...cleanupMetadata, aborted: true, sandboxed: false } }, released);
-  }
-  if (cmd === undefined) {
-    const released = await releaseSandboxResources();
-    const annotated = await annotateSandboxCommandResult(egress.token, wrapped, "PowerShell spawn failed: ASRT returned an empty argv", command, true, policyNotices);
-    const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-    return withReleaseFailures({
-      output: annotated.output,
-      isError: true,
-      metadata: { ...cleanupMetadata, sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-    }, released);
-  }
-
-  // Per-platform env: on win32 ASRT returns a REAL env carrying the proxy
-  // set (srt-win's own; its child gets only the variables its argv names, and
-  // srtWinSpawnEnvironment gives srt-win the host's state location). On
-  // mac/linux `wrapped.env` IS process.env (the proxy is in the wrapped command
-  // string). Either way buildSandboxedChildEnv composes the SAME secret-stripped
-  // result: it starts from the safe whitelist baseline and overlays ONLY the
-  // allow-listed proxy/CA/SANDBOX_RUNTIME keys ASRT set/changed — so on win32
-  // the proxy set is propagated (the "spread") and on mac/linux nothing extra
-  // leaks (ASRT changed nothing in process.env). Secrets stay stripped on both.
-  const gate = currentEffectGateContext();
-  if (!await refreshRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) {
-    await releaseSandboxResources();
-    throw new Error("remote-controller-revoked");
-  }
-  const childEnv = powerShellExecutionEnvironment(verified, buildSandboxedChildEnv(wrapped.env, { ...sandboxHome.env,
-    XDG_CONFIG_HOME: powerShellLaunch.env.XDG_CONFIG_HOME!, PSModulePath: powerShellLaunch.env.PSModulePath!,
-  }), workbookIdentity);
-  let observation: AgentTerminalObservationLease | undefined;
-  try {
-    observation = startShellObservation(command, cwd, egress.token);
-  } catch (error) {
-    observation?.finish({ kind: "not-run", reason: "container-refused" });
-    logReleaseFailures("tool:powershell:asrt", await releaseSandboxResources());
-    throw error;
-  }
-
-  return await new Promise<ToolExecutionResult>((resolveResult, rejectResult) => {
-    let child: PipedChild | undefined;
-    let held: HeldWindowsRun | undefined;
-    try {
-      if (!isRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
-      assertManagedChildProcessAdmissionOpen("tool:powershell:asrt");
-      assertSrtWinSpawnIntegrity(cmd);
-      assertHostShellSpawnDirectory(spawnAuthorization);
-      cwdHold.assertHeld();
-      const target = cwdHold.command(cmd, args);
-      if (authorizeShellStart(plan) === "route-changed") throw new ConversationShellRouteChangedError();
-      child = spawn(target.executable, target.args, {
-        windowsHide: true,
-        detached: process.platform !== "win32",
-        cwd,
-        stdio: cwdHold.stdio ?? ["ignore", "pipe", "pipe"],
-        shell: false,
-        env: srtWinSpawnEnvironment(cmd, childEnv),
-      }) as PipedChild;
-      held = bindForegroundShellHold(cwdHold, child, sessionId);
-    } catch (err) {
-      observation?.finish(shellProcessOutcome(child, "container-refused", { exitCode: null, status: "failed" }));
-      if (err instanceof ConversationShellRouteChangedError) {
-        void releaseSandboxResources().then(released => {
-          logReleaseFailures("tool:powershell:asrt", released);
-          rejectResult(err);
-        }, rejectResult);
-        return;
-      }
-      void (async () => {
-        const released = await releaseSandboxResources();
-        const annotated = await annotateSandboxCommandResult(egress.token, wrapped, `PowerShell spawn failed: ${(err as Error).message}`, command, true, policyNotices);
-        const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-        resolveResult(withReleaseFailures({
-          output: annotated.output,
-          isError: true,
-          metadata: { ...cleanupMetadata, sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-        }, released));
-      })().catch(finalizationFault("tool:powershell:asrt", resolveResult, "PowerShell "));
-      return;
-    }
-    const closed = checkedShellClose(child, waitForClose, held);
-    if (held === undefined) trackManagedChildProcess(child, { killProcessGroup: process.platform !== "win32", label: "tool:powershell:asrt" });
-    // Detached, the child leads its own process group: the sandbox keeps the
-    // ended invocation's listener port while anything in that group lives.
-    if (process.platform !== "win32" && child.pid !== undefined) egress.noteProcessGroup(child.pid);
-
-    const outputCollector = createOutputCollector(child, { captureFactory: outputCaptureFactory, progress, observation });
-    child.stdout.on("data", outputCollector.collect);
-    child.stderr.on("data", outputCollector.collectStderr);
-
-    let settled = false;
-
-    let lifecycleCleaned = false;
-    const cleanupAfterTermination = async (): Promise<unknown[]> => {
-      if (lifecycleCleaned) return [];
-      // A verdict means the hold was released, which leaves nothing of the run alive.
-      if (held === undefined && child.pid !== undefined && child.exitCode === null && child.signalCode === null) return [];
-      lifecycleCleaned = true;
-      return await releaseSandboxResources();
-    };
-    const lifetime = watchShellLifetime(child, timeoutSeconds, signal, () => abortController.abort(), held);
-
-    const finish = async (code: number | null, signal: NodeJS.Signals | null = null, pin?: WindowsHoldVerdict): Promise<void> => {
-      if (closed !== undefined) await closed;
-      if (lifetime.termination) await lifetime.termination;
-      const released = await cleanupAfterTermination();
-      lifetime.dispose();
-      if (settled) {
-        logReleaseFailures("tool:powershell:asrt", released);
-        return;
-      }
-      settled = true;
-      const artifactMetadata = await outputCollector.finish(lifetime.timedOut || lifetime.aborted || signal !== null);
-      const { output, sandboxCleanupFailed } = await annotateSandboxCommandResult(egress.token, wrapped, lifetime.output(outputCollector.format(
-        lifetime.timedOut || lifetime.aborted || failedPin(pin) ? undefined : { code, signal },
-      )), command, lifecycleCleaned, policyNotices);
-      outputCollector.finishObservation(shellProcessOutcome(child, "container-refused", observedShellExit(code, signal, lifetime, sandboxCleanupFailed || failedPin(pin))));
-      const result = withReleaseFailures({
-        output: lifetime.timedOut
-          ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${output}`
-          : output,
-        isError: lifetime.aborted || lifetime.timedOut || code !== 0 || sandboxCleanupFailed,
-        metadata: { ...artifactMetadata, ...lifetime.metadata(), ...commandExitMetadata(code, pin), timedOut: lifetime.timedOut, sandboxed: true,
-          ...(sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {}) },
-      }, released);
-      const pinned = withCwdPinOutcome(result, pin, lifetime.aborted || lifetime.timedOut);
-      resolveResult(!lifetime.aborted && !lifetime.timedOut && code !== null && code !== 0
-        ? await attachFilesystemBlock(pinned, egress.token, command, cwd) : pinned);
-    };
-    const finishFailedObservation = () => outputCollector.finishObservation(shellProcessOutcome(child, "container-refused", { exitCode: null, status: "failed" }));
-    const fault = finalizationFault("tool:powershell:asrt", resolveResult, "PowerShell ", () => held, finishFailedObservation);
-
-    onShellEnd(child, lifetime, held, finish, (err, pin) => {
-      void (async () => {
-        if (closed !== undefined) await closed;
-        if (settled) return;
-        settled = true;
-        const artifactMetadata = await outputCollector.finish(true);
-        // `error` may be a failed operation on a live process. The definitive
-        // `close` event retains ASRT/HOME cleanup ownership.
-        const released = await cleanupAfterTermination();
-        const annotated = await annotateSandboxCommandResult(egress.token, wrapped,
-          err && "code" in err && err.code === "ENOENT"
-            ? `PowerShell executable not found: ${executable}`
-            : `PowerShell spawn failed: ${err.message}`, command, lifecycleCleaned, policyNotices);
-        finishFailedObservation();
-        const cleanupMetadata = annotated.sandboxCleanupFailed ? { sandboxCleanupFailed: true } : {};
-        resolveResult(withReleaseFailures(withCwdPinOutcome({
-          output: annotated.output,
-          isError: true,
-          metadata: { ...artifactMetadata, ...cleanupMetadata, sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-        }, pin, true), released));
-      })().catch(fault);
-    }, fault);
-  });
   } finally { await cwdHold.dispose(); }
 }
 
@@ -5736,9 +5270,7 @@ async function spawnPowerShellInMxc(
           () => endObservation(shellProcessOutcome(spawned, "container-refused", observedShellExit(code, exitSignal, watch, failedPin(pin)))),
         ]);
         const pinned = withCwdPinOutcome(completed, pin, watch.aborted || watch.timedOut);
-        const result = parserResponse === undefined && !watch.aborted && !watch.timedOut && code !== null && code !== 0
-          ? await attachFilesystemBlock(pinned, egressToken, command, cwd) : pinned;
-        return release(() => result, failures);
+        return release(() => pinned, failures);
       });
     };
     if (run !== undefined) {

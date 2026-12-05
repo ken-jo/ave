@@ -276,7 +276,10 @@ it('keeps the container cleanup refusal when Cancel stops an active inference', 
   expect(release).toHaveBeenCalledOnce();
 });
 
-it.each([true, false])('drains container output queued before the exit frame (receipt: %s)', async receivedExit => {
+it.each([
+  { finish: 'cancel', receivedExit: true }, { finish: 'cancel', receivedExit: false },
+  { finish: 'result', receivedExit: true }, { finish: 'result', receivedExit: false },
+] as const)('drains container output after $finish (exit received: $receivedExit)', async ({ finish, receivedExit }) => {
   route.mockReturnValue('mxc');
   const writing = deferred<void>();
   const queuedOutput = deferred<void>();
@@ -307,18 +310,22 @@ it.each([true, false])('drains container output queued before the exit frame (re
   const onProgress = vi.fn();
   const confirmed = vi.fn();
   const lost = vi.fn();
+  const settled = vi.fn();
   const outcome = runInferenceChild(folder, TASK, controller.signal, onProgress, undefined, undefined,
-    () => ({ confirmed, lost })).catch((error: unknown) => error);
+    () => ({ confirmed, lost })).catch((error: unknown) => error).then(value => { settled(value); return value; });
 
   await writing.promise;
-  controller.abort();
+  if (finish === 'cancel') controller.abort();
+  else child.stdout.write('{"kind":"result","value":"embedded"}\n');
   await queuedOutput.promise;
+  expect(child.stdout.destroyed).toBe(false);
+  expect(settled).not.toHaveBeenCalled();
   expect(confirmed).not.toHaveBeenCalled();
   terminalFrame.resolve();
   const error = await outcome;
   expect(onProgress).not.toHaveBeenCalled();
   if (receivedExit) {
-    expect(error).toEqual(new Error('Memory worker cancelled'));
+    expect(error).toEqual(finish === 'result' ? 'embedded' : new Error('Memory worker cancelled'));
     expect(confirmed).toHaveBeenCalledOnce();
     expect(lost).not.toHaveBeenCalled();
   } else {
@@ -328,11 +335,15 @@ it.each([true, false])('drains container output queued before the exit frame (re
   }
 });
 
-it.each([true, false])('waits for direct child exit after Cancel (confirmed: %s)', async confirmed => {
+it.each([
+  { finish: 'cancel', confirmed: true }, { finish: 'cancel', confirmed: false },
+  { finish: 'result', confirmed: true }, { finish: 'result', confirmed: false },
+] as const)('waits for direct child exit after $finish (confirmed: $confirmed)', async ({ finish, confirmed }) => {
   route.mockReturnValue('unconfined');
   const stopped = deferred<void>();
+  const removed = deferred<void>();
   const { child } = serveReply(() => new Promise(() => {}));
-  const cleanup = vi.fn();
+  const cleanup = vi.fn(() => removed.promise);
   const onExitConfirmed = vi.fn();
   createHome.mockReturnValue({ env: {}, cleanup });
   child.kill.mockImplementation(() => { stopped.resolve(); return true; });
@@ -340,11 +351,12 @@ it.each([true, false])('waits for direct child exit after Cancel (confirmed: %s)
   const controller = new AbortController();
   const reply = vi.fn();
   const result = runInferenceChild(folder, TASK, controller.signal, undefined, undefined, undefined,
-    () => ({ confirmed: onExitConfirmed, lost: vi.fn() })).catch(reply);
+    () => ({ confirmed: onExitConfirmed, lost: vi.fn() })).then(reply, reply);
   await vi.waitFor(() => expect(spawnHost).toHaveBeenCalledOnce());
   vi.useFakeTimers();
   try {
-    controller.abort();
+    if (finish === 'cancel') controller.abort();
+    else child.stdout.write('{"kind":"result","value":"embedded"}\n');
     await stopped.promise;
     await vi.advanceTimersByTimeAsync(0);
     expect.soft(reply).not.toHaveBeenCalled();
@@ -357,12 +369,17 @@ it.each([true, false])('waits for direct child exit after Cancel (confirmed: %s)
       expect(cleanup).not.toHaveBeenCalled();
     }
     child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onExitConfirmed).toHaveBeenCalledOnce();
+    expect(cleanup).toHaveBeenCalledOnce();
+    removed.resolve();
     await result;
     await vi.advanceTimersByTimeAsync(0);
-    if (confirmed) expect(reply).toHaveBeenCalledWith(expect.objectContaining({ message: 'Memory worker cancelled' }));
+    if (confirmed) expect(reply).toHaveBeenCalledWith(finish === 'result' ? 'embedded' : new Error('Memory worker cancelled'));
     expect(cleanup).toHaveBeenCalledOnce();
     expect(onExitConfirmed).toHaveBeenCalledOnce();
   } finally {
+    removed.resolve();
     child.emit('exit', 0, null);
     vi.useRealTimers();
   }
@@ -372,15 +389,22 @@ it('streams verified bytes to a managed host child only for the unconfined route
   setProcessPlatform('win32');
   vi.stubEnv('SystemRoot', FIXTURE_SYSTEM_ROOT);
   route.mockReturnValue('unconfined');
-  createHome.mockReturnValue({ env: {}, cleanup: vi.fn() });
+  vi.stubEnv('NODE_CHANNEL_FD', '3');
+  const homeEnv = { HOME: 'C:/scratch/inference-home' };
+  const cleanup = vi.fn();
+  createHome.mockReturnValue({ env: homeEnv, cleanup });
   const { child, completed } = serveReply();
+  const write = vi.spyOn(child.stdin, 'write');
   child.kill.mockImplementationOnce(() => child.emit('close'));
   spawnHost.mockReturnValue(child);
   await expect(runInferenceChild(folder, TASK, new AbortController().signal)).resolves.toBe('embedded');
   expect(spawnHost).toHaveBeenCalledExactlyOnceWith(process.execPath, [join(mainDir, 'memory-map-child.js')], expect.objectContaining({
     cwd: win32.join(FIXTURE_SYSTEM_ROOT, 'System32'), shell: false, stdio: ['pipe', 'pipe', 'pipe'],
-    env: expect.objectContaining({ ELECTRON_RUN_AS_NODE: '1', ORT_DISABLE_TELEMETRY: '1' }),
+    env: expect.objectContaining({ ...homeEnv, ELECTRON_RUN_AS_NODE: '1', ORT_DISABLE_TELEMETRY: '1' }),
   }));
+  expect(spawnHost.mock.calls[0]?.[2].env).not.toHaveProperty('NODE_CHANNEL_FD');
+  expect(Buffer.concat(write.mock.calls.map(([chunk]) => chunk as Buffer))).toEqual(REQUEST_FRAME);
+  expect(cleanup).toHaveBeenCalledOnce();
   expect(completed).toHaveBeenCalledOnce();
   expect(child.kill).toHaveBeenCalledOnce();
   expect(spawn).not.toHaveBeenCalled();

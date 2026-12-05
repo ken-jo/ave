@@ -37,8 +37,8 @@ it("matches the linked sandbox contracts", () => {
   expectTypeOf<SandboxAskCallback>().toEqualTypeOf<LinkedSandboxAskCallback>();
   expectTypeOf<SandboxAskContext>().toEqualTypeOf<LinkedSandboxAskContext>();
   // Compare the structure of the credential intersections with the inferred objects.
-  expectTypeOf<SandboxRuntimeConfig>().branded.toEqualTypeOf<LinkedSandboxRuntimeConfig>();
+  expectTypeOf<Omit<SandboxRuntimeConfig, "windows">>().branded.toEqualTypeOf<Omit<LinkedSandboxRuntimeConfig, "windows">>();
   expectTypeOf<WindowsAdmission>().toEqualTypeOf<LinkedWindowsAdmission>();
   expectTypeOf<WindowsBinShell>().toEqualTypeOf<LinkedWindowsBinShell>();
-  expectTypeOf<WindowsConfig>().toEqualTypeOf<LinkedWindowsConfig>();
+  expectTypeOf<WindowsConfig>().toEqualTypeOf<Omit<LinkedWindowsConfig, "srtWin">>();
 });

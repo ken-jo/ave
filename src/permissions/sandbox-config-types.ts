@@ -75,7 +75,6 @@ export type WindowsConfig = {
   sublayerGuid?: string | undefined;
   wfpSublayerGuid?: string | undefined;
   proxyPortRange?: [number, number] | undefined;
-  srtWin?: { path: string } | undefined;
 };
 
 type CredentialSource = {

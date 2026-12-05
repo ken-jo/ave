@@ -4,10 +4,7 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
-import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
+import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
 import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
 import { isHostMcpHttpHeader } from "./agent-plugin-http.js";
@@ -70,7 +67,6 @@ import {
 import {
   isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
-  cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
 import { mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
@@ -78,17 +74,14 @@ import {
   isMxcExtensionBackendSelected,
   MxcHolderQuarantinedError,
   spawnMxcBundledHolder,
-  wrapBundledCommand,
   type MxcBundledHolder,
 } from "../sandbox/wrap-bundled-command.js";
-import type { EgressInvocation } from "../permissions/egress-invocations.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
 import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
-import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import {
   isSandboxGateUndecidedAtBoot,
   markMcpServerWrapped,
@@ -1814,16 +1807,7 @@ class StdioTransport implements McpTransport {
   private messageHandler: ((msg: JsonRpcResponse) => void) | null = null;
   private closeHandler: ((reason: string) => void) | null = null;
   private closedExternally = false;
-  /** True only when THIS transport's worker was actually spawned through the ASRT wrap. Drives both the per-command cleanup on close (Linux bwrap mount teardown) AND the reviewer's
-   * genuine-capability signal via {@link markMcpServerWrapped}. Stays false on the plain-spawn path so an unwrapped server never reports `asrt` to the reviewer (no-leak invariant). */
-  private wrappedThroughAsrt = false;
-  /** One-shot guard for the ASRT cleanup that fires on definitive child termination (unexpected crash, OS kill, or close after a spawn error). Ensures `unmarkMcpServerWrapped` +
-   * `cleanupAsrtSandboxAfterCommand` run EXACTLY ONCE per wrapped worker lifetime regardless of exit cause (worker-egress Unexpected child death previously bypassed cleanup, violating the no-leak invariant and leaking the bwrap ref-count). */
-  private asrtCleanupRan = false;
   private wrappedOwner: McpWrappedOwner | null = null;
-  private sandboxHomeCleanup: (() => void) | null = null;
-  /** The macOS/Linux wrap's egress token; released with the ASRT cleanup. */
-  private egressInvocation: EgressInvocation | null = null;
   /** Streams carrying MCP requests and responses. */
   private processStdin: Writable | null = null;
   private processStdout: Readable | null = null;
@@ -1890,7 +1874,7 @@ class StdioTransport implements McpTransport {
       },
     }, {
       mxcSelected: isMxcExtensionBackendSelected,
-      ordinary: deferred => this.openOrdinary(spawnCommand, baseEnv, holderEnv, deferred),
+      ordinary: deferred => this.openOrdinary(spawnCommand, baseEnv, deferred),
       managed: async start => {
         const result = await start({
           mxc: admission => {
@@ -1968,7 +1952,6 @@ class StdioTransport implements McpTransport {
   private async openOrdinary(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
-    holderEnv: Record<string, string>,
     retry: boolean,
   ): Promise<void> {
     if (retry || (process.platform === "win32" && isPluginWorkerConfinementActive())) {
@@ -1978,22 +1961,7 @@ class StdioTransport implements McpTransport {
     const startKey = mcpStdioStartKey(this.config.id);
     const start = { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
     assertExtensionStartAllowed({ start: { ...start, spend: process.platform !== "win32" } });
-    if (isPluginWorkerConfinementActive()) {
-      try {
-        assertConfiguredLauncherEnvironment(holderEnv);
-        await this.openWrapped(spawnCommand, baseEnv);
-        return;
-      } catch (err) {
-        // Wrap setup failed (e.g. ASRT could not produce an argv). FAIL CLOSED: do NOT silently fall back to an unconfined plain spawn; that
-        // would defeat the gate the operator turned on. Surface the error so connect fails and the server stays down until the sandbox is healthy.
-        this.wrappedThroughAsrt = false;
-        if (this.wrappedOwner !== null) {
-          unmarkMcpServerWrapped(this.config.id, this.wrappedOwner);
-          this.wrappedOwner = null;
-        }
-        throw err instanceof Error ? err : new Error(String(err));
-      }
-    }
+    if (isPluginWorkerConfinementActive()) throw new MxcProcessContractError("MCP confinement requires a container holder");
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
@@ -2027,86 +1995,6 @@ class StdioTransport implements McpTransport {
     this.setupProcessHandlers();
   }
 
-  /** Spawn the stdio worker WRAPPED by ASRT. The filesystem write-jail confines writes to the host-derived per-server sandbox root. For reads it applies the CENTRALIZED host-secret / sensitive read DENY-LIST ({@link getDefaultSensitiveReadDenyPaths}); secrets, session/routine history, `~/.ssh`, `~/.aws`, etc.; so a wrapped worker cannot read
-   * them. This is a deny-list of known-sensitive subpaths, NOT a read-allow jail: ASRT's read model is deny-only, so a path not on the list stays readable (the worker still needs cwd / its sandbox root / tmp). Network egress is governed by the invocation-attributed worker callback. Only invoked when {@link isPluginWorkerConfinementActive}. */
-  private async openWrapped(
-    spawnCommand: { command: string; args: string[] },
-    baseEnv: NodeJS.ProcessEnv,
-  ): Promise<void> {
-    if (process.platform === "win32") {
-      throw new MxcProcessContractError("Windows MCP confinement requires a container holder");
-    }
-
-    const command = resolveHostProgram(spawnCommand.command, baseEnv);
-    const sandboxHome = createSandboxProcessHome();
-
-    // FAIL-CLOSED filesystem jail (deny-by-default A.a): the host populates `sandboxRoot` at connect time. If it is somehow still absent (e.g. a direct StdioTransport construction in a
-    // test), grant NO writable path at all; NEVER cwd / NEVER the real HOME / NEVER any pre-existing dir. The fresh process HOME is the only host-created writable compatibility path.
-    const sandboxRoot = this.config.sandboxRoot;
-    const allowWrite = [...(sandboxRoot ? [sandboxRoot] : []),
-      ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
-
-    let wrapped = false;
-    try {
-      const { argv, env, egress, targetLaunch } = await wrapBundledCommand({
-        command,
-        args: spawnCommand.args,
-        sandboxHome,
-        targetEnv: baseEnv,
-        allowWrite,
-        // A plugin-bundled server reads its own generation payload under the plugins root it is refused. A server of no plugin reads, inside the
-        // Ave home read deny, its own install directory (the parent of its sandbox root) and its marketplace data directory.
-        ownPluginReads: this.config.bundledPayloadRoot ? [this.config.bundledPayloadRoot]
-          : [...(sandboxRoot ? [dirname(sandboxRoot)] : []), ...marketplaceDataReads(this.config)],
-        tempPrincipal: { kind: "mcp", id: this.config.id },
-        egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
-      });
-      wrapped = true;
-      this.egressInvocation = egress;
-
-      const [cmd, ...args] = argv;
-      if (cmd === undefined) {
-        throw new Error("[mcp-client] ASRT returned an empty argv for the MCP worker wrap");
-      }
-
-      this.wrappedThroughAsrt = true;
-      this.sandboxHomeCleanup = sandboxHome.cleanup;
-      this.wrappedOwner = markMcpServerWrapped(this.config.id);
-
-      assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}:asrt`);
-      this.assertLaunchCurrent();
-      this.process = spawn(cmd, args, {
-        // stdin pipe MUST stay writable for newline-delimited JSON-RPC.
-        stdio: targetLaunch.withStdio(["pipe", "pipe", "pipe"]),
-        shell: false,
-        windowsHide: true,
-        // Its own process session, as for every wrapped child (confined-child.ts): the sandbox's cross-session process-info deny. close() then signals
-        // the whole group. This path is POSIX-only: a Windows server returned to the srt-win path above, where `detached` would open a console instead.
-        detached: true,
-        env,
-        ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-      });
-      targetLaunch.sendEnvironment(this.process);
-
-      trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}:asrt`, killProcessGroup: true });
-      // It leads its own process group: the sandbox keeps the ended invocation's listener port while anything in that group lives.
-      if (this.process.pid !== undefined) egress.noteProcessGroup(this.process.pid);
-      this.processStdin = this.process.stdin;
-      this.processStdout = this.process.stdout;
-      this.setupProcessHandlers();
-    } catch (err) {
-      if (this.wrappedThroughAsrt) {
-        this.runAsrtCleanupOnce();
-        this.cleanupSandboxHome();
-      } else {
-        if (wrapped) void cleanupAsrtSandboxAfterCommand();
-        this.egressInvocation?.release();
-        this.egressInvocation = null;
-        sandboxHome.cleanup();
-      }
-      throw err;
-    }
-  }
 
   /** The container form: native pipes carry the MCP framing, and the server keeps its sandbox/data write roots and payload
    * read root. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
@@ -2233,25 +2121,6 @@ class StdioTransport implements McpTransport {
       if (terminatingContainedMcpServers.get(id) === pending) terminatingContainedMcpServers.delete(id);
     });
   }
-  /** Release the per-command ASRT state exactly ONCE after the wrapped worker has definitively exited or closed. Shutdown intent alone must not release confinement while a TERM-ignoring child is still alive. Consequences of running this: 1. Drops the no-leak reviewer marker
-   * (`unmarkMcpServerWrapped`) so a later reconnect that takes the plain-spawn path cannot inherit a stale `asrt` report; exactly the leak class #1359 targeted. 2. Runs `cleanupAsrtSandboxAfterCommand()`; decrements the ASRT activeSandboxCount ref-counter and tears down Linux bwrap mount artifacts. */
-  private runAsrtCleanupOnce(): void {
-    if (!this.wrappedThroughAsrt || this.asrtCleanupRan) return;
-    this.asrtCleanupRan = true;
-    this.wrappedThroughAsrt = false;
-    if (this.wrappedOwner !== null) {
-      unmarkMcpServerWrapped(this.config.id, this.wrappedOwner);
-      this.wrappedOwner = null;
-    }
-    this.egressInvocation?.release();
-    this.egressInvocation = null;
-    void cleanupAsrtSandboxAfterCommand();
-  }
-
-  private cleanupSandboxHome(): void {
-    this.sandboxHomeCleanup?.();
-  }
-
   async send(message: JsonRpcMessage): Promise<void> {
     if ((this.process === null && (this.native === null || this.nativeEnded)) || !this.processStdin?.writable) {
       throw new Error(`[mcp-client] ${t("be_mcpClient.stdinNotWritable")}`);
@@ -2298,8 +2167,6 @@ class StdioTransport implements McpTransport {
     // `close()` used to null the field synchronously and the 3-second timer would dereference `this.process?.kill("SIGKILL")` as a no-op.
     const proc = this.process;
     const procStdin = this.processStdin;
-    // A wrapped server leads its own process group on POSIX (spawn above).
-    const wrappedGroup = this.wrappedThroughAsrt;
     this.process = null;
     this.processStdin = null;
     if (!proc) return;
@@ -2310,7 +2177,7 @@ class StdioTransport implements McpTransport {
     }
     const exited = waitForExit && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
       ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined;
-    const forceKillTimer = this.attempt.stop(() => terminateChildProcess(proc, 3_000, { processGroup: wrappedGroup }));
+    const forceKillTimer = this.attempt.stop(() => terminateChildProcess(proc, 3_000));
     const clearForceKill = (): void => clearTimeout(forceKillTimer);
     proc.once("exit", clearForceKill);
     proc.once("close", clearForceKill);
@@ -2343,10 +2210,6 @@ class StdioTransport implements McpTransport {
 
     this.process.on("exit", (code, signal) => {
       log.warn(`${this.config.id} process exited: code=${code}, signal=${signal}`);
-      // Fire ASRT cleanup on ANY child termination, including unexpected crashes/kills. The
-      // idempotent one-shot helper ensures exit and the later close event do not double-run the cleanup.
-      this.runAsrtCleanupOnce();
-      this.cleanupSandboxHome();
       const setupStatus = sandboxTargetSetupFailed(proc);
       if (setupStatus === undefined) {
         if (!this.closedExternally) this.closeHandler?.(t("be_mcpClient.processExitedUnexpectedly"));
@@ -2365,12 +2228,6 @@ class StdioTransport implements McpTransport {
       this.closeHandler?.(t("be_mcpClient.processError", { message: err.message }));
     });
 
-    // Node emits `close` after `exit` once stdio has closed. A transient Windows lock can make the
-    // first HOME removal fail; the cleanup helper deliberately remains retryable until deletion succeeds.
-    this.process.on("close", () => {
-      this.runAsrtCleanupOnce();
-      this.cleanupSandboxHome();
-    });
   }
 
   private handleStdout(chunk: Buffer): void {
@@ -2964,10 +2821,3 @@ export function extractParamHeaders(
 
 /** A marketplace server's `$DATA_DIR` (`McpInstaller.dataDir`: `<Ave home>/mcp-data/<slug>`), derived from its host-validated id and
  * granted only once the installer has created it. Read-only: it stays out of the write roots, as before. */
-function marketplaceDataReads(config: McpStdioServerConfig): string[] {
-  if (config.bundledPayloadRoot) return [];
-  let dir: string;
-  try { dir = join(aveHome(), "mcp-data", assertSafeArtifactSlug(config.id)); }
-  catch { return []; }
-  return existsSync(dir) ? [dir] : [];
-}

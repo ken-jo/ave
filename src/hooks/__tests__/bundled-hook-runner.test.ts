@@ -2,15 +2,15 @@ vi.mock("../../shared/windows-path-facts.js", async original => (await import(".
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
-// The legacy bundled adapter tests keep their isolated wrapper fixture. User-hook tests explicitly admit a holder.
+// User-hook tests explicitly admit a holder. Disabled routes exercise refusal.
 vi.mock("../../shared/container-platform.js", async (original) => {
   const actual = await original<typeof import("../../shared/container-platform.js")>();
   return { ...actual, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) => (platform !== "linux" || linuxHolder) && actual.isContainerHolderRouteEnabled(platform) };
 });
 import { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
+import { egressInvocationOwner, openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -19,12 +19,10 @@ import { setProvenLinuxHolderRoute } from "../../permissions/linux-holder-route.
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { MAX_HOOK_STDOUT_BYTES, type ScriptHookStdin } from "../script-hook-types.js";
 
-const SANDBOX_TEMP_ROOT = "/tmp/ave-test-sandbox-tmp";
 const HOST_PLATFORM = process.platform;
 let sandboxActive = false;
 let linuxHolder = false;
 let admissionOpen = true;
-const wrap = vi.fn<(cmdline: string, options?: unknown) => Promise<{ argv: string[]; env: NodeJS.ProcessEnv }>>();
 vi.mock("../../main/managed-child-processes.js", async (original) => {
   const real = await original<typeof import("../../main/managed-child-processes.js")>();
   return {
@@ -62,10 +60,7 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => {
   const real = await original<typeof import("../../permissions/asrt-sandbox.js")>();
   return { ...real, isAsrtSandboxActive: () => sandboxActive, isPluginWorkerConfinementActive: () => sandboxActive,
-    wrapWorkerCommand: (cmdline: string, options?: unknown) => wrap(cmdline, options), cleanupAsrtSandboxAfterCommand: vi.fn(async () => undefined),
-    // Not the real one: it creates `<AVE_HOME>/sandbox/tmp/…`, and this file does not isolate AVE_HOME.
-    ensureSandboxTempPrincipalDir: (principal: SandboxTempPrincipal) => ({
-      dir: join(SANDBOX_TEMP_ROOT, real.sandboxTempPrincipalDirName(principal)), root: SANDBOX_TEMP_ROOT }) };
+  };
 });
 
 const spawnHolder = vi.fn<typeof spawnMxcBundledHolder>();
@@ -87,7 +82,6 @@ vi.mock("../../permissions/mxc-linux-placeholders.js", async (original) => {
     actual.holdMxcLinuxPlaceholders(lookups, rank, HOST_PLATFORM === "linux" ? host : { ...host, processStart: () => "fixture-owner" });
   return { ...actual, holdMxcLinuxPlaceholders: hold };
 });
-const spawnAccountRelay = vi.fn(() => { throw new Error("Unexpected account relay launch"); });
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
   const real = await original<typeof import("../../sandbox/wrap-bundled-command.js")>();
   return {
@@ -95,15 +89,13 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
     isMxcExtensionBackendSelected: () => process.platform === "win32" && sandboxActive,
     spawnMxcBundledHolder: (input: Parameters<typeof real.spawnMxcBundledHolder>[0]) =>
       spawnHolder.getMockImplementation() ? spawnHolder(input) : real.spawnMxcBundledHolder(input),
-    spawnWindowsBundledProcess: () => spawnAccountRelay(),
   };
 });
 
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { runOneHookScript } from "../script-hook-runner.js";
-import { abandonManagedLaunch, createManagedResources, observeManagedProcessGroup, releaseManagedResources, spawnManaged, type ConfirmedExit } from "../../main/managed-child-processes.js";
-import { type spawnMxcBundledHolder, wrapManagedBundledCommand } from "../../sandbox/wrap-bundled-command.js";
-import { appOwnedSandboxPrivateRoots, cleanupAsrtSandboxAfterCommand, type SandboxTempPrincipal } from "../../permissions/asrt-sandbox.js";
+import { abandonManagedLaunch, createManagedResources, observeManagedProcessGroup, recordManagedCleanup, releaseManagedResources, spawnManaged, type ConfirmedExit } from "../../main/managed-child-processes.js";
+import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, getHostShellExecutionPlan,
   posixContainerOnlyCapability, setContainerShellSubstrate, setLinuxHolderSupport,
@@ -126,17 +118,7 @@ const runnable = () => ({ id: "hook", hookType: "pre" as const, source: "config"
   hookPath: script, command: [fixtureNode, script], configDir: generationRoot, fileDependencies: [script],
   confinement: { kind: "bundled" as const, pluginId: "hook-plugin", dataDir, generationRoot } });
 
-// A POSIX user hook under the shell sandbox's wrap: Linux, where a hook never selects the container. A macOS hook is a
-// holder once its holder route is on (script-hook-runner-mxc and seatbelt-holder-boundary.native cover that route).
-const HOOK_WRAP_PLATFORM = "linux" as const;
-
-// User hooks require the shell sandbox and full confinement capability; worker-only confinement does not apply.
-function activateShellSandbox(): void {
-  sandboxActive = true;
-  setShellSandboxRequestedAtBoot(true);
-  setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: HOOK_WRAP_PLATFORM, reason: "test shell sandbox",
-    confines: { filesystem: true, process: true, network: true } });
-}
+const NO_HOLDER_PLATFORM = "linux" as const;
 
 function admitLinuxHolder() {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
@@ -173,7 +155,6 @@ function hookHolder(answer: { action?: string; reason: string; exitCode?: number
 }
 
 afterEach(() => {
-  vi.mocked(cleanupAsrtSandboxAfterCommand).mockReset();
   __resetSandboxRequestedAtBootForTest();
   __resetActiveSandboxCapabilityForTest();
   sandboxActive = false;
@@ -181,13 +162,11 @@ afterEach(() => {
   setProvenLinuxHolderRoute(undefined);
   setLinuxHolderSupport(undefined);
   admissionOpen = true;
-  wrap.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   spawnHolder.mockReset();
   nativeHolder.translate.mockReset();
   nativeHolder.start.mockReset();
-  spawnAccountRelay.mockClear();
   vi.mocked(spawnManaged).mockClear();
 });
 afterAll(async () => { await cleanupTmpDir(root); });
@@ -204,7 +183,6 @@ describe("bundled hook runner", () => {
       cwd: generationRoot, allowRead: [], ownedReadRoots: [], allowWrite: [dataDir], workspaceRoots: [dataDir],
     }));
     expect(holder.release).toHaveBeenCalledOnce();
-    expect(wrap).not.toHaveBeenCalled();
     expect(spawnManaged).not.toHaveBeenCalled();
   });
 
@@ -251,16 +229,15 @@ describe("bundled hook runner", () => {
     expect(spawnManaged).not.toHaveBeenCalled();
   });
 
-  it("does not wrap a user hook when ASRT runs only for plugin workers", async () => {
-    writeFileSync(script, "process.stdout.write(JSON.stringify({action:'allow',reason:'unwrapped user hook'}))");
+  it("uses the ordinary route for a user hook with only worker confinement", async () => {
+    writeFileSync(script, "process.stdout.write(JSON.stringify({action:'allow',reason:'ordinary user hook'}))");
     sandboxActive = true;
     const { confinement: _confinement, ...userHook } = runnable();
     // The platform is simulated, so the plain spawn gets an absolute program instead of a host PATH lookup.
     const node = resolveHostProgram("node");
-    vi.spyOn(process, "platform", "get").mockReturnValue(HOOK_WRAP_PLATFORM);
+    vi.spyOn(process, "platform", "get").mockReturnValue(NO_HOLDER_PLATFORM);
     const result = await runOneHookScript({ ...userHook, command: [node, script] }, payload, { cwd: dataDir });
     expect(result.decision, result.reason).toBe("allow");
-    expect(wrap).not.toHaveBeenCalled();
   });
 
   it("creates and abandons no managed handle on the direct Windows hook path", async () => {
@@ -284,25 +261,23 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     expect(JSON.parse(result.reason)).toEqual({ cwd: true, root: true, data: true, event: "pre" });
   });
 
-  it("denies a blocking event when wrapping fails before spawn", async () => {
+  it("denies a blocking event when no confined hook route is available", async () => {
     sandboxActive = true;
-    vi.spyOn(process, "platform", "get").mockReturnValue(HOOK_WRAP_PLATFORM);
-    wrap.mockRejectedValueOnce(new Error("wrap failed"));
+    vi.spyOn(process, "platform", "get").mockReturnValue(NO_HOLDER_PLATFORM);
     const result = await runOneHookScript(runnable(), payload);
-    expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("sandbox unavailable") });
-    expect(result.reason).toContain("wrap failed");
+    expect(result).toMatchObject({ decision: "deny", reason: "sandbox unavailable: container route is unavailable for the admitted hook" });
+    expect(spawnManaged).not.toHaveBeenCalled();
   });
 
-  it("releases the egress invocation and the wrap when the launcher argv is missing", async () => {
+  it("abandons the managed preparation when no holder can start", async () => {
     sandboxActive = true;
-    vi.spyOn(process, "platform", "get").mockReturnValue(HOOK_WRAP_PLATFORM);
-    wrap.mockResolvedValueOnce({ argv: [], env: {} });
-    vi.mocked(cleanupAsrtSandboxAfterCommand).mockClear();
+    vi.spyOn(process, "platform", "get").mockReturnValue(NO_HOLDER_PLATFORM);
+    vi.mocked(abandonManagedLaunch).mockClear();
     const result = await runOneHookScript(runnable(), payload);
-    expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("empty argv") });
-    const token = (wrap.mock.calls[0]![1] as { commandId: string }).commandId;
-    expect(egressInvocationOwner(token)).toBeUndefined();
-    expect(cleanupAsrtSandboxAfterCommand).toHaveBeenCalledOnce();
+    expect(result.decision).toBe("deny");
+    expect(abandonManagedLaunch).toHaveBeenCalledOnce();
+    expect(spawnHolder).not.toHaveBeenCalled();
+    expect(spawnManaged).not.toHaveBeenCalled();
   });
 
   it.runIf(HOST_PLATFORM !== "win32").each([["pre", "deny"], ["UserPromptSubmit", "allow"], ["SessionStart", "allow"]] as const)(
@@ -387,76 +362,35 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     expect(spawnManaged).not.toHaveBeenCalled();
   });
 
-  it("runs the rest of a wrapped handle's release past a rejected ASRT cleanup and retries only that step", async () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue(HOOK_WRAP_PLATFORM);
-    activateShellSandbox();
-    wrap.mockResolvedValueOnce({ argv: ["node", script], env: {} });
-    const cleanup = vi.mocked(cleanupAsrtSandboxAfterCommand);
-    cleanup.mockClear();
-    cleanup.mockRejectedValueOnce(new Error("mount cleanup failed"));
+  it("runs the rest of a managed hook's release past a rejected cleanup and retries only that step", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(NO_HOLDER_PLATFORM);
+    const cleanup = vi.fn(async () => {});
+    cleanup.mockRejectedValueOnce(new Error("launch cleanup failed"));
     const resources = createManagedResources();
-    const wrapped = await wrapManagedBundledCommand({ command: "node", args: [script], resources, targetEnv: {}, allowWrite: [dataDir], ownPluginReads: [],
-      tempPrincipal: { kind: "hook", id: "release-retry" }, egressOwner: { kind: "worker", role: "hook", pluginId: undefined, instanceId: "release-retry" } });
-    const [, options] = wrap.mock.calls[0] ?? [];
-    const token = (options as { commandId: string }).commandId;
+    const invocation = openEgressInvocation({ kind: "worker", role: "hook", pluginId: undefined, instanceId: "release-retry" });
+    const home = mkdtempSync(join(root, "hook-home-"));
+    const removeHome = vi.fn(() => rmSync(home, { recursive: true, force: true }));
+    recordManagedCleanup(resources, cleanup, invocation.release, removeHome);
     const child = new ChildProcess();
     Object.defineProperty(child, "pid", { value: undefined });
     const exit = observeManagedProcessGroup(child, resources);
     child.emit("close", 0, null);
     const receipt = await exit.confirmExit();
     if (!receipt) throw new Error("Expected a confirmed exit.");
-    await expect(releaseManagedResources(resources, receipt)).rejects.toThrow("mount cleanup failed");
-    expect(egressInvocationOwner(token)).toBeUndefined();
-    expect(wrapped.homeEnv.HOME).toContain("sandbox");
-    expect(existsSync(String(wrapped.homeEnv.HOME))).toBe(false);
+    await expect(releaseManagedResources(resources, receipt)).rejects.toThrow("launch cleanup failed");
+    expect(egressInvocationOwner(invocation.token)).toBeUndefined();
+    expect(existsSync(home)).toBe(false);
     await releaseManagedResources(resources, receipt);
     expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(removeHome).toHaveBeenCalledOnce();
   });
 
-  it("checks process admission before allocating a sandbox wrap", async () => {
+  it("checks process admission before allocating a holder", async () => {
     sandboxActive = true;
     admissionOpen = false;
     await expect(runOneHookScript(runnable(), payload)).rejects.toThrow("hook admission closed");
-    expect(wrap).not.toHaveBeenCalled();
-  });
-
-  it("passes the data-only write grant and sensitive deny floors to the wrapper", async () => {
-    writeFileSync(script, "process.stdout.write(JSON.stringify({action:'allow',reason:'wrapped'}))");
-    sandboxActive = true;
-    vi.spyOn(process, "platform", "get").mockReturnValue(HOOK_WRAP_PLATFORM);
-    let staged: string[] = [];
-    wrap.mockImplementationOnce(async (_command, raw) => {
-      const home = (raw as { filesystem: { allowWrite: string[] } }).filesystem.allowWrite[1];
-      if (home === undefined) throw new Error("Missing sandbox HOME grant");
-      staged = readdirSync(home, { withFileTypes: true }).filter(entry => entry.isFile())
-        .map(entry => readFileSync(join(home, entry.name), "utf8"));
-      return { argv: [fixtureNode, script], env: {} };
-    });
-    const result = await runOneHookScript({ ...runnable(), env: { HOOK_PROBE: "-a=b" } }, payload);
-    expect(result.decision).toBe("allow");
-    const [cmdline, raw] = wrap.mock.calls[0]!;
-    const token = (raw as { commandId: string }).commandId;
-    expect(token).toMatch(/^[a-f0-9]{32}$/);
-    expect(egressInvocationOwner(token)).toBeUndefined();
-    const options = raw as { filesystem: { allowWrite: string[]; denyRead: string[]; denyWrite: string[] } };
-    expect(options.filesystem.allowWrite).toContain(dataDir);
-    expect(options.filesystem.allowWrite).not.toContain(generationRoot);
-    // Its plugin's temp directory, set as TMPDIR inside the wrap, granted alone; the shared root holding every other principal's is read-denied.
-    const tempDir = join(SANDBOX_TEMP_ROOT, `plugin-${Buffer.from("hook-plugin").toString("hex")}`);
-    expect(cmdline).not.toContain("HOOK_PROBE");
-    expect(staged.some(contents => contents.includes("HOOK_PROBE=-a=b")), "canary in a launcher file").toBe(false);
-    expect(cmdline).toContain(`'${tempDir}'`);
-    expect(cmdline).toContain(fixtureNode);
-    expect(options.filesystem.allowWrite).toContain(tempDir);
-    expect(options.filesystem.allowWrite).not.toContain(SANDBOX_TEMP_ROOT);
-    expect(options.filesystem.denyRead).toEqual(expect.arrayContaining(appOwnedSandboxPrivateRoots()));
-    expect(options.filesystem.denyRead).toContain(join(homedir(), ".ssh"));
-    expect(options.filesystem.denyWrite.length).toBeGreaterThan(0);
-    // Another plugin's directories are refused: the plugins root is denied, and the hook's own generation is the read re-allow inside it.
-    const reach = raw as { filesystem: { allowRead: string[]; denyPluginsRoot?: boolean } };
-    expect(reach.filesystem.denyPluginsRoot).toBe(true);
-    expect(reach.filesystem.allowRead).toContain(generationRoot);
-    expect(reach.filesystem.allowRead).toContain(dataDir);
+    expect(spawnHolder).not.toHaveBeenCalled();
+    expect(spawnManaged).not.toHaveBeenCalled();
   });
 
   it("runs a Windows sandboxed hook through its holder with only its own grant and streams", async () => {
@@ -483,17 +417,16 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     });
     sandboxActive = true;
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const result = await runOneHookScript(runnable(), payload);
+    const result = await runOneHookScript({ ...runnable(), env: { HOOK_PROBE: "-a=b" } }, payload);
     expect(result).toMatchObject({ decision: "allow", reason: "holder verdict", exitCode: 0 });
     expect(spawnHolder).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       label: "hook:hook-plugin", cwd: generationRoot,
       allowRead: [generationRoot], allowWrite: [dataDir], ownedReadRoots: [generationRoot], workspaceRoots: [],
-      holderEnv: expect.objectContaining({ PLUGIN_ROOT: generationRoot, PLUGIN_DATA: dataDir }),
+      args: [script],
+      holderEnv: expect.objectContaining({ PLUGIN_ROOT: generationRoot, PLUGIN_DATA: dataDir, HOOK_PROBE: "-a=b" }),
     }));
     expect(JSON.parse(input)).toMatchObject({ event: "pre" });
-    expect(wrap).not.toHaveBeenCalled();
     expect(spawnManaged).not.toHaveBeenCalled();
-    expect(spawnAccountRelay).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   });
 
@@ -504,9 +437,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     const result = await runOneHookScript(runnable(), payload);
     expect(result).toMatchObject({ decision: "deny", reason: "sandbox unavailable: grant refused" });
     expect(spawnHolder).toHaveBeenCalledOnce();
-    expect(wrap).not.toHaveBeenCalled();
     expect(spawnManaged).not.toHaveBeenCalled();
-    expect(spawnAccountRelay).not.toHaveBeenCalled();
   });
 
   it("keeps timeout and captured output ceilings for bundled hooks", async () => {
