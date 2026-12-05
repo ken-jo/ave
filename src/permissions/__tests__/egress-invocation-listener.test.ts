@@ -179,6 +179,48 @@ it.each(["Windows extension holder", "POSIX shell"] as const)("attributes reserv
   }
 });
 
+it("closes and attributes a Windows holder tunnel when its destination port becomes reserved", async () => {
+  const upstream = await startRecordingUpstream();
+  cleanups.push(upstream.close);
+  const host = "public.example.invalid";
+  const port = upstream.port;
+  const authority = `${host}:${port}`;
+  const ask = vi.fn(async () => true as const);
+  relayService.startEgressRelayService({
+    ask,
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+    router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port }] }),
+  });
+  cleanups.push(relayService.stopEgressRelayService);
+  const invocation = openEgressInvocation({ kind: "worker", role: "hook", pluginId: "fixture" });
+  cleanups.push(async () => invocation.release());
+  const listener = await openMxcEgressLease(invocation.token);
+  cleanups.push(listener.close);
+  const socket = net.connect(listener.port, "127.0.0.1");
+  cleanups.push(async () => { socket.destroy(); });
+  let data = "";
+  socket.on("data", (chunk) => { data += chunk.toString("latin1"); });
+  socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+  await expect.poll(() => data).toContain("\r\n\r\n");
+  expect(data).toMatch(/^HTTP\/1\.[01] 200 /u);
+  socket.write("holder-ping");
+  await expect.poll(() => data).toContain("echo:holder-ping");
+  expect(socket.destroyed).toBe(false);
+  expect(relayService.egressRelayViolationLines(invocation.token)).toEqual([]);
+  ask.mockClear();
+
+  const release = reserveTailnetListenerPort(port);
+  try {
+    await expect.poll(() => socket.destroyed).toBe(true);
+    expect(relayService.egressRelayViolationLines(invocation.token)).toEqual([
+      `deny network-outbound ${authority} (${TAILNET_LOOPBACK_DESTINATION})`,
+    ]);
+    expect(ask).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+});
+
 describe("refusedInvocationProxyDestination", () => {
   it.each([
     ["127.0.0.1", "loopback destination"],

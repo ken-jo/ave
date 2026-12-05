@@ -3151,8 +3151,11 @@ macOS and Linux give each container its own proxy endpoint. The macOS
 profile pins the shell's loopback endpoint. Linux mounts back only the
 container's own socket beneath the account-wide socket directory mask.
 The relay refuses a connection to another invocation endpoint and a
-reserved Tailnet listener port. Reserving a port closes tunnels already
-open to it. The relay asks for a decision in two phases. The name phase comes
+reserved Tailnet listener port. On macOS, Linux and Windows, reserving
+a Tailnet port also closes existing relayed tunnels to that destination port,
+including those held by Windows extensions. The relay records the destination
+host and reserved port against the owning invocation. The relay asks for a
+decision in two phases. The name phase comes
 before anything is resolved or routed, so every refusal the name alone
 decides (unattributed, a worker off its list, asks off, nobody to ask, a
 reserved literal) costs no DNS query and no proxy lookup: the
