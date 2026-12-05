@@ -6,6 +6,8 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 
 const runtime = vi.hoisted(() => ({ initialize: vi.fn(), active: false }));
 const detector = vi.hoisted(() => ({ support: { state: "available" }, entry: "" }));
+const detectWindowsPrerequisites = vi.hoisted(() => vi.fn());
+vi.mock("../mxc-windows.js", () => ({ detectHostMxcPrerequisites: detectWindowsPrerequisites }));
 vi.mock("../asrt-sandbox.js", () => ({
   initializeAsrtSandbox: runtime.initialize,
   isAsrtSandboxActive: () => runtime.active,
@@ -54,6 +56,29 @@ describe("native sandbox enforcement prerequisites", () => {
 
   it("skips the unsupported desktop platform explicitly", () => {
     expect(shouldSkipNativeSandboxTests("win32", { CI: "true" })).toBe(true);
+  });
+
+  it.each([
+    { probe: { state: "available", windowsBuild: "10.0.26100" }, failure: undefined },
+    { probe: { state: "unavailable", reason: "container-unavailable", detail: "container API absent" }, failure: "container-unavailable: container API absent" },
+    { probe: undefined, failure: "probe-failed: launcher changed" },
+  ])("gates Windows native cases with the production prerequisite probe ($failure)", async ({ probe, failure }) => {
+    const platform = process.platform;
+    setProcessPlatform("win32");
+    if (probe === undefined) detectWindowsPrerequisites.mockRejectedValue(new Error("launcher changed"));
+    else detectWindowsPrerequisites.mockResolvedValue(probe);
+    try {
+      vi.stubEnv("AVE_REQUIRE_SANDBOX_CASES", undefined);
+      await expect(sandboxCasesRun()).resolves.toBe(failure === undefined);
+      vi.stubEnv("AVE_REQUIRE_SANDBOX_CASES", "1");
+      if (failure === undefined) await expect(sandboxCasesRun()).resolves.toBe(true);
+      else await expect(sandboxCasesRun()).rejects.toThrow(failure);
+      expect(detectWindowsPrerequisites).toHaveBeenCalledTimes(2);
+    } finally {
+      setProcessPlatform(platform);
+      detectWindowsPrerequisites.mockReset();
+      vi.unstubAllEnvs();
+    }
   });
 
   it.runIf(process.platform === "darwin")("keeps the bundled supervisor across case temp directory cleanup", async () => {
