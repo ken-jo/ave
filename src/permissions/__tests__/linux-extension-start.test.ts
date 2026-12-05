@@ -10,7 +10,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 
 const { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } = await import("../../shared/ave-home.js");
 const { assertExtensionStartAllowed } = await import("../asrt-sandbox.js");
-const { EXTENSION_START_CONSENT_REQUIRED_CODE } = await import("../extension-start-consent.js");
+const { EXTENSION_START_CONSENT_REQUIRED_CODE, runExtensionStart, setExtensionStartAsker } = await import("../extension-start-consent.js");
 const { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } = await import("../mxc-extension-errors.js");
 const { setProvenLinuxHolderRoute } = await import("../linux-holder-route.js");
 const { isMxcExtensionBackendSelected } = await import("../../sandbox/wrap-bundled-command.js");
@@ -41,11 +41,26 @@ beforeEach(() => {
   setAveHomePrivacyAtBoot({ enforcement: "posix-mode", home: "/home/alice/.ave" });
 });
 afterEach(() => {
+  setExtensionStartAsker(undefined);
   setProvenLinuxHolderRoute(undefined);
   setLinuxHolderSupport(undefined);
   __resetSandboxRequestedAtBootForTest();
   _resetAveHomePrivacyForTest();
   setProcessPlatform(HOST_PLATFORM);
+});
+
+it.each(["linux", "darwin"] as const)("refuses a forced extension start without a card on %s", async (platform) => {
+  setProcessPlatform(platform);
+  setPluginWorkerConfinementRequestedAtBoot(true, true);
+  const ask = vi.fn(async () => new Map());
+  setExtensionStartAsker({ ask, notify: vi.fn() });
+  const start = { key: "worker:p/w", identity: ID };
+  await expect(runExtensionStart({ key: start.key, kind: "worker", label: "worker" },
+    { sessionId: "session", attended: true }, async (authority) => {
+      assertExtensionStartAllowed({ holder: "worker", start: { ...start, authority, spend: true } });
+    },
+  )).rejects.toThrow("AVE_PLUGIN_WORKER_CONFINEMENT=1");
+  expect(ask).not.toHaveBeenCalled();
 });
 
 describe("a Linux extension start once the holder route is on (design 6.3)", () => {
@@ -124,6 +139,7 @@ describe("a Linux hook's plan once the holder route is on", () => {
   it("puts a hook in the container once the holder canary passed, with the holders' own raw-IP verdict", () => {
     const rawIpProbe = { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" } as const;
     setLinuxHolderSupport({ state: "available", rawIpProbe });
+    setProvenLinuxHolderRoute(PROVEN);
     const hook = getHostShellExecutionPlan("default", "hook");
     expect(hook.substrate).toBe("mxc");
     expect(getHostShellExecutionPlan().substrate).toBe("mxc");

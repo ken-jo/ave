@@ -224,7 +224,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(h.logger.warn).not.toHaveBeenCalledWith(expect.stringContaining("now confines host shells only"));
   });
 
-  it("keeps an explicitly requested but unproved holder behind start consent", async () => {
+  it("continues boot when only the forced holder is unavailable", async () => {
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
     h.detectLinuxHolder.mockResolvedValue({ support: { state: "unavailable", reason: "tools-missing", detail: ["bwrap"] } });
     await initSandboxGate(harness.context(false, false));
@@ -234,6 +234,21 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(getSandboxBootOutcome()).toMatchObject({
       onSignal: "explicit-env", action: "degrade", causes: ["missing-bwrap"],
     });
+  });
+
+  it("keeps the proven shell route when the forced holder is unavailable", async () => {
+    vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
+    h.detectLinuxHolder.mockResolvedValue({ support: { state: "unavailable", reason: "holder-start-failed" } });
+    await initSandboxGate(harness.context(true, false));
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate" });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
+  });
+
+  it("continues boot if the relay for a forced holder fails to start", async () => {
+    vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
+    h.initialize.mockRejectedValue(new Error("relay start failed"));
+    await initSandboxGate(harness.context(false, false));
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", causes: ["init-failed"] });
   });
 });
 
@@ -265,7 +280,8 @@ it.each(["linux", "darwin"] as const)("aborts forced %s shell startup on a faile
   vi.stubEnv("AVE_SANDBOX_ENABLED", "1");
   await expect(initSandboxGate(harness.context(false))).rejects.toThrow(/container shell unavailable/);
   expect(getSandboxBootOutcome()).toMatchObject({
-    action: "abort", reason: platform === "linux" ? "abort-linux-runtime-probe-failed" : "abort-macos-runtime-probe-failed",
+    action: "abort", reason: platform === "linux" ? "abort-linux-runtime-probe-failed" : "abort-explicit-cannot-activate",
+    causes: [platform === "linux" ? "linux-runtime-probe-failed" : "init-failed"],
   });
   expect(sandboxGateEvents()).toHaveLength(1);
   expect(h.initialize).not.toHaveBeenCalled();

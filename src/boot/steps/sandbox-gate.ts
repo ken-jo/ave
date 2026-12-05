@@ -83,7 +83,7 @@ export function decidePosixContainerGate(input: PosixContainerGateInputs): Sandb
 } {
   const shellProven = input.shellProof?.state === "available";
   const holderProven = input.holderProof?.state === "available" || input.holderProof?.state === "ready";
-  // An unproven holder always requires existing per-start consent. Only the forced shell scope aborts boot.
+  // The forced shell scope can stop boot. The extension start boundary enforces the forced holder scope.
   const explicitFailed = input.shellExplicit && !shellProven;
   if (!explicitFailed && ((input.shellRequested && shellProven) || (input.workerRequested && holderProven))) {
     return { action: "activate", reason: "deps-present", dependencyErrors: [], causes: [] };
@@ -109,8 +109,8 @@ export function decidePosixContainerGate(input: PosixContainerGateInputs): Sandb
     return `${platformName} container ${scope} unavailable (${failure?.reason ?? "proof unavailable"})${detail}`;
   });
   if (causes.size === 0) throw new Error("POSIX boot gate requires a requested scope");
-  const reason: SandboxGateReason = canaryFailed
-    ? input.platform === "linux" ? `${action}-linux-runtime-probe-failed` : `${action}-macos-runtime-probe-failed`
+  const reason: SandboxGateReason = canaryFailed && input.platform === "linux"
+    ? `${action}-linux-runtime-probe-failed`
     : action === "abort" ? "abort-explicit-cannot-activate" : "degrade-default-cannot-activate";
   return { action, reason, dependencyErrors, causes: [...causes] };
 }

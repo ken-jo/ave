@@ -97,6 +97,7 @@ let _activeCapability: SandboxCapability | undefined;
 let _sandboxGeneration = 0;
 let _shellSandboxRequestedAtBoot = false;
 let _pluginWorkerConfinementRequestedAtBoot = false;
+let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
@@ -161,16 +162,21 @@ export function isShellSandboxRequestedAtBoot(): boolean {
 }
 
 // Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `isPluginWorkerConfinementActive` in asrt-sandbox.ts combines it with the live ASRT state. @internal — only the boot-time sandbox init path and tests should call this.
-export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean): void {
+export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean, forced = false): void {
   const changed = _pluginWorkerConfinementRequestedAtBoot !== requested;
   if (changed) _sandboxGeneration += 1;
   _pluginWorkerConfinementRequestedAtBoot = requested;
+  _pluginWorkerConfinementForcedAtBoot = forced;
   if (changed) notifySandboxStatusChanged();
 }
 
 // True only when plugin-worker confinement was requested for this process at boot.
 export function isPluginWorkerConfinementRequestedAtBoot(): boolean {
   return _pluginWorkerConfinementRequestedAtBoot;
+}
+
+export function isPosixExtensionConfinementForcedAtBoot(): boolean {
+  return (process.platform === "darwin" || process.platform === "linux") && _pluginWorkerConfinementForcedAtBoot;
 }
 
 // Record what the boot gate decided. Written once per boot, at the same points that emit the gate's audit event, so the two cannot describe different outcomes. @internal — only the boot-time sandbox init path and tests should call this.
@@ -495,6 +501,7 @@ export function __resetSandboxRequestedAtBootForTest(): void {
   if (_shellSandboxRequestedAtBoot || _pluginWorkerConfinementRequestedAtBoot) _sandboxGeneration += 1;
   _shellSandboxRequestedAtBoot = false;
   _pluginWorkerConfinementRequestedAtBoot = false;
+  _pluginWorkerConfinementForcedAtBoot = false;
 }
 
 // Reset the active capability cache. Used by test teardown. @internal

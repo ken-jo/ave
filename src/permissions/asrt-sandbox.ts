@@ -78,9 +78,11 @@ import { asrtInvocationListenersSupported, noteAsrtUnixSocketPolicy } from "./eg
 import {
   clearPosixRelayCapability,
   getExtensionBackendPlan,
+  getExtensionHolderReadiness,
   getLinuxHolderSupport,
   getMacHolderCapability,
   isPluginWorkerConfinementRequestedAtBoot,
+  isPosixExtensionConfinementForcedAtBoot,
   isShellSandboxRequestedAtBoot,
 } from "./sandbox-capability.js";
 import { defaultHooksDir } from "../hooks/hook-discovery.js";
@@ -1491,6 +1493,12 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     || ((process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform));
   const plan = containerPlatform ? getExtensionBackendPlan() : undefined;
   const nativeEntry = options !== undefined && "backend" in options;
+  const legacy = nativeEntry ? undefined : options;
+  if (isPosixExtensionConfinementForcedAtBoot()
+    && legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)
+    && getExtensionHolderReadiness() !== "ready") {
+    throw new MxcProcessContractError("Extension start refused: AVE_PLUGIN_WORKER_CONFINEMENT=1 requires an available extension container");
+  }
   // A macOS user hook follows the shell setting: its native entry needs this run's holder route, not the extension plan.
   if (nativeEntry && options.userHook === true && process.platform === "darwin") {
     if (!containerPlatform || getMacHolderCapability()?.state !== "ready") {
@@ -1503,7 +1511,6 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     if (provenLinuxHolderRoute() === undefined) throw new MxcProcessContractError("Native extension backend is not ready for this start");
     return;
   }
-  const legacy = options !== undefined && "backend" in options ? undefined : options;
   // Linux once its holder route is on and extension isolation was requested (design 6.3): while the holder canary runs,
   // a start waits as a checking plan makes it wait; once the route is proven every start takes the holder. A host-owned
   // process is outside this floor and keeps its own gate, and a user who turned isolation off is not routed or asked.

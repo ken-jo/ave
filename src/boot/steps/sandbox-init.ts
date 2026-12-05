@@ -168,7 +168,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     const sandboxOptIn = shellRequested || workerRequested;
     // Freeze activation intent per scope at boot; mutable UI settings must not alter worker confinement or hide requested-but-degraded shell plans.
     setShellSandboxRequestedAtBoot(shellRequested);
-    setPluginWorkerConfinementRequestedAtBoot(workerRequested);
+    setPluginWorkerConfinementRequestedAtBoot(workerRequested, workerExplicitEnv);
     const explicitEnvNames = [
       ...(shellExplicitEnv ? ["AVE_SANDBOX_ENABLED"] : []),
       ...(workerExplicitEnv ? ["AVE_PLUGIN_WORKER_CONFINEMENT"] : []),
@@ -534,7 +534,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             // Reapply the same boot decision on initialization failure; no active capability may publish until initialization succeeds.
             const failDecision = decideSandboxGate({
               settingOn,
-              explicitEnv,
+              explicitEnv: process.platform === "linux" || process.platform === "darwin" ? shellExplicitEnv : explicitEnv,
               platform: process.platform,
               depsOk: false,
             });
@@ -555,14 +555,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               recordGate("abort", failureReason, [cause], failureCauses);
               throw initErr;
             }
-            // Settings activation and Windows errors warn and continue without isolation.
-            log.warn(
-              "boot: OS tool sandbox is ON by default but initialization failed — " +
-                "tools run with NO OS isolation (unsandboxed, isolation=none) this session. " +
-                "(Set AVE_SANDBOX_ENABLED=1 for shells or AVE_PLUGIN_WORKER_CONFINEMENT=1 for extension processes " +
-                  "to make this fail-closed instead.) " +
-                `Cause: ${cause}`,
-            );
+            log.warn("boot: OS isolation could not start this session. Cause: %s", cause);
             recordWindows(windowsStart ?? "none", true);
             recordGate("degrade", failureReason, [cause], failureCauses);
             // Probe failure must leave capability none for UI and reviewer.
