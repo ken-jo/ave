@@ -176,8 +176,8 @@ export function normalizePathForSandbox(pathPattern: string, opts?: { literal?: 
   // regex than '/x/*'). That regex matches nothing, which an allow may
   // harmlessly be — so an allow keeps the spelling, while the same spelling
   // as a deny is rejected at config validation (see sandbox-config.ts). On
-  // Windows a trailing separator is the directory marker for absent deny
-  // targets (srt#404) and must survive.
+  // Windows a trailing separator marks an absent deny target as a directory
+  // and must survive normalization.
   if (process.platform !== "win32" && pathPattern.endsWith("/") && !isGlobSpelling(pathPattern)) {
     pathPattern = pathPattern.replace(/\/+$/, "") || "/";
   }
