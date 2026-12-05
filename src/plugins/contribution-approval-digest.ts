@@ -7,10 +7,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { parseHookConfig } from "../hooks/hook-config.js";
-import { isBundledPathLikeToken } from "./plugin-bundled-command.js";
+import { BundledPathRefusalError, isBundledPathLikeToken } from "./plugin-bundled-command.js";
 import { resolvePluginContributionDeclarations } from "./plugin-contributions.js";
 import { flattenAgentPluginsManifest } from "./public-contract.js";
 import { agentPluginHttpLaunchFingerprint } from "../mcp/agent-plugin-http.js";
+import { portableStdioApprovalArgv, portableStdioLaunchFingerprint, portableStdioOperand, usesLegacyStdioEvidence } from "../mcp/portable-stdio.js";
 
 export interface PayloadFile {
   /** Package-relative POSIX path. */
@@ -316,6 +317,25 @@ export interface AgentPluginComponentInputs {
   hooks: ReadonlyArray<{ command: string[]; env?: Record<string, string>; digest: string; handlerType?: "http" }>;
 }
 
+function agentPluginStdioApproval(server: Extract<AgentPluginComponentInputs["mcpServers"][string], { transport: "stdio" }>,
+  files: readonly PayloadFile[], local: boolean): ReturnType<typeof componentApproval> {
+  let operand: ReturnType<typeof portableStdioOperand>;
+  let legacy: boolean;
+  try {
+    operand = portableStdioOperand(server);
+    legacy = usesLegacyStdioEvidence(server);
+  } catch (error) {
+    // Older static declarations remain readable even when the actual code operand cannot be proved.
+    if (!(error instanceof BundledPathRefusalError)) throw error;
+    return { digest: null };
+  }
+  const argv = legacy ? [server.command, ...(server.args ?? []), ...(local ? Object.values(server.env ?? {}) : [])]
+    : portableStdioApprovalArgv(server, operand);
+  const declaration = legacy ? server.digest : portableStdioLaunchFingerprint(server.digest, operand?.path);
+  return componentApproval({ declaration, baseDir: "", transport: "stdio", argvs: [argv] }, files, local,
+    legacy && (server.cwd === undefined || server.cwd === `\${PLUGIN_ROOT}`));
+}
+
 /** Agent component paths resolve from the package root, keyed by server name or hook index. */
 export function agentPluginComponentDigests(components: AgentPluginComponentInputs, files: readonly PayloadFile[], local = false) {
   const mcpServers = Object.create(null) as Record<string, string | null>;
@@ -326,8 +346,7 @@ export function agentPluginComponentDigests(components: AgentPluginComponentInpu
   for (const [name, server] of Object.entries(components.mcpServers)) {
     const result = server.transport === "http"
       ? componentApproval({ declaration: agentPluginHttpLaunchFingerprint(server.digest), baseDir: "", transport: "http", argvs: [] }, files, local)
-      : componentApproval({ declaration: server.digest, baseDir: "", transport: "stdio",
-        argvs: [[server.command, ...(server.args ?? []), ...(local ? Object.values(server.env ?? {}) : [])]] }, files, local, server.cwd === undefined || server.cwd === `\${PLUGIN_ROOT}`);
+      : agentPluginStdioApproval(server, files, local);
     mcpServers[name] = result.digest;
     if (result.wholePackage) wholePackageMcp.push(name);
     if (result.reachable) reachableMcp.set(name, result.reachable);

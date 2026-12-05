@@ -868,13 +868,16 @@ describe("McpManager bundled generation", () => {
         pluginDataDir: join(root, "stdio-home", "agent-plugin-data", "meeting-kit"),
         bundledPayloadRoot: join(root, "stdio-home", "packages", "agent-plugin", "meeting-kit", "1.0.0"),
       };
+      const assertLaunchCurrent = vi.fn();
+      beforeConnect.mockImplementationOnce(async (_config, admitStart) => { admitStart?.(); });
       const projection = prepareBundledMcpProjection({ pluginId: "agent-plugin/meeting-kit", pluginVersion: "1.0.0",
         generationId: "a".repeat(64), activationId: "run-1", localId: "notes", diagnosticSubject: "mcp.json#notes", fingerprint: "b".repeat(64) },
-      { transport: "stdio", command: "/usr/bin/true" }, "d".repeat(64), roots);
+      { transport: "stdio", command: "/usr/bin/true" }, "d".repeat(64), { ...roots, assertLaunchCurrent });
       const trust = new PluginMcpTrustStore();
       trust.approve(projection);
       const prepared = await manager.prepareBundledGeneration({ pluginId: "agent-plugin/meeting-kit", generationId: "run-1" }, [projection], trust);
       expect(constructedConfigs.at(-1)).toMatchObject({ ...roots, sandboxRoot: expect.any(String) });
+      expect(assertLaunchCurrent).toHaveBeenCalledOnce();
       await manager.discardBundledGeneration(prepared);
     } finally {
       vi.unstubAllEnvs();

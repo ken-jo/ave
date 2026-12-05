@@ -11,11 +11,15 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 /** Check external stdio-worker confinement wiring, sensitive-path denial, sanitized spawn environment, and capability attribution.
  * Mocks verify wrapping and fail-closed write scope, not native backend enforcement. */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
 import * as hostPrograms from "../../shared/host-program-path.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown
@@ -95,6 +99,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
 
 // Module imports must come AFTER the mocks above.
 import { McpClient } from "../mcp-client.js";
+import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 // Resolves to the mock export above (which delegates to the REAL impl via vi.importActual), so the assertion checks the genuine deny-list.
 import {
@@ -492,6 +497,37 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
     await client.disconnect();
   });
 
+  it.runIf(process.platform !== "win32")("refuses a package cwd redirected during async wrapper setup", async () => {
+    gateActive = true;
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "wrapped-portable-cwd-")));
+    const packageRoot = join(root, "package");
+    const dataRoot = join(root, "data");
+    const ancestor = join(packageRoot, "ancestor");
+    mkdirSync(join(ancestor, "work"), { recursive: true });
+    mkdirSync(join(root, "work"));
+    mkdirSync(dataRoot);
+    const { cwd, assertCurrent } = preparePortableStdioCwd("./ancestor/work", packageRoot, dataRoot, portableDirectoryIdentity(dataRoot));
+    wrapWorkerCommandMock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      renameSync(ancestor, `${ancestor}-previous`);
+      symlinkSync(root, ancestor, "dir");
+      return { argv: ["/bin/bash", "-c", "wrapped"], env: {} };
+    });
+    const command = "ave-mcp-fs";
+    const client = new McpClient({ id: "cwd", transport: "stdio", command, cwd, bundledPayloadRoot: packageRoot, pluginDataDir: dataRoot },
+      governanceWithPolicy(buildPolicy([stdioApproval("cwd", command)])), new ToolRegistry(), unusedNetworkFetch,
+      undefined, undefined, undefined, assertCurrent);
+    try {
+      await expect(client.connect()).rejects.toThrow(/resolves outside its root/u);
+      expect(wrapWorkerCommandMock).toHaveBeenCalledOnce();
+      expect(spawnMock).not.toHaveBeenCalled();
+      expect(sandboxHomeCleanupMock).toHaveBeenCalledOnce();
+    } finally {
+      await client.disconnect();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("sends the apiKey and HOME only through the target pipe and strips host secrets", async () => {
     gateActive = true;
     const sandboxRoot = join(aveHome(), "mcp", "secure", "sandbox");
@@ -528,6 +564,11 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
       apiKey: "secret-key",
       apiKeyEnv: "MCP_API_KEY",
       sandboxRoot,
+      bundledPayloadRoot: "/tmp/package with spaces",
+      pluginDataDir: "/tmp/package-data",
+      cwd: "/tmp/package with spaces",
+      args: ["./literal", "--value=/tmp/package with spaces", "", `\${UNKNOWN}`],
+      env: { PLUGIN_ROOT: "/tmp/package with spaces", PLUGIN_DATA: "/tmp/package-data", CONFIG: "prefix=/tmp/package with spaces" },
     };
     const client = new McpClient(config, gov, new ToolRegistry(), unusedNetworkFetch);
 
@@ -544,6 +585,10 @@ describe("StdioTransport ASRT wrap — gate ON", () => {
     // The approved per-server apiKey and the process HOME reach the server only through the target pipe.
     expect(assignments).toContain("MCP_API_KEY=secret-key");
     expect(assignments).toContain(`HOME=${SANDBOX_HOME}`);
+    expect(assignments).toContain("CONFIG=prefix=/tmp/package with spaces");
+    expect(assignments).toContain("PLUGIN_ROOT=/tmp/package with spaces");
+    expect(assignments).toContain("PLUGIN_DATA=/tmp/package-data");
+    expect(wrapWorkerCommandMock.mock.calls[0]?.[0]).toContain(`'./literal' '--value=/tmp/package with spaces' '' '\${UNKNOWN}'`);
     // A non-allow-listed host secret ASRT carried is NOT propagated.
     expect(assignments.some(entry => entry.includes("leaked-value"))).toBe(false);
 

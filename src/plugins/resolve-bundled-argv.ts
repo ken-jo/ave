@@ -79,7 +79,7 @@ export function pluginDataRoot(dataDir: string, label: string): string {
 }
 
 /** Every existing component of `suffix` below the PLUGIN_DATA `root` must not be a link, including a dangling one. */
-export function refusePluginDataSymlinks(root: string, suffix: string, label: string): void {
+function refusePluginDataSymlinks(root: string, suffix: string, label: string): void {
   let component = root;
   for (const segment of suffix.split("/")) {
     component = join(component, segment);

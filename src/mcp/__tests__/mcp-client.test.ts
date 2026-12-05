@@ -12,6 +12,10 @@ import {
 import { PassThrough } from "node:stream";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { windowsAppAliasFixture } from "../../__tests__/support/windows-app-alias-fixture.js";
 import * as hostPrograms from "../../shared/host-program-path.js";
 import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
@@ -33,7 +37,9 @@ vi.mock("node:dns", () => ({
 const spawnMock = vi.fn<
   (cmd: string, args?: readonly string[], opts?: unknown) => unknown
 >();
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async original => ({
+  // The Windows path-facts helper uses the real synchronous execution API.
+  ...await original<typeof import("node:child_process")>(),
   spawn: (cmd: string, args?: readonly string[], opts?: unknown) =>
     spawnMock(cmd, args, opts),
   // Reached through sandbox-process-home's owner start-time probe; failing it leaves HOMEs unmarked.
@@ -48,6 +54,8 @@ vi.mock("../../main/uv-runtime.js", () => ({
 
 // Import after mocks so transport bindings use the test doubles.
 import { McpClient } from "../mcp-client.js";
+import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
+import { portableDirectoryIdentity, preparePortableStdioCwd } from "../portable-stdio-paths.js";
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
 import { installProgramsOnPath, withPlantedProgram, type ProgramsOnPath } from "../../__tests__/support/planted-program.js";
 
@@ -55,6 +63,7 @@ import { installProgramsOnPath, withPlantedProgram, type ProgramsOnPath } from "
 let programs: ProgramsOnPath;
 beforeAll(() => { programs = installProgramsOnPath(["ave-mcp-fs", "ave-mcp-stubborn", "ave-mcp-broken-stdin"]); });
 afterAll(async () => { await programs.restore(); });
+withSourceHostResources();
 import { ToolRegistry } from "../../tools/registry.js";
 import {
   MCP_RESOURCE_MAX_CHARS,
@@ -821,6 +830,84 @@ describe("HttpTransport — SSE streaming", () => {
 });
 
 describe("StdioTransport — regression", () => {
+  it.runIf(process.platform !== "win32").each(["package", "data"])("refuses a %s working directory redirected after launch preparation", async (selectedRoot) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "portable-cwd-")));
+    const dataRoot = join(root, "data");
+    const packageRoot = join(root, "package");
+    const ancestor = join(selectedRoot === "data" ? dataRoot : packageRoot, "ancestor");
+    mkdirSync(join(ancestor, "work"), { recursive: true });
+    mkdirSync(selectedRoot === "data" ? packageRoot : dataRoot);
+    mkdirSync(join(root, "work"));
+    const { cwd, assertCurrent } = preparePortableStdioCwd(
+      selectedRoot === "data" ? `\${PLUGIN_DATA}/ancestor/work` : "./ancestor/work",
+      packageRoot, dataRoot, portableDirectoryIdentity(dataRoot),
+    );
+    const command = "ave-mcp-fs";
+    const resolve = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
+      renameSync(ancestor, `${ancestor}-previous`);
+      symlinkSync(root, ancestor, "dir");
+      return programs.program(command);
+    });
+    const client = new McpClient({ id: "cwd", transport: "stdio", command, cwd, bundledPayloadRoot: packageRoot, pluginDataDir: dataRoot },
+      governanceWithPolicy(buildPolicy([stdioApproval("cwd", command)])), new ToolRegistry(), stubbedGlobalNetworkFetch,
+      undefined, undefined, undefined, assertCurrent);
+    try {
+      await expect(client.connect()).rejects.toThrow(/uses a link|resolves outside its root/u);
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(hostPrograms.findHostProgram("node") !== null)("delivers prepared portable values to a real stdio server", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "portable-mcp-")));
+    const packageRoot = join(root, "package with spaces");
+    const dataRoot = join(root, "data");
+    mkdirSync(packageRoot);
+    mkdirSync(dataRoot);
+    writeFileSync(join(packageRoot, "server.cjs"), [
+      'const { writeFileSync } = require("node:fs");',
+      'const { join } = require("node:path");',
+      'const { createInterface } = require("node:readline");',
+      'const { PLUGIN_ROOT, PLUGIN_DATA, CONFIG, TOKEN } = process.env;',
+      'writeFileSync(join(PLUGIN_DATA, "launch.json"), JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), PLUGIN_ROOT, CONFIG, TOKEN }));',
+      'createInterface({ input: process.stdin }).on("line", line => {',
+      '  const request = JSON.parse(line);',
+      '  if (request.id === undefined) return;',
+      `  const result = request.method === "server/discover" ? ${JSON.stringify(RC_DISCOVER_RESULT)} : { tools: [] };`,
+      '  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");',
+      '});',
+    ].join("\n"));
+    const { projections } = resolveRuntimeMcp({
+      notes: { digest: "a".repeat(64), transport: "stdio", command: "node", cwd: `\${PLUGIN_ROOT}`, auth: "api-key", apiKeyEnv: "TOKEN",
+        args: ["./server.cjs", "./literal", `--value=\${PLUGIN_DATA}`, "", `\${UNKNOWN}`],
+        env: { CONFIG: `root=\${PLUGIN_ROOT}` } },
+    }, {
+      packageName: "notes", version: "1", generationRoot: packageRoot, dataDir: dataRoot, activationId: "run", generationId: "tree",
+      files: [{ path: "server.cjs", data: readFileSync(join(packageRoot, "server.cjs")) }],
+      diagnosticSubjects: new Map([["notes", "mcp.json#notes"]]), approvalDigests: { notes: "b".repeat(64) },
+    });
+    const projection = projections[0];
+    if (!projection) throw new Error("Missing portable stdio projection");
+    const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    spawnMock.mockImplementationOnce((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
+    const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
+      governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
+      undefined, undefined, undefined, projection.assertLaunchCurrent);
+    try {
+      await client.connect();
+      expect(spawnMock).toHaveBeenCalledOnce();
+      expect(JSON.parse(readFileSync(join(dataRoot, "launch.json"), "utf8"))).toEqual({
+        cwd: packageRoot, PLUGIN_ROOT: packageRoot, args: ["./literal", `--value=${dataRoot}`, "", `\${UNKNOWN}`],
+        CONFIG: `root=${packageRoot}`, TOKEN: "fixture-token",
+      });
+    } finally {
+      await client.disconnect();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32")("refuses dispatch after executable preparation without spawning", async () => {
     const command = "ave-mcp-fs";
     let executablePrepared = false;

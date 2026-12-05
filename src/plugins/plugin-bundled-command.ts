@@ -19,6 +19,7 @@ export function anchorBundledCommand(
   baseFingerprint: string,
   label: string,
   anchorIndexes?: readonly number[],
+  assertFileCurrent?: (relativePath: string, sha256: string) => void,
 ): { command: readonly string[]; fingerprint: string } {
   const rootReal = realpathSync(payloadRoot);
   const descriptorDirectory = dirname(resolve(rootReal, descriptorPath));
@@ -53,6 +54,7 @@ export function anchorBundledCommand(
         throw new BundledPathRefusalError(`${label} command path is not a regular file`);
       }
       const sha256 = sha256Hex(readFileSync(descriptor));
+      assertFileCurrent?.(rel, sha256);
       identities.push(`${index}\0${rel}\0${sha256}`);
     } finally {
       if (descriptor !== undefined) closeSync(descriptor);
