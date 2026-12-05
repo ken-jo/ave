@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", () => {
@@ -62,6 +62,26 @@ describe("Linux read-deny glob expansion", () => {
       await expect(result).rejects.toBe(reason);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("matches source path normalization for literal names, patterns and symlinked parents", async () => {
+    const source = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js");
+    const local = await import("../sandbox-path-spelling.js");
+    const target = join(root, "target");
+    const link = join(root, "link");
+    mkdirSync(target);
+    writeFileSync(join(target, "name[1]"), "");
+    symlinkSync(target, link, "dir");
+    const rows = [
+      ["~/child"],
+      [relative(process.cwd(), join(target, "child"))],
+      [`${link}/**/child`],
+      [join(link, "name[1]"), { literal: true }],
+      [join(link, "missing")],
+    ] as const;
+    for (const [path, opts] of rows) {
+      expect(local.normalizePathForSandbox(path, opts)).toBe(source.normalizePathForSandbox(path, opts));
     }
   });
 });
