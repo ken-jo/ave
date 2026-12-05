@@ -380,8 +380,13 @@ function rankRows(
 
     const writeFloor = writeFloorRows.filter((path) => readwrite.some((grant) => strictlyCovers(grant, path)));
     const writableKeys = new Set(readwrite.map(key));
+    // Seatbelt renders nested read-only rows as write denies. An additive read
+    // beneath an effective write grant needs no such row. Keep floor-demoted
+    // grants and read exceptions whose covering write grant was carved away.
+    const readOnlyGrants = nestedRule === "deny-wins" ? requestedReadonly.filter(path =>
+      !writeSurvives(path) || !readwrite.some(grant => atOrUnder(path, grant, false))) : requestedReadonly;
     const readonly = dedupe([
-      ...requestedReadonly, ...writeFloor.filter((path) => {
+      ...readOnlyGrants, ...writeFloor.filter((path) => {
         const deny = nearestEnclosing(path, denied, lookups.foldsCase);
         if (deny === undefined) return true;
         if (nestedRule === "deny-wins") return false;

@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { sessionStorePath } from "../../shared/session-store-path.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor } from "../asrt-sandbox.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
@@ -268,8 +269,8 @@ describe("Seatbelt shell and holder profile size", () => {
 });
 
 const PROFILE_SHAPES = [
-  ["ordinary", false, 0, false], ["long home", true, 0, false],
-  ["saved history", false, 0, true], ["long home with siblings", true, 32, false],
+  ["ordinary", false, 0, false, false], ["long home", true, 0, false, false],
+  ["saved history", false, 0, true, false], ["long home with siblings", true, 32, false, false],
   ["long UTF-8 workspace", false, 0, false, true],
 ] as const;
 
@@ -370,6 +371,53 @@ it.runIf(process.platform === "darwin")("encodes physical path filters, pins and
       const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c",
         probe, "probe", output, blocked, held, join(cwd, ".agents")], { encoding: "utf8", timeout: 15_000 });
       expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes beside a linked-worktree pointer at depth %i", depth => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-linked-worktree-")));
+  try {
+    const source = join(scratch, "source");
+    const grant = join(scratch, "grant");
+    const cwd = join(grant, ...Array.from({ length: depth }, (_, index) => `level-${index}`));
+    mkdirSync(source);
+    mkdirSync(dirname(cwd), { recursive: true });
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", ["-C", source, ...args], {
+        encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+    };
+    git("init", "--quiet");
+    writeFileSync(join(source, "tracked.txt"), "seed");
+    git("add", "tracked.txt");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "seed");
+    git("worktree", "add", "--quiet", "--detach", cwd, "HEAD");
+
+    const marker = join(cwd, ".git");
+    const original = readFileSync(marker);
+    const ordinary = join(cwd, "ordinary.txt");
+    expect(existsSync(ordinary)).toBe(false);
+    const mandatory = buildSeatbeltSandboxWritePolicy([grant]);
+    const model = shellPolicyModel({
+      allowWrite: mandatory.allowWrite, allowRead: [cwd], denyWrite: [], denyRead: [], protectedFloor: [],
+    }, [...mandatory.literalRows, ...mandatory.patternRows], true);
+    const { request, grants } = buildSeatbeltShellRequest({ model, lookups: posixPolicyLookups(scratch, true), cwd,
+      commandLine: "true", env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000", routingPins: mandatory.routingPins });
+    expect(grants.readwrite).toContain(grant);
+    expect(grants.readonly).not.toContain(cwd);
+    expect(grants.readonly).toContain(marker);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", request.seatbelt.profileOverride, "/bin/sh", "-c",
+        'printf ordinary > "$1" || exit 11; if (printf injected >> "$2"); then exit 12; fi',
+        "probe", ordinary, marker], { encoding: "utf8", timeout: 15_000, cwd });
+      expect(native.status, native.stderr).toBe(0);
+      expect(readFileSync(ordinary, "utf8")).toBe("ordinary");
+      expect(readFileSync(marker)).toEqual(original);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
