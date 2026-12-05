@@ -21,8 +21,6 @@ const ptys: FakePty[] = [];
 vi.mock("node-pty", () => ({ spawn: () => { const pty = new FakePty(); ptys.push(pty); return pty; } }));
 vi.mock("../../../main/terminal/shell-process.js", () => ({
   readTerminalForeground: vi.fn(async () => ({ ok: true, foreground: { pid: 4243, command: "zsh", cwd: "/w" } })),
-  readSandboxedShell: vi.fn(),
-  forwardResizeToSandboxedPtyRelay: vi.fn(),
 }));
 
 import { __resetTerminalsForTest, keepTerminalOutput, spawnTerminal } from "../../../main/terminal/pty-manager.js";

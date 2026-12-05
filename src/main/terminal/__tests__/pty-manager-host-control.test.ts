@@ -27,8 +27,6 @@ let foreground: import("../shell-process.js").TerminalForegroundReading = { ok: 
 const readForeground = vi.fn(async (_pid: number, _options?: unknown) => foreground);
 vi.mock("../shell-process.js", () => ({
   readTerminalForeground: (pid: number, options?: unknown) => readForeground(pid, options),
-  readSandboxedShell: vi.fn(),
-  forwardResizeToSandboxedPtyRelay: vi.fn(),
 }));
 
 import {
