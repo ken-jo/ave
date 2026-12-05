@@ -1180,7 +1180,8 @@ The invocation releases its hold only after quarantine succeeds. A failed
 cleanup retains the hold for that host process's remaining lifetime, deferring
 the coordinated query when its checkout root overlaps a held root.
 Overlapping invocations have independent holds; releasing one does not release
-another. Holds compare canonical checkout-root paths; they do not track every
+another. Holds compare canonical checkout-root paths and also block requests
+spelled through a held path after it is retargeted. They do not track every
 checkout-to-gitdir or commondir relationship. A sibling checkout whose root
 does not overlap a hold can still query a changed external metadata store
 shared with a held workspace. This is ordering within the current Ave process,

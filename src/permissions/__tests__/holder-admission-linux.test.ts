@@ -1,9 +1,11 @@
 // What a Linux holder start does when a step after its ready byte fails (review #764 P2-3): the holder is stopped
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
+import { sandboxQuarantineRoot } from "../sandbox-quarantine.js";
 import { snapshotSandboxGitControls } from "../sandbox-write-policy.js";
 
 const fake = vi.hoisted(() => ({
@@ -122,22 +124,56 @@ describe("a Linux holder start that fails after its ready byte", () => {
     signal: new AbortController().signal,
   });
 
-  it.skipIf(process.platform === "win32")("releases a stopped holder when Git cleanup refuses the replacement root", async () => {
+  it.skipIf(process.platform === "win32").each(["directory", "symlink"] as const)(
+    "releases a stopped holder and sweeps the unchanged root when another root is replaced by a %s", async (replacementKind) => {
+      vi.stubEnv("AVE_HOME", join(folder, "host"));
+      const root = join(folder, "write");
+      const retired = join(folder, "retired");
+      const unchanged = join(folder, "unchanged");
+      mkdirSync(root);
+      mkdirSync(unchanged);
+      fake.writeRoots.push(root, unchanged);
+      const holder = await start();
+      expect(isHostGitWorkspaceAvailable(root)).toBe(false);
+      expect(isHostGitWorkspaceAvailable(unchanged)).toBe(false);
+      writeFileSync(join(root, "config"), "retired contents");
+      writeFileSync(join(unchanged, "config"), "quarantine contents");
+      renameSync(root, retired);
+      const replacement = replacementKind === "directory" ? root : join(folder, "replacement");
+      mkdirSync(replacement);
+      writeFileSync(join(replacement, "config"), "replacement contents");
+      if (replacementKind === "symlink") symlinkSync(replacement, root, "dir");
+
+      await expect(holder.dispose()).resolves.toEqual({ code: 0, signal: null });
+      expect(fake.dispose).toHaveBeenCalledOnce();
+      expect(fake.release).toHaveBeenCalledOnce();
+      expect(fake.dispose.mock.invocationCallOrder[0]).toBeLessThan(fake.release.mock.invocationCallOrder[0] ?? 0);
+      expect(readFileSync(join(root, "config"), "utf8")).toBe("replacement contents");
+      expect(readFileSync(join(retired, "config"), "utf8")).toBe("retired contents");
+      expect(existsSync(join(unchanged, "config"))).toBe(false);
+      expect(isHostGitWorkspaceAvailable(unchanged)).toBe(true);
+      expect(isHostGitWorkspaceAvailable(root)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")("keeps an unchanged root held if its quarantine fails after verified exit", async () => {
     vi.stubEnv("AVE_HOME", join(folder, "host"));
     const root = join(folder, "write");
-    const retired = join(folder, "retired");
     mkdirSync(root);
     fake.writeRoots.push(root);
     const holder = await start();
-    writeFileSync(join(root, "config"), "retired contents");
-    renameSync(root, retired);
-    mkdirSync(root);
-    writeFileSync(join(root, "config"), "replacement contents");
+    const quarantine = sandboxQuarantineRoot();
+    const [slot] = readdirSync(quarantine);
+    if (slot === undefined) throw new Error("Expected a holder quarantine slot");
+    renameSync(join(quarantine, slot), join(quarantine, "retired-slot"));
+    mkdirSync(join(quarantine, slot));
+    const config = join(root, "config");
+    writeFileSync(config, "retained contents");
 
     await expect(holder.dispose()).resolves.toEqual({ code: 0, signal: null });
     expect(fake.release).toHaveBeenCalledOnce();
-    expect(readFileSync(join(root, "config"), "utf8")).toBe("replacement contents");
-    expect(readFileSync(join(retired, "config"), "utf8")).toBe("retired contents");
+    expect(readFileSync(config, "utf8")).toBe("retained contents");
+    expect(isHostGitWorkspaceAvailable(root)).toBe(false);
   });
 
   it("stops the holder and keeps the error when releasing the other runs' claims fails", async () => {

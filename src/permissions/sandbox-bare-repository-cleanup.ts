@@ -3,7 +3,7 @@ import { dirname, join, sep } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { createSandboxQuarantine } from "./sandbox-quarantine.js";
-import { isGrantPathWithin, restrictSandboxGitControlSnapshot, SANDBOX_BARE_REPOSITORY_ENTRIES, snapshotSandboxGitControls, type SandboxGitControlSnapshot } from "./sandbox-write-policy.js";
+import { isGrantPathWithin, restrictSandboxGitControlSnapshot, SANDBOX_BARE_REPOSITORY_ENTRIES, SandboxGitWriteRootChangedError, snapshotSandboxGitControls, type SandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 
 const log = createLogger("sandbox-bare-repository-cleanup");
 
@@ -13,6 +13,29 @@ function entryAt(path: string): ReturnType<typeof lstatSync> | undefined {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+/** Give each holder write root its own cleanup outcome. An overlapping root must also retain its identity: traversing
+ * a replaced descendant or sweeping through a replaced ancestor would cross the admitted boundary. */
+export async function prepareHolderGitCleanup(writeRoots: readonly string[], commandId: string, initial: SandboxGitControlSnapshot) {
+  const { roots } = initial;
+  return Promise.all(writeRoots.map(async root => {
+    const overlapping = [...roots].filter(([path]) => isGrantPathWithin(root, path) || isGrantPathWithin(path, root));
+    const cleanup = await prepareSandboxBareRepositoryCleanup([root], commandId, initial);
+    return {
+      root,
+      sweep(): string | undefined {
+        for (const [path, identity] of overlapping) {
+          const current = entryAt(path);
+          if (identity === undefined ? current !== undefined
+            : current === undefined || current.dev !== identity.dev || current.ino !== identity.ino || realpathSync.native(path) !== path) {
+            throw new SandboxGitWriteRootChangedError();
+          }
+        }
+        return cleanup();
+      },
+    };
+  }));
 }
 
 // Linux cannot deny absent bare-layout names without creating host mountpoints. Capture absent reserved names, then quarantine entries appearing during the invocation. Absence is not process provenance: external concurrent writers must coordinate these names. Pre-existing entries and replaced roots survive.
