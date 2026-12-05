@@ -740,7 +740,16 @@ export class SandboxGitWriteRootChangedError extends Error {
 export function snapshotSandboxGitControls(
   writeRoots: readonly string[], previous?: SandboxGitControlSnapshot,
 ): SandboxGitControlSnapshot {
-  if (previous) previous = restrictSandboxGitControlSnapshot(previous, writeRoots);
+  return previous
+    ? rescanSandboxGitControls(restrictSandboxGitControlSnapshot(previous, writeRoots))
+    : scanSandboxGitControls(writeRoots);
+}
+
+export function rescanSandboxGitControls(previous: SandboxGitControlSnapshot): SandboxGitControlSnapshot {
+  return scanSandboxGitControls([...previous.roots.keys()], previous);
+}
+
+function scanSandboxGitControls(writeRoots: readonly string[], previous?: SandboxGitControlSnapshot): SandboxGitControlSnapshot {
   const roots = previous ? new Map(previous.roots) : new Map(
     [...new Set(writeRoots.map(root => resolvePolicyPath(root, process.cwd())))].map(root => [root, gitEntryIdentity(root)] as const),
   );
@@ -789,6 +798,7 @@ export function snapshotSandboxGitControls(
 export function restrictSandboxGitControlSnapshot(
   snapshot: SandboxGitControlSnapshot, effectiveWriteRoots: readonly string[],
   isPathExcluded?: (path: string, includesChildren?: boolean) => boolean,
+  options: { readonly includeInboundStores?: boolean } = {},
 ): SandboxGitControlSnapshot {
   const effective = new Set(effectiveWriteRoots.map(root => resolve(root)));
   const excluded = snapshot.isPathExcluded && isPathExcluded
@@ -796,8 +806,11 @@ export function restrictSandboxGitControlSnapshot(
     : isPathExcluded ?? snapshot.isPathExcluded;
   const roots = new Map([...snapshot.roots].filter(([root]) => effective.has(root) && !excluded?.(root)));
   const withinRoots = (path: string): boolean => !excluded?.(path) && [...roots.keys()].some(root => isPhysicalPathWithin(root, path));
-  const markerStores = new Map([...snapshot.markerStores].filter(([marker]) =>
-    [...roots.keys()].some(root => isPhysicalPathWithin(root, marker))));
+  // A physical sweep also owns captured stores reached from markers in other grants.
+  const markerStores = new Map([...snapshot.markerStores].filter(([marker, stores]) =>
+    [...roots.keys()].some(root => isPhysicalPathWithin(root, marker)
+      || (options.includeInboundStores && stores.some(store => !excluded?.(store)
+        && (isPhysicalPathWithin(root, store) || isPhysicalPathWithin(store, root)))))));
   const referencedStores = new Set([...markerStores.values()].flat());
   return {
     roots,

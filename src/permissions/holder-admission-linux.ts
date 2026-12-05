@@ -151,7 +151,7 @@ export async function startLinuxContainerHolder(input: {
   const { route, rows, staging } = input;
   const hold = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
   let claim: ReturnType<typeof claimMxcWatchedRows> | undefined;
-  const heldGitRoots: { root: string; sweep(): string | undefined; release(): void }[] = [];
+  const heldGitRoots: (Awaited<ReturnType<typeof prepareHolderGitCleanup>>[number] & { release(): void })[] = [];
   let released: Promise<void> | undefined;
   // Once, whichever path gets here first: the verified stop, or a start refused before the holder ran.
   const release = (): Promise<void> => released ??= (async () => {
@@ -160,15 +160,19 @@ export async function startLinuxContainerHolder(input: {
       try { await work(); } catch (error) { failures.push(error); }
     };
     await step(() => hold.release());
-    for (const { root, sweep, release: releaseGit } of heldGitRoots) {
+    const sweptGitRoots = new Set<string>();
+    for (const { root, sweep } of heldGitRoots) {
       try {
         const notice = sweep();
-        releaseGit();
+        sweptGitRoots.add(root);
         if (notice !== undefined) deferWatchedReceipt(notice);
       } catch (error) {
         // The host Git hold survives a failed sweep. Process resources can still be released after a verified stop.
         log.warn(`Linux holder Git cleanup failed for ${root}: ${errorMessage(error)}`);
       }
+    }
+    for (const { root, requiredRoots, release: releaseGit } of heldGitRoots) {
+      if (sweptGitRoots.has(root) && requiredRoots.every(path => sweptGitRoots.has(path))) releaseGit();
     }
     // Holder release is a detection point; a holder has no command result, so the next command's result carries it.
     await step(async () => {
