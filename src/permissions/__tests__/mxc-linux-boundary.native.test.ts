@@ -176,9 +176,13 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     if (pipe === undefined) throw new Error("A POSIX office pipe is required");
     // A writable system temp directory takes precedence over the pipe path override.
     const { observeSocket, removePipe } = prepareOfficePipeCleanup(pipe);
+    // The office's own scratch files go under this case's root and leave with it: the office is stopped by SIGKILL and
+    // removes none of them. The pipe is not placed by TMPDIR, so it stays where the host looks for it.
+    const officeTemp = join(root, "office-temp");
+    mkdirSync(officeTemp);
     const child = spawn(office, [
       "--headless", "--invisible", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
-    ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    ], { detached: true, env: { ...process.env, TMPDIR: officeTemp }, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8192); });
     const closed = once(child, "close");
