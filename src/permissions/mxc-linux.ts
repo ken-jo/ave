@@ -9,7 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createLogger } from "../lib/logger.js";
 import type { HostResources } from "../main/host-resources.js";
-import { containerTarget } from "../shared/container-platform.js";
+import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
+import { containerTarget, isContainerHolderRouteEnabled } from "../shared/container-platform.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 import type {
@@ -20,12 +21,14 @@ import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } fr
 import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import { provenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "./linux-holder-route.js";
-import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
+import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { assertMxcHolderLifetimeAdmissionOpen } from "./mxc-holder-lifetime.js";
 import {
-  establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
+  assertLinuxCaptureFolder, assertLinuxHolderBwrapIdentity, establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
+import { assertEgressRelayServiceStarted } from "./egress-relay/relay.js";
 import {
   appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
   getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
@@ -40,13 +43,14 @@ import {
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import {
+  assertLinuxSocketNamespaceReady, assertMxcPosixStagingParentReady, assertMxcRunStagingOwnerAvailable,
   canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, type LinuxPrivateSockets, linuxPrivateSocketRoots,
   ownLinuxSocketEndpoint, requireLinuxSocketNamespace,
   requireMxcContainerStartRoot,
 } from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
-import { getContainerShellSubstrate, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getHostShellExecutionPlan, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
 import { quoteSandboxWrappedWord as quote } from "./sandbox-wrapped-command.js";
@@ -228,20 +232,67 @@ export function _setLinuxShellProgramsForTest(programs: PinnedMxcLinuxShellProgr
   provenLinuxShellPrograms = programs;
 }
 
+export function requireLinuxShellLaunchReadiness() {
+  const capability = detectMxcShellCapability();
+  const programs = provenLinuxShellPrograms;
+  if (process.platform !== "linux" || capability?.platform !== "linux" || programs === undefined) {
+    throw new MxcProcessContractError("Linux container shell route is unavailable");
+  }
+  const runtimeRoot = requireMxcContainerStartRoot();
+  assertEgressRelayServiceStarted();
+  programs.validate();
+  assertLinuxSocketNamespaceReady("mask");
+  return { capability, programs, runtimeRoot };
+}
+
+function assertLinuxHolderPrograms(route: ProvenLinuxHolderRoute): void {
+  route.programs.validate();
+  assertLinuxCaptureFolder(route.captureFolder, route.helperSha256);
+  assertLinuxHolderBwrapIdentity(route.bwrap);
+}
+
+export function requireLinuxOnlineHolderLaunchReadiness() {
+  const route = provenLinuxHolderRoute();
+  if (process.platform !== "linux" || !isContainerHolderRouteEnabled("linux") || route === undefined) {
+    throw new MxcProcessContractError("Extension container backend is not ready");
+  }
+  const runtimeRoot = requireMxcContainerStartRoot();
+  assertEgressRelayServiceStarted();
+  assertLinuxHolderPrograms(route);
+  assertMxcPosixStagingParentReady(runtimeRoot);
+  assertLinuxSocketNamespaceReady("allocate");
+  assertManagedChildProcessAdmissionOpen("Linux extension holder");
+  assertMxcHolderLifetimeAdmissionOpen();
+  return { route, runtimeRoot };
+}
+
+export function requireLinuxOfflineHolderLaunchReadiness(): ProvenLinuxHolderRoute {
+  const route = provenLinuxHolderRoute();
+  if (process.platform !== "linux" || route?.offlineProven !== true || !isOfflineHolderConfinementActive()) {
+    throw new MxcProcessContractError("The Linux offline holder route is not proven");
+  }
+  const runtimeRoot = requireMxcContainerStartRoot();
+  assertLinuxHolderPrograms(route);
+  assertMxcPosixStagingParentReady(runtimeRoot);
+  assertLinuxSocketNamespaceReady("mask");
+  assertManagedChildProcessAdmissionOpen("Linux offline holder");
+  assertMxcRunStagingOwnerAvailable();
+  return route;
+}
+
 /** The document engine requires a current filter proof from every Linux confinement route in use. */
 export function isLinuxSocketFilterProven(): boolean {
   if (process.platform !== "linux") return false;
   const shellRequested = isShellSandboxRequestedAtBoot();
-  const holderRequired = isPluginWorkerConfinementRequestedAtBoot() || isOfflineHolderConfinementActive();
-  const shellPrograms = shellRequested && getContainerShellSubstrate("linux")?.state === "available"
-    ? provenLinuxShellPrograms : undefined;
-  const holderPrograms = holderRequired ? provenLinuxHolderRoute()?.programs : undefined;
-  if (shellRequested && shellPrograms === undefined || holderRequired && holderPrograms === undefined) return false;
-  if (shellPrograms === undefined && holderPrograms === undefined) return false;
+  const hookPlan = getHostShellExecutionPlan("default", "hook");
+  const onlineHolderRequired = isPluginWorkerConfinementRequestedAtBoot()
+    || (hookPlan.mode === "asrt" && hookPlan.substrate === "mxc");
+  const offlineHolderRequired = isOfflineHolderConfinementActive();
   try {
-    shellPrograms?.validate();
-    holderPrograms?.validate();
-    return true;
+    if (shellRequested) requireLinuxShellLaunchReadiness();
+    if (onlineHolderRequired) requireLinuxOnlineHolderLaunchReadiness();
+    if (offlineHolderRequired) requireLinuxOfflineHolderLaunchReadiness();
+    return shellRequested || onlineHolderRequired || offlineHolderRequired;
   } catch {
     return false;
   }

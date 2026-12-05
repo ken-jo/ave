@@ -3,7 +3,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "../i18n/index.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
-import { getHostResources } from "../main/host-resources.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
   getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
@@ -11,7 +10,7 @@ import {
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
-import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireMxcLinuxShellPrograms } from "../permissions/mxc-linux.js";
+import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
@@ -41,10 +40,12 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
 }
 
 export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
-  const capability = detectMxcShellCapability();
+  const linux = process.platform === "linux";
+  const linuxReadiness = linux ? requireLinuxShellLaunchReadiness() : undefined;
+  const capability = linuxReadiness?.capability ?? detectMxcShellCapability();
   if (capability?.platform !== "darwin" && capability?.platform !== "linux") throw new Error("POSIX container shell route is unavailable");
-  const linux = capability.platform === "linux";
-  const runtimeRoot = requireMxcContainerStartRoot();
+  const runtimeRoot = linuxReadiness?.runtimeRoot ?? requireMxcContainerStartRoot();
+  const programs = linuxReadiness?.programs;
   let requestHandedOff = false;
   let verifiedExit = false;
   const egress = openShellEgressAdmission({
@@ -68,7 +69,6 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const admittedPath = (path: string) => inRuntime(path) === undefined && aveHomeReadBoundaryCovering(path) === undefined;
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
-  const programs = linux ? await requireMxcLinuxShellPrograms(getHostResources()) : undefined;
   const mandatory = await runWithSandboxWritePreflight(lifecycle.signal, () => {
     const allowWrite = input.allowWrite.filter(admittedPath);
     if (!linux) return { ...buildSeatbeltSandboxWritePolicy(allowWrite, undefined, routingPaths), gitControlSnapshot: undefined };
@@ -116,6 +116,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     }) }
     : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
       allowLocalPorts: seatbeltLocalPortsEnabled() }), environment: undefined };
+  assertAdmission();
+  programs?.validate();
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
   let marked = false;
   lifecycle.defer(() => {

@@ -828,10 +828,19 @@ async function handleRequest(lane: Lane, req: http.IncomingMessage, res: http.Se
   req.pipe(forward);
 }
 
-// Open the invocation's relay. Throws unless the service is started (which requires the ask callback); a token has one relay for the session.
-export async function openEgressRelay(token: string, admission?: InvocationProxyAdmission): Promise<EgressRelay> {
+function requireEgressRelayService(): Service {
   const current = service;
   if (current === undefined) throw new Error("egress relay: the service is not started");
+  return current;
+}
+
+export function assertEgressRelayServiceStarted(): void {
+  requireEgressRelayService();
+}
+
+// Open the invocation's relay. A token has one relay for the session.
+export async function openEgressRelay(token: string, admission?: InvocationProxyAdmission): Promise<EgressRelay> {
+  const current = requireEgressRelayService();
   if (typeof token !== "string" || token.length < MIN_TOKEN_LENGTH || token.length > 100 || !/^[\x21-\x7e]+$/u.test(token)) {
     throw new Error("egress relay: the invocation token is not usable");
   }

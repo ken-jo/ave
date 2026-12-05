@@ -28,6 +28,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
 import { captureLinuxHolderRows, linuxHolderProcess, startLinuxContainerHolder } from "../permissions/holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
+import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness } from "../permissions/mxc-linux.js";
 import { createLogger } from "../lib/logger.js";
 import {
   liveMxcHolderWritableRoots,
@@ -663,6 +664,7 @@ const probedStagingParents = new Set<string>();
  * so a crash never leaves an unmarked tree. The marker sits in the staging parent, which no holder is granted.
  */
 function createHolderStaging(): HolderStaging {
+  if (process.platform === "linux") requireLinuxOnlineHolderLaunchReadiness();
   const parent = mxcStagingParent(process.platform);
   sweepHolderStaging(parent);
   const dir = hostPath().join(parent, randomBytes(16).toString("hex"));
@@ -1094,10 +1096,7 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
 
 /** Start the host-owned inference child in the bridge-free Linux holder proved at boot. */
 export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { readonly signal: AbortSignal }): Promise<OfflineHolder> {
-  const route = provenLinuxHolderRoute();
-  if (process.platform !== "linux" || route?.offlineProven !== true || !isOfflineHolderConfinementActive()) {
-    throw new MxcProcessContractError(`${input.label}: the Linux offline holder route is not proven`);
-  }
+  const route = requireLinuxOfflineHolderLaunchReadiness();
   const checkAdmission = (): void => {
     input.signal.throwIfAborted();
     if (quarantinedOfflineHolders.has(input.label)) throw new MxcHolderQuarantinedError(input.label);
