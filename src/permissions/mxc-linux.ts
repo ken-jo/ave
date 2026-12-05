@@ -627,14 +627,14 @@ async function runLinuxCanary(
       launchGrants: [policyGrantRow(scratch, "ro", "launch-grant", true), policyGrantRow(working, "rw", "launch-grant", true)],
       userGrants: [], extensionManifests: [],
     });
+    const endpoints = createLinuxPrivateSockets();
+    sockets = endpoints;
     proxy = await openInvocationProxyListener({
       upstream: () => undefined,
       onRefused: (destination) => { if (destination === `${nonce}.localhost`) nonceRecorded = true; },
     });
     const proxyPort = proxy.port;
     const otherPort = await listenLoopback(host);
-    const endpoints = createLinuxPrivateSockets();
-    sockets = endpoints;
     await listenUnixProbe(unix, endpoints.probePath);
     const hostAddress = overrides.hostAddress ?? primaryIpv4();
     targets = await openLinuxRawIpHostTargets(hostAddress, nonce);

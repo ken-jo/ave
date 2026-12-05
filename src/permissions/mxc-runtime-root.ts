@@ -139,20 +139,23 @@ function posixUid(host: Pick<MxcRuntimeHost, "platform" | "uid">): number {
 const privateTo = (entry: Stats, uid: number): boolean =>
   !entry.isSymbolicLink() && entry.isDirectory() && entry.uid === uid && (entry.mode & 0o077) === 0;
 
-/** Create `path` 0700 if it is absent, then require a real directory of this account closed to every other account.
- * An existing directory that fails is refused as it is: it is never re-moded, replaced or bypassed. */
-function ensurePrivateDirectory(path: string, uid: number, what: string): string {
+/** Inspect the entry itself, creating a private directory if the name is free. */
+function inspectOrCreatePrivateDirectory(path: string, what: string): Stats {
   try {
     mkdirSync(path, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") refuse(`${what} could not be created`, error);
   }
-  let entry: Stats;
   try {
-    entry = lstatSync(path);
+    return lstatSync(path);
   } catch (error) {
     return refuse(`${what} could not be inspected`, error);
   }
+}
+
+/** Require a real directory of this account closed to every other account. */
+function ensurePrivateDirectory(path: string, uid: number, what: string): string {
+  const entry = inspectOrCreatePrivateDirectory(path, what);
   if (!privateTo(entry, uid)) refuse(`${what} is a link, not a directory, not this account's, or open to other accounts`);
   return path;
 }
@@ -674,10 +677,67 @@ const SOCKET_PATH_MAX_BYTES: Partial<Record<NodeJS.Platform, number>> = { darwin
 
 export class LinuxPrivateSocketError extends Error {}
 
-/** The Linux sandbox read floor masks this directory. A holder binds in only its own socket files. */
-export function linuxHolderSocketRoot(uid = process.geteuid?.()): string {
-  if (uid === undefined) throw new LinuxPrivateSocketError("The private socket directory needs an effective user ID");
-  return `/tmp/ave-holder-sockets-${uid}`;
+let linuxPrivateSocketParent: string | undefined;
+
+function isHeldSocketParent(path: string, uid: number): boolean {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  return entry !== undefined && privateTo(entry, uid);
+}
+
+/** The Linux sandbox read floor masks the verified parent, including when its name was randomized. */
+export function linuxPrivateSocketRoots(): string[] {
+  const parent = linuxPrivateSocketParent;
+  const uid = process.geteuid?.();
+  if (parent === undefined || uid === undefined) return [];
+  try {
+    return isHeldSocketParent(parent, uid) ? [parent] : [];
+  } catch {
+    return [];
+  }
+}
+
+function removeSocketDirectory(path: string): void {
+  try { rmdirSync(path); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function makePrivateSocketDirectory(prefix: string, uid: number): { path: string; entry: Stats } {
+  const path = mkdtempSync(prefix);
+  try {
+    const entry = lstatSync(path);
+    if (!privateTo(entry, uid) || (entry.mode & 0o777) !== 0o700) {
+      throw new Error("A new socket directory is not a private 0700 directory of this account");
+    }
+    return { path, entry };
+  } catch (error) {
+    removeSocketDirectory(path);
+    throw error;
+  }
+}
+
+function selectLinuxSocketParent(base: string, uid: number): string {
+  const current = linuxPrivateSocketParent;
+  if (current !== undefined && posixPath.dirname(current) === base && isHeldSocketParent(current, uid)) return current;
+
+  const preferred = posixPath.join(base, `ave-holder-sockets-${uid}`);
+  const entry = inspectOrCreatePrivateDirectory(preferred, "Socket parent");
+  if (privateTo(entry, uid)) return preferred;
+  if (entry.isDirectory() && !entry.isSymbolicLink() && entry.uid === uid) {
+    throw new Error("The account's socket parent is open to other accounts");
+  }
+
+  // Keep one verified parent for this process so later runs share the same sandbox read floor.
+  const alternate = makePrivateSocketDirectory(`${preferred}-`, uid);
+  process.once("exit", () => {
+    try {
+      const current = lstatSync(alternate.path, { throwIfNoEntry: false });
+      if (current?.dev === alternate.entry.dev && current.ino === alternate.entry.ino) removeSocketDirectory(alternate.path);
+    } catch (error) {
+      log.warn("The alternate socket parent could not be removed: %s", String(error));
+    }
+  });
+  return alternate.path;
 }
 
 /** A private per-run directory for pathname sockets. The fixed system temp base keeps addresses independent of
@@ -685,26 +745,29 @@ export function linuxHolderSocketRoot(uid = process.geteuid?.()): string {
 export function createLinuxPrivateSockets() {
   try {
     const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
-    const temporary = realpathSync.native("/tmp");
-    assertAncestorsHeld(temporary, 0);
-    const parent = ensurePrivateDirectory(posixPath.join(temporary, posixPath.basename(linuxHolderSocketRoot(uid))), uid, "Holder socket parent");
-    const directory = mkdtempSync(posixPath.join(parent, "h-"));
+    let temporary: string;
+    try {
+      temporary = realpathSync.native("/tmp");
+      assertAncestorsHeld(temporary, 0);
+    } catch (cause) {
+      throw new LinuxPrivateSocketError("The system temporary directory could not be verified", { cause });
+    }
+    const parent = selectLinuxSocketParent(temporary, uid);
+    linuxPrivateSocketParent = parent;
+    const { path: directory } = makePrivateSocketDirectory(posixPath.join(parent, "h-"), uid);
     const proxyPath = posixPath.join(directory, "proxy.sock");
     const probePath = posixPath.join(directory, "probe.sock");
     const limit = SOCKET_PATH_MAX_BYTES[process.platform];
     if (limit === undefined || Buffer.byteLength(proxyPath) > limit || Buffer.byteLength(probePath) > limit) {
-      rmdirSync(directory);
+      removeSocketDirectory(directory);
       throw new Error(`Private socket paths exceed the ${limit}-byte address limit`);
     }
     return {
       proxyPath, probePath,
-      remove: () => {
-        try { rmdirSync(directory); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-      },
+      remove: () => removeSocketDirectory(directory),
     };
   } catch (cause) {
+    if (cause instanceof LinuxPrivateSocketError) throw cause;
     throw new LinuxPrivateSocketError("The private socket directory could not be established", { cause });
   }
 }
