@@ -17,12 +17,11 @@ import { OfficePipeReadinessError, prepareOfficePipeCleanup, waitForOfficePipe }
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
-import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { spawnLinuxOfflineHolder, spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
 import { initializeAsrtSandbox, isLinuxSocketFilterActive, resetAsrtSandbox } from "../asrt-sandbox.js";
-import { spawnConfinedChild } from "../confined-child.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
@@ -162,7 +161,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     return completion.then(exit => ({ ...exit, stdout, stderr }));
   }
 
-  it("blocks a live office pipe from the holder, offline wrap and shell while the host connects", async (context) => {
+  it("blocks a live office pipe from the holder, offline holder and shell while the host connects", async (context) => {
     const office = selectOfficeFixture(process.env.AVE_REQUIRE_SANDBOX_CASES === "1");
     if (office === null) {
       context.skip("The live office pipe case requires a system installation of soffice");
@@ -239,19 +238,19 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
         await holder.release();
       }
 
-      const offline = await spawnConfinedChild({
-        command: python, args, label: "test:office-pipe-offline", grantMode: "deny-only", baseEnv: { PATH: "/usr/bin:/bin" },
-        egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "office-pipe", network: "offline" },
-        stdio: ["ignore", "pipe", "pipe"],
+      const offline = await spawnLinuxOfflineHolder({
+        command: python, args, label: "test:office-pipe-offline", baseEnv: { PATH: "/usr/bin:/bin" },
+        signal: context.signal,
       });
-      expect(offline.confinement).toBe("linux-bubblewrap");
-      const { stdout, stderr } = offline.child;
-      if (stdout === null || stderr === null) throw new Error("Offline child did not have output pipes");
-      const [out, err, [code]] = await Promise.all([
-        stdout.toArray(), stderr.toArray(), once(offline.child, "close"),
-      ]);
-      expect(code, Buffer.concat(err).toString()).toBe(0);
-      expect(Buffer.concat(out).toString().trim()).toBe("socket:EPERM");
+      try {
+        const [out, err, exit] = await Promise.all([
+          offline.process.stdout.toArray(), offline.process.stderr.toArray(), offline.process.completion,
+        ]);
+        expect(exit.exitCode, Buffer.concat(err).toString()).toBe(0);
+        expect(Buffer.concat(out).toString().trim()).toBe("socket:EPERM");
+      } finally {
+        await offline.release();
+      }
 
       const { launch } = await prepare([python, ...args].map(quote).join(" "));
       expect(await run(launch)).toMatchObject({ code: 0, rejected: false, stdout: "socket:EPERM\n" });
