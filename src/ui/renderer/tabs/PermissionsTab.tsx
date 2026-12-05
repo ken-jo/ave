@@ -230,6 +230,7 @@ const LINUX_HOLDER_REASON_KEY = {
   "capture-folder-untrusted": "permissionsTab.osSandboxLinuxHolderReasonCaptureFolderUntrusted",
   "tools-missing": "permissionsTab.osSandboxLinuxHolderReasonToolsMissing",
   "namespaces-unavailable": "permissionsTab.osSandboxLinuxContainerReasonNamespacesUnavailable",
+  "holder-socket-unavailable": "permissionsTab.osSandboxLinuxHolderReasonSocketUnavailable",
   "holder-start-failed": "permissionsTab.osSandboxLinuxHolderReasonHolderStartFailed",
 } as const satisfies Record<SandboxContainerHolderUnavailableReason, string>;
 

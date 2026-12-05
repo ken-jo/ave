@@ -723,7 +723,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     // A macOS or Linux holder whose stop is unverified keeps its port or socket bound and refusing until quit.
     let proxyUrl = "";
     if (linuxAdmission !== undefined) {
-      // The proxy socket lives in the holder's own staging folder under the runtime root (design 2.2).
+      // The holder owns its staging folder and a separate short path for its proxy socket.
       linuxStaging = await linuxAdmission.createLinuxHolderStaging();
       lease = await openMxcEgressSocketLease(egress.token, () => withLocalityDecision(assertHolder),
         { holdPortAfterRelease: true, socketPath: linuxStaging.socketPath });

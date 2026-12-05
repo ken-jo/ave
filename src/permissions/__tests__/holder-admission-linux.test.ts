@@ -1,8 +1,8 @@
 // What a Linux holder start does when a step after its ready byte fails (review #764 P2-3): the holder is stopped
 // before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
@@ -10,8 +10,13 @@ const fake = vi.hoisted(() => ({
   releaseForeignClaims: vi.fn(async (): Promise<void> => {}),
   release: vi.fn(async (): Promise<void> => {}),
   dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
+  runtimeRoot: vi.fn<() => string>(),
 }));
 
+vi.mock("../mxc-runtime-root.js", async (actual) => ({
+  ...await actual<typeof import("../mxc-runtime-root.js")>(),
+  requireMxcContainerStartRoot: fake.runtimeRoot,
+}));
 vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-placeholders.js")>(),
   holdMxcLinuxPlaceholders: async () => ({
@@ -31,8 +36,34 @@ vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   startLinuxHolder: async () => ({ process: { pid: 1 }, confinement: "linux-container", dispose: fake.dispose }),
 }));
 
-const { startLinuxContainerHolder } = await import("../holder-admission-linux.js");
+const { createLinuxHolderStaging, startLinuxContainerHolder } = await import("../holder-admission-linux.js");
 const { ContainerPlaceholderChangedError } = await import("../mxc-linux-placeholders.js");
+
+it.skipIf(process.platform === "win32")("keeps an online holder's proxy path within budget with a long runtime root", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ave-admission-linux-"));
+  const runtime = join(base, "deep-cache-".repeat(12));
+  mkdirSync(runtime);
+  fake.runtimeRoot.mockReturnValue(runtime);
+  const runs: Awaited<ReturnType<typeof createLinuxHolderStaging>>[] = [];
+  try {
+    const first = await createLinuxHolderStaging();
+    runs.push(first);
+    const second = await createLinuxHolderStaging();
+    runs.push(second);
+    expect(first.socketPath).not.toBe(second.socketPath);
+    for (const run of runs) {
+      expect(dirname(run.folder)).toBe(runtime);
+      expect(Buffer.byteLength(run.socketPath)).toBeLessThanOrEqual(103);
+      expect(statSync(dirname(run.socketPath)).mode & 0o777).toBe(0o700);
+    }
+    await first.remove();
+    expect(existsSync(dirname(second.socketPath))).toBe(true);
+  } finally {
+    for (const run of runs) await run.remove();
+    rmSync(base, { recursive: true, force: true });
+  }
+  for (const run of runs) expect(existsSync(dirname(run.socketPath))).toBe(false);
+});
 
 describe("a Linux holder start that fails after its ready byte", () => {
   let folder: string;

@@ -4687,6 +4687,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxLinuxHolderReasonCaptureFolderUntrusted": "Ave 가 전용 실행 폴더를 확인하지 못했습니다.",
   "permissionsTab.osSandboxLinuxHolderReasonToolsMissing": "bubblewrap 이 없습니다. 배포판의 패키지 관리자로 설치한 뒤 Ave 를 다시 시작하세요.",
   "permissionsTab.osSandboxLinuxHolderReasonHolderStartFailed": "확장 기능 경계 테스트를 통과하지 못했습니다.",
+  "permissionsTab.osSandboxLinuxHolderReasonSocketUnavailable": "확장 기능 경계 테스트에 필요한 전용 소켓을 열 수 없습니다.",
   "permissionsTab.osSandboxWindowsMxcReasonNotWindows": "Windows 가 아닙니다",
   "permissionsTab.osSandboxWindowsMxcReasonUnsupportedArch": "이 프로세서 아키텍처는 지원되지 않습니다",
   "permissionsTab.osSandboxWindowsMxcReasonBinaryMissing": "설치본에 컨테이너 실행기가 없습니다. Ave 를 다시 설치하세요",

@@ -2088,6 +2088,8 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       () => `${t("permissionsTab.osSandboxLinuxHolderAvailable")} ${t("permissionsTab.osSandboxMacContainerRawIpBlocked")}`],
     [{ state: "unavailable", reason: "capture-folder-untrusted" }, () => t("permissionsTab.osSandboxLinuxHolderUnavailable",
       { reason: t("permissionsTab.osSandboxLinuxHolderReasonCaptureFolderUntrusted") })],
+    [{ state: "unavailable", reason: "holder-socket-unavailable" }, () => t("permissionsTab.osSandboxLinuxHolderUnavailable",
+      { reason: t("permissionsTab.osSandboxLinuxHolderReasonSocketUnavailable") })],
     [{ state: "unavailable", reason: "tools-missing", detail: ["bwrap"] }, () => t("permissionsTab.osSandboxLinuxHolderUnavailable",
       { reason: t("permissionsTab.osSandboxLinuxHolderReasonToolsMissing") })],
   ] as const)("shows the Linux extensions and hooks line beside the shells' (%#)", async (containerHolder, copy) => {

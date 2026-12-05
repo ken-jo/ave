@@ -17,7 +17,7 @@ import {
   linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { createLinuxHolderSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
 import { restrictSandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
@@ -63,7 +63,7 @@ export function rankLinuxHolderRows(rows: LinuxHolderRows): PosixFilesystemGrant
   return rankPosixContainerRows(rows.model, "bubblewrap", rows.lookups);
 }
 
-/** The holder's own folder under the runtime root (0700): its request, the launcher's log and its proxy socket. */
+/** The holder's request and log under the runtime root, and its proxy socket on a short path. */
 export interface LinuxHolderStaging {
   readonly folder: string;
   readonly socketPath: string;
@@ -73,10 +73,19 @@ export interface LinuxHolderStaging {
 
 export async function createLinuxHolderStaging(): Promise<LinuxHolderStaging> {
   const folder = await mkdtemp(posix.join(requireMxcContainerStartRoot(), "holder-"));
-  return Object.freeze({
-    folder, socketPath: posix.join(folder, "proxy.sock"),
-    remove: () => rm(folder, { recursive: true, force: true }),
-  });
+  try {
+    const sockets = createLinuxHolderSockets();
+    return Object.freeze({
+      folder, socketPath: sockets.proxyPath,
+      remove: async () => {
+        sockets.remove();
+        await rm(folder, { recursive: true, force: true });
+      },
+    });
+  } catch (error) {
+    await rm(folder, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /** The holder as row 2's callers see it. A signal exit reads as 128 + its number, as a shell reports it. */

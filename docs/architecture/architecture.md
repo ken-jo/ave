@@ -3829,7 +3829,11 @@ before any user's machine runs it.
 proxy socket, a Unix socket file Ave main holds. The proxy variables name that
 port. The helper makes itself non-dumpable before it forwards, so a holder
 cannot reach the unfiltered bridge even at `ptrace_scope` 0, and the holder's
-own process gets the Unix-socket filter.
+own process gets the Unix-socket filter. The socket lives in a private per-run
+directory under a short system temporary path, independent of the account's
+cache path. The sandbox masks the parent and each holder mounts only its own
+socket. The canary also mounts its Unix-socket probe from a short path. Failure
+to establish or bind a canary socket reports `holder-socket-unavailable`.
 
 **Verified.** The ready byte arrives after the filters are in place; the
 resident set is read then: outer bwrap, inner bwrap, the launcher's `sh -c` where

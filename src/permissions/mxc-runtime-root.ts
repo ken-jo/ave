@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
   type BigIntStats, type Stats,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -128,7 +128,7 @@ function refuse(message: string, cause?: unknown): never {
   throw new MxcRuntimeRootError(message, cause === undefined ? undefined : { cause });
 }
 
-function posixUid(host: MxcRuntimeHost): number {
+function posixUid(host: Pick<MxcRuntimeHost, "platform" | "uid">): number {
   if (host.platform !== "darwin" && host.platform !== "linux") {
     refuse(`Container runtime root has no placement on ${host.platform}`);
   }
@@ -671,6 +671,45 @@ const OWNER_MAX_BYTES = 256;
 const RUN_ID = /^[0-9a-f]{32}$/u;
 /** `sun_path` holds 104 bytes on macOS and 108 on Linux, including the terminator. */
 const SOCKET_PATH_MAX_BYTES: Partial<Record<NodeJS.Platform, number>> = { darwin: 103, linux: 107 };
+
+export class LinuxHolderSocketError extends Error {
+  readonly code = "holder-socket-unavailable";
+}
+
+/** The Linux sandbox read floor masks this directory. A holder binds in only its own socket files. */
+export function linuxHolderSocketRoot(uid = process.geteuid?.()): string {
+  if (uid === undefined) throw new LinuxHolderSocketError("The holder socket directory needs an effective user ID");
+  return `/tmp/ave-holder-sockets-${uid}`;
+}
+
+/** A private per-holder directory for pathname sockets. The fixed system temp base keeps addresses independent of
+ * cache paths and TMPDIR. Requests and other staged files belong in the container runtime root. */
+export function createLinuxHolderSockets() {
+  try {
+    const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
+    const temporary = realpathSync.native("/tmp");
+    assertAncestorsHeld(temporary, 0);
+    const parent = ensurePrivateDirectory(posixPath.join(temporary, posixPath.basename(linuxHolderSocketRoot(uid))), uid, "Holder socket parent");
+    const directory = mkdtempSync(posixPath.join(parent, "h-"));
+    const proxyPath = posixPath.join(directory, "proxy.sock");
+    const probePath = posixPath.join(directory, "probe.sock");
+    const limit = SOCKET_PATH_MAX_BYTES[process.platform];
+    if (limit === undefined || Buffer.byteLength(proxyPath) > limit || Buffer.byteLength(probePath) > limit) {
+      rmdirSync(directory);
+      throw new Error(`Holder socket paths exceed the ${limit}-byte address limit`);
+    }
+    return {
+      proxyPath, probePath,
+      remove: () => {
+        try { rmdirSync(directory); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      },
+    };
+  } catch (cause) {
+    throw new LinuxHolderSocketError("The private holder socket directory could not be established", { cause });
+  }
+}
 
 /** Run roots this process created and has not yet been told to remove. A sweep never touches them. */
 const liveRuns = new Set<string>();

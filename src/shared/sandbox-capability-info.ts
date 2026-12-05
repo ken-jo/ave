@@ -375,7 +375,7 @@ export type SandboxContainerShellSupport =
 /** Why the Linux holder route is not proven this app run (design 6.3). The canary reports the first failure. */
 export type SandboxContainerHolderUnavailableReason = Extract<SandboxMxcUnavailableReason,
   "unsupported-arch" | "binary-missing" | "launcher-mismatch" | "runtime-root-unproved" | "request-rejected"
-> | "capture-folder-untrusted" | "tools-missing" | "namespaces-unavailable" | "holder-start-failed";
+> | "capture-folder-untrusted" | "tools-missing" | "namespaces-unavailable" | "holder-socket-unavailable" | "holder-start-failed";
 
 /** The Linux holder canary's result: extensions and hooks need only bwrap, so it is reported beside the shells'. */
 export type SandboxContainerHolderSupport =

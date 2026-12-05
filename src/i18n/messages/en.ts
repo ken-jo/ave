@@ -4685,6 +4685,7 @@ export const en = {
   "permissionsTab.osSandboxLinuxHolderReasonCaptureFolderUntrusted": "Ave could not verify its private launch folder.",
   "permissionsTab.osSandboxLinuxHolderReasonToolsMissing": "bubblewrap is missing. Install it with your distribution’s package manager and restart Ave.",
   "permissionsTab.osSandboxLinuxHolderReasonHolderStartFailed": "The extension boundary test did not pass.",
+  "permissionsTab.osSandboxLinuxHolderReasonSocketUnavailable": "The extension boundary test could not open its private sockets.",
   "permissionsTab.osSandboxWindowsMxcReasonNotWindows": "this is not Windows",
   "permissionsTab.osSandboxWindowsMxcReasonUnsupportedArch": "this processor architecture is not supported",
   "permissionsTab.osSandboxWindowsMxcReasonBinaryMissing": "the container launcher is missing from this installation; reinstall Ave",
