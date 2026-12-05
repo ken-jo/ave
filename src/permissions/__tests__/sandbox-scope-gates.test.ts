@@ -194,10 +194,9 @@ describe("each spawn path reads only its own scope's gate", () => {
     const release = text.slice(text.indexOf("const staging = linuxStaging;"));
     const egress = release.indexOf("egress.release();");
     expect(egress).toBeGreaterThan(0);
-    expect(release.slice(0, egress).trim()).toBe([
-      "const staging = linuxStaging;",
-      '      if (staging) await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), staging.remove]);',
-      "      else await lease?.close();",
-    ].join("\n"));
+    const endpointCleanup = release.slice(0, egress);
+    expect(endpointCleanup).toMatch(/const staging = linuxStaging;\s+if \(staging\) \{\s+await runLinuxCleanup/u);
+    expect(endpointCleanup).toContain("await staging.remove();");
+    expect(endpointCleanup.trim()).toMatch(/\} else await lease\?\.close\(\);$/u);
   });
 });

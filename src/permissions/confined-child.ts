@@ -738,8 +738,17 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       await cwdHold?.release();
       await dataHold?.release();
       const staging = linuxStaging;
-      if (staging) await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), staging.remove]);
-      else await lease?.close();
+      if (staging) {
+        await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), async () => {
+          try {
+            await staging.remove();
+          } catch (error) {
+            // The user hook's native stop was verified above. A leftover endpoint directory must not retain its HOME.
+            if (!userHookOwner || native === undefined) throw error;
+            log.warn(`Linux user hook staging removal failed: ${errorMessage(error)}`);
+          }
+        }]);
+      } else await lease?.close();
       egress.release();
       // Holder release is a detection point. A holder has no command result: the next sandboxed command's result carries the receipt.
       try {

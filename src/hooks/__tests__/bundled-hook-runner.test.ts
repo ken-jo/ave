@@ -8,10 +8,10 @@ vi.mock("../../shared/container-platform.js", async (original) => {
   return { ...actual, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) => (platform !== "linux" || linuxHolder) && actual.isContainerHolderRouteEnabled(platform) };
 });
 import { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -69,20 +69,39 @@ vi.mock("../../permissions/asrt-sandbox.js", async (original) => {
 });
 
 const spawnHolder = vi.fn<typeof spawnMxcBundledHolder>();
+const nativeHolder = vi.hoisted(() => ({
+  translate: vi.fn<typeof import("../../permissions/mxc-linux-holder-launch.js").translateLinuxHolderRequest>(),
+  start: vi.fn<typeof import("../../permissions/mxc-linux-holder-launch.js").startLinuxHolder>(),
+}));
+vi.mock("../../permissions/mxc-linux-holder-launch.js", async (original) => ({
+  ...await original<typeof import("../../permissions/mxc-linux-holder-launch.js")>(),
+  assertLinuxCaptureFolder: () => {},
+  assertLinuxHolderBwrapIdentity: () => {},
+  translateLinuxHolderRequest: nativeHolder.translate,
+  startLinuxHolder: nativeHolder.start,
+}));
+vi.mock("../../permissions/mxc-linux-placeholders.js", async (original) => {
+  const actual = await original<typeof import("../../permissions/mxc-linux-placeholders.js")>();
+  const { currentMxcRuntimeHost } = await import("../../permissions/mxc-runtime-root.js");
+  const hold: typeof actual.holdMxcLinuxPlaceholders = (lookups, rank, host = currentMxcRuntimeHost()) =>
+    actual.holdMxcLinuxPlaceholders(lookups, rank, HOST_PLATFORM === "linux" ? host : { ...host, processStart: () => "fixture-owner" });
+  return { ...actual, holdMxcLinuxPlaceholders: hold };
+});
 const spawnAccountRelay = vi.fn(() => { throw new Error("Unexpected account relay launch"); });
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
   const real = await original<typeof import("../../sandbox/wrap-bundled-command.js")>();
   return {
     ...real,
     isMxcExtensionBackendSelected: () => process.platform === "win32" && sandboxActive,
-    spawnMxcBundledHolder: (input: Parameters<typeof real.spawnMxcBundledHolder>[0]) => spawnHolder(input),
+    spawnMxcBundledHolder: (input: Parameters<typeof real.spawnMxcBundledHolder>[0]) =>
+      spawnHolder.getMockImplementation() ? spawnHolder(input) : real.spawnMxcBundledHolder(input),
     spawnWindowsBundledProcess: () => spawnAccountRelay(),
   };
 });
 
 import { resolveHostProgram } from "../../shared/host-program-path.js";
 import { runOneHookScript } from "../script-hook-runner.js";
-import { abandonManagedLaunch, createManagedResources, observeManagedProcessGroup, releaseManagedResources, spawnManaged } from "../../main/managed-child-processes.js";
+import { abandonManagedLaunch, createManagedResources, observeManagedProcessGroup, releaseManagedResources, spawnManaged, type ConfirmedExit } from "../../main/managed-child-processes.js";
 import { type spawnMxcBundledHolder, wrapManagedBundledCommand } from "../../sandbox/wrap-bundled-command.js";
 import { appOwnedSandboxPrivateRoots, cleanupAsrtSandboxAfterCommand, type SandboxTempPrincipal } from "../../permissions/asrt-sandbox.js";
 import {
@@ -90,6 +109,8 @@ import {
   posixContainerOnlyCapability, setContainerShellSubstrate, setLinuxHolderSupport,
   setActiveSandboxCapability, setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
+import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
+import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 
 withSourceHostResources();
 
@@ -162,7 +183,10 @@ afterEach(() => {
   admissionOpen = true;
   wrap.mockReset();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   spawnHolder.mockReset();
+  nativeHolder.translate.mockReset();
+  nativeHolder.start.mockReset();
   spawnAccountRelay.mockClear();
   vi.mocked(spawnManaged).mockClear();
 });
@@ -281,17 +305,71 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
     expect(cleanupAsrtSandboxAfterCommand).toHaveBeenCalledOnce();
   });
 
-  it.each([["pre", "deny"], ["UserPromptSubmit", "allow"], ["SessionStart", "allow"]] as const)(
-    "keeps the %s hook's verdict after the holder confirms exit and releases its HOME", async (hookType, action) => {
+  it.runIf(HOST_PLATFORM !== "win32").each([["pre", "deny"], ["UserPromptSubmit", "allow"], ["SessionStart", "allow"]] as const)(
+    "keeps the %s hook's verdict and removes its real HOME after rejected endpoint cleanup", async (hookType, action) => {
       const options = admitLinuxHolder();
-      const home = mkdtempSync(join(root, "holder-home-"));
-      const release = vi.fn(async () => { await cleanupTmpDir(home); });
-      spawnHolder.mockResolvedValueOnce(hookHolder({ action, reason: "own verdict" }, release));
+      const policyHome = realpathSync(mkdtempSync(join(root, "policy-home-")));
+      const project = realpathSync(mkdtempSync(join(root, "hook-project-")));
+      vi.stubEnv("AVE_TEST_SANDBOX_BASE", mkdtempSync(join(root, "holder-runtime-")));
+      vi.stubEnv("HOME", policyHome);
+      const secretRoot = join(policyHome, ".ssh");
+      const protectedName = join(project, ".vscode");
+      mkdirSync(secretRoot);
+      mkdirSync(protectedName, { recursive: true });
+      establishMxcRuntimeRoot();
+      startEgressRelayService({ ask: async () => false });
+      const native = hookHolder({ action, reason: "own verdict" });
+      let home: string | undefined;
+      let leftover: string | undefined;
+      let exited = false;
+      const dispose = vi.fn<() => Promise<ConfirmedExit>>();
+      const warn = vi.spyOn(console, "warn");
+      let socket: string | undefined;
+      nativeHolder.translate.mockImplementation(async ({ request, requestPath }) => {
+        const staged = JSON.parse(readFileSync(requestPath, "utf8")) as ReturnType<typeof import("../../permissions/mxc-linux.js").buildBubblewrapHolderRequest>;
+        home = staged.process.env.find(entry => entry.startsWith("HOME="))?.slice(5);
+        socket = request.filesystem.readonlyPaths.find(path => basename(path) === "proxy.sock");
+        if (socket === undefined || home === undefined) throw new Error("Missing holder HOME or endpoint");
+        expect(existsSync(home)).toBe(true);
+        return { options: [], command: [fixtureNode], seccomp: Buffer.alloc(0) };
+      });
+      nativeHolder.start.mockImplementation(async (_call, launch) => {
+        const completion = native.process.completion.then(({ exitCode }) => {
+          if (socket === undefined) throw new Error("Missing holder endpoint");
+          leftover = join(dirname(socket), "cleanup-fixture");
+          writeFileSync(leftover, "");
+          exited = true;
+          return { code: exitCode, signal: null };
+        });
+        dispose.mockImplementation(async () => {
+          await completion;
+          await launch.afterVerifiedStop?.();
+          return {} as ConfirmedExit;
+        });
+        return { confinement: "linux-container", process: { ...native.process, pid: 1, completion }, dispose };
+      });
       const { confinement: _confinement, ...userHook } = runnable();
-      const result = await runOneHookScript({ ...userHook, hookType }, { ...payload, hookType, event: hookType, inputText: "prompt" } as ScriptHookStdin, options);
-      expect(result).toMatchObject({ decision: action, reason: "own verdict", hookType });
-      expect(release).toHaveBeenCalledOnce();
-      expect(existsSync(home)).toBe(false);
+      try {
+        const result = await runOneHookScript({ ...userHook, hookType, configDir: project },
+          { ...payload, hookType, event: hookType, inputText: "prompt" } as ScriptHookStdin, { ...options, cwd: project });
+        expect(nativeHolder.translate, result.reason).toHaveBeenCalledOnce();
+        const { request: { filesystem }, requestPath } = nativeHolder.translate.mock.calls[0]![0];
+        expect(filesystem.deniedPaths).toContain(secretRoot);
+        expect([...filesystem.readonlyPaths, ...filesystem.deniedPaths]).toContain(protectedName);
+        expect(filesystem.readwritePaths).toContain(project);
+        expect(filesystem.readwritePaths).not.toContain(protectedName);
+        expect(exited).toBe(true);
+        expect(dispose).toHaveBeenCalledOnce();
+        expect(leftover && existsSync(leftover)).toBe(true);
+        expect(existsSync(requestPath)).toBe(false);
+        expect.soft(home && existsSync(home)).toBe(false);
+        expect.soft(result).toMatchObject({ decision: action, reason: "own verdict", hookType });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("Linux user hook staging removal failed"));
+      } finally {
+        if (leftover !== undefined) rmSync(dirname(leftover), { recursive: true, force: true });
+        await stopEgressRelayService();
+        _forgetMxcRuntimeRootForTest(currentMxcRuntimeHost().cacheHome);
+      }
     });
 
   it.each([
