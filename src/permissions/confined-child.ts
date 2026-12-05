@@ -47,6 +47,7 @@ import type { LinuxHolderRows, LinuxHolderStaging } from "./holder-admission-lin
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
 import { assertMxcBootstrapDigest, resolveMxcHolderBootstrap } from "./mxc-holder-bootstrap.js";
+import { mxcHeldImageIdentity } from "./mxc-held-image-identity.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
@@ -326,9 +327,7 @@ function measureExecutableIdentity(command: string): { digest: string; held: Mxc
     if (!stat?.isFile()) throw new MxcProcessContractError("Container executable is not a regular file");
     const digest = createHash("sha256").update([winPath.normalize(executable.target).toLowerCase(), executable.identity.volumeSerial,
       executable.identity.fileId, executable.changeTime, stat.size, stat.mtimeNs, stat.birthtimeNs].join("\0")).digest("hex");
-    const volume = Buffer.alloc(8);
-    volume.writeBigUInt64LE(BigInt(executable.identity.volumeSerial));
-    const held = { path: executable.target, identity: volume.toString("hex") + executable.identity.fileId.slice(2).toLowerCase() };
+    const held = { path: executable.target, identity: mxcHeldImageIdentity(executable.identity.volumeSerial, executable.identity.fileId) };
     return { digest, held };
   });
 }
