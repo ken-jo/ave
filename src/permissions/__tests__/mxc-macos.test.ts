@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -147,6 +147,23 @@ describe("macOS container shell request", () => {
       expect(buildSeatbeltShellRequest({ ...input, cwd, lookups, model }).grants.readonly).toContain(cwd);
       symlinkSync(cwd, join(cwd, ".agents"), "dir");
       expect(() => buildSeatbeltShellRequest({ ...input, cwd, lookups, model })).toThrow(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry: ".agents" }));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a named link to a second admitted root removed by a read floor", () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "named-link-read-floor-")));
+    try {
+      const withheld = join(cwd, "withheld");
+      mkdirSync(withheld);
+      const lookups = posixPolicyLookups(cwd, true);
+      const lists = { allowRead: [], allowWrite: [cwd, withheld], protectedFloor: [], denyRead: [withheld], denyWrite: [] };
+      const model = shellPolicyModel(lists, [], true);
+      const request = { ...input, cwd, lookups, model };
+      expect(buildSeatbeltShellRequest(request).grants.readwrite).not.toContain(withheld);
+      symlinkSync(withheld, join(cwd, ".agents"), "dir");
+      expect(() => buildSeatbeltShellRequest(request)).toThrow(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry: ".agents" }));
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

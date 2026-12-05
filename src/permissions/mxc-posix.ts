@@ -347,8 +347,9 @@ function rankRows(
     && lookups.exists(path);
   const writeFloorRows = [...rows.writeFloor, ...rows.protectedFloor];
   const writeSurvives = (path: string) => !coveredBy(path, writeFloorRows);
-  const writable = dedupe(rows.writeGrants).filter(readSurvives);
-  inspectWriteRoots?.(writable);
+  const admittedWriteRoots = dedupe(rows.writeGrants);
+  inspectWriteRoots?.(admittedWriteRoots);
+  const writable = admittedWriteRoots.filter(readSurvives);
   const writableGrants = writable.filter(writeSurvives);
   const readonlyGrants = [
     ...dedupe(rows.readGrants).filter(readSurvives), ...writable.filter((path) => !writeSurvives(path)),
