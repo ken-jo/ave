@@ -421,6 +421,7 @@ print('socket-controls')
   });
 
   it("SN-N1 hides the account's socket directory, another holder's files included, from a shell that reads the temporary directory", async () => {
+    startEgressRelayService({ ask: async () => false });
     // Another holder's socket and a file beside it, placed by a separate process: this process never placed a socket
     // and was never told of the directory, so the mask is its own doing.
     const socketDirectory = join(realpathSync.native("/tmp"), `ave-holder-sockets-${process.geteuid?.()}`);
