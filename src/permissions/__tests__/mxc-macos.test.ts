@@ -1,10 +1,14 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, mapSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
+import { posixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
+import { t } from "../../i18n/index.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import type { MacRawIpVerdict } from "../../shared/sandbox-capability-info.js";
 
 const BLOCKED: MacRawIpVerdict = { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" };
@@ -116,6 +120,54 @@ describe("macOS container shell request", () => {
     },
     commandLine: "exec '/bin/sh' '-c' 'printf control'",
   };
+
+  it.each(["*", "?", "["])("keeps an admitted shell folder containing %s literal", marker => {
+    const cwd = `/fixture/work${marker}`;
+    const lists = { allowRead: [], allowWrite: [cwd], protectedFloor: [], denyRead: [], denyWrite: [] };
+    const { request, grants } = buildSeatbeltShellRequest({ ...input, cwd, model: shellPolicyModel(lists, [], true) });
+    expect(grants.readwrite).toEqual([cwd]);
+    expect(request.seatbelt.profileOverride).toContain(`(subpath "${cwd}")`);
+    expect(request.seatbelt.profileOverride).toContain(`^/fixture/work\\${marker}/`);
+    const model = shellPolicyModel({ ...lists, userDenyRead: ["/fixture/[a-z].key"] }, [], true);
+    expect(() => buildSeatbeltShellRequest({ ...input, cwd, model })).toThrow(expect.objectContaining({ code: "pattern-undecidable" }));
+  });
+
+  it("refuses a malformed lexical routing pin before walking its parents", () => {
+    expect(() => buildSeatbeltShellRequest({ ...input, routingPins: ["relative/entry"] }))
+      .toThrow(expect.objectContaining({ code: "relative-row" }));
+  });
+
+  it.runIf(process.platform === "darwin")("refuses a named link to an admitted shell root even if the write floor demotes it", () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "named-link-work-")));
+    try {
+      const lookups = posixPolicyLookups(cwd, true);
+      const floors = [policyFloorRow(cwd, "ro", "protected-name", true)];
+      const lists = { allowRead: [cwd], allowWrite: [cwd], protectedFloor: [], denyRead: [], denyWrite: [] };
+      const model = shellPolicyModel(lists, floors, true);
+      expect(buildSeatbeltShellRequest({ ...input, cwd, lookups, model }).grants.readonly).toContain(cwd);
+      symlinkSync(cwd, join(cwd, ".agents"), "dir");
+      expect(() => buildSeatbeltShellRequest({ ...input, cwd, lookups, model })).toThrow(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry: ".agents" }));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "darwin")("refuses a named link to a second admitted root removed by a read floor", () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "named-link-read-floor-")));
+    try {
+      const withheld = join(cwd, "withheld");
+      mkdirSync(withheld);
+      const lookups = posixPolicyLookups(cwd, true);
+      const lists = { allowRead: [], allowWrite: [cwd, withheld], protectedFloor: [], denyRead: [withheld], denyWrite: [] };
+      const model = shellPolicyModel(lists, [], true);
+      const request = { ...input, cwd, lookups, model };
+      expect(buildSeatbeltShellRequest(request).grants.readwrite).not.toContain(withheld);
+      symlinkSync(withheld, join(cwd, ".agents"), "dir");
+      expect(() => buildSeatbeltShellRequest(request)).toThrow(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry: ".agents" }));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   const documentedProcessDefaults = {
     // SDK docs/containment-policy/dev/policy.md:58 specifies false when omitted.

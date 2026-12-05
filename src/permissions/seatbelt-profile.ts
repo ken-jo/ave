@@ -1,6 +1,6 @@
 import { posix } from "node:path";
-import { GIT_METADATA_RULES, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
-import { atOrUnder, canonicalPath, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
+import { escapeSeatbeltRegex, GIT_METADATA_RULES, inspectMacWriteRootNamedLinks, MAX_SEATBELT_STRING_BYTES, macWriteRootLinkedNameRules, macWriteRootNameRules, seatbeltQuotedString, seatbeltRegexArgument } from "./macos-sandbox-wrap.js";
+import { atOrUnder, canonicalPath, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { isPolicyFloorRow, isPolicyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 
 interface SuffixLookups {
@@ -10,7 +10,7 @@ interface SuffixLookups {
 }
 
 const PATTERN_SPELLING = /[*?[\]{}]/u;
-const CONTROL_CHARACTER = /[\p{Cc}\p{Cs}]/u;
+const UNREPRESENTABLE_PATH = /[\0\p{Cs}]/u;
 
 class SeatbeltDenyError extends Error {
   constructor(readonly code: "unknown-row" | "pattern-row" | "pattern-undecidable" | "relative-row"
@@ -44,8 +44,9 @@ export function splitSeatbeltPolicyRows(model: PolicyModel): {
   return { literalModel: { ...model, rows: literalRows }, patternRows };
 }
 
-function escapeRegex(text: string): string {
-  return text.replace(/[\\^$.+()|[\]{}*?"]/gu, "\\$&");
+export function rankSeatbeltPolicy(model: PolicyModel, lookups: PosixPolicyLookups): PosixFilesystemGrants {
+  const { literalModel } = splitSeatbeltPolicyRows(model);
+  return rankPosixContainerRows(literalModel, "seatbelt", lookups, inspectMacWriteRootNamedLinks);
 }
 
 function undecidable(pattern: string): never {
@@ -72,32 +73,58 @@ function globBody(pattern: string, trustedClasses: boolean): string {
       }
       output += token;
     } else {
-      output += escapeRegex(token);
+      output += escapeSeatbeltRegex(token);
     }
   }
   return output;
 }
 
-function seatbeltDenyGlob(pattern: string, trustedClasses: boolean, lookups?: SuffixLookups): string {
-  if (pattern === "" || CONTROL_CHARACTER.test(pattern)) undecidable(pattern);
+function denyGlobParts(pattern: string, trustedClasses: boolean, lookups?: SuffixLookups): [prefix: string, body: string, suffix: string] {
+  if (pattern === "" || UNREPRESENTABLE_PATH.test(pattern)) undecidable(pattern);
   const glob = pattern.replace(/(?:\/\*\*)+$/u, "") || "/";
-  if (glob === "/") return "^/.*$";
+  if (glob === "/") return ["^/", ".*", "$"];
   // Resolve the literal directory prefix without interpreting metacharacters in its canonical spelling.
   const firstPattern = glob.search(PATTERN_SPELLING);
   const staticEnd = glob.lastIndexOf("/", firstPattern === -1 ? glob.length : firstPattern);
   const absolute = posix.isAbsolute(glob) || glob.startsWith("~/");
-  if (lookups === undefined) return `^${globBody(glob, trustedClasses)}(/.*)?$`;
-  if (!absolute) return `^/(.*/)?${globBody(glob.replace(/^\*\*\//u, ""), trustedClasses)}(/.*)?$`;
+  if (lookups === undefined) return ["^", globBody(glob, trustedClasses), "(/.*)?$"];
+  if (!absolute) return ["^/(.*/)?", globBody(glob.replace(/^\*\*\//u, ""), trustedClasses), "(/.*)?$"];
   const prefix = glob.slice(0, staticEnd + 1);
   const canonicalPrefix = lookups.canonical(prefix.startsWith("~/") ? lookups.home + prefix.slice(1) : prefix);
-  if (CONTROL_CHARACTER.test(canonicalPrefix) || !posix.isAbsolute(canonicalPrefix)) undecidable(pattern);
+  if (UNREPRESENTABLE_PATH.test(canonicalPrefix) || !posix.isAbsolute(canonicalPrefix)) undecidable(pattern);
   const tail = glob.slice(staticEnd + 1);
-  return `^${escapeRegex(canonicalPrefix.replace(/\/+$/u, ""))}/${globBody(tail, trustedClasses)}(/.*)?$`;
+  return [`^${escapeSeatbeltRegex(canonicalPrefix.replace(/\/+$/u, ""))}/`, globBody(tail, trustedClasses), "(/.*)?$"];
+}
+
+function seatbeltDenyGlob(pattern: string, trustedClasses: boolean): string {
+  return denyGlobParts(pattern, trustedClasses).join("");
+}
+
+function groupedRegexFilters(prefix: string, bodies: ReadonlySet<string>, suffix: string): string[] {
+  const filters: string[] = [];
+  let alternatives: string[] = [];
+  const flush = () => {
+    if (alternatives.length === 1) filters.push(regexFilter(prefix + alternatives[0] + suffix));
+    if (alternatives.length > 1) filters.push(regexFilter(`${prefix}(${alternatives.join("|")})${suffix}`));
+    alternatives = [];
+  };
+  for (const body of bodies) {
+    const combined = `${prefix}(${[...alternatives, body].join("|")})${suffix}`;
+    if (alternatives.length > 0 && regexArgumentBytes(combined) > MAX_SEATBELT_STRING_BYTES) flush();
+    alternatives.push(body);
+  }
+  flush();
+  return filters;
+}
+
+function regexArgumentBytes(regex: string): number {
+  const argument = seatbeltRegexArgument(regex);
+  return Buffer.byteLength(argument) - (argument.startsWith("#") ? 3 : 2);
 }
 
 function regexFilter(regex: string): string {
-  if (Buffer.byteLength(regex) > MAX_SEATBELT_STRING_BYTES) undecidable(regex);
-  return `(regex #"${regex}")`;
+  if (regexArgumentBytes(regex) > MAX_SEATBELT_STRING_BYTES) undecidable(regex);
+  return `(regex ${seatbeltRegexArgument(regex)})`;
 }
 
 const SHELL_BASELINE = `(version 1)
@@ -154,10 +181,10 @@ function assertSeatbeltProfileSize(profile: string, what: string): string {
 }
 
 function checkProfileString(value: string): void {
-  if (CONTROL_CHARACTER.test(value)) {
-    throw new SeatbeltDenyError("profile-control-character", "Container profile string contains a control character");
+  if (UNREPRESENTABLE_PATH.test(value)) {
+    throw new SeatbeltDenyError("profile-control-character", "Container profile string cannot be represented");
   }
-  if (Buffer.byteLength(value) > MAX_SEATBELT_STRING_BYTES) {
+  if (Buffer.byteLength(seatbeltQuotedString(value)) - 2 > MAX_SEATBELT_STRING_BYTES) {
     throw new SeatbeltDenyError("profile-string-too-long", `Container profile string exceeds the limit: ${value}`);
   }
   if (RESERVED_PROFILE_TEXT.some(reserved => value.includes(reserved))) {
@@ -168,11 +195,11 @@ function checkProfileString(value: string): void {
 function pathFilter(operation: "literal" | "subpath", path: string): string {
   checkProfileString(path);
   if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", `Invalid container profile path: ${path}`);
-  return `(${operation} ${JSON.stringify(path)})`;
+  return `(${operation} ${seatbeltQuotedString(path)})`;
 }
 
 function addDeny(forms: string[], operations: string, filters: readonly string[]): void {
-  if (filters.length > 0) forms.push(`(deny ${operations} ${filters.join(" ")})`);
+  if (filters.length > 0) forms.push(`(deny ${operations} ${[...new Set(filters)].join(" ")})`);
 }
 
 function patternBase(path: string, lookups: SuffixLookups): string | undefined {
@@ -184,8 +211,8 @@ function patternBase(path: string, lookups: SuffixLookups): string | undefined {
 
 function caseVariantFilter(path: string, root: string): string {
   const tail = path.slice(root.length).replace(/[a-z]|[^a-z]+/giu, part => /^[a-z]$/iu.test(part)
-    ? `[${part.toLowerCase()}${part.toUpperCase()}]` : escapeRegex(part));
-  return regexFilter(`^${escapeRegex(root)}${tail}(/.*)?$`);
+    ? `[${part.toLowerCase()}${part.toUpperCase()}]` : escapeSeatbeltRegex(part));
+  return regexFilter(`^${escapeSeatbeltRegex(root)}${tail}(/.*)?$`);
 }
 
 /** The profile's one IP egress rule matches the proxy port on this host's local addresses. */
@@ -283,6 +310,7 @@ interface SeatbeltProfileInput {
   readonly grants: PosixFilesystemGrants;
   readonly lookups: PosixPolicyLookups;
   readonly unixSocketRoots: readonly string[];
+  readonly routingPins?: readonly string[];
 }
 
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
@@ -330,59 +358,92 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     throw new SeatbeltDenyError("proxy-invalid", "Container profile requires a valid loopback proxy port");
   }
   const { literalModel, patternRows } = splitSeatbeltPolicyRows(model);
-  const { readwrite, readonly, denied, chainFolders, ungrantedDenies } = grants;
+  const { readwrite, readonly, denied, chainFolders, ungrantedDenies, carvedWrites } = grants;
   const subpath = (path: string) => pathFilter("subpath", path);
   const literal = (path: string) => pathFilter("literal", path);
   const atOrBelow = (path: string, root: string) => atOrUnder(path, root, lookups.foldsCase);
 
-  const rows = [...readwrite, ...readonly].toSorted((a, b) => a.split("/").length - b.split("/").length);
+  const rows = [...new Set([...readwrite, ...readonly])];
   const writable = new Set(readwrite);
-  const forms = [SHELL_BASELINE, ...rows.map(path =>
-    `(allow file-read*${writable.has(path) ? " file-write*" : ""} ${subpath(path)})`)];
-  for (const root of unixSocketRoots) {
+  const carvedWriteRoots = carvedWrites?.roots ?? [];
+  const effectiveWriteRoots = [...writable, ...carvedWriteRoots];
+  const forms = [SHELL_BASELINE];
+  // A writable subpath already allows reads of its children, including the
+  // entries ranked read-only for the write floor. Keep their denies and any
+  // carve exceptions. Compare exact spellings as the native subpath filter does.
+  const readFilters = readonly.flatMap(path => {
+    const filter = subpath(path);
+    return readwrite.some(root => atOrUnder(path, root, false)) ? [] : [filter];
+  });
+  for (const [operations, filters] of [
+    ["file-read* file-write*", [...writable].map(subpath)],
+    ["file-read*", [...new Set(readFilters)]],
+    ["file-write*", carvedWriteRoots.map(subpath)],
+  ] as const) {
+    if (filters.length > 0) forms.push(`(allow ${operations} ${filters.join(" ")})`);
+  }
+  for (const root of new Set(unixSocketRoots)) {
     forms.push(`(allow network-bind (local unix-socket ${subpath(root)}))`);
     forms.push(`(allow network-outbound (remote unix-socket ${subpath(root)}))`);
   }
   if (proxyPort !== null) forms.push(seatbeltProxyEgressAllow(proxyPort));
 
-  const strips = readonly.flatMap(path => {
-    const root = readwrite.filter(parent => atOrBelow(path, parent)).sort((a, b) => b.length - a.length)[0];
+  const strips = [...new Set([...readonly, ...(carvedWrites?.readonly ?? [])])].flatMap(path => {
+    const root = effectiveWriteRoots.filter(parent => atOrBelow(path, parent)).sort((a, b) => b.length - a.length)[0];
     return root === undefined ? [] : [{ path, root }];
   });
-  addDeny(forms, WRITE_DENY, strips.map(({ path }) => subpath(path)));
-  if (!lookups.foldsCase) {
-    for (const { path, root } of strips) {
-      addDeny(forms, WRITE_DENY, [caseVariantFilter(path, root)]);
-    }
-  }
-  addDeny(forms, READ_DENY, denied.map(subpath));
-  const plainDenies: string[] = [];
+  addDeny(forms, WRITE_DENY, [
+    ...strips.map(({ path }) => subpath(path)),
+    ...(lookups.foldsCase ? [] : strips.map(({ path, root }) => caseVariantFilter(path, root))),
+  ]);
+  // A carved deny reopens chain entries for metadata. Keep writes to the entries
+  // themselves closed while the original grant permits ordinary children beside them.
+  const coveredByCarvedWrite = (path: string) => carvedWriteRoots.some(root => atOrBelow(path, root));
+  addDeny(forms, FILE_WRITE_DENY, chainFolders.filter(folder => coveredByCarvedWrite(folder)
+    && !readwrite.some(root => atOrBelow(folder, root))).map(literal));
+  const readDenies = denied.map(subpath);
   for (const path of ungrantedDenies) {
     const filter = subpath(path);
     const exceptions = [
       ...rows.filter(root => root !== path && atOrBelow(root, path)).map(subpath),
       ...chainFolders.filter(folder => atOrBelow(folder, path)).map(literal),
     ];
-    if (exceptions.length === 0) plainDenies.push(filter);
-    else addDeny(forms, READ_DENY, ["(require-all " + filter + " " +
-      exceptions.map(exception => `(require-not ${exception})`).join(" ") + ")"]);
+    readDenies.push(exceptions.length === 0 ? filter : "(require-all " + filter + " " +
+      [...new Set(exceptions)].map(exception => `(require-not ${exception})`).join(" ") + ")");
   }
-  addDeny(forms, READ_DENY, plainDenies);
+  addDeny(forms, READ_DENY, readDenies);
 
-  forms.push(macWriteRootNameRules(readwrite), macWriteRootLinkedNameRules(readwrite), GIT_METADATA_RULES);
-  const pins = new Set<string>();
-  for (const path of [...strips.map(strip => strip.path), ...denied, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
+  forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
+  // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
+  const routingPins = input.routingPins ?? [];
+  for (const path of routingPins) {
+    if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", "Container routing pin must be absolute");
+  }
+  const pins = new Set(routingPins);
+  const carvedDenyPins = ungrantedDenies.filter(coveredByCarvedWrite);
+  for (const path of [...routingPins, ...strips.map(strip => strip.path), ...denied, ...carvedDenyPins, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
     .map(row => canonicalPath(row.path, row.literal, lookups))]) {
     for (let parent = posix.dirname(path); parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
   }
+  const patterns = new Map<string, { operations: string; prefix: string; suffix: string; bodies: Set<string> }>();
   for (const row of patternRows) {
-    addDeny(forms, row.access === "ro" ? FILE_WRITE_DENY : READ_DENY,
-      [regexFilter(seatbeltDenyGlob(row.path, row.reason === "protected-name", lookups))]);
+    const operations = row.access === "ro" ? FILE_WRITE_DENY : READ_DENY;
+    const [prefix, body, suffix] = denyGlobParts(row.path, row.reason === "protected-name", lookups);
+    // Preserve the per-pattern refusal even when the common prefix fits a group.
+    if (regexArgumentBytes(prefix + body + suffix) > MAX_SEATBELT_STRING_BYTES) undecidable(row.path);
+    const key = JSON.stringify([operations, prefix, suffix]);
+    const group = patterns.get(key) ?? { operations, prefix, suffix, bodies: new Set<string>() };
+    group.bodies.add(body);
+    patterns.set(key, group);
     const base = patternBase(row.path, lookups);
     if (base !== undefined) {
       if (!posix.isAbsolute(base)) throw new SeatbeltDenyError("relative-row", `Invalid container pattern base: ${base}`);
       for (let parent = posix.normalize(base).replace(/\/+$/u, "") || "/"; parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
     }
+  }
+  for (const operations of [FILE_WRITE_DENY, READ_DENY]) {
+    addDeny(forms, operations, [...patterns.values()].filter(group => group.operations === operations)
+      .flatMap(({ prefix, bodies, suffix }) => groupedRegexFilters(prefix, bodies, suffix)));
   }
   addDeny(forms, MOVE_DENY, [...pins].map(literal));
   const profile = `${forms.filter(Boolean).join("\n")}\n`;

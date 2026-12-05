@@ -54,6 +54,8 @@ export interface PosixFilesystemGrants extends MxcFilesystemGrants {
   readonly chainFolders: readonly string[];
   readonly ungrantedDenies: readonly string[];
   readonly carvedReadLimitedAt?: readonly string[];
+  /** Seatbelt write authority from before a broad read grant was carved, with its original write floor. */
+  readonly carvedWrites?: { readonly roots: readonly string[]; readonly readonly: readonly string[] };
   readonly pins?: readonly string[];
   readonly placeholders?: readonly BubblewrapPlaceholder[];
 }
@@ -221,6 +223,8 @@ function carveGrants(
   // one (a plugin's install root above its data root, both inside the Ave home) stays a grant of its own, its subpath.
   const coversCarvedDeny = (path: string) => [...carvedDenies].some(deny => covers(path, deny));
   const carvedChain = (path: string) => chain.has(key(path)) && (path === "/" || coversCarvedDeny(path));
+  const carvedWriteRoots = readwrite.filter(path => path !== "/" && carvedChain(path));
+  const carvedWriteFloor = writeFloor.filter(path => carvedWriteRoots.some(root => covers(root, path)));
   let rw = readwrite.filter(path => !carvedChain(path));
   let ro = readonly.filter(path => !carvedChain(path));
   const denied = readDenies.filter(deny => !carvedDenies.has(deny));
@@ -300,11 +304,15 @@ function carveGrants(
   return {
     ...final,
     chainFolders,
+    ...(carvedWriteRoots.length > 0 ? { carvedWrites: { roots: carvedWriteRoots, readonly: carvedWriteFloor } } : {}),
     ...(limited.length > 0 ? { carvedReadLimitedAt: limited } : {}),
   };
 }
 
-function rankRows(model: PolicyModel, nestedRule: NestedGrantRule, lookups: PosixPolicyLookups): PosixFilesystemGrants {
+function rankRows(
+  model: PolicyModel, nestedRule: NestedGrantRule, lookups: PosixPolicyLookups,
+  inspectWriteRoots?: (roots: readonly string[]) => void,
+): PosixFilesystemGrants {
   const canonicalRows = { ...model, rows: model.rows.map((row) => ({ ...row, path: canonicalPath(row.path, row.literal, lookups) })) };
   const rows: MxcPolicyRows = mxcPolicyRows(canonicalRows);
   if (nestedRule === "most-specific" && rows.writeGrants.includes("/")) {
@@ -339,7 +347,9 @@ function rankRows(model: PolicyModel, nestedRule: NestedGrantRule, lookups: Posi
     && lookups.exists(path);
   const writeFloorRows = [...rows.writeFloor, ...rows.protectedFloor];
   const writeSurvives = (path: string) => !coveredBy(path, writeFloorRows);
-  const writable = dedupe(rows.writeGrants).filter(readSurvives);
+  const admittedWriteRoots = dedupe(rows.writeGrants);
+  inspectWriteRoots?.(admittedWriteRoots);
+  const writable = admittedWriteRoots.filter(readSurvives);
   const writableGrants = writable.filter(writeSurvives);
   const readonlyGrants = [
     ...dedupe(rows.readGrants).filter(readSurvives), ...writable.filter((path) => !writeSurvives(path)),
@@ -371,8 +381,13 @@ function rankRows(model: PolicyModel, nestedRule: NestedGrantRule, lookups: Posi
 
     const writeFloor = writeFloorRows.filter((path) => readwrite.some((grant) => strictlyCovers(grant, path)));
     const writableKeys = new Set(readwrite.map(key));
+    // Seatbelt renders nested read-only rows as write denies. An additive read
+    // beneath an effective write grant needs no such row. Keep floor-demoted
+    // grants and read exceptions whose covering write grant was carved away.
+    const readOnlyGrants = nestedRule === "deny-wins" ? requestedReadonly.filter(path =>
+      !writeSurvives(path) || !readwrite.some(grant => atOrUnder(path, grant, false))) : requestedReadonly;
     const readonly = dedupe([
-      ...requestedReadonly, ...writeFloor.filter((path) => {
+      ...readOnlyGrants, ...writeFloor.filter((path) => {
         const deny = nearestEnclosing(path, denied, lookups.foldsCase);
         if (deny === undefined) return true;
         if (nestedRule === "deny-wins") return false;
@@ -486,10 +501,11 @@ function applyBubblewrapRows(result: PosixFilesystemGrants, lookups: PosixPolicy
 /** Rank the literal rows and retain the carve information needed to render the profile. */
 export function rankPosixContainerRows(
   model: PolicyModel, backend: ContainerBackend, lookups: PosixPolicyLookups,
+  inspectWriteRoots?: (roots: readonly string[]) => void,
 ): PosixFilesystemGrants {
   const rule = Object.hasOwn(NESTED_GRANT_RULE, backend) ? NESTED_GRANT_RULE[backend] : undefined;
   if (rule === undefined) throw new PosixContainerPolicyError("backend-unmeasured", `Container precedence is unmeasured for ${backend}`);
-  const result = rankRows(model, rule, lookups);
+  const result = rankRows(model, rule, lookups, inspectWriteRoots);
   return backend === "bubblewrap" ? applyBubblewrapRows(result, lookups) : result;
 }
 

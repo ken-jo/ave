@@ -278,8 +278,15 @@ export function compactSandboxWriteDenies(entries: readonly FilesystemPathEntry[
   return nativeWriteDenyEntries(compacted);
 }
 
+function inspectSandboxControlPath(path: string, cwd: string) {
+  // Seatbelt holds the links found by the walk. Existing directories do not
+  // spend either the missing-ancestor budget or the symlink-hop budget.
+  const maxRoutingComponents = process.platform === "darwin" ? Number.POSITIVE_INFINITY : MAX_MISSING_PATH_ANCESTORS;
+  return inspectPhysicalFilesystemPath(path, cwd, MAX_MISSING_PATH_ANCESTORS, { maxRoutingComponents });
+}
+
 function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, routingPins: Set<string>, discovery?: GitControlDiscovery): string {
-  const resolved = inspectPhysicalFilesystemPath(path, cwd, MAX_MISSING_PATH_ANCESTORS);
+  const resolved = inspectSandboxControlPath(path, cwd);
   if (resolved.unresolvedParentTraversal) {
     throw new Error("Sandbox Git control metadata has unresolved parent traversal");
   }
@@ -294,7 +301,7 @@ function addGitMetadataTarget(path: string, cwd: string, paths: Set<string>, rou
 
 function addProtectedRoutingPins(path: string, routingPins: Set<string>, deniedPaths?: ReadonlySet<string>): void {
   try {
-    const resolved = inspectPhysicalFilesystemPath(path, process.cwd(), MAX_MISSING_PATH_ANCESTORS);
+    const resolved = inspectSandboxControlPath(path, process.cwd());
     if (resolved.firstMissingPath !== undefined && lstatSync(dirname(resolved.firstMissingPath), { throwIfNoEntry: false })?.isFile()) {
       // Some native APIs report a child below a regular file as missing. The
       // existing ancestor proof must still establish that the blocker is denied.
@@ -1024,6 +1031,7 @@ export function buildMandatorySandboxWritePolicy(
   allowWrite: string[];
   denyWrite: FilesystemPathEntry[];
   windowsRequiredWriteDenies: readonly string[];
+  routingPins: readonly string[];
   /** `link`: for `routing-link`, the protected name that is a symbolic link the container cannot mask. */
   narrowedWriteRoots: readonly { root: string; reason: "entry-budget" | "path-budget" | "filesystem-access" | "routing-link"; link?: string }[];
   gitControlSnapshot?: SandboxGitControlSnapshot;
@@ -1128,10 +1136,14 @@ export function buildMandatorySandboxWritePolicy(
       try { lstatSync(path); }
       catch (error) { if (isMissingPath(error)) discovered.delete(path); else throw error; }
     }
+  }
+  if (process.platform === "linux" || target === "seatbelt") {
     const literalWriteDenies = new Set([...paths, ...inheritedWriteDenies]);
     for (const path of paths) addProtectedRoutingPins(path, routingPins, literalWriteDenies);
     for (const path of discovered) addProtectedRoutingPins(path, discoveredRoutingPins, literalWriteDenies);
     for (const path of protectedRoutingPaths) addProtectedRoutingPins(path, routingPins, literalWriteDenies);
+  }
+  if (process.platform === "linux") {
     // A bind mount follows a routing symlink to its target; it cannot pin the directory entry while leaving that entry's parent writable. Remove every grant that could replace the link. Independent child and sibling grants remain available because they do not make the routing parent writable.
     for (const routingPath of [...routingPins, ...discoveredRoutingPins]) {
       const routingParent = dirname(routingPath);
@@ -1176,7 +1188,7 @@ export function buildMandatorySandboxWritePolicy(
   const entries: FilesystemPathEntry[] = [...new Set([...compacted, ...windowsRequiredWriteDenies])]
     .map((path) => /[*?\[\]]/.test(path) || (windowsRequiredWriteDenies.has(path) && path.includes("%")) ? { path, literal: true } : path);
   // Linux consumes routing links only to revoke covering grants. Replaying one as a deny bind would follow its target and could mask an unrelated subtree.
-  if (process.platform !== "linux") {
+  if (process.platform !== "linux" && target !== "seatbelt") {
     entries.push(...[...routingPins].map(path => ({ path, literal: true } as const)));
   }
   // Backend globs cover future controls at any depth without denying ordinary object, ref, index and HEAD updates in existing metadata directories.
@@ -1188,6 +1200,7 @@ export function buildMandatorySandboxWritePolicy(
   return {
     allowWrite: roots.filter(root => !revoked.has(root)), denyWrite: backendEntries,
     windowsRequiredWriteDenies: [...windowsRequiredWriteDenies].map(nativeWriteDenyPath),
+    routingPins: [...routingPins],
     narrowedWriteRoots: [...narrowed].map(([root, entry]) => ({ root, ...entry })),
     ...(gitDiscovery ? { gitControlSnapshot: finishGitControlSnapshot(
       new Map([...rootIdentities].filter(([root]) => !revoked.has(root))),
@@ -1203,12 +1216,13 @@ export function buildSeatbeltSandboxWritePolicy(
   inheritedWriteDenies: readonly string[] = [],
 ) {
   if (process.platform !== "darwin") throw new Error("Seatbelt write policy requires macOS");
-  const { allowWrite, denyWrite, narrowedWriteRoots } = buildMandatorySandboxWritePolicy(
+  const { allowWrite, denyWrite, narrowedWriteRoots, routingPins } = buildMandatorySandboxWritePolicy(
     writeRoots, userDataDir, protectedRoutingPaths, inheritedWriteDenies, "seatbelt",
   );
   return {
     allowWrite,
     narrowedWriteRoots,
+    routingPins,
     literalRows: denyWrite.map(entry =>
       policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
     patternRows: MAC_GIT_CONTROL_GLOBS.map(path => policyFloorRow(path, "ro", "protected-name", false)),
