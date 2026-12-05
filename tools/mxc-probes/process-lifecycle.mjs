@@ -254,14 +254,14 @@ export function unaccountedHolderRoles(frames, records, unverified) {
 
 // A failed candidate is closed without becoming eligible for termination.
 // The caller supplies a deadline-bound challenge to the toolkit-owned fixture, not untrusted extension code.
-export async function pinRuntimeProcesses(native, pids, launchedAfter, runtimePath, confirmLiveness) {
+export async function pinRuntimeProcesses(native, pids, launchedAfter, runtimePath, confirmLiveness, openProcess = (...args) => native.open(...args)) {
   const candidates = [];
   let lowerBound = launchedAfter;
   try {
     for (const pid of pids) {
       if (!Number.isInteger(pid) || pid <= 0) throw new Error("Invalid process PID");
       // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE.
-      const handle = native.open(0x00101001, false, pid);
+      const handle = openProcess(0x00101001, false, pid);
       if (!handle) throw new Error("Cannot open fixture process");
       candidates.push(handle);
       const identity = native.identity(handle);

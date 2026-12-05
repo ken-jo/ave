@@ -142,7 +142,8 @@ export function duplicateObservedContainer(native, mainHandle, pinned, launchedA
 // separate authority and compares the actual objects before terminating one.
 export function terminatePinnedProcess(native, pin, exitCode) {
   if (native.wait(pin, 0) === 0) return;
-  const handle = native.open(0x101001, false, native.pid(pin));
+  // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE.
+  const handle = native.open(0x00101001, false, native.pid(pin));
   if (!handle) {
     if (native.wait(pin, 0) === 0) return;
     throw new Error("Cannot open pinned process for cleanup");

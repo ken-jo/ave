@@ -75,14 +75,24 @@ export function assertPackagedLifetimePinsLive(native, records) {
   });
 }
 
-export function confirmPackagedLifetimeDisposal(receipt, records, hold, native) {
+export async function observePackagedLifetimeAction(native, run, performAction) {
+  const liveBeforeAction = assertPackagedLifetimePinsLive(native, run.records);
+  const observation = await performAction();
+  return { ...observation, liveBeforeAction, passed: observation.passed && observation.processDeathVerified };
+}
+
+export function packagedLifetimeHeldRoles(mode) {
+  return [mode === "wrapped-lifetime" ? "workload" : "container", "grandchild"];
+}
+
+export function confirmPackagedLifetimeDisposal(receipt, records, heldRoles, hold, native) {
   if (!hold || native.wait(hold.handle, 0) !== 258) return { inconclusive: "Lifetime hold was not retained unsignaled" };
   if (receipt?.event !== "lifetime-teardown" || !Number.isInteger(receipt.exitCode)
     || (receipt.exitCode >>> 0) === 0 || receipt.exitCode === LIFETIME_FIXTURE_FAILURE_EXIT_CODE) {
     return { inconclusive: "Missing a usable native lifetime teardown status" };
   }
   const exitCode = receipt.exitCode >>> 0;
-  for (const role of ["container", "grandchild"]) {
+  for (const role of heldRoles) {
     const pin = records.find((record) => record.role === role);
     // The held event gives neither fixture a normal way to exit. Reject a
     // contradictory kernel status even if the parent never reported the exit.

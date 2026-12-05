@@ -11,8 +11,8 @@ import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
 import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { ancestorRenameAttempts, rawSocketAttempt } from "./packaged-release-gate-holder.mjs";
-import { observeManagedProcess, unaccountedHolderRoles } from "./process-lifecycle.mjs";
-import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, finishPackagedLifetime, LIFETIME_FIXTURE_FAILURE_EXIT_CODE } from "./packaged-processes.mjs";
+import { observeManagedProcess, observeProcessDeath, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { assertPackagedLifetimePinsLive, confirmPackagedLifetimeDisposal, finishPackagedLifetime, LIFETIME_FIXTURE_FAILURE_EXIT_CODE, observePackagedLifetimeAction, packagedLifetimeHeldRoles } from "./packaged-processes.mjs";
 
 const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
@@ -318,7 +318,8 @@ test("the exact planted DLL rejection cannot hide a later retained-pin close fai
   }
 });
 
-const lifetimePins = ["container", "grandchild"].map((role) => ({ role, handle: role }));
+const directHeldRoles = packagedLifetimeHeldRoles("lifetime");
+const lifetimePins = directHeldRoles.map((role) => ({ role, handle: role }));
 const lifetimeHold = { handle: "hold", armed: new Set(lifetimePins.map(({ handle }) => handle)) };
 
 test("the lifetime fixture stays parked when acknowledgement cleanup fails after publication", { timeout: 10000 }, async (t) => {
@@ -395,7 +396,7 @@ for (const earlyExit of [true, false]) {
       await run;
       assert.deepEqual(frames, [{ event: "lifetime-teardown", exitCode: 1 }]);
       const native = { wait: (handle) => handle === "hold" ? 258 : 0, exitCode: () => 1 };
-      assert.deepEqual(confirmPackagedLifetimeDisposal(frames[0], lifetimePins, lifetimeHold, native),
+      assert.deepEqual(confirmPackagedLifetimeDisposal(frames[0], lifetimePins, directHeldRoles, lifetimeHold, native),
         { event: "disposed", exitCode: 1 });
     }
   });
@@ -411,7 +412,7 @@ test("a grandchild exit between the pre-call observation and native kill cannot 
   alive.delete("container"); exitCodes.set("container", 1);
   // The old clock/exit-time ordering would have accepted this trace.
   const receipt = { event: "lifetime-teardown", exitCode: 1 };
-  assert.match(confirmPackagedLifetimeDisposal(receipt, lifetimePins, lifetimeHold, native).inconclusive,
+  assert.match(confirmPackagedLifetimeDisposal(receipt, lifetimePins, directHeldRoles, lifetimeHold, native).inconclusive,
     /grandchild.*exit status/);
 });
 
@@ -419,7 +420,7 @@ test("a missing or signaled lifetime hold cannot certify otherwise clean teardow
   const receipt = { event: "lifetime-teardown", exitCode: 1 };
   const native = { wait: () => 0, exitCode: () => 1 };
   for (const hold of [undefined, lifetimeHold]) {
-    assert.match(confirmPackagedLifetimeDisposal(receipt, lifetimePins, hold, native).inconclusive, /hold/);
+    assert.match(confirmPackagedLifetimeDisposal(receipt, lifetimePins, directHeldRoles, hold, native).inconclusive, /hold/);
   }
 });
 
@@ -430,11 +431,66 @@ test("either lifetime fixture signaling before the command fails the pre-disposa
   }
 });
 
-test("both exact lifetime pins must acknowledge the hold and be signaled after disposal", () => {
-  const receipt = { event: "lifetime-teardown", exitCode: 1 };
-  const native = { wait: (handle) => handle === "container" ? 0 : 258, exitCode: () => 1 };
-  assert.match(confirmPackagedLifetimeDisposal(receipt, lifetimePins, lifetimeHold, native).inconclusive, /grandchild pin/);
-  const unarmed = { ...lifetimeHold, armed: new Set(["container"]) };
-  native.wait = (handle) => handle === "hold" ? 258 : 0;
-  assert.match(confirmPackagedLifetimeDisposal(receipt, lifetimePins, unarmed, native).inconclusive, /grandchild pin/);
-});
+for (const launcher of ["exited before", "survived", "signaled after"]) {
+  test(`wrapped lifetime action requires the launcher live before and signaled after (${launcher})`, async () => {
+    const heldRoles = packagedLifetimeHeldRoles("wrapped-lifetime");
+    const records = ["main", "supervisor", "container", ...heldRoles].map((role) => ({ role, handle: role }));
+    const live = new Set(records.map(({ handle }) => handle));
+    const hold = { handle: "hold", armed: new Set(heldRoles) };
+    live.add(hold.handle);
+    if (launcher === "exited before") live.delete("container");
+    const native = { wait: (handle) => live.has(handle) ? 258 : 0, exitCode: () => 1 };
+    let acted = false;
+    const observe = () => observePackagedLifetimeAction(native, { records }, async () => {
+      acted = true;
+      for (const { handle } of records) {
+        if (launcher !== "survived" || handle !== "container") live.delete(handle);
+      }
+      const accounting = await observeProcessDeath(native, records, [], 0, 0);
+      const disposal = confirmPackagedLifetimeDisposal({ event: "lifetime-teardown", exitCode: 1 }, records, heldRoles, hold, native);
+      assert.equal(disposal.event, "disposed");
+      return { ...accounting, passed: true };
+    });
+
+    if (launcher === "exited before") {
+      await assert.rejects(observe, /Lifetime container exited before the lifetime action/);
+      assert.equal(acted, false);
+    } else {
+      const row = await observe();
+      assert.equal(acted, true);
+      assert.equal(row.passed, launcher === "signaled after");
+      assert.deepEqual(row.survivorsBeforeCleanup.map(({ role }) => role), launcher === "survived" ? ["container"] : []);
+    }
+  });
+}
+
+for (const [mode, fixture] of [["lifetime", "container"], ["wrapped-lifetime", "workload"]]) {
+  test(`${mode} disposal checks both held fixtures`, () => {
+    const heldRoles = packagedLifetimeHeldRoles(mode);
+    assert.deepEqual(heldRoles, [fixture, "grandchild"]);
+    const roles = mode === "wrapped-lifetime" ? ["container", fixture, "grandchild"] : [fixture, "grandchild"];
+    const pins = roles.map((role) => ({ role, handle: role }));
+    const hold = { handle: "hold", armed: new Set([fixture, "grandchild"]) };
+    const receipt = { event: "lifetime-teardown", exitCode: 1 };
+    const native = {
+      wait: (handle) => handle === "hold" ? 258 : 0,
+      exitCode(handle) {
+        assert.ok(hold.armed.has(handle));
+        return 1;
+      },
+    };
+    const confirm = (records = pins, candidateHold = hold, observer = native) =>
+      confirmPackagedLifetimeDisposal(receipt, records, heldRoles, candidateHold, observer);
+
+    assert.deepEqual(confirm(), { event: "disposed", exitCode: 1 });
+    for (const role of heldRoles) {
+      const expected = new RegExp(`Missing held and signaled lifetime ${role} pin`);
+      assert.match(confirm(pins.filter((pin) => pin.role !== role)).inconclusive, expected);
+      const armed = new Set(heldRoles.filter((heldRole) => heldRole !== role));
+      assert.match(confirm(pins, { ...hold, armed }).inconclusive, expected);
+      assert.match(confirm(pins, hold, { ...native, wait: (handle) => handle === role ? 258 : native.wait(handle) }).inconclusive, expected);
+      assert.match(confirm(pins, hold, { ...native, exitCode: (handle) => handle === role ? 0 : native.exitCode(handle) }).inconclusive,
+        new RegExp(`Lifetime ${role} exit status`));
+    }
+  });
+}
