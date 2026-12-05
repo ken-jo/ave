@@ -686,7 +686,7 @@ print scalar <$peer>;
     return pid;
   }
 
-  async function compareLauncher(command: string, sealed: string, allowed: string[]) {
+  async function compareLauncher(command: string, sealed: string, allowed: string[], options?: { probeDefaultStack: boolean }) {
     const sdkRoot = resolve("node_modules", pins.sdk.packages["@microsoft/mxc-sdk"]);
     const pin = pins.targets["darwin-arm64"].launcher;
     const cli = join(sdkRoot, pin.member);
@@ -705,16 +705,15 @@ print scalar <$peer>;
     expect(baseline.error).toBeUndefined();
     expect(baseline).toMatchObject({ status: 0, stdout: "new access", stderr: "" });
 
-    // Regression check: the same staged bytes through the supervisor without its call stack setting die before exec
-    // where libsandbox overruns the default stack. Where it does not, they run exactly as the CLI did, so the
-    // configured stack changes nothing there.
-    const requestSha256 = createHash("sha256").update(readFileSync(requestPath)).digest("hex");
-    const unconfigured = await collectShell(startMxcShellSupervisor({ type: "shell-start", requestPath, requestSha256, cwdIdentity: cwdIdentityOf(project) },
-      LAUNCHER_START_TIMEOUT_MS, undefined, () => {}, "test:default-stack-shell", supervisor.defaultStackLocation));
-    // A shell that dies before exec never runs its cwd check, so its start is refused rather than reported as an exit.
-    expect(unconfigured).toMatchObject(DEFAULT_STACK_OVERRUNS
-      ? { code: null, rejected: true, stdout: "", cleanupUnverified: false, failure: { code: "start-refused" } }
-      : { code: baseline.status, stdout: baseline.stdout, stderr: baseline.stderr, cleanupUnverified: false });
+    if (options?.probeDefaultStack) {
+      // The stress fixture exercises the default-stack limit with the same staged bytes as the configured launch.
+      const requestSha256 = createHash("sha256").update(readFileSync(requestPath)).digest("hex");
+      const unconfigured = await collectShell(startMxcShellSupervisor({ type: "shell-start", requestPath, requestSha256, cwdIdentity: cwdIdentityOf(project) },
+        LAUNCHER_START_TIMEOUT_MS, undefined, () => {}, "test:default-stack-shell", supervisor.defaultStackLocation));
+      expect(unconfigured).toMatchObject(DEFAULT_STACK_OVERRUNS
+        ? { code: null, rejected: true, stdout: "", cleanupUnverified: false, failure: { code: "start-refused" } }
+        : { code: baseline.status, stdout: baseline.stdout, stderr: baseline.stderr, cleanupUnverified: false });
+    }
 
     const supervised = await run(admitted);
     expect(supervised).toMatchObject({ code: baseline.status, stdout: baseline.stdout, stderr: baseline.stderr });
@@ -848,7 +847,7 @@ print scalar <$peer>;
     await expect(detectHostMxcMacShellSupport(resources)).resolves.toEqual({ state: "unavailable", reason: "launcher-mismatch" });
   });
 
-  it("reads a new command grant without restarting the relay, matching the launcher only with the configured call stack", async () => {
+  it("reads a new command grant without restarting the relay and matches the launcher", async () => {
     startEgressRelayService({ ask: async () => false });
     const sealed = join(home, "seal");
     const offered = join(sealed, "file");
@@ -875,7 +874,7 @@ print scalar <$peer>;
       writeFileSync(offered, "new access");
       return offered;
     });
-    await compareLauncher(`cat ${quote(allowed.at(-1) ?? "")}`, sealed, allowed);
+    await compareLauncher(`cat ${quote(allowed.at(-1) ?? "")}`, sealed, allowed, { probeDefaultStack: true });
   }, 4 * LAUNCHER_START_TIMEOUT_MS);
 
   it("tunnels verified TLS from curl, git, node and python through its own live proxy only", async () => {
