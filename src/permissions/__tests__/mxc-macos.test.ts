@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { _detectMxcMacShellSupportForTest, _seatbeltCanaryPassedForTest, buildSeatbeltShellRequest, mapSeatbeltShellRequest, udpSendOutcome } from "../mxc-macos.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
+import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import type { MacRawIpVerdict } from "../../shared/sandbox-capability-info.js";
 
 const BLOCKED: MacRawIpVerdict = { rawIp: "blocked", reason: "blocked", evidenceKind: "measured", reachableTargets: [], udpArrival: "absent" };
@@ -116,6 +117,17 @@ describe("macOS container shell request", () => {
     },
     commandLine: "exec '/bin/sh' '-c' 'printf control'",
   };
+
+  it.each(["*", "?", "["])("keeps an admitted shell folder containing %s literal", marker => {
+    const cwd = `/fixture/work${marker}`;
+    const lists = { allowRead: [], allowWrite: [cwd], protectedFloor: [], denyRead: [], denyWrite: [] };
+    const { request, grants } = buildSeatbeltShellRequest({ ...input, cwd, model: shellPolicyModel(lists, [], true) });
+    expect(grants.readwrite).toEqual([cwd]);
+    expect(request.seatbelt.profileOverride).toContain(`(subpath "${cwd}")`);
+    expect(request.seatbelt.profileOverride).toContain(`^/fixture/work\\${marker}/`);
+    const model = shellPolicyModel({ ...lists, userDenyRead: ["/fixture/[a-z].key"] }, [], true);
+    expect(() => buildSeatbeltShellRequest({ ...input, cwd, model })).toThrow(expect.objectContaining({ code: "pattern-undecidable" }));
+  });
 
   const documentedProcessDefaults = {
     // SDK docs/containment-policy/dev/policy.md:58 specifies false when omitted.

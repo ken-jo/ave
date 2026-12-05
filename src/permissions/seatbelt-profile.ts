@@ -395,7 +395,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   }
   addDeny(forms, READ_DENY, readDenies);
 
-  forms.push(macWriteRootNameRules(readwrite), macWriteRootLinkedNameRules(readwrite), GIT_METADATA_RULES);
+  forms.push(macWriteRootNameRules(readwrite, true), macWriteRootLinkedNameRules(readwrite), GIT_METADATA_RULES);
   const pins = new Set<string>();
   for (const path of [...strips.map(strip => strip.path), ...denied, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
     .map(row => canonicalPath(row.path, row.literal, lookups))]) {

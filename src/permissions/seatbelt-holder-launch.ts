@@ -153,9 +153,9 @@ export function composeSeatbeltHolderLaunch(input: SeatbeltHolderLaunchInput, ho
     userGrants: [],
     extensionManifests: [],
     launchGrants: [
-      ...host.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", false)),
-      ...input.readRoots.map(path => policyGrantRow(path, "ro", "launch-grant", false)),
-      ...(input.floorPierces ?? []).map(path => policyGrantRow(path, "ro", "floor-pierce", false)),
+      ...host.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+      ...input.readRoots.map(path => policyGrantRow(path, "ro", "launch-grant", true)),
+      ...(input.floorPierces ?? []).map(path => policyGrantRow(path, "ro", "floor-pierce", true)),
       policyGrantRow(HOLDER_READ_BASE, "ro", "launch-grant", true),
     ],
   });

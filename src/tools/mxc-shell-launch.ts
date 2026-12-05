@@ -73,7 +73,8 @@ export interface MxcShellPolicyLists {
  * The shell's lists as policy rows. The paths are spellings as the shell composed them, and its interface does not say which
  * grant stands behind a root. A path on both deny lists is stated twice; the container adapter reads the two lists differently.
  */
-export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFloors: readonly PolicyFloorRow[] = []): PolicyModel {
+export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFloors: readonly PolicyFloorRow[] = [],
+  literalLaunchGrants = false): PolicyModel {
   const required = new Set(lists.requiredWriteDenies);
   return buildPolicyModel({
     floors: [
@@ -88,9 +89,9 @@ export function shellPolicyModel(lists: MxcShellPolicyLists, literalAndPatternFl
     userGrants: [],
     extensionManifests: [],
     launchGrants: [
-      ...lists.allowWrite.map((path) => policyGrantRow(path, "rw", "launch-grant", false)),
-      ...lists.allowRead.map((path) => policyGrantRow(path, "ro", "launch-grant", false)),
-      ...(lists.floorPierces ?? []).map((path) => policyGrantRow(path, "ro", "floor-pierce", false)),
+      ...lists.allowWrite.map((path) => policyGrantRow(path, "rw", "launch-grant", literalLaunchGrants)),
+      ...lists.allowRead.map((path) => policyGrantRow(path, "ro", "launch-grant", literalLaunchGrants)),
+      ...(lists.floorPierces ?? []).map((path) => policyGrantRow(path, "ro", "floor-pierce", literalLaunchGrants)),
     ],
   });
 }

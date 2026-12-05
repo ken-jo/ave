@@ -51,12 +51,12 @@ function rootAnchor(root: string): string {
 // directory could be renamed into an absent one. An existing `.ave` keeps its other children writable. Roots are given in their
 // resolved spelling, which is what Seatbelt matches; an entry that is a link, or lies behind one, resolves elsewhere and is held by
 // macLinkedNameTargetRules.
-export function macWriteRootNameRules(writeRoots: readonly string[]): string {
+export function macWriteRootNameRules(writeRoots: readonly string[], literalRoots = false): string {
   const roots = [...new Set(writeRoots.map(root => root.replace(/\/+$/u, "")))].filter(root => root !== "");
   const carriers = [...new Set(SANDBOX_NAMED_ENTRIES.filter(entry => entry.includes("/")).map(entry => entry.slice(0, entry.indexOf("/"))))];
   const rules: string[] = [];
   for (const root of roots) {
-    const anchor = rootAnchor(root);
+    const anchor = literalRoots ? `^${root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/` : rootAnchor(root);
     const bytes = (names: readonly string[], tail: string): number => Buffer.byteLength(`${anchor}(${names.join("|")})${tail}`);
     const filters = (names: readonly string[], tail: string): string => {
       // Seatbelt refuses a profile that holds a string over its limit, so the names are spread over as many patterns as the
