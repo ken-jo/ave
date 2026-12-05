@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js", () => {
@@ -43,6 +43,27 @@ describe("Linux read-deny glob expansion", () => {
       expandReadDenyGlobLinuxSteps(`${base}/**/secrets/**`, [outer], new Set(), { anchor: base }),
     );
     expect(exposed).toEqual([...denied, join(outer, "a"), nested].sort());
+  });
+
+  it.runIf(process.platform !== "win32")("projects a user glob rooted above the saved-session directory", async () => {
+    const { projectLinuxSavedSessionDenies } = await import("../mxc-linux.js");
+    const { posixPolicyLookups } = await import("../mxc-posix.js");
+    const profile = join(root, "configured-history");
+    const sessions = posix.join(profile, "sessions");
+    mkdirSync(sessions, { recursive: true });
+    vi.stubEnv("AVE_HOME", profile);
+    try {
+      const rule = `${root}/configured-*`;
+      const plan = await projectLinuxSavedSessionDenies({
+        denyRead: [rule], userDenyRead: [rule], grants: [root],
+        lookups: posixPolicyLookups(root, false), signal: new AbortController().signal,
+      });
+      expect(plan.denyRead).toEqual([]);
+      expect(plan.userDenyRead).toEqual([]);
+      expect(plan.rows).toEqual([expect.objectContaining({ path: profile, access: "denied", reason: "user-deny", literal: true })]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("yields to the event loop and checks cancellation before resuming", async () => {

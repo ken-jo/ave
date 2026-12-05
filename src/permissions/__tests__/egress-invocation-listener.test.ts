@@ -1,6 +1,7 @@
 import http from "node:http";
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reserveTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../../shared/tailnet-listener-port.js";
 import * as asrtSandbox from "../asrt-sandbox.js";
 
 import {
@@ -118,6 +119,23 @@ async function setup(identity: string): Promise<{ listener: InvocationProxyListe
   cleanups.push(listener.close);
   return { listener, upstream, refused };
 }
+
+it("attributes both proxy request forms to the protected listener without contacting the upstream", async () => {
+  const { listener, upstream, refused } = await setup("fixture-auth");
+  const release = reserveTailnetListenerPort(upstream.port);
+  try {
+    const authority = `127.0.0.1:${upstream.port}`;
+    for (const request of [`GET http://${authority}/ HTTP/1.1`, `CONNECT ${authority} HTTP/1.1`]) {
+      const response = await rawRequest(listener.port, `${request}\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`);
+      expect(response).toMatch(/^HTTP\/1\.1 403 /u);
+      expect(response).toContain(TAILNET_LOOPBACK_DESTINATION);
+    }
+    expect(refused).toEqual(Array(2).fill(`127.0.0.1|${TAILNET_LOOPBACK_DESTINATION}`));
+    expect(upstream.seen).toEqual([]);
+  } finally {
+    release();
+  }
+});
 
 describe("refusedInvocationProxyDestination", () => {
   it.each([

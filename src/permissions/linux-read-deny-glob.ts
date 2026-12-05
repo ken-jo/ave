@@ -76,14 +76,17 @@ interface GlobWalk {
  * '/x'); root-aware, since '/' + '/' is a prefix of nothing.
  */
 function isAtOrUnder(p: string, dir: string) {
-  return p === dir || p.startsWith(dir === "/" ? "/" : `${dir}/`);
+  const parent = toForwardSlashes(dir);
+  const candidate = toForwardSlashes(p);
+  return candidate === parent || candidate.startsWith(parent.endsWith("/") ? parent : `${parent}/`);
 }
-/** The proper ancestors of an absolute POSIX path, nearest first, ending at '/'. */
+/** The proper ancestors of an absolute path, nearest first. */
 function* properAncestors(absolutePath: string) {
-  for (let slash = absolutePath.lastIndexOf("/"); slash > 0; slash = absolutePath.lastIndexOf("/", slash - 1)) {
-    yield absolutePath.slice(0, slash);
+  let child = absolutePath;
+  for (let parent = path.dirname(child); parent !== child; parent = path.dirname(child)) {
+    yield parent;
+    child = parent;
   }
-  if (absolutePath !== "/") yield "/";
 }
 /**
  * The spellings that name `candidatePath` for a mount comparison: as spelled,
@@ -593,9 +596,10 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
   return walk;
 }
 const READ_DENY_GLOB_MOUNT_WARN_THRESHOLD = 256;
-/** The directory holding `p`, or '' for a root child. */
+/** The directory holding `p`, or empty when it is directly under a root. */
 function parentOf(p: string) {
-  return p.slice(0, p.lastIndexOf("/"));
+  const parent = path.dirname(p);
+  return parent === path.parse(p).root ? "" : parent;
 }
 /**
  * Reduce the places a read-deny glob's matches really live to the ones whose

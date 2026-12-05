@@ -146,7 +146,7 @@ export function normalizePathForSandbox(pathPattern: string, opts?: { literal?: 
   const isGlobSpelling = (p: string) =>
     !opts?.literal && (process.platform === "win32" ? containsGlobCharsWin(p) : containsGlobChars(p));
   // The explicit platform switch only matters in simulated-platform tests.
-  const platformPath = process.platform === "win32" ? win32 : posix;
+  const platformPath = process.platform === "win32" ? win32 : path;
   // Windows pre-processing: expand `%USERPROFILE%` / `%HOMEDRIVE%` /
   // `%HOMEPATH%`, strip the `\\?\` / `\\?\UNC\` extended prefix (its
   // `?` is a literal, not a glob char), and uppercase the drive

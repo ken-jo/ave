@@ -97,6 +97,16 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     expect(request.process.commandLine).not.toContain("secret");
   });
 
+  it("keeps a nested working directory writable when the same launch reads it", async () => {
+    const checkout = join(work, "checkout");
+    mkdirSync(checkout);
+    mkdirSync(join(work, ".vscode"));
+    const { grants } = await grantsFor({ allowWrite: [work], allowRead: [checkout] });
+    expect(grants.readwrite).toContain(work);
+    expect(grants.readonly).not.toContain(checkout);
+    expect(grants.readonly).toContain(join(work, ".vscode"));
+  });
+
   it("never carries an absent deny under a read-only grant", async () => {
     const readOnly = join(home, "docs");
     mkdirSync(readOnly);

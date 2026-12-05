@@ -6,6 +6,7 @@ import net from "node:net";
 import type { Duplex } from "node:stream";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { isTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
 
 // An ended profile can still address its port. Keep it unavailable for reuse while late traffic is dropped.
@@ -114,14 +115,23 @@ function refusedIPv6(address: string): string | undefined {
 
 // The hostname a client asked for, in the WHATWG spelling a resolver would act on (`2130706433` and `0x7f.1` become `127.0.0.1`), or undefined when the authority does not parse.
 export function canonicalDestinationHost(authorityOrUrl: string): string | undefined {
+  return parseInvocationProxyDestination(authorityOrUrl)?.hostname;
+}
+
+function parseInvocationProxyDestination(authorityOrUrl: string): URL | undefined {
   try {
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(authorityOrUrl)
       ? new URL(authorityOrUrl)
       : new URL(`http://${authorityOrUrl}`);
-    return url.hostname;
+    return url;
   } catch {
     return undefined;
   }
+}
+
+function invocationProxyRefusal(target: URL): string | undefined {
+  const port = target.port === "" ? (target.protocol === "https:" ? 443 : 80) : Number(target.port);
+  return isTailnetListenerPort(port) ? TAILNET_LOOPBACK_DESTINATION : refusedInvocationProxyDestination(target.hostname);
 }
 
 // Hop-by-hop and identity headers never forwarded from the client.
@@ -217,14 +227,14 @@ async function openListener(
 
   const server = http.createServer((req, res) => {
     const target = req.url ?? "";
-    const hostname = canonicalDestinationHost(target);
-    if (hostname === undefined || !/^https?:\/\//i.test(target)) {
+    const destination = parseInvocationProxyDestination(target);
+    if (destination === undefined || !/^https?:\/\//i.test(target)) {
       refuse(res, 400, "absolute http URL required");
       return;
     }
-    const refused = refusedInvocationProxyDestination(hostname);
+    const refused = invocationProxyRefusal(destination);
     if (refused !== undefined) {
-      report(hostname, refused);
+      report(destination.hostname, refused);
       refuse(res, INVOCATION_PROXY_REFUSED_STATUS, refused);
       return;
     }
@@ -258,14 +268,14 @@ async function openListener(
     client.on("close", () => sockets.delete(client));
     client.on("error", () => client.destroy());
     const authority = req.url ?? "";
-    const hostname = canonicalDestinationHost(authority);
-    if (hostname === undefined || !/:\d+$/.test(authority)) {
+    const destination = parseInvocationProxyDestination(authority);
+    if (destination === undefined || !/:\d+$/.test(authority)) {
       refuse(client, 400, "CONNECT needs host:port");
       return;
     }
-    const refused = refusedInvocationProxyDestination(hostname);
+    const refused = invocationProxyRefusal(destination);
     if (refused !== undefined) {
-      report(hostname, refused);
+      report(destination.hostname, refused);
       refuse(client, INVOCATION_PROXY_REFUSED_STATUS, refused);
       return;
     }
