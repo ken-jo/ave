@@ -561,6 +561,12 @@ export function requireMxcRuntimeRoot(host: MxcRuntimeHost = currentMxcRuntimeHo
 const STAGING_PARENT_NAME = "staging";
 const STAGING_PARENT_LABEL = "Container staging parent";
 
+/** The staging path for diagnostics that must not allocate directories. */
+export function mxcStagingParentPath(): string {
+  const flavor = process.platform === "win32" ? winPath : posixPath;
+  return flavor.join(mxcRuntimeRootFloorPath(), STAGING_PARENT_NAME);
+}
+
 /** An existing POSIX staging parent must be private. Launch creates an absent parent. */
 export function assertMxcPosixStagingParentReady(runtimeRoot: string, host: MxcRuntimeHost = currentMxcRuntimeHost()): void {
   const uid = posixUid(host);
@@ -737,7 +743,7 @@ const sameDirectory = (fd: number, path: string): boolean => {
   return named?.isDirectory() === true && named.dev === held.dev && named.ino === held.ino;
 };
 
-function linuxSocketNamespaceLocation(): { readonly path: string; readonly uid: number } {
+function linuxSocketNamespaceLocation(): LinuxSocketNamespaceLocation {
   const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
   try {
     const base = realpathSync.native("/tmp");
@@ -764,13 +770,20 @@ function assertSocketNamespaceHeld(held: boolean): void {
   }
 }
 
+interface LinuxSocketNamespaceLocation {
+  readonly path: string;
+  readonly uid: number;
+}
+
 /** Inspect the namespace without claiming it, holding a descriptor, or refreshing timestamps. */
-export function assertLinuxSocketNamespaceReady(use: "mask" | "allocate"): void {
+export function checkLinuxSocketNamespace(use: "mask" | "allocate"): LinuxSocketNamespaceLocation {
   try {
-    const { path, uid } = linuxSocketNamespaceLocation();
+    const location = linuxSocketNamespaceLocation();
+    const { path, uid } = location;
     const entry = lstatSync(path, { throwIfNoEntry: false });
     if (entry !== undefined) assertPrivateSocketNamespace(entry, uid);
     if (use === "allocate" && socketNamespace !== undefined) assertSocketNamespaceHeld(holdsSocketNamespace(path));
+    return location;
   } catch (cause) {
     if (cause instanceof LinuxPrivateSocketError) throw cause;
     throw new LinuxPrivateSocketError("The account's socket directory could not be inspected", { cause });
@@ -781,9 +794,8 @@ export function assertLinuxSocketNamespaceReady(use: "mask" | "allocate"): void 
  * The account's socket namespace as it stands now. `held` is false once the name no longer holds the directory this
  * process established first: containers it started earlier mask that one, not its replacement.
  */
-function establishLinuxSocketNamespace(): { readonly path: string; readonly held: boolean } {
+function establishLinuxSocketNamespace({ path, uid }: LinuxSocketNamespaceLocation): { readonly path: string; readonly held: boolean } {
   try {
-    const { path, uid } = linuxSocketNamespaceLocation();
     assertPrivateSocketNamespace(claimSocketNamespace(path), uid);
     if (socketNamespace === undefined) {
       const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
@@ -821,7 +833,7 @@ function establishLinuxSocketNamespace(): { readonly path: string; readonly held
  * another account, a file or a link there refuses by name. The directory is never removed.
  */
 export function requireLinuxSocketNamespace(): string {
-  return establishLinuxSocketNamespace().path;
+  return establishLinuxSocketNamespace(checkLinuxSocketNamespace("mask")).path;
 }
 
 function removeSocketDirectory(path: string): void {
@@ -872,17 +884,14 @@ export function ownLinuxSocketEndpoint(sockets: LinuxPrivateSockets, endpoint: "
  * runtime root. `remove` takes the per-run directory alone: the namespace stays for the containers that mask it. */
 export function createLinuxPrivateSockets(): LinuxPrivateSockets {
   try {
-    const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
+    const location = checkLinuxSocketNamespace("mask");
     // A replaced namespace takes no socket from this process again: containers it started earlier mask the original.
-    const requireHeld = (): string => {
-      const { path, held } = establishLinuxSocketNamespace();
-      assertSocketNamespaceHeld(held);
-      return path;
-    };
-    const directory = makePrivateSocketDirectory(posixPath.join(requireHeld(), "h-"), uid);
+    const { path, held } = establishLinuxSocketNamespace(location);
+    assertSocketNamespaceHeld(held);
+    const directory = makePrivateSocketDirectory(posixPath.join(path, "h-"), location.uid);
     try {
       // The per-run directory was made by name: the name must still be the directory this process holds.
-      requireHeld();
+      checkLinuxSocketNamespace("allocate");
       const proxyPath = posixPath.join(directory, "proxy.sock");
       const probePath = posixPath.join(directory, "probe.sock");
       const limit = SOCKET_PATH_MAX_BYTES[process.platform];

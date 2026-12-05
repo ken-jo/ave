@@ -15,10 +15,6 @@ vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
   getUserWriteDenies: () => [],
   runWithSandboxWritePreflight: async (_signal: AbortSignal, run: () => unknown) => run(),
 }));
-vi.mock("../mxc-runtime-root.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../mxc-runtime-root.js")>(),
-  requireMxcContainerStartRoot: () => join(floors.root, "runtime"),
-}));
 
 const { buildBubblewrapHolderRequest, linuxContainerPolicyModel, linuxHolderPolicyModel, LINUX_HOLDER_BRIDGE_PORT } = await import("../mxc-linux.js");
 const { createLinuxPrivateSockets } = await import("../mxc-runtime-root.js");
@@ -44,7 +40,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
 
   async function grantsFor(input: { allowRead?: string[]; allowWrite?: string[] } = {}) {
     const lookups = posixPolicyLookups(home, false);
-    const { model } = await linuxHolderPolicyModel({ allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs });
+    const { model } = await linuxHolderPolicyModel({ allowRead: input.allowRead ?? [], allowWrite: input.allowWrite ?? [], floorPierces: [], lookups, programs, runtimeRoot: join(floors.root, "runtime") });
     return { lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) };
   }
 
@@ -81,7 +77,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
   });
 
   it.each([["/"], ["//"], ["/."], ["/usr/.."]])("refuses a caller that passes the read base %s", async (base) => {
-    expect(() => linuxContainerPolicyModel({ allowRead: [base], allowWrite: [], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs }))
+    expect(() => linuxContainerPolicyModel({ allowRead: [base], allowWrite: [], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot: join(floors.root, "runtime") }))
       .toThrow("read base");
     await expect(grantsFor({ allowRead: [base] })).rejects.toThrow("read base");
   });
@@ -109,7 +105,7 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     const absentInWork = join(work, ".ssh-absent");
     const lookups = posixPolicyLookups(home, false);
     const model = linuxContainerPolicyModel({
-      allowRead: [readOnly], allowWrite: [work], denyRead: [absent, absentInWork], userDenyRead: [], floorPierces: [], derivedRows: [], programs,
+      allowRead: [readOnly], allowWrite: [work], denyRead: [absent, absentInWork], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot: join(floors.root, "runtime"),
     });
     const request = build({ lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) }, "offline");
     expect(request.filesystem.deniedPaths).not.toContain(absent);

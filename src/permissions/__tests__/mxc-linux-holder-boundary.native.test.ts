@@ -1083,7 +1083,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       if (route === undefined) throw new Error("the holder route was not proven");
       // As boot does (sandbox-init): a watched name held by a live Ave placeholder is vacant for the holder's watch.
       installMxcLinuxWatchedPlaceholderOccupant();
-      const rows = await captureLinuxHolderRows({ readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route });
+      const rows = await captureLinuxHolderRows({ readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route, runtimeRoot: requireMxcContainerStartRoot() });
       const shell = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
       try {
         expect(existsSync(join(data, ".vscode"))).toBe(true);

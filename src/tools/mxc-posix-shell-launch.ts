@@ -10,9 +10,10 @@ import {
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";
-import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies, requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux.js";
+import { buildBubblewrapShellRequest, linuxContainerPolicyModel, projectLinuxSavedSessionDenies } from "../permissions/mxc-linux.js";
 import { ContainerPlaceholderChangedError, holdMxcLinuxPlaceholders, takeMxcLinuxPlaceholderRecoveryNotice } from "../permissions/mxc-linux-placeholders.js";
 import { gitExclusions, posixPathFoldsCase, posixPolicyLookups, rankPosixContainerRows } from "../permissions/mxc-posix.js";
+import { requireLinuxShellLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { MxcCwdChangedError, stageMxcShellRequest, startMxcShellSupervisor, writeMxcShellRequest, type MxcShellRunAuthorizer } from "../permissions/mxc-shell-supervisor-client.js";
 import { captureShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
@@ -39,6 +40,10 @@ interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egres
   readonly backgroundHandle?: BackgroundShellHandle;
 }
 
+function assertShellRuntimeRoot(expected: string): void {
+  if (requireMxcContainerStartRoot() !== expected) throw new Error("Container runtime root changed before shell launch");
+}
+
 export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, lifecycle: ContainedShellLifecycle) {
   const linux = process.platform === "linux";
   const linuxReadiness = linux ? requireLinuxShellLaunchReadiness() : undefined;
@@ -51,7 +56,8 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const egress = openShellEgressAdmission({
     token: input.egressToken, lifecycle,
     isRouteCurrent: () => detectMxcShellCapability() === capability,
-    assertPlatform: () => { requireMxcContainerStartRoot(); },
+    assertPlatform: linux ? undefined : () => { requireMxcContainerStartRoot(); },
+    assertBeforeBind: linux ? () => assertShellRuntimeRoot(runtimeRoot) : undefined,
     proxyPortRetention: linux ? undefined : () => {
       if (!requestHandedOff) return undefined;
       return verifiedExit ? "quarantine" : "until-quit";
@@ -92,7 +98,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const model = programs !== undefined ? linuxContainerPolicyModel({
     allowRead: input.allowRead.filter(admittedPath), allowWrite: mandatory.allowWrite,
     denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, floorPierces: input.floorPierces,
-    derivedRows: [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows], programs,
+    derivedRows: [...reads.rows, ...mandatory.literalRows, ...mandatory.patternRows], programs, runtimeRoot,
   }) : shellPolicyModel({
     allowRead, allowWrite: mandatory.allowWrite,
     denyRead: reads.denyRead, userDenyRead: reads.userDenyRead, protectedFloor,
@@ -118,6 +124,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       allowLocalPorts: seatbeltLocalPortsEnabled() }), environment: undefined };
   assertAdmission();
   programs?.validate();
+  if (linux) assertShellRuntimeRoot(runtimeRoot);
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
   let marked = false;
   lifecycle.defer(() => {
@@ -151,6 +158,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     retryStop: () => marked && !verifiedExit ? retryMxcBackgroundShellStop(staging, isAppShutdownStarted()) : Promise.resolve(verifiedExit),
     checkBackend() {
       assertAdmission();
+      if (linux) assertShellRuntimeRoot(runtimeRoot);
       programs?.validate();
     },
     /** macOS spends a host permit at the workload's grant (`authorize`); Linux has no grant, so its caller spends it before start. */
@@ -163,6 +171,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       const revoke = (): void => lifecycle.revoke();
       if (programs !== undefined && held !== undefined) {
         if (stagedEnvironment === undefined) throw new Error("Linux container shell has no staged environment");
+        assertShellRuntimeRoot(runtimeRoot);
         programs.validate();
         held.validate();
         const releaseGit = cleanupGit === undefined ? undefined : holdSandboxGitWrites(writeRoots);

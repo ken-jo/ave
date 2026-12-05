@@ -11,8 +11,7 @@ import { expandReadDenyGlobLinuxSteps } from "@anthropic-ai/sandbox-runtime/dist
 import { finishInTurns, type GlobWalkListings } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
 import { createLogger } from "../lib/logger.js";
 import type { HostResources } from "../main/host-resources.js";
-import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
-import { containerTarget, isContainerHolderRouteEnabled } from "../shared/container-platform.js";
+import { containerTarget } from "../shared/container-platform.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 import type {
@@ -21,21 +20,23 @@ import type {
 } from "../shared/sandbox-capability-info.js";
 import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
-import { provenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "./linux-holder-route.js";
-import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
-import { assertMxcHolderLifetimeAdmissionOpen } from "./mxc-holder-lifetime.js";
+import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
+import { MxcHolderStartRefusedError, MxcProcessCleanupError } from "./mxc-extension-errors.js";
 import {
-  assertLinuxCaptureFolder, assertLinuxHolderBwrapIdentity, establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
+  establishLinuxCaptureFolder, linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest,
 } from "./mxc-linux-holder-launch.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
-import { assertEgressRelayServiceStarted } from "./egress-relay/relay.js";
 import {
   appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
   getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
 } from "./asrt-sandbox.js";
 import { assertContainedHolderEnvironment, assertShellExportableName } from "./launcher-environment.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
+import {
+  type PinnedMxcLinuxShellPrograms, requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness,
+  requireLinuxShellLaunchReadiness, setProvenLinuxShellPrograms,
+} from "./mxc-linux-launch-readiness.js";
 import { holdMxcLinuxPlaceholders } from "./mxc-linux-placeholders.js";
 import {
   LINUX_RAW_IP_PROBER, linuxRawIpHostInBackendNetwork, linuxRawIpProberArguments, linuxRawIpUdpArrival, linuxRawIpUdpSend, linuxRawIpVerdict, openLinuxRawIpHostTargets, parseLinuxRawIpProbeOutput, primaryIpv4,
@@ -44,14 +45,13 @@ import {
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import {
-  assertLinuxSocketNamespaceReady, assertMxcPosixStagingParentReady, assertMxcRunStagingOwnerAvailable,
   canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, type LinuxPrivateSockets, linuxPrivateSocketRoots,
   ownLinuxSocketEndpoint, requireLinuxSocketNamespace,
   requireMxcContainerStartRoot,
 } from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
-import { detectMxcShellCapability, getHostShellExecutionPlan, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
+import { getHostShellExecutionPlan, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
 import { quoteSandboxWrappedWord as quote } from "./sandbox-wrapped-command.js";
@@ -220,67 +220,6 @@ async function detectMxcLinuxShellSupport(deps: LinuxShellProbeDependencies): Pr
   return verdict.state === "available" ? { state: "available", rawIpProbe: verdict.rawIpProbe } : unavailable(verdict.state);
 }
 
-export interface MxcLinuxShellPrograms {
-  readonly launcher: string;
-  readonly helper: string;
-  readonly env: Readonly<Record<string, string>>;
-}
-
-type PinnedMxcLinuxShellPrograms = MxcLinuxShellPrograms & { validate(): void };
-let provenLinuxShellPrograms: PinnedMxcLinuxShellPrograms | undefined;
-
-export function _setLinuxShellProgramsForTest(programs: PinnedMxcLinuxShellPrograms | undefined): void {
-  provenLinuxShellPrograms = programs;
-}
-
-export function requireLinuxShellLaunchReadiness() {
-  const capability = detectMxcShellCapability();
-  const programs = provenLinuxShellPrograms;
-  if (process.platform !== "linux" || capability?.platform !== "linux" || programs === undefined) {
-    throw new MxcProcessContractError("Linux container shell route is unavailable");
-  }
-  const runtimeRoot = requireMxcContainerStartRoot();
-  assertEgressRelayServiceStarted();
-  programs.validate();
-  assertLinuxSocketNamespaceReady("mask");
-  return { capability, programs, runtimeRoot };
-}
-
-function assertLinuxHolderPrograms(route: ProvenLinuxHolderRoute): void {
-  route.programs.validate();
-  assertLinuxCaptureFolder(route.captureFolder, route.helperSha256);
-  assertLinuxHolderBwrapIdentity(route.bwrap);
-}
-
-export function requireLinuxOnlineHolderLaunchReadiness() {
-  const route = provenLinuxHolderRoute();
-  if (process.platform !== "linux" || !isContainerHolderRouteEnabled("linux") || route === undefined) {
-    throw new MxcProcessContractError("Extension container backend is not ready");
-  }
-  const runtimeRoot = requireMxcContainerStartRoot();
-  assertEgressRelayServiceStarted();
-  assertLinuxHolderPrograms(route);
-  assertMxcPosixStagingParentReady(runtimeRoot);
-  assertLinuxSocketNamespaceReady("allocate");
-  assertManagedChildProcessAdmissionOpen("Linux extension holder");
-  assertMxcHolderLifetimeAdmissionOpen();
-  return { route, runtimeRoot };
-}
-
-export function requireLinuxOfflineHolderLaunchReadiness(): ProvenLinuxHolderRoute {
-  const route = provenLinuxHolderRoute();
-  if (process.platform !== "linux" || route?.offlineProven !== true || !isOfflineHolderConfinementActive()) {
-    throw new MxcProcessContractError("The Linux offline holder route is not proven");
-  }
-  const runtimeRoot = requireMxcContainerStartRoot();
-  assertLinuxHolderPrograms(route);
-  assertMxcPosixStagingParentReady(runtimeRoot);
-  assertLinuxSocketNamespaceReady("mask");
-  assertManagedChildProcessAdmissionOpen("Linux offline holder");
-  assertMxcRunStagingOwnerAvailable();
-  return route;
-}
-
 /** The document engine requires a current filter proof from every Linux confinement route in use. */
 export function isLinuxSocketFilterProven(): boolean {
   if (process.platform !== "linux") return false;
@@ -298,7 +237,6 @@ export function isLinuxSocketFilterProven(): boolean {
     return false;
   }
 }
-
 export async function requireMxcLinuxShellPrograms(resources: HostResources): Promise<PinnedMxcLinuxShellPrograms> {
   const { target, launcher, helper, helperArch, env } = linuxShellPrograms(resources, process.arch);
   if (target === undefined || launcher === undefined || helper === undefined || helperArch === undefined) {
@@ -333,7 +271,7 @@ function linuxShellPrograms(resources: HostResources, arch: string) {
 }
 
 export async function detectHostMxcLinuxShellSupport(resources: HostResources, signal?: AbortSignal): Promise<SandboxContainerShellSupport> {
-  provenLinuxShellPrograms = undefined;
+  setProvenLinuxShellPrograms(undefined);
   signal?.throwIfAborted();
   const { launcher, helper, directories, env } = linuxShellPrograms(resources, process.arch);
   const probeOptions = { env, signal, timeout: TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs, killSignal: "SIGKILL" as const };
@@ -379,7 +317,7 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
   signal?.throwIfAborted();
   if (support.state === "available") {
     if (programs === undefined) throw new Error("Linux shell programs were not verified");
-    provenLinuxShellPrograms = programs;
+    setProvenLinuxShellPrograms(programs);
   }
   return support;
 }
@@ -552,10 +490,10 @@ export function buildBubblewrapHolderRequest(input: {
  * (design 7.1): only a long-lived holder's (plugin child, worker) roots outside every Ave-owned root. A placeholder in
  * a user folder would stand there for the holder's whole life. The plugin does not choose.
  */
-export function linuxHolderWatchedRoots(writeRoots: readonly string[], longLived: boolean): string[] {
+export function linuxHolderWatchedRoots(writeRoots: readonly string[], longLived: boolean, runtimeRoot: string): string[] {
   if (!longLived) return [];
   // Compared, and returned, in the canonical form the ranker's rows take.
-  const aveOwned = [...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(), requireMxcContainerStartRoot()].map(root => canonicalWhereItExists(root));
+  const aveOwned = [...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(), runtimeRoot].map(root => canonicalWhereItExists(root));
   return writeRoots.map(root => canonicalWhereItExists(root)).filter(root => !aveOwned.some(owned => atOrUnder(root, owned, false)));
 }
 
@@ -577,12 +515,13 @@ export function linuxContainerPolicyModel(input: {
   readonly floorPierces: readonly string[];
   readonly derivedRows: readonly PolicyFloorRow[];
   readonly programs: { readonly launcher: string; readonly helper: string };
+  readonly runtimeRoot: string;
 }): PolicyModel {
   const base = [...input.allowRead, ...input.allowWrite, ...input.floorPierces].find(isRootSpelling);
   if (base !== undefined) throw new Error(`A Linux container caller passed the read base ${JSON.stringify(base)}`);
   const userDenyRead = input.userDenyRead;
   const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
-  const runtimeRoot = requireMxcContainerStartRoot();
+  const { runtimeRoot } = input;
   // Established before the rows are ranked: the mask is rendered only for a directory that exists, and a name held by
   // another entry refuses the start. On the protected floor, where no nested grant re-opens it.
   const socketNamespace = requireLinuxSocketNamespace();
@@ -621,6 +560,7 @@ export async function linuxHolderPolicyModel(input: {
   readonly floorPierces: readonly string[];
   readonly lookups: PosixPolicyLookups;
   readonly programs: { readonly launcher: string; readonly helper: string };
+  readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
 }): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy> }> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
@@ -641,7 +581,7 @@ export async function linuxHolderPolicyModel(input: {
     mandatory,
     model: linuxContainerPolicyModel({
       allowRead: input.allowRead, allowWrite: mandatory.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
-      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], programs: input.programs,
+      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], programs: input.programs, runtimeRoot: input.runtimeRoot,
     }),
   };
 }

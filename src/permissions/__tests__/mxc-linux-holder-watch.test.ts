@@ -54,9 +54,10 @@ describe.runIf(process.platform === "linux")("Linux holder protected names: plac
   });
 
   it("watches only a long-lived holder's user folders, never an Ave-owned root", () => {
+    const runtimeRoot = join(roots.base, "runtime");
     const writeRoots = [user, join(roots.base, "ave-home", "plugin-data"), join(roots.base, "sandbox-private", "home"), join(roots.base, "runtime", "x")];
-    expect(linuxHolderWatchedRoots(writeRoots, true)).toEqual([user]);
-    expect(linuxHolderWatchedRoots(writeRoots, false)).toEqual([]);
+    expect(linuxHolderWatchedRoots(writeRoots, true, runtimeRoot)).toEqual([user]);
+    expect(linuxHolderWatchedRoots(writeRoots, false, runtimeRoot)).toEqual([]);
   });
 
   const model = () => buildPolicyModel({

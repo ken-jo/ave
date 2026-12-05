@@ -74,9 +74,9 @@ import { provenSeatbeltHolderRoute } from "./seatbelt-holder-boot.js";
 import type { ExtensionStartPresentation } from "./extension-start-consent.js";
 import type { PluginWorkerControl } from "../plugins/public-contract.js";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
-import { assertMxcHolderLifetimeAdmissionOpen, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
+import { assertMxcHolderLifetimeAdmissionOpen, assertMxcHolderReplacementScopeAvailable, onMxcHolderLifetimeAdmissionSealed, registerMxcHolderLifetime } from "./mxc-holder-lifetime.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
-import { requireLinuxOnlineHolderLaunchReadiness } from "./mxc-linux.js";
+import { requireLinuxOnlineHolderLaunchReadiness } from "./mxc-linux-launch-readiness.js";
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
@@ -387,17 +387,16 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
-  if (spec.replacementScope !== undefined) assertMxcHolderLifetimeAdmissionOpen(spec.replacementScope);
+  if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
-  const assertRoleAdmission = (): void => {
+  const linux = process.platform === "linux";
+  if (!linux) {
     assertExtensionStartAllowed(process.platform === "darwin" && userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
-    assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
-  };
-  assertRoleAdmission();
+  }
+  assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
   const plan = getExtensionBackendPlan();
   // One orchestration on every container platform; the platform supplies its filesystem admission and native start.
   const darwin = process.platform === "darwin";
-  const linux = process.platform === "linux";
   const posixHolder = darwin || linux;
   // Linux has no extension plan: its holders run only on the route the boot holder canary proved this app run, and a
   // start is admitted against that proof as Windows and macOS starts are against their plan.
@@ -501,7 +500,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   };
   assertParent();
   spec.assertStillValid?.();
-  assertManagedChildProcessAdmissionOpen(spec.label);
+  if (!linux) assertManagedChildProcessAdmissionOpen(spec.label);
   // The floor and the admission share one Ave home boundary snapshot.
   const boundary = createAveHomeBoundarySnapshot();
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
@@ -515,11 +514,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     network, labels,
   });
   // Linux: the holder's rows from its grants alone, captured once; the launch ranks them again under the placeholder lock.
-  const linuxRows: LinuxHolderRows | undefined = linuxAdmission !== undefined && linuxRoute !== undefined
+  const linuxRows: LinuxHolderRows | undefined = linuxAdmission !== undefined && linuxReadiness !== undefined
     ? await boundary.run(() => linuxAdmission.captureLinuxHolderRows({
       readRoots: [...(spec.allowRead ?? [])], writeRoots: [...(spec.allowWrite ?? [])], floorPierces: [...(spec.floorPierces ?? [])],
       // A hook runs once; a plugin child, worker or server lives with its plugin (design 7.1).
-      longLived: spec.egressOwner.role !== "hook", route: linuxRoute, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+      longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;

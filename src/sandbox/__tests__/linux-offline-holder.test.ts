@@ -16,7 +16,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async importOriginal => ({
 vi.mock("../../permissions/mxc-runtime-root.js", async importOriginal => ({
   ...await importOriginal<typeof import("../../permissions/mxc-runtime-root.js")>(),
   requireMxcContainerStartRoot: () => "/fixture/runtime",
-  assertMxcPosixStagingParentReady: vi.fn(), assertLinuxSocketNamespaceReady: vi.fn(), assertMxcRunStagingOwnerAvailable: vi.fn(),
+  assertMxcPosixStagingParentReady: vi.fn(), checkLinuxSocketNamespace: vi.fn(), assertMxcRunStagingOwnerAvailable: vi.fn(),
   createMxcRunStaging: hooks.create, removeMxcRunStaging: hooks.remove,
 }));
 vi.mock("../../permissions/mxc-linux-holder-launch.js", async importOriginal => ({

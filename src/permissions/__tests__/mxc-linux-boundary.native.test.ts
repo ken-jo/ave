@@ -26,7 +26,8 @@ import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "../mxc-launcher.js";
-import { _runLinuxCanaryForTest as runCanary, _setLinuxShellProgramsForTest, buildBubblewrapShellRequest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport, isLinuxSocketFilterProven, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
+import { _runLinuxCanaryForTest as runCanary, buildBubblewrapShellRequest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport, isLinuxSocketFilterProven, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
+import { setProvenLinuxShellPrograms } from "../mxc-linux-launch-readiness.js";
 import { LINUX_RAW_IP_PROBER, primaryIpv4 } from "../mxc-linux-raw-ip.js";
 import { startMxcLinuxShell } from "../../sandbox/linux-container-shell.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
@@ -120,7 +121,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     leases = [];
     servers = [];
     sockets = [];
-    _setLinuxShellProgramsForTest(await requireMxcLinuxShellPrograms(resources));
+    setProvenLinuxShellPrograms(await requireMxcLinuxShellPrograms(resources));
   });
 
   afterEach(async () => {
@@ -131,7 +132,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetContainerShellSubstrateForTest();
-    _setLinuxShellProgramsForTest(undefined);
+    setProvenLinuxShellPrograms(undefined);
     _forgetMxcRuntimeRootForTest(cache);
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
