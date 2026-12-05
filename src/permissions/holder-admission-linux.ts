@@ -17,7 +17,7 @@ import {
   linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { createLinuxHolderSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { createLinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
 import { restrictSandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
@@ -74,7 +74,7 @@ export interface LinuxHolderStaging {
 export async function createLinuxHolderStaging(): Promise<LinuxHolderStaging> {
   const folder = await mkdtemp(posix.join(requireMxcContainerStartRoot(), "holder-"));
   try {
-    const sockets = createLinuxHolderSockets();
+    const sockets = createLinuxPrivateSockets();
     return Object.freeze({
       folder, socketPath: sockets.proxyPath,
       remove: async () => {

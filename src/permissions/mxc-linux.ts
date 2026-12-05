@@ -40,7 +40,7 @@ import {
 } from "./mxc-linux-raw-ip.js";
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { canonicalWhereItExists, createLinuxHolderSockets, LinuxHolderSocketError, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
@@ -182,7 +182,7 @@ function trustedTool(path: string): boolean {
 
 type LinuxCanaryResult =
   | { readonly state: "available"; readonly rawIpProbe: LinuxRawIpVerdict }
-  | { readonly state: "request-rejected" | "shell-start-failed" };
+  | { readonly state: "request-rejected" | "shell-socket-unavailable" | "shell-start-failed" };
 
 interface LinuxShellProbeDependencies {
   readonly supportedHelper: boolean;
@@ -334,6 +334,7 @@ export function buildBubblewrapShellRequest(input: {
   readonly env: Readonly<Record<string, string>>;
   readonly proxyUrl: string;
   readonly helper: string;
+  readonly extraReadonly?: readonly string[];
 }) {
   const { grants } = input;
   const port = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
@@ -568,6 +569,17 @@ async function listenLoopback(server: Server): Promise<number> {
   return address.port;
 }
 
+async function listenUnixProbe(server: Server, path: string): Promise<void> {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, resolve);
+    });
+  } catch (cause) {
+    throw new LinuxPrivateSocketError("The Unix probe socket could not be bound", { cause });
+  }
+}
+
 /** Native tests only: drive the raw-IP failure and control cases. */
 interface LinuxCanaryTestOverrides {
   /** Replaces the prober text. */
@@ -592,6 +604,7 @@ async function runLinuxCanary(
   const nonce = randomBytes(16).toString("hex");
   let nonceRecorded = false;
   let proxy: Awaited<ReturnType<typeof openInvocationProxyListener>> | undefined;
+  let sockets: ReturnType<typeof createLinuxPrivateSockets> | undefined;
   let targets: Awaited<ReturnType<typeof openLinuxRawIpHostTargets>>;
   let hostConnected = false;
   const host = createServer(socket => { hostConnected = true; socket.destroy(); });
@@ -615,10 +628,9 @@ async function runLinuxCanary(
     });
     const proxyPort = proxy.port;
     const otherPort = await listenLoopback(host);
-    await new Promise<void>((resolve, reject) => {
-      unix.once("error", reject);
-      unix.listen(posix.join(working, "u"), resolve);
-    });
+    const endpoints = createLinuxPrivateSockets();
+    sockets = endpoints;
+    await listenUnixProbe(unix, endpoints.probePath);
     const hostAddress = overrides.hostAddress ?? primaryIpv4();
     targets = await openLinuxRawIpHostTargets(hostAddress, nonce);
     const udp = targets?.udp;
@@ -637,7 +649,7 @@ async function runLinuxCanary(
         "printf sibling > control-parent/sibling || exit 15",
         `${connect(proxyPort)} || exit 16`,
         `if ${connect(otherPort)}; then exit 17; fi`,
-        `${quote(programs.helper)} --check-unix-socket u || exit 18`,
+        `${quote(programs.helper)} --check-unix-socket ${quote(endpoints.probePath)} || exit 18`,
         "if unshare -Ur /bin/true; then exit 19; fi",
       ];
       // Availability is decided by the checks above alone: their status is taken first, and the raw-IP prober writes
@@ -657,7 +669,7 @@ async function runLinuxCanary(
       const { request, environment } = buildBubblewrapShellRequest({
         grants: held.grants, lookups, cwd: working, commandLine, timeoutMs: timeout,
         env: { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
-        proxyUrl: proxy.url, helper: programs.helper,
+        proxyUrl: proxy.url, helper: programs.helper, extraReadonly: [endpoints.probePath],
       });
       const config = posix.join(scratch, "request.json");
       await writeFile(config, JSON.stringify(request), { mode: 0o600, flag: "wx" });
@@ -701,13 +713,18 @@ async function runLinuxCanary(
     }
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof LinuxPrivateSocketError) {
+      log.warn("Linux shell canary failed (shell-socket-unavailable): %s: %s", error.message, errorMessage(error.cause));
+      return { state: "shell-socket-unavailable" };
+    }
     log.warn("Linux container canary failed (%s): %s", isRecord(error) ? error.code : undefined, errorMessage(error));
     return { state: "shell-start-failed" };
   } finally {
     await proxy?.close();
     await targets?.close();
     host.close();
-    unix.close();
+    if (unix.listening) await new Promise<void>((resolve, reject) => unix.close(error => error ? reject(error) : resolve()));
+    sockets?.remove();
     await rm(scratch, { recursive: true, force: true });
   }
 }
@@ -763,9 +780,9 @@ async function probeLinuxHolderRoute(root: string, route: ProvenLinuxHolderRoute
     return { support: { state: "available", ...(rawIpProbe === undefined ? {} : { rawIpProbe }) }, route: offlineProven ? { ...route, offlineProven } : route };
   } catch (error) {
     signal?.throwIfAborted();
-    if (error instanceof LinuxHolderSocketError) {
-      log.warn("Linux holder canary failed (%s): %s: %s", error.code, error.message, errorMessage(error.cause));
-      return { support: { state: "unavailable", reason: error.code } };
+    if (error instanceof LinuxPrivateSocketError) {
+      log.warn("Linux holder canary failed (holder-socket-unavailable): %s: %s", error.message, errorMessage(error.cause));
+      return { support: { state: "unavailable", reason: "holder-socket-unavailable" } };
     }
     log.warn("Linux holder canary failed: %s", errorMessage(error));
     const reason = error instanceof MxcHolderStartRefusedError && error.reason === "request-rejected" ? error.reason : "holder-start-failed";
@@ -826,7 +843,7 @@ async function runLinuxHolderCanary(
   let nonceRecorded = false;
   let bridgeRecorded = false;
   let proxy: Awaited<ReturnType<typeof openInvocationProxySocketListener>> | undefined;
-  let sockets: ReturnType<typeof createLinuxHolderSockets> | undefined;
+  let sockets: ReturnType<typeof createLinuxPrivateSockets> | undefined;
   let targets: Awaited<ReturnType<typeof openLinuxRawIpHostTargets>>;
   let hostConnected = false;
   let cleanupUnverified = false;
@@ -843,7 +860,7 @@ async function runLinuxHolderCanary(
       launchGrants: [policyGrantRow(scratch, "ro", "launch-grant", true), policyGrantRow(working, "rw", "launch-grant", true)],
       userGrants: [], extensionManifests: [],
     });
-    const endpoints = createLinuxHolderSockets();
+    const endpoints = createLinuxPrivateSockets();
     sockets = endpoints;
     try {
       // The invocation listener refuses the loopback destination and forwards nothing. The canary holds no egress grant.
@@ -854,13 +871,10 @@ async function runLinuxHolderCanary(
           if (destination === `${nonce}-bridge.localhost`) bridgeRecorded = true;
         },
       });
-      await new Promise<void>((resolve, reject) => {
-        unix.once("error", reject);
-        unix.listen(endpoints.probePath, resolve);
-      });
     } catch (cause) {
-      throw new LinuxHolderSocketError("A holder canary socket could not be bound", { cause });
+      throw new LinuxPrivateSocketError("The holder canary proxy socket could not be bound", { cause });
     }
+    await listenUnixProbe(unix, endpoints.probePath);
     const hostAddress = overrides.hostAddress ?? primaryIpv4();
     targets = await openLinuxRawIpHostTargets(hostAddress, nonce);
     const udp = targets?.udp;

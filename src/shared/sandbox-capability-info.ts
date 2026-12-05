@@ -365,7 +365,7 @@ export type SandboxMxcUnavailableReason = keyof typeof MXC_UNAVAILABLE_REASONS;
 
 export type SandboxContainerShellUnavailableReason = Extract<SandboxMxcUnavailableReason,
   "unsupported-arch" | "binary-missing" | "launcher-mismatch" | "runtime-root-unproved" | "request-rejected"
-> | "shell-start-failed" | "tools-missing" | "namespaces-unavailable";
+> | "shell-socket-unavailable" | "shell-start-failed" | "tools-missing" | "namespaces-unavailable";
 
 export type SandboxContainerShellSupport =
   // An available shell container without a measurement has an unknown raw-IP verdict. The unavailable arm has no field.

@@ -11,11 +11,12 @@ import type { PosixFilesystemGrants, PosixPolicyLookups } from "../mxc-posix.js"
 import type { ProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { UNIX_SOCKET_PATH_MAX } from "../egress-invocation-listener.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
-import { _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _probeLinuxHolderRouteForTest, _runLinuxHolderCanaryForTest } from "../mxc-linux.js";
+import { _LINUX_HOLDER_OFFLINE_CONNECT_FOR_TEST, _probeLinuxHolderRouteForTest, _runLinuxCanaryForTest, _runLinuxHolderCanaryForTest } from "../mxc-linux.js";
 
 const hooks = vi.hoisted(() => ({
   start: vi.fn(), validate: vi.fn(), recordHolder: vi.fn(), release: vi.fn(), warn: vi.fn(),
   beforeProxyBind: vi.fn<(path: string) => void>(),
+  dryRunShell: vi.fn<(path: string) => Promise<void>>(), enforceSocketBudget: false,
   connect: vi.fn(), realSockets: false, ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
 }));
 vi.mock("node:child_process", async importOriginal => {
@@ -23,6 +24,10 @@ vi.mock("node:child_process", async importOriginal => {
   const runFile = promisify(actual.execFile);
   const execFile = Object.assign(actual.execFile.bind(undefined), {
     [promisify.custom]: async (file: string, args: string[], options: ExecFileOptions) => {
+      if (file.endsWith("/shell-launcher") && args[0] === "--dry-run") {
+        await hooks.dryRunShell(args[2] ?? "");
+        return { stdout: "", stderr: "" };
+      }
       if (!hooks.realSockets && file === "/bin/bash" && args[2] === "connect") {
         hooks.connect(...args);
         return { stdout: "", stderr: "" };
@@ -40,6 +45,10 @@ vi.mock("node:net", async importOriginal => {
       const server = net.createServer(...args);
       const listen = server.listen.bind(server);
       vi.spyOn(server, "listen").mockImplementation((...args: unknown[]) => {
+        if (hooks.enforceSocketBudget && typeof args[0] === "string" && Buffer.byteLength(args[0]) > 107) {
+          queueMicrotask(() => server.emit("error", new Error("Linux pathname socket exceeds 107 bytes")));
+          return server;
+        }
         const options = args[0] as ListenOptions;
         const host = options?.host;
         if (host !== "::1" && host !== "127.0.0.1") return Reflect.apply(listen, server, args);
@@ -97,7 +106,7 @@ vi.mock("../mxc-linux-raw-ip.js", async importOriginal => ({
 vi.mock("../mxc-linux-placeholders.js", async importOriginal => ({
   ...await importOriginal<typeof import("../mxc-linux-placeholders.js")>(),
   holdMxcLinuxPlaceholders: async (lookups: PosixPolicyLookups, rank: (lookups: PosixPolicyLookups) => PosixFilesystemGrants) => ({
-    grants: rank(lookups), validate() {}, recordHolder: hooks.recordHolder, release: hooks.release,
+    grants: rank(lookups), validate() {}, recordHolder: hooks.recordHolder, async recordLauncher() {}, release: hooks.release,
   }),
 }));
 vi.mock("../mxc-linux-holder-launch.js", async importOriginal => ({
@@ -155,8 +164,38 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     hooks.ipv6Connections = 0;
   });
   afterEach(async () => {
+    hooks.enforceSocketBudget = false;
     vi.resetAllMocks();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("proves the shell route with a cache beyond the Unix socket address budget", async () => {
+    const runtime = join(root, "é".repeat(65), "mxc-runtime");
+    await mkdir(runtime, { recursive: true });
+    expect(Buffer.byteLength(runtime)).toBeGreaterThan(107);
+    hooks.enforceSocketBudget = true;
+    const launcher = join(root, "shell-launcher");
+    await writeFile(launcher, '#!/bin/sh\n/bin/cat <&9 >/dev/null\ncd "$CANARY_RUNTIME"/p-*/w || exit 1\nprintf "boundary-control\\n" > control\nprintf "boundary-control\\n"\n: > raw-ip.out\n', { mode: 0o700 });
+    let socketDirectory: string | undefined;
+    hooks.dryRunShell.mockImplementation(async (path) => {
+      const request = JSON.parse(await readFile(path, "utf8"));
+      const mounts: string[] = request.filesystem.readonlyPaths;
+      const socket = mounts.find(path => path.endsWith("/probe.sock"));
+      if (socket === undefined) throw new Error("The shell request did not mount its probe socket");
+      socketDirectory = dirname(socket);
+      expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(UNIX_SOCKET_PATH_MAX);
+      expect((await stat(socket)).isSocket()).toBe(true);
+      expect((await stat(socketDirectory)).mode & 0o777).toBe(0o700);
+      expect(request.process.commandLine).toContain(socket);
+      expect(mounts.filter(path => path.startsWith(dirname(socketDirectory ?? "") + "/"))).toEqual([socket]);
+    });
+    await expect(_runLinuxCanaryForTest(runtime, {
+      helper: "/bin/sh", launcher, env: { CANARY_RUNTIME: runtime },
+    }, undefined, { hostAddress: "" })).resolves.toMatchObject({ state: "available" });
+    expect(hooks.dryRunShell).toHaveBeenCalledOnce();
+    expect(socketDirectory).toBeDefined();
+    expect(existsSync(socketDirectory ?? "")).toBe(false);
+    expect(await readdir(runtime)).toEqual([]);
   });
 
   it("binds both sockets outside a cache path longer than the address budget", async () => {

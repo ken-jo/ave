@@ -4672,6 +4672,7 @@ export const en = {
   "permissionsTab.osSandboxLinuxContainerReasonRuntimeRootUnproved": "Ave could not verify its private sandbox runtime directory.",
   "permissionsTab.osSandboxLinuxContainerReasonRequestRejected": "The container rejected the shell policy.",
   "permissionsTab.osSandboxLinuxContainerReasonShellStartFailed": "The sandbox boundary test did not pass.",
+  "permissionsTab.osSandboxLinuxContainerReasonSocketUnavailable": "The shell boundary test could not open its private socket.",
   "permissionsTab.osSandboxLinuxContainerReasonToolsMissing": "Required packages are missing. Install them with your distribution’s package manager and restart Ave.",
   "permissionsTab.osSandboxLinuxContainerReasonNamespacesUnavailable": "Check whether the host permits unprivileged user namespaces with kernel.apparmor_restrict_unprivileged_userns and user.max_user_namespaces.",
   "permissionsTab.osSandboxLinuxContainerDebian": "Debian or Ubuntu",

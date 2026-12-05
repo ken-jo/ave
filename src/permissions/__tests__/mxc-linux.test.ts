@@ -49,7 +49,7 @@ describe("Linux container shell boot proof", () => {
     expect(deps.canary).not.toHaveBeenCalled();
   });
 
-  it.each(["request-rejected", "shell-start-failed", "available"] as const)("publishes the canary result %s", async (verdict) => {
+  it.each(["request-rejected", "shell-socket-unavailable", "shell-start-failed", "available"] as const)("publishes the canary result %s", async (verdict) => {
     const deps = probeInputs();
     deps.canary.mockResolvedValueOnce(verdict === "available" ? { state: verdict, rawIpProbe: TIMED_OUT } : { state: verdict });
     expect(await detect(deps)).toEqual(verdict === "available"

@@ -672,19 +672,17 @@ const RUN_ID = /^[0-9a-f]{32}$/u;
 /** `sun_path` holds 104 bytes on macOS and 108 on Linux, including the terminator. */
 const SOCKET_PATH_MAX_BYTES: Partial<Record<NodeJS.Platform, number>> = { darwin: 103, linux: 107 };
 
-export class LinuxHolderSocketError extends Error {
-  readonly code = "holder-socket-unavailable";
-}
+export class LinuxPrivateSocketError extends Error {}
 
 /** The Linux sandbox read floor masks this directory. A holder binds in only its own socket files. */
 export function linuxHolderSocketRoot(uid = process.geteuid?.()): string {
-  if (uid === undefined) throw new LinuxHolderSocketError("The holder socket directory needs an effective user ID");
+  if (uid === undefined) throw new LinuxPrivateSocketError("The private socket directory needs an effective user ID");
   return `/tmp/ave-holder-sockets-${uid}`;
 }
 
-/** A private per-holder directory for pathname sockets. The fixed system temp base keeps addresses independent of
+/** A private per-run directory for pathname sockets. The fixed system temp base keeps addresses independent of
  * cache paths and TMPDIR. Requests and other staged files belong in the container runtime root. */
-export function createLinuxHolderSockets() {
+export function createLinuxPrivateSockets() {
   try {
     const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
     const temporary = realpathSync.native("/tmp");
@@ -696,7 +694,7 @@ export function createLinuxHolderSockets() {
     const limit = SOCKET_PATH_MAX_BYTES[process.platform];
     if (limit === undefined || Buffer.byteLength(proxyPath) > limit || Buffer.byteLength(probePath) > limit) {
       rmdirSync(directory);
-      throw new Error(`Holder socket paths exceed the ${limit}-byte address limit`);
+      throw new Error(`Private socket paths exceed the ${limit}-byte address limit`);
     }
     return {
       proxyPath, probePath,
@@ -707,7 +705,7 @@ export function createLinuxHolderSockets() {
       },
     };
   } catch (cause) {
-    throw new LinuxHolderSocketError("The private holder socket directory could not be established", { cause });
+    throw new LinuxPrivateSocketError("The private socket directory could not be established", { cause });
   }
 }
 

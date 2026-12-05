@@ -4674,6 +4674,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxLinuxContainerReasonRuntimeRootUnproved": "Ave 전용 샌드박스 런타임 디렉터리를 검증할 수 없습니다.",
   "permissionsTab.osSandboxLinuxContainerReasonRequestRejected": "컨테이너가 셸 정책을 거부했습니다.",
   "permissionsTab.osSandboxLinuxContainerReasonShellStartFailed": "샌드박스 경계 검증을 통과하지 못했습니다.",
+  "permissionsTab.osSandboxLinuxContainerReasonSocketUnavailable": "셸 경계 검증에 필요한 전용 소켓을 열 수 없습니다.",
   "permissionsTab.osSandboxLinuxContainerReasonToolsMissing": "필수 패키지가 없습니다. 배포판의 패키지 관리자로 설치한 다음 Ave를 다시 시작하세요.",
   "permissionsTab.osSandboxLinuxContainerReasonNamespacesUnavailable": "kernel.apparmor_restrict_unprivileged_userns와 user.max_user_namespaces 설정에서 호스트가 비특권 사용자 네임스페이스를 허용하는지 확인하세요.",
   "permissionsTab.osSandboxLinuxContainerDebian": "Debian 또는 Ubuntu",

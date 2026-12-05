@@ -2063,6 +2063,18 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
     expect(row).not.toHaveTextContent("slirp4netns");
   });
 
+  it("shows the Linux shell probe's private socket failure", async () => {
+    const { ave } = installApiWithWindows();
+    ave.permission.sandboxCapability.mockResolvedValue({
+      platform: "linux", enabled: true, available: true, kind: "full", reason: "",
+      runtime: { available: true, kind: "full", reason: "" },
+      containerShell: { state: "unavailable", reason: "shell-socket-unavailable", egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } },
+      confines: { filesystem: true, process: true, network: true },
+    } as never);
+    await act(async () => { render(<PermissionsTab />); });
+    expect(screen.getByTestId("os-sandbox-linux-container")).toHaveTextContent(t("permissionsTab.osSandboxLinuxContainerReasonSocketUnavailable"));
+  });
+
   it.each([
     [{ rawIp: "unknown", reason: "udp-unmeasured", reachableTargets: [], udpArrival: "unmeasured" }, "permissionsTab.osSandboxMacContainerRawIpReasonUdpUnmeasured"],
     [{ rawIp: "unknown", reason: "arrival-unprovable", reachableTargets: [], udpArrival: "absent" }, "permissionsTab.osSandboxLinuxContainerRawIpReasonArrivalUnprovable"],
