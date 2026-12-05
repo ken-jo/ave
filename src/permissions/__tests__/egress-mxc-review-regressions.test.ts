@@ -1,11 +1,11 @@
 import http from "node:http";
 import { realpathSync } from "node:fs";
 import net, { type AddressInfo, type Socket } from "node:net";
-import { join, resolve } from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 import * as policyHome from "../../shared/policy-home.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
@@ -194,13 +194,13 @@ describe.skipIf(process.platform !== "win32")("container proxy regression covera
 
   it.each(["listener", "launcher"] as const)("revokes live tunnels and stops echo through the %s path", async (kind) => {
     const proxy = await localProxy();
-    const subject = { token: TOKEN_A, sessionId: "review", tabId: undefined, projectRoot: undefined, origin: "shell" as const };
+    const subject = { token: TOKEN_A, sessionId: "review", projectRoot: undefined, origin: "shell" as const };
     const grants = new EgressGrantStore(join(process.env.AVE_HOME!, "review-grants.json"));
     await grants.grant("session", ["session"], subject, DESTINATION);
     await initialize(async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: proxy.port, resolvesNames: true }] }),
       async (request, context) => {
         if (context?.attributionKey !== TOKEN_A || request.host !== DESTINATION.host || request.port !== DESTINATION.port) return false;
-        const scope = await grants.matchingScope(subject, DESTINATION, egressGrantScopesFor("kernel-channel", subject.origin));
+        const scope = await grants.matchingScope(subject, DESTINATION, egressGrantScopesFor("kernel-channel"));
         if (!scope) return false;
         if (context.phase === "resolved") grants.noteUse(scope, subject, DESTINATION);
         return true;

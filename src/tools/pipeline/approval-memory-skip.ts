@@ -111,7 +111,7 @@ export async function tryUserApprovalMemorySkip(
   const canonicalArgs = canonicalStringify(finalInput);
   const identity = approvalCacheKeyIdentity(approvalCacheKey, context.approvalMemory);
   // User-owned surfaces use only their session choice, never generic remembered grants.
-  if (context.approvalMemory?.kind === "key" && context.approvalMemory.scope.kind === "terminal-command" && context.approvalMemory.scope.lane === "manual") return null;
+  if (context.approvalMemory?.kind === "key" && context.approvalMemory.scope.kind === "terminal-command") return null;
   if (context.approvalMemory?.kind === "key" && (context.approvalMemory.scope.kind === "browser-origin" || context.approvalMemory.scope.kind === "browser-agent-tabs")) return null;
   const approval = await lookupApproval(
     toolName,

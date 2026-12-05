@@ -74,19 +74,11 @@ function approvalMemoryForScope(
     ? null
     : getHostShellExecutionPlanCacheIdentity(hostShellExecutionPlan);
   // Cached origin policy must use the live tab/document, never select a stale target.
-  // Terminal decisions bind command, terminal, and directory because each terminal has its own fixed sandbox.
+  // Terminal decisions bind command, terminal, and directory to identify the sealed host target.
   const memoryScope = scope.kind === "browser-origin"
     ? { kind: scope.kind, origin: scope.origin, tabOpener: scope.tabOpener }
     : scope.kind === "browser-agent-tabs" ? { kind: scope.kind }
-      : scope.kind === "terminal-command" ? scope.lane === "agent" ? {
-        kind: scope.kind,
-        commandSha256: scope.commandSha256,
-        tabId: scope.tabId,
-        lane: scope.lane,
-        terminalSessionId: scope.terminalSessionId,
-        sandboxGeneration: scope.sandboxGeneration,
-        cwd: scope.cwd,
-      } : {
+      : scope.kind === "terminal-command" ? {
         // A host terminal command is never remembered; its key still names every sealed field so no two targets share one.
         kind: scope.kind,
         commandSha256: scope.commandSha256,

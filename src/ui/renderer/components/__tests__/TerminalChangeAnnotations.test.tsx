@@ -217,7 +217,7 @@ describe("TerminalChangeAnnotations", () => {
 
   it("never reads or renders evidence on isolated terminal surfaces", async () => {
     const terminalApi = reviewApi();
-    const { container } = render(<TerminalChangeAnnotations terminalApi={terminalApi as unknown as TerminalApi} session={terminalSessionFixture("isolated", "agent")} revision={0} anchors={fakeAnchors()} />);
+    const { container } = render(<TerminalChangeAnnotations terminalApi={terminalApi as unknown as TerminalApi} session={({ ...session, lane: "agent" } as unknown as typeof session)} revision={0} anchors={fakeAnchors()} />);
     await act(async () => {});
     expect(container).toBeEmptyDOMElement();
     expect(terminalApi.listFileReviews).not.toHaveBeenCalled();

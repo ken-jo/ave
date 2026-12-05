@@ -542,7 +542,6 @@ vi.mock("../../permissions/sandbox-capability.js", () => ({
     confines: { filesystem: false, process: false, network: false },
   })),
   isActiveSandboxFilesystemContained: vi.fn(() => false),
-  isActiveSandboxShellContained: vi.fn(() => false),
   isActiveSandboxFilesystemContainedForPluginEffects: vi.fn(() => false),
   setActiveSandboxCapability: vi.fn(),
   setShellSandboxRequestedAtBoot: vi.fn(),

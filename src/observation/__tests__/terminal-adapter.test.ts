@@ -274,7 +274,7 @@ describe("terminal observation adapter", () => {
     for (let index = 0; index < TERMINAL_OBSERVATION_LIMITS.maxDecisions + 5; index += 1) {
       adapter.recordEgress(TOKEN, { ...DECISION, host: `host-${index}.test`, reason: `password=${SECRET}` });
     }
-    adapter.recordEgress("b".repeat(32), { ...DECISION, decision: "allow", scope: "tab" });
+    adapter.recordEgress("b".repeat(32), { ...DECISION, decision: "allow", scope: "session" });
     first.finish({ kind: "ran", exitCode: 0 });
     adapter.recordEgress(TOKEN, { ...DECISION, host: "late.test" });
     await flush();
@@ -283,7 +283,7 @@ describe("terminal observation adapter", () => {
     expect(commands()[0].decisions.every((decision) => decision.attribution === "command")).toBe(true);
     expect(JSON.stringify(commands()[0].decisions)).not.toContain(SECRET);
     expect(JSON.stringify(commands()[0].decisions)).not.toContain("late.test");
-    expect(commands()[1].decisions).toMatchObject([{ decision: "allow", attribution: "terminal-session", scope: "tab" }]);
+    expect(commands()[1].decisions).toMatchObject([{ decision: "allow", attribution: "terminal-session", scope: "session" }]);
   });
 
   it("coalesces pending snapshots while a renderer withholds acknowledgement", async () => {

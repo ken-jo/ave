@@ -79,9 +79,6 @@ async function fixture(options: { outside?: boolean; mode?: "default" | "strict"
     windowIdForHostedSession: sessionId => sessionId === SESSION_ID ? WINDOW_ID : null,
     liveOriginSessionId: () => undefined,
     boundSurface: (_window, sessionId) => sessionId === SESSION_ID ? { kind: "terminal", tabId: TAB_ID } : undefined,
-    ensureConversationTerminal: async () => { throw new Error("Unexpected isolated terminal route"); },
-    typeCommand: async () => { throw new Error("Unexpected isolated terminal typing"); },
-    verifyShell: async () => { throw new Error("Unexpected isolated shell verification"); },
     auditMismatch: () => {},
     host: {
       session: tabId => tabId === TAB_ID ? terminal : undefined,

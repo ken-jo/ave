@@ -8,7 +8,7 @@ import { EgressGrantsList } from "../permissions/EgressGrantsList.js";
 import type { ApprovalRequest } from "../../types.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { openDecisionMenu, selectDecision } from "./support/decision-bar.js";
-import type { SessionEgressGrant, ListedEgressGrant, PersistentEgressGrant, TabEgressGrant } from "../../../../shared/egress-grant-scopes.js";
+import type { SessionEgressGrant, ListedEgressGrant, PersistentEgressGrant } from "../../../../shared/egress-grant-scopes.js";
 
 function egressRequest(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
   return {
@@ -154,7 +154,7 @@ describe("EgressGrantsList", () => {
     // Each persistent grant names the only origin it covers.
     expect(text).toContain("Agent shell calls · Project /work/project");
     expect(text).toContain("github.com:443");
-    expect(text).toContain("Workspace terminals · Everywhere");
+    expect(text).toContain("Retired terminal grant · Everywhere");
     fireEvent.click(screen.getAllByTestId("egress-grant-revoke")[1]!);
     await waitFor(() => expect(screen.getAllByTestId("egress-grant-row")).toHaveLength(1));
     expect(revoker).toHaveBeenCalledWith(alwaysGrant);
@@ -218,38 +218,7 @@ describe("EgressGrantsList", () => {
     }
   });
 
-  it("lists a terminal tab grant and revokes it by its tab", async () => {
-    const tabGrant: TabEgressGrant = {
-      scope: "tab", tabId: "terminal:0a1b2c3d-1", host: "github.com", port: 443, grantedAt: "2026-10-20T03:00:00.000Z",
-    };
-    let grants: TabEgressGrant[] = [tabGrant];
-    const egressGrantRevoke = vi.fn(async () => { grants = []; return { ok: true, removed: true, closed: 0 }; });
-    const previous = (window as { ave?: unknown }).ave;
-    (window as { ave?: unknown }).ave = { permission: { egressGrantsList: async () => ({ ok: true, grants }), egressGrantRevoke } };
-    try {
-      render(<EgressGrantsList />);
-      const row = await screen.findByTestId("egress-grant-row");
-      expect(row.textContent).toContain("github.com:443");
-      // A conversation's isolated shell is named by what it is, never by its opaque id.
-      expect(row.textContent).toContain("Isolated conversation shell · until it exits");
-      expect(row.textContent).not.toContain("terminal:0a1b2c3d-1");
-      fireEvent.click(screen.getByTestId("egress-grant-revoke"));
-      await screen.findByTestId("egress-grants-empty");
-      expect(egressGrantRevoke).toHaveBeenCalledWith({ scope: "tab", host: "github.com", port: 443, tabId: "terminal:0a1b2c3d-1" });
-    } finally {
-      (window as { ave?: unknown }).ave = previous;
-    }
-  });
 
-  it("describes a shell-lifetime grant without workspace-tab wording", async () => {
-    const tabGrant: TabEgressGrant = {
-      scope: "tab", tabId: "terminal:0a1b2c3d-4", host: "github.com", port: 443, grantedAt: "2026-10-20T03:00:00.000Z",
-    };
-    render(<EgressGrantsList fetcher={async () => ({ ok: true, grants: [tabGrant] })} />);
-    const row = await screen.findByTestId("egress-grant-row");
-    expect(row.textContent).toContain("Isolated conversation shell · until it exits");
-    expect(row.textContent).not.toMatch(/Terminal tab|another window/u);
-  });
 
   it("says when nothing is granted", async () => {
     render(<EgressGrantsList fetcher={async () => ({ ok: true, grants: [] })} />);

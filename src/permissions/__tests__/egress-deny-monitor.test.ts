@@ -63,15 +63,15 @@ function deny(store: SandboxViolationStore, line: string, key: string | undefine
 
 describe("egress invocation tokens", () => {
   it("mints 32 unguessable hex characters per invocation and forgets them on release", () => {
-    const a = invocation({ kind: "terminal", tabId: "tab_1" });
-    const b = invocation({ kind: "terminal", tabId: "tab_1" });
+    const a = invocation({ kind: "worker", role: "worker", pluginId: undefined, instanceId: "worker-1" });
+    const b = invocation({ kind: "worker", role: "worker", pluginId: undefined, instanceId: "worker-1" });
     expect(a.token).toMatch(new RegExp(`^[0-9a-f]{${EGRESS_INVOCATION_TOKEN_LENGTH}}$`));
     expect(a.token).not.toBe(b.token);
-    expect(egressInvocationOwner(a.token)).toEqual({ kind: "terminal", tabId: "tab_1" });
+    expect(egressInvocationOwner(a.token)).toEqual({ kind: "worker", role: "worker", pluginId: undefined, instanceId: "worker-1" });
     a.release();
     a.release();
     expect(egressInvocationOwner(a.token)).toBeUndefined();
-    expect(egressInvocationOwner(b.token)).toEqual({ kind: "terminal", tabId: "tab_1" });
+    expect(egressInvocationOwner(b.token)).toEqual({ kind: "worker", role: "worker", pluginId: undefined, instanceId: "worker-1" });
   });
 });
 
@@ -135,14 +135,14 @@ describe("unparsed and hostile deny lines", () => {
 describe("startEgressDenyMonitor", () => {
   it.each(["dns", "connect", "timeout", "routing"] as const)("records %s failures once without a denial decision", async (kind) => {
     const { store, rows, decisions, failures, stop } = await monitored();
-    const terminal = invocation({ kind: "terminal", tabId: "transport-tab" });
+    const terminal = invocation({ kind: "worker", role: "worker", pluginId: "fixture", instanceId: "transport" });
     noteCallbackDecision(terminal.token, "service.example", 443);
     deny(store, `fail network-outbound service.example:443 (${kind}: unavailable)`, terminal.token);
     // Re-notifying the retained tail must not duplicate the failure.
     deny(store, "deny file-read-data /etc/hosts", terminal.token);
     expect(failures).toMatchObject([{
       entryKind: "egress-failure",
-      invocation: { kind: "terminal", tabId: "transport-tab" },
+      invocation: { kind: "worker", role: "worker", pluginId: "fixture", instanceId: "transport" },
       destination: { host: "service.example", port: 443 },
       failure: { kind, httpStatus: kind === "timeout" ? 504 : 502, reason: "unavailable" },
     }]);
@@ -198,12 +198,6 @@ describe("startEgressDenyMonitor", () => {
     expect(rows[0]!.invocation).toEqual({ kind: "worker", role: "worker", pluginId: "acme_notes", instanceId: "indexer" });
   });
 
-  it("labels a terminal deny with the tab", async () => {
-    const { store, rows } = await monitored();
-    const tab = invocation({ kind: "terminal", tabId: "term_7" });
-    deny(store, "deny network-outbound github.com:22 (domain not allowed)", tab.token);
-    expect(rows[0]!.invocation).toEqual({ kind: "terminal", tabId: "term_7" });
-  });
 
   it("records an unknown, released or absent key as unattributed", async () => {
     const { store, rows } = await monitored();

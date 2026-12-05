@@ -44,7 +44,6 @@ export function createDesktopHostFixture(overrides: Partial<DesktopHostCapabilit
     deviceCodePresentation: { available: () => false, show: unavailable },
     getFocusedWindow: () => null,
     findSessionSurface: () => null,
-    findTerminalSurface: () => null,
     getAuthPartition: unavailable,
     openAuthWindowService: unavailable,
     openLinkWindowService: unavailable,

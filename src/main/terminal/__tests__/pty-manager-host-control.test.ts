@@ -27,8 +27,6 @@ let foreground: import("../shell-process.js").TerminalForegroundReading = { ok: 
 const readForeground = vi.fn(async (_pid: number, _options?: unknown) => foreground);
 vi.mock("../shell-process.js", () => ({
   readTerminalForeground: (pid: number, options?: unknown) => readForeground(pid, options),
-  readSandboxedShell: vi.fn(),
-  forwardResizeToSandboxedPtyRelay: vi.fn(),
 }));
 
 import {
@@ -36,6 +34,7 @@ import {
   typeHostTerminalCommand, writeTerminal, type HostTerminalTypingRequest, type TerminalEmit,
 } from "../pty-manager.js";
 import { SHELL_INTEGRATION_NONCE_FILE, TERMINAL_EDIT_LINE_QUERY } from "../shell-integration.js";
+import { getWindowTerminalBlockTracker } from "../terminal-blocks.js";
 import type { TerminalSessionInfo } from "../../../shared/terminal-session.js";
 
 const TAB = "terminal:0000c0de-1";
@@ -103,24 +102,33 @@ async function hostShell(purpose: "workspace" | "side-panel" = "workspace") {
     return `${mark("D;0")}${mark(`P;Cwd=/w;Keys=emacs;Paste=1;NotFound=0;Edit=1;B=${token}`)}${mark("A")}% \u001b]133;B;${token}\u0007`;
   };
   let line = "";
+  const editReport = (reported: string) => mark(`E;Line=${encodeURIComponent(reported)};B=${token}`);
   /** Called with each write; return false to leave it unanswered (a test injects its own event there). */
-  const hooks: { onPaste?: (text: string) => boolean; onEnter?: () => void } = {};
+  const hooks: { onPaste?: (text: string) => boolean; onEnter?: () => void; onEditorOutput?: (data: string) => void } = {};
+  const editorOutput = (data: string) => {
+    if (hooks.onEditorOutput) hooks.onEditorOutput(data);
+    else pty.emitData(data);
+  };
   pty.respond = (data) => {
     if (data === "\u0003") { line = ""; queueMicrotask(() => pty.emitData(`\r\n${prompt()}`)); return; }
     const paste = /^\u001b\[200~([\s\S]*)\u001b\[201~$/u.exec(data);
     if (paste) {
       if (hooks.onPaste && !hooks.onPaste(paste[1]!)) return;
       line = paste[1]!;
-      queueMicrotask(() => pty.emitData(line));
+      queueMicrotask(() => editorOutput(line));
       return;
     }
-    if (data === TERMINAL_EDIT_LINE_QUERY) { const reported = line; queueMicrotask(() => pty.emitData(mark(`E;Line=${encodeURIComponent(reported)};B=${token}`))); return; }
+    if (data === TERMINAL_EDIT_LINE_QUERY) {
+      const report = editReport(line);
+      queueMicrotask(() => editorOutput(report));
+      return;
+    }
     if (data === "\r") hooks.onEnter?.();
   };
   pty.emitData(prompt());
   // The prompt must be quiet before typing (no user input yet in this incarnation).
   const session = hostTerminalSession(TAB, WINDOW) ?? spawned.session;
-  return { pty, mark, prompt, hooks, session: session as TerminalSessionInfo, run: (command: string) => mark(`C;cmdline_url=${encodeURIComponent(command)}`) };
+  return { pty, mark, prompt, editReport, hooks, session: session as TerminalSessionInfo, run: (command: string) => mark(`C;cmdline_url=${encodeURIComponent(command)}`) };
 }
 
 describe.runIf(process.platform !== "win32")("host terminal control periods", () => {
@@ -142,7 +150,6 @@ describe.runIf(process.platform !== "win32")("host terminal control periods", ()
     expect(disclosed.output).toBe("agent-marker\nbuilding 100%\nagent-done\n");
     expect(disclosed).toMatchObject({ exitCode: 0, truncated: false, outputChars: "agent-marker\nbuilding 100%\nagent-done\n".length });
     // The same text the terminal's own block record holds for that command.
-    const { getWindowTerminalBlockTracker } = await import("../terminal-blocks.js");
     expect(getWindowTerminalBlockTracker(shell.session, WINDOW)?.get(typed.firstBlockId)?.output).toBe(disclosed.output);
   });
 
@@ -162,7 +169,6 @@ describe.runIf(process.platform !== "win32")("host terminal control periods", ()
     const disclosed = hostTerminalDisclosure(shell.session, WINDOW, "conversation-a", TURN, typed.firstBlockId);
     if (!disclosed) throw new Error("the command disclosed no span");
     expect(disclosed.output).toBe("first\ndone\n");
-    const { getWindowTerminalBlockTracker } = await import("../terminal-blocks.js");
     expect(getWindowTerminalBlockTracker(shell.session, WINDOW)?.get(typed.firstBlockId)?.output).toBe("first\ndone\n");
   });
 
@@ -406,6 +412,149 @@ describe.runIf(process.platform !== "win32")("host terminal control periods", ()
     const pasteAt = shell.pty.written.findIndex((data) => data.startsWith("\u001b[200~"));
     expect(shell.pty.written.slice(pasteAt + 1)).toEqual(["\u0003"]);
     expect(shell.pty.written).not.toContain("\r");
+  });
+
+  describe("editor waits", () => {
+    const COMMAND = "echo approved";
+    const RESET = "\u0003";
+    const PASTE = `\u001b[200~${COMMAND}\u001b[201~`;
+    const WRITES = [RESET, TERMINAL_EDIT_LINE_QUERY, PASTE, TERMINAL_EDIT_LINE_QUERY, "\r"];
+    const WAITS = ["empty report", "paste echo", "confirmed report"] as const;
+    type Wait = (typeof WAITS)[number];
+    const through = (wait: Wait) => WAITS.indexOf(wait) + 2;
+    const flushEvents = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+    async function pauseAt(...waits: Wait[]) {
+      const shell = await hostShell();
+      const { pty, hooks } = shell;
+      const pending = new Map<Wait, string>();
+      hooks.onEditorOutput = (data) => {
+        const wait = WAITS[pty.written.length - 2];
+        if (wait && waits.includes(wait)) pending.set(wait, data);
+        else pty.emitData(data);
+      };
+      const release = (wait: Wait) => {
+        const data = pending.get(wait);
+        if (data === undefined) throw new Error(`Missing pending ${wait}`);
+        pending.delete(wait);
+        pty.emitData(data);
+      };
+      const start = (signal?: AbortSignal) => typeHostTerminalCommand(shell.session, WINDOW, typing(COMMAND), signal);
+      return { ...shell, release, start };
+    }
+
+    beforeEach(() => { vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }); });
+
+    it.each(WAITS)("settles the %s on fresh editor output", async (wait) => {
+      const { pty, release, start } = await pauseAt(wait);
+      const typed = start();
+      await flushEvents();
+      expect(pty.written).toEqual(WRITES.slice(0, through(wait)));
+      expect(vi.getTimerCount()).toBe(1);
+      release(wait);
+      await expect(typed).resolves.toMatchObject({ ok: true });
+      expect(pty.written).toEqual(WRITES);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(["empty report", "confirmed report"] as const)("rejects a %s emitted while subscribing before the query", async (wait) => {
+      const { pty, session, editReport, start } = await pauseAt(wait);
+      const tracker = getWindowTerminalBlockTracker(session, WINDOW);
+      if (!tracker) throw new Error("Missing host terminal tracker");
+      const line = wait === "empty report" ? "" : COMMAND;
+      const subscribe = tracker.subscribe.bind(tracker);
+      const publish = vi.fn(() => pty.emitData(editReport(line)));
+      const subscription = vi.spyOn(tracker, "subscribe").mockImplementation((listener, options) => {
+        if (!options?.includeEditLineOutput && pty.written.length === through(wait) - 1) publish();
+        return subscribe(listener, options);
+      });
+      try {
+        const typed = start();
+        await flushEvents();
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(tracker.editLineReport()?.line).toBe(line);
+        expect(pty.written).toEqual(WRITES.slice(0, through(wait)));
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(typed).resolves.toMatchObject({ ok: false, reason: "edit-line-mismatch" });
+        expect(pty.written).toEqual([...WRITES.slice(0, through(wait)), RESET]);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        subscription.mockRestore();
+      }
+    });
+
+    it("accepts paste echo emitted synchronously inside the host PTY write", async () => {
+      const { pty, hooks, start } = await pauseAt("paste echo");
+      hooks.onPaste = (line) => { pty.emitData(line); return true; };
+      await expect(start()).resolves.toMatchObject({ ok: true });
+      expect(pty.written).toEqual(WRITES);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(WAITS)("cancels the pending %s and clears its timer on abort", async (wait) => {
+      const { pty, session, release, start } = await pauseAt(wait);
+      const controller = new AbortController();
+      const typed = start(controller.signal);
+      const beforeAbort = WRITES.slice(0, through(wait));
+      await flushEvents();
+      expect(pty.written).toEqual(beforeAbort);
+      expect(vi.getTimerCount()).toBe(1);
+      controller.abort();
+      await flushEvents();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(typed).resolves.toMatchObject({ ok: false, reason: "aborted" });
+      release(wait);
+      await flushEvents();
+      expect(pty.written).toEqual(wait === "empty report" ? beforeAbort : [...beforeAbort, RESET]);
+      expect(controlTerminal(session, WINDOW, "get")).toMatchObject({ ok: true, control: { mode: "available" } });
+    });
+
+    it("gives each editor wait its own 2,000 ms budget", async () => {
+      const { pty, release, start } = await pauseAt(...WAITS);
+      const typed = start();
+      for (const wait of WAITS) {
+        await flushEvents();
+        expect(pty.written).toEqual(WRITES.slice(0, through(wait)));
+        expect(vi.getTimerCount()).toBe(1);
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(pty.written).toEqual(WRITES.slice(0, through(wait)));
+        release(wait);
+      }
+      await expect(typed).resolves.toMatchObject({ ok: true });
+      expect(pty.written).toEqual(WRITES);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(WAITS)("accepts a %s already received at the 2,000 ms deadline", async (wait) => {
+      const { pty, release, start } = await pauseAt(wait);
+      // Receive the evidence before the wait's deadline callback at the same time.
+      setTimeout(() => release(wait), 2_000);
+      const typed = start();
+      await flushEvents();
+      expect(pty.written).toEqual(WRITES.slice(0, through(wait)));
+      expect(vi.getTimerCount()).toBe(2);
+      vi.advanceTimersByTime(2_000);
+      await expect(typed).resolves.toMatchObject({ ok: true });
+      expect(pty.written).toEqual(WRITES);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(WAITS)("expires the pending %s at 2,000 ms and ignores late output", async (wait) => {
+      const { pty, release, start } = await pauseAt(wait);
+      const typed = start();
+      const beforeDeadline = WRITES.slice(0, through(wait));
+      await flushEvents();
+      expect(pty.written).toEqual(beforeDeadline);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(pty.written).toEqual(beforeDeadline);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(typed).resolves.toMatchObject({ ok: false, reason: "edit-line-mismatch" });
+      release(wait);
+      await flushEvents();
+      expect(pty.written).toEqual([...beforeDeadline, RESET]);
+    });
   });
 
   it.each(["before paste", "after paste"] as const)("releases the host lease when the write fence refuses %s", async (when) => {

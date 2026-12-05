@@ -73,11 +73,10 @@ describe("host terminal decision lane", () => {
     expect(await pm.listPersistedRules()).not.toContainEqual(row);
   });
 
-  it("never lets a host rule allow ordinary bash or the isolated terminal, nor a Bash(...) allow a host terminal", async () => runWithHostTerminalTurn({ sessionId: "pane", turnId: "turn" }, async () => {
+  it("limits a Bash allow rule to the shell subject and still asks for the host pane", async () => runWithHostTerminalTurn({ sessionId: "pane", turnId: "turn" }, async () => {
     const pm = await manager([{ pattern: "Bash(printf done)", action: "allow" }]);
     expect(pm.checkDetailed("bash", "builtin", "shell", null, bashSubject("printf ready"))).toMatchObject({ decision: "ask" });
-    expect(pm.checkDetailed("terminal_run", "builtin", "shell", null, bashSubject("printf ready"))).toMatchObject({ decision: "ask" });
-    expect(pm.checkDetailed("terminal_run", "builtin", "shell", null, bashSubject("printf done"))).toMatchObject({ decision: "allow" });
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, bashSubject("printf done"))).toMatchObject({ decision: "allow" });
     expect(pm.checkDetailed("terminal_run", "builtin", "shell", null, hostSubject("printf done"))).toMatchObject({ decision: "ask" });
   }));
 

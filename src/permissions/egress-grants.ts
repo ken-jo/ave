@@ -1,4 +1,4 @@
-// Shell grants bind canonical destination, approved network class and origin; spelling/class changes cannot widen them and terminal grants never cover agent shells. Invocation/session/tab grants stay in memory (session grants end with their conversation); project/always persist until revoked. Terminal once means one connection, and tab grants end with the shell.
+// Grants bind to the approved destination and network class. Invocation and session grants are in memory. Project and global grants persist until revoked.
 // Never consult these grants for workers or add them to runtime allowedDomains. Canonicalize project roots and strictly validate persisted shape; corrupt stores raise an error and the ask denies instead of silently dropping data. The v1 file's `workspace` scope is migrated to `project` explicitly on read (owner 2026-10-25, five-choice network card); no other old value is accepted.
 import { join, resolve } from "node:path";
 import { canonicalRelayHost } from "./egress-relay/destination.js";
@@ -27,27 +27,24 @@ import {
   type ApprovalPersistenceGuard,
 } from "./approval-persistence-guard.js";
 import {
-  EGRESS_GRANT_SCOPE_LADDERS,
+  EGRESS_GRANT_SCOPES,
   isEgressGrantScope,
   isEgressGrantNetwork,
   type EgressGrantNetwork,
-  type EgressAskOrigin,
   type EgressGrantScope,
   type SessionEgressGrant,
   type PersistentEgressGrant,
   type RevocableEgressGrant,
-  type TabEgressGrant,
 } from "../shared/egress-grant-scopes.js";
 
-// The scopes an ask from this kind of process may offer on a host whose attribution is this strong, narrowest first. A shared identity (Windows srt-win: one account, one port range) can be presented by another invocation, so a grant there must not outlive the session (for a terminal: the tab) that made it: the cap keeps the in-memory rungs only.
+// The scopes an ask from this kind of process may offer on a host whose attribution is this strong, narrowest first. A shared identity (Windows srt-win: one account, one port range) can be presented by another invocation, so a grant there must not outlive the session that made it: the cap keeps the in-memory rungs only.
 export function egressGrantScopesFor(
   strength: EgressIdentityStrength,
-  origin: EgressAskOrigin = "shell",
 ): readonly EgressGrantScope[] {
   const cap = maxEgressGrantScope(strength);
-  if (cap === "always") return EGRESS_GRANT_SCOPE_LADDERS[origin];
+  if (cap === "always") return EGRESS_GRANT_SCOPES;
   if (cap !== "session") throw new Error(`egress grant: unsupported scope cap ${cap}`);
-  return EGRESS_GRANT_SCOPE_LADDERS[origin].filter((scope) => !isPersistentScope(scope));
+  return EGRESS_GRANT_SCOPES.filter((scope) => !isPersistentScope(scope));
 }
 
 // One destination: a canonical host and a port.
@@ -131,7 +128,7 @@ function isPersistentScope(scope: EgressGrantScope): scope is PersistentEgressGr
   return scope === "project" || scope === "always";
 }
 
-// The scopes a grant for this kind of destination may take: none for a reserved one, only the in-memory ones (once, session, tab) for a local or unverified one, any for a public one.
+// The scopes a grant for this kind of destination may take: none for a reserved one, only the in-memory ones (once, session) for a local or unverified one, any for a public one.
 export function egressScopesForNetwork(
   scopes: readonly EgressGrantScope[],
   network: EgressDestinationNetwork,
@@ -154,18 +151,16 @@ function destinationKey(destination: EgressGrantDestination): string {
   return `${destination.host} ${destination.port} ${grantNetwork(destination)}`;
 }
 
-// Where a shell call or terminal tab that asks for a grant runs.
+// Where a shell call that asks for a grant runs.
 export interface EgressGrantSubject {
   // The invocation token ("Allow once").
   readonly token: string;
-  // The conversation ("This session"); undefined outside one, and always for a terminal.
+  // The conversation ("This session"); undefined outside one.
   readonly sessionId: string | undefined;
-  // The terminal tab ("This tab"); undefined for a shell tool call.
-  readonly tabId: string | undefined;
-  // The project root "This project" keys on (the repository root of the call's working directory when one is found); undefined when unknown, and always for a terminal.
+  // The project root "This project" keys on (the repository root of the call's working directory when one is found); undefined when unknown.
   readonly projectRoot: string | undefined;
   // Which kind of process asks: the only origin whose persistent grants it matches or makes.
-  readonly origin: EgressAskOrigin;
+  readonly origin: "shell";
 }
 
 // A project root in the one form grants are stored and compared in.
@@ -285,7 +280,6 @@ export function egressGrantFilePath(): string {
 // The identity of one grant, for the tokens that used it.
 function grantUseKey(grant: RevocableEgressGrant): string {
   const owner = grant.scope === "session" ? grant.sessionId
-    : grant.scope === "tab" ? grant.tabId
     : grant.scope === "project" ? `${grant.origin}\n${grant.projectRoot ?? ""}` : grant.origin;
   return `${grant.scope}\n${owner}\n${destinationKey(grant)}`;
 }
@@ -305,8 +299,6 @@ export class EgressGrantStore {
   private readonly once = new Map<string, Set<string>>();
   // Session id to destination key to the time it was granted.
   private readonly session = new Map<string, Map<string, string>>();
-  // Terminal tab id to destination key to the time it was granted.
-  private readonly tab = new Map<string, Map<string, string>>();
   // Grant identity to the invocation tokens it let through (for closing them on revoke).
   private readonly uses = new Map<string, Set<string>>();
   private persistent: LoadedPersistentGrants | undefined;
@@ -348,7 +340,6 @@ export class EgressGrantStore {
     // A scheduled wake turn does not inherit the conversation's session grants.
     if (eligibleScopes.includes("session") && subject.sessionId !== undefined && !sessionAuthorityWithheld(subject.sessionId, approvalConversationRoot(subject.sessionId))
       && this.session.get(subject.sessionId)?.has(key)) return "session";
-    if (eligibleScopes.includes("tab") && subject.tabId !== undefined && this.tab.get(subject.tabId)?.has(key)) return "tab";
     if (!eligibleScopes.some(isPersistentScope)) return undefined;
     const loaded = this.persistent;
     if (loaded === undefined) return undefined;
@@ -375,7 +366,7 @@ export class EgressGrantStore {
     return this.landingDigest !== undefined && isPersistedPolicyVersionCurrent({ filePath: this.filePath, digest: this.landingDigest });
   }
 
-  // Record a grant. `allowedScopes` is what the ask offered; a scope outside it, or one the subject cannot hold (a session grant without a conversation, a tab grant without a tab, a project grant without a project root), is an error, not a narrower grant.
+  // Record a grant. `allowedScopes` is what the ask offered; a scope outside it, or one the subject cannot hold (a session grant without a conversation, a project grant without a project root), is an error, not a narrower grant.
   // An aborted `signal` commits nothing and throws its reason. The commit is the in-memory insert, or for a persistent grant the file write inside the write queue, after the re-read; an abort after that does not undo it.
   async grant(
     scope: EgressGrantScope,
@@ -401,17 +392,11 @@ export class EgressGrantStore {
     }
     switch (scope) {
       case "once":
-        // A terminal's "Allow once" lets one connection through and is never held.
-        if (subject.tabId !== undefined) throw new Error("egress grant: a terminal tab's Allow once is not held");
         addTo(this.once, subject.token, key);
         return;
       case "session":
         if (subject.sessionId === undefined) throw new Error("egress grant: no session to grant for");
         addGrant(this.session, subject.sessionId, key, now);
-        return;
-      case "tab":
-        if (subject.tabId === undefined) throw new Error("egress grant: no terminal tab to grant for");
-        addGrant(this.tab, subject.tabId, key, now);
         return;
       case "project": {
         if (subject.origin !== "shell") throw new Error("egress grant: only a shell call can hold a project grant");
@@ -444,10 +429,6 @@ export class EgressGrantStore {
         if (subject.sessionId === undefined) return;
         grant = { scope, sessionId: subject.sessionId, host: destination.host, port: destination.port, network: grantNetwork(destination) };
         break;
-      case "tab":
-        if (subject.tabId === undefined) return;
-        grant = { scope, tabId: subject.tabId, host: destination.host, port: destination.port, network: grantNetwork(destination) };
-        break;
       case "project":
         if (subject.projectRoot === undefined) return;
         grant = { scope, origin: subject.origin, projectRoot: canonicalProjectRoot(subject.projectRoot), host: destination.host, port: destination.port, network: grantNetwork(destination) };
@@ -468,14 +449,6 @@ export class EgressGrantStore {
     }
   }
 
-  // Forget every "This tab" grant of a terminal tab whose shell ended (its tab closed). Returns the grants dropped.
-  releaseTab(tabId: string): readonly TabEgressGrant[] {
-    const dropped = this.listTab().filter((grant) => grant.tabId === tabId);
-    this.tab.delete(tabId);
-    for (const grant of dropped) this.uses.delete(grantUseKey(grant));
-    return dropped;
-  }
-
   // Forget every "This session" grant held by the sessions `ended` selects (a deleted conversation and, for a root, its sub-agents). Returns the grants dropped.
   releaseSessions(ended: (sessionId: string) => boolean): readonly SessionEgressGrant[] {
     const dropped = this.listSession().filter((grant) => ended(grant.sessionId));
@@ -493,15 +466,6 @@ export class EgressGrantStore {
     return out;
   }
 
-  // The "This tab" grants held now, for Settings.
-  listTab(): readonly TabEgressGrant[] {
-    const out: TabEgressGrant[] = [];
-    for (const [tabId, grants] of this.tab) {
-      for (const [key, grantedAt] of grants) out.push({ scope: "tab", tabId, ...parseDestinationKey(key), grantedAt });
-    }
-    return out;
-  }
-
   // Revoke one grant of any revocable scope. Resolves whether it existed and the live invocation tokens it had let through, whose open connections to that destination the caller closes.
   // A persistent removal whose rename landed resolves with `durabilitySyncFailed` when the write failed afterwards: the grant is gone, so its connections still close.
   async revoke(target: RevocableEgressGrant): Promise<{ readonly removed: boolean; readonly tokens: readonly string[]; readonly durabilitySyncFailed?: true }> {
@@ -509,8 +473,6 @@ export class EgressGrantStore {
     let durabilitySyncFailed = false;
     if (target.scope === "session") {
       removed = removeGrant(this.session, target.sessionId, destinationKey(target));
-    } else if (target.scope === "tab") {
-      removed = removeGrant(this.tab, target.tabId, destinationKey(target));
     } else {
       ({ removed, durabilitySyncFailed } = await this.revokePersistent(target));
     }

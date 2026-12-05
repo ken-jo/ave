@@ -25,7 +25,6 @@ import { redactHomePathsInText } from "../audit/dlp-filter.js";
 import { scrubDiagnosticSecrets } from "../shared/dlp.js";
 import { checkWindowsWorkbookAccess, hostScriptInvocationReadPaths, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { WINDOWS_WORKBOOK_IDENTITY_ENV } from "../shared/xlsx-edit.js";
-import { endConversationTerminalSession } from "../main/terminal/pty-manager.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-path.js";
 /**
@@ -1989,11 +1988,7 @@ export function controlShellTask(sessionId: string, action: ShellTaskAction, she
  * brokered cleanup. The caller decides what an unproven cleanup means.
  */
 export async function endShellSession(sessionId: string, options?: { forDeletion: true }): Promise<BrokerSessionCleanupReport | undefined> {
-  const terminalCleanup = endConversationTerminalSession(sessionId);
   backgroundShellManager.disposeSession(sessionId);
-  const terminalStopped = options?.forDeletion === true
-    ? raceWithTimeout(terminalCleanup, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, () => new ShellSessionCleanupError("terminal-cleanup-unproven"))
-    : terminalCleanup;
   const shellCleanup = Promise.all([
     backgroundShellManager.stopSessionHeldShells(sessionId), backgroundShellManager.waitForLocalCleanup(sessionId),
   ]);
@@ -2009,7 +2004,7 @@ export async function endShellSession(sessionId: string, options?: { forDeletion
   const shellsStopped = options?.forDeletion === true
     ? raceWithTimeout(shellCleanup, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, () => new ShellSessionCleanupError("shell-cleanup-unproven"))
     : shellCleanup;
-  const [, , containedStopped] = await Promise.all([terminalStopped, shellsStopped, containedCleanup]);
+  const [, containedStopped] = await Promise.all([shellsStopped, containedCleanup]);
   if (options?.forDeletion === true && (!containedStopped || backgroundShellManager.hasPendingHeldShells(sessionId))) {
     throw new ShellSessionCleanupError("shell-cleanup-unproven");
   }
@@ -2018,8 +2013,8 @@ export async function endShellSession(sessionId: string, options?: { forDeletion
 }
 
 export class ShellSessionCleanupError extends Error {
-  constructor(readonly code: "terminal-cleanup-unproven" | "shell-cleanup-unproven") {
-    super(code === "terminal-cleanup-unproven" ? "Conversation terminal exit was not observed" : "Background shell exit was not observed");
+  constructor(readonly code: "shell-cleanup-unproven") {
+    super("Background shell exit was not observed");
   }
 }
 

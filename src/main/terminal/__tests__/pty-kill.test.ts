@@ -8,8 +8,6 @@ describe("PTY termination signals", () => {
     expect(source).toContain('import { killPty } from "./pty-kill.js"');
     expect(source).not.toMatch(/\.\s*kill\s*(?:\?\.)?\s*\(/);
     expect([...source.matchAll(/\bkillPty\(([^)]*)\)/g)].map(match => match[1])).toEqual([
-      'trampoline, "SIGKILL"',
-      'pty, "SIGKILL"',
       'pty, "SIGKILL"',
       "session.pty",
       'session.pty, "SIGKILL"',
