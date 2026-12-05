@@ -368,12 +368,18 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   const carvedWriteRoots = carvedWrites?.roots ?? [];
   const effectiveWriteRoots = [...writable, ...carvedWriteRoots];
   const forms = [SHELL_BASELINE];
-  for (const [operations, paths] of [
-    ["file-read* file-write*", writable],
-    ["file-read*", rows.filter(path => !writable.has(path))],
-    ["file-write*", carvedWriteRoots],
+  // A writable subpath already allows reads of its children, including the
+  // entries ranked read-only for the write floor. Keep their denies and any
+  // carve exceptions. Compare exact spellings as the native subpath filter does.
+  const readFilters = readonly.flatMap(path => {
+    const filter = subpath(path);
+    return readwrite.some(root => atOrUnder(path, root, false)) ? [] : [filter];
+  });
+  for (const [operations, filters] of [
+    ["file-read* file-write*", [...writable].map(subpath)],
+    ["file-read*", [...new Set(readFilters)]],
+    ["file-write*", carvedWriteRoots.map(subpath)],
   ] as const) {
-    const filters = [...paths].map(subpath);
     if (filters.length > 0) forms.push(`(allow ${operations} ${filters.join(" ")})`);
   }
   for (const root of new Set(unixSocketRoots)) {

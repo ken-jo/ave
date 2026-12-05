@@ -106,7 +106,7 @@ exit 0;
       (allow file-read* file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom"))
       (allow file-read* (subpath "/dev/fd"))
       (allow file-read* file-write* (subpath "/workspace"))
-      (allow file-read* (subpath "/vault/open") (subpath "/workspace/.ave/commands"))
+      (allow file-read* (subpath "/vault/open"))
       (allow network-outbound (remote ip "localhost:9000"))
       (deny file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/.ave/commands"))
       (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))) (subpath "/private/etc/hosts"))
@@ -270,15 +270,21 @@ describe("Seatbelt shell and holder profile size", () => {
 const PROFILE_SHAPES = [
   ["ordinary", false, 0, false], ["long home", true, 0, false],
   ["saved history", false, 0, true], ["long home with siblings", true, 32, false],
+  ["long UTF-8 workspace", false, 0, false, true],
 ] as const;
 
-it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell policy with room for future rows", (label, longHome, siblings, history) => {
+it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell policy with room for future rows", (label, longHome, siblings, history, longWorkspace) => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-measure-")));
   try {
     const fixture = join(scratch, label.replaceAll(" ", "-"));
     const home = join(fixture, `home${longHome ? "-".padEnd(74, "h") : ""}`);
     const profile = history ? join(fixture, "configured-profile") : join(home, ".ave");
-    const cwd = join(home, "projects", "sample");
+    let cwd = join(home, "projects", "sample");
+    if (longWorkspace) {
+      while (Buffer.byteLength(cwd) < 905) {
+        cwd = join(cwd, "가".repeat(Math.min(70, Math.ceil((905 - Buffer.byteLength(cwd)) / 3))));
+      }
+    }
     const shellHome = join(profile, "sandbox-homes", "issued");
     const sessions = sessionStorePath(profile);
     const tmp = join(fixture, "tmp");
@@ -288,7 +294,9 @@ it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell 
     for (let index = 0; index < siblings; index += 1) {
       mkdirSync(join(home, `sample-neighbor-${index}-${"n".repeat(36)}`));
     }
-    for (let index = 0; index < 280; index += 1) mkdirSync(join(fixture, `neighbor-${index}`));
+    for (let index = 0; index < 280; index += 1) {
+      mkdirSync(join(fixture, `neighbor-${index}${longWorkspace ? "-".padEnd(32, "n") : ""}`));
+    }
     vi.stubEnv("HOME", home);
     vi.stubEnv("AVE_HOME", profile);
     const sensitive = getDefaultSensitiveWriteDenyEntries();
