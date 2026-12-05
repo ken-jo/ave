@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { preparedShellCommand } from "../../tools/prepared-shell-invocation.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -98,8 +100,13 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
 it.runIf(hostPlatform === "darwin" || hostPlatform === "linux")("rejects a direct confined Bash launch without an issued container plan", async () => {
   const cwd = process.cwd();
   const prepared = prepareSandboxFixture("true", cwd);
-  await expect(spawnWithSandbox("true", cwd, [cwd], undefined, prepared)).rejects.toMatchObject({
-    name: "PosixShellPlanRequiredError",
-    message: "A confined POSIX Bash launch requires a host-issued container plan",
+  const home = preparedShellCommand(prepared).homePath;
+  const result = await spawnWithSandbox("true", cwd, [cwd], undefined, prepared);
+  expect(result).toMatchObject({
+    output: expect.stringContaining("POSIX container shell route is unavailable"),
+    isError: true,
+    metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
   });
+  expect(home).toBeDefined();
+  expect(existsSync(home ?? "")).toBe(false);
 });

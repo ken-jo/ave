@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { getBuiltinShellSessionReadPolicy, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries } from "../../permissions/asrt-sandbox.js";
+import { getBuiltinShellSessionReadPolicy, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/asrt-sandbox.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
@@ -123,7 +123,7 @@ describe.skipIf(process.platform === "win32")("saved-session native shell policy
     expect(filesystem.allowRead).toContain(cwd);
     expect(filesystem.allowRead).toContain(sessions);
     expect(filesystem.denyRead).not.toContain(root);
-    expect(getDefaultSensitiveWriteDenyEntries()).toContainEqual(expect.objectContaining({ path: sessions }));
+    expect(getDefaultSensitiveWriteDenyPaths()).toContain(sessions);
   });
 
   it.each(["linux", "darwin"] as const)("keeps protected reads denied on %s even with a write request", async (platform) => {
@@ -144,8 +144,9 @@ describe.skipIf(process.platform === "win32")("saved-session native shell policy
     const filesystem = lastHolderInput();
     expect(filesystem.allowRead).toContain(sessions);
     expect(filesystem.allowRead).not.toContain(profile);
+    expect(filesystem.floorPierces).toEqual([sessions]);
     expect(filesystem.allowWrite).not.toContain(sessions);
-    expect(getDefaultSensitiveWriteDenyEntries()).toContainEqual(expect.objectContaining({ path: sessions }));
+    expect(getDefaultSensitiveWriteDenyPaths()).toContain(sessions);
     expect(filesystem.denyRead).not.toContain(sessions);
     expect(getDefaultSensitiveReadDenyPaths()).toContain(sessions);
     expect(filesystem.denyRead).toEqual(expect.arrayContaining([
@@ -158,8 +159,8 @@ describe.skipIf(process.platform === "win32")("saved-session native shell policy
     expect(Object.isFrozen(policy.denyRead)).toBe(true);
     expect(filesystem.denyRead).toEqual(expect.arrayContaining([...policy.denyRead]));
     const sandboxHome = filesystem.allowWrite?.find((path) => path.includes("ave-sandbox-home-"));
-    expect(sandboxHome).toBeDefined();
-    expect(existsSync(sandboxHome!)).toBe(false);
+    if (sandboxHome === undefined) throw new Error("The holder did not receive its isolated HOME");
+    expect(existsSync(sandboxHome)).toBe(false);
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -172,8 +173,9 @@ describe.skipIf(process.platform === "win32")("saved-session native shell policy
     const filesystem = lastHolderInput();
     expect(filesystem.allowRead).not.toContain(sessions);
     expect(filesystem.allowRead).not.toContain(outside);
+    expect(filesystem.floorPierces).toEqual([]);
     expect(filesystem.allowRead).not.toContain(profile);
-    expect(getDefaultSensitiveWriteDenyEntries()).toContainEqual(expect.objectContaining({ path: sessions }));
+    expect(getDefaultSensitiveWriteDenyPaths()).toContain(sessions);
   });
 
   it("refuses PowerShell with a macOS hook plan and no shell permit", async () => {

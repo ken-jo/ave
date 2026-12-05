@@ -72,7 +72,7 @@ describe("sandboxCapability platform reconciliation", () => {
     }
   });
 
-  it("reports win32 as available with fs+network partial confines (matches boot SOT)", async () => {
+  it("reports full Windows platform potential while the shell runtime is off", async () => {
     setProcessPlatform("win32");
     await setup();
     const result = (await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())) as {
@@ -85,14 +85,12 @@ describe("sandboxCapability platform reconciliation", () => {
     };
     expect(result.platform).toBe("win32");
     expect(result.available).toBe(true);
-    expect(result.kind).toBe("partial");
-    expect(result.potentialReason).toContain("srt-win");
-    // The shared sandbox account isolates from the host, not between plugins.
-    expect(result.potentialReason).toContain("plugins are not isolated from each other");
+    expect(result.kind).toBe("full");
+    expect(result.potentialReason).toContain("individual containers when their routes are proven");
     expect(result.runtime.available).toBe(false);
     expect(result.runtime.kind).toBe("none");
     expect(result.runtime.reason).toContain("shell sandbox not requested at boot");
-    expect(result.confines).toEqual({ filesystem: true, process: false, network: true });
+    expect(result.confines).toEqual({ filesystem: true, process: true, network: true });
     expect(result).not.toHaveProperty("extensionHolderReadiness");
   });
 

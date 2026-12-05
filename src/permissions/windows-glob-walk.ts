@@ -1,7 +1,7 @@
 // Portions derived from @anthropic-ai/sandbox-runtime (Apache-2.0) and modified; see THIRD-PARTY-NOTICES.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { homedir } from "node:os";
+import { leadingTildeHome } from "../shared/home-tilde.js";
 import { createLogger } from "../lib/logger.js";
 import { globPositions, removeTrailingGlobSuffix } from "./linux-read-deny-glob-pattern.js";
 import {
@@ -52,13 +52,6 @@ export function markedLiteralPath(entry: unknown): string {
   }
   return candidate.path;
 }
-function expandTilde(p: string) {
-  if (p === "~") return homedir();
-  if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\"))) {
-    return homedir() + p.slice(1);
-  }
-  return p;
-}
 
 function spelledAbsolute(spelling: string) {
   const onWindows = process.platform === "win32";
@@ -67,7 +60,9 @@ function spelledAbsolute(spelling: string) {
     spelled = stripExtendedPathPrefix(expandWindowsEnvRefs(spelled));
     if (isUncPath(spelled)) return undefined;
   }
-  const expanded = expandTilde(spelled);
+  const home = leadingTildeHome(spelled);
+  // Preserve glob spelling until parsing, including any literal dot segments.
+  const expanded = home === undefined ? spelled : `${home}${spelled.slice(1)}`;
   const absolute =
     expanded === spelled && !path.isAbsolute(spelled) ? path.resolve(process.cwd(), spelled) : expanded;
   return onWindows ? toForwardSlashes(absolute) : absolute.replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "");

@@ -1,5 +1,6 @@
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
+import { t } from "../../i18n/index.js";
 import { existsSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getHostShellExecutionPlan, posixContainerOnlyCapability, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot, __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest } from "../../permissions/sandbox-capability.js";
@@ -41,7 +42,7 @@ describe.skipIf(process.platform === "win32")("spawnWithSandbox isolated HOME", 
     });
     const result = await start("exit 99", process.cwd(), prepared, controller.signal);
     expect(result).toEqual({
-      output: "Shell command cancelled.", isError: true,
+      output: t("sandboxPolicy.containerShellCancelled"), isError: true,
       metadata: { aborted: true, sandboxed: false },
     });
     expect(home).toBeDefined();

@@ -1223,21 +1223,14 @@ describe("permission card sandbox checkbox", () => {
     [["init-failed"], "샌드박스 시작 실패"],
     [["ave-home-privacy-failed"], "AVE_HOME 비공개 보호를 확인할 수 없어 격리가 꺼져 있음"],
     [["linux-runtime-probe-failed"], "bubblewrap을 실행할 수 없음 (시작 점검 실패)"],
-    [["windows-setup-incomplete"], "Windows 샌드박스 설정(srt-win)이 완료되지 않음"],
-    [["windows-sandbox-missing"], "이 설치본에 Windows 샌드박스(srt-win)가 없음 — Ave를 다시 설치하세요"],
+    [["windows-deny-unenforceable"], "보호된 경로가 네트워크 위치에 있어 차단 규칙을 보장할 수 없음"],
+    [["windows-deny-path-unenforceable"], "보호된 경로를 안전하게 확인할 수 없어 차단 규칙을 보장할 수 없음"],
     [["shell-not-contained"], "이번 실행에서 셸 격리를 사용할 수 없어 셸 명령은 승인을 받은 뒤 격리 없이 실행됨"],
   ])("names the reason when the requested sandbox is unavailable (%j)", async (causes, reason) => {
     sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes }));
     const { getByRole, getByTestId } = await openCard();
     expect(getByRole("checkbox", { name: "샌드박스" }).getAttribute("aria-checked")).toBe("true");
     expect(getByTestId("permission-quick-picker-sandbox-status").textContent).toBe(`사용 불가: ${reason}`);
-  });
-
-  it("shows application repair guidance for an integrity failure", async () => {
-    sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes: ["windows-sandbox-integrity-failed"] }));
-    const { getByTestId } = await openCard();
-    expect(getByTestId("permission-quick-picker-sandbox-status")).toHaveTextContent("Windows 샌드박스 헬퍼(srt-win)의 무결성 검사가 실패함 — Ave를 다시 설치하세요");
-    expect(getByTestId("permission-quick-picker-sandbox-status")).not.toHaveTextContent("Windows 샌드박스 설정(srt-win)이 완료되지 않음");
   });
 
   it("disables the checkbox on a platform with no sandbox and says so", async () => {
@@ -1357,20 +1350,19 @@ describe("permission card sandbox checkbox", () => {
     expect(updateSettings).toHaveBeenCalledWith({ features: { osToolSandbox: false } });
   });
 
-  it("leads to the Settings setup when the Windows sandbox setup is incomplete", async () => {
-    sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes: ["windows-setup-incomplete"] }));
+  it("opens Permissions settings when Windows shell isolation is unavailable", async () => {
+    sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes: ["windows-deny-path-unenforceable"] }));
     const onOpenPermissions = vi.fn();
     const view = renderBar({ onOpenPermissions });
     fireEvent.click(view.getByTestId("iab-status-permission"));
-    const link = await view.findByTestId("permission-quick-picker-sandbox-setup");
-    expect(link.textContent).toBe("설정에서 Windows 샌드박스 설정 열기");
+    const link = await view.findByTestId("permission-quick-picker-more");
     fireEvent.click(link);
     expect(onOpenPermissions).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(view.queryByTestId("permission-quick-picker")).toBeNull());
   });
 
-  it("offers no setup link for causes the Settings setup cannot repair", async () => {
-    sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes: ["windows-sandbox-missing"] }));
+  it("offers no legacy setup link when Windows shell isolation is unavailable", async () => {
+    sandboxCapability.mockResolvedValue(shellStatus({ state: "unavailable", setting: true, causes: ["windows-deny-unenforceable"] }));
     const view = renderBar({ onOpenPermissions: vi.fn() });
     fireEvent.click(view.getByTestId("iab-status-permission"));
     await waitFor(() =>

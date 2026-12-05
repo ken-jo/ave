@@ -31,10 +31,7 @@ function isUnavailableMetadata(metadata: string): boolean {
 
 describe("stage workspace session contract", () => {
   it("every sandboxed shell composes its boundary snapshot for the calling session", () => {
-    // Four routes, one snapshot each: the bash wrap, the PowerShell wrap, the Windows PowerShell container, and the macOS
-    // container runner shared by bash and PowerShell. The macOS runner returns before either wrap takes its snapshot.
-    expect(shellTools.match(/createAveHomeBoundarySnapshot\(/gu)).toHaveLength(4);
-    expect(shellTools.match(/const boundarySnapshot = createAveHomeBoundarySnapshot\(sessionId\);/gu)).toHaveLength(3);
+    expect(shellTools.match(/createAveHomeBoundarySnapshot\(/gu)).toHaveLength(2);
     const posixRunner = shellTools.slice(shellTools.indexOf("async function runPosixContainerShell("), shellTools.indexOf("export async function spawnWithSandbox("));
     expect(posixRunner.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
     expect(posixRunner).toContain("const boundary = createAveHomeBoundarySnapshot(input.sessionId);");
@@ -46,13 +43,16 @@ describe("stage workspace session contract", () => {
       const call = route.indexOf("return await runPosixContainerShell({");
       expect(call).toBeGreaterThan(-1);
       expect(route.slice(call, route.indexOf("});", call))).toMatch(/\bsessionId\b/u);
-      expect(call).toBeLessThan(route.indexOf("const boundarySnapshot = createAveHomeBoundarySnapshot(sessionId);"));
+      expect(route).not.toContain("createAveHomeBoundarySnapshot(");
     }
     expect(bashSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(1);
     // The parser and the workload each capture the session once and use it for both policies.
     expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(2);
     expect(shellTools.match(/deriveSandboxWritePaths\(\{[\s\S]*?\}, sessionId\)/gu)).toHaveLength(3);
-    expect(powershellSection).toContain("launch = await boundarySnapshot.run(() => prepareMxcShellLaunch({");
+    const windowsRunner = powershellSection.slice(powershellSection.indexOf("async function spawnPowerShellInMxc("), powershellSection.indexOf("async function spawnPowerShell("));
+    expect(windowsRunner.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
+    expect(windowsRunner).toContain("const boundarySnapshot = createAveHomeBoundarySnapshot(sessionId);");
+    expect(windowsRunner).toContain("launch = await boundarySnapshot.run(() => prepareMxcShellLaunch({");
   });
 });
 
