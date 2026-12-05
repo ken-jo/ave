@@ -95,6 +95,8 @@ import {
   detectSandboxCapability,
   getHostShellExecutionPlan,
   getContainerShellInfo,
+  getExtensionHolderReadiness,
+  getLinuxHolderSupport,
   getSandboxBootOutcome,
   isPluginWorkerConfinementRequestedAtBoot,
   isShellSandboxRequestedAtBoot,
@@ -252,6 +254,8 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     h.initialize.mockRejectedValue(new Error("relay start failed"));
     await initSandboxGate(harness.context(false, false));
     expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", causes: ["init-failed"] });
+    expect(getLinuxHolderSupport()).toEqual({ state: "available" });
+    expect(getExtensionHolderReadiness()).toBe("unavailable");
   });
 });
 

@@ -1882,6 +1882,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       runtime: { available: true, kind: "full", reason: "" },
       containerShell: { state: "unavailable", reason: "tools-missing", detail: ["slirp4netns"], egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } },
       containerHolder,
+      extensionHolderReadiness: containerHolder.state === "available" ? "ready" : containerHolder.state,
       confines: { filesystem: true, process: true, network: true },
     } as never);
     await act(async () => { render(<PermissionsTab />); });
@@ -1889,6 +1890,23 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     const row = screen.getByTestId("os-sandbox-linux-holder");
     expect(row).toHaveAttribute("data-state", containerHolder.state);
     expect(row).toHaveTextContent(copy());
+  });
+
+  it("shows extension isolation unavailable when the Linux canary passes but the relay fails", async () => {
+    const { ave } = installApiWithWindows();
+    ave.permission.sandboxCapability.mockResolvedValue({
+      platform: "linux", enabled: false, available: true, kind: "full", reason: "",
+      runtime: { available: false, kind: "none", reason: "" },
+      workerRuntime: { available: false, kind: "none", reason: "" },
+      containerHolder: { state: "available" },
+      extensionHolderReadiness: "unavailable",
+      boot: { action: "degrade", causes: ["init-failed"] },
+      confines: { filesystem: false, process: false, network: false },
+    } as never);
+    await act(async () => { render(<PermissionsTab />); });
+    const row = screen.getByTestId("os-sandbox-linux-holder");
+    expect(row).toHaveAttribute("data-state", "unavailable");
+    expect(row).toHaveTextContent(t("sandboxStatus.extensionsUnavailable"));
   });
 
   it("shows no Linux extensions line before the holder route is on", async () => {
