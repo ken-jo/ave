@@ -1644,258 +1644,10 @@ function assertUserDataTargetsExist() {
   }
 }
 
-export const ACL_QUERY_SCRIPT = buildPowerShellScript([
-  "$ErrorActionPreference = 'Stop'",
-  "$entries = @((Get-Acl -LiteralPath $env:AVE_ACL_TARGET).Access | ForEach-Object {",
-  "  $rule = $_",
-  "  try { $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }",
-  "  catch { $sid = $rule.IdentityReference.Value }",
-  "  [PSCustomObject]@{ sid = $sid; rights = [int64]$rule.FileSystemRights; type = $rule.AccessControlType.ToString(); inheritance = $rule.InheritanceFlags.ToString(); propagation = $rule.PropagationFlags.ToString(); inherited = $rule.IsInherited }",
-  "})",
-  "ConvertTo-Json -InputObject $entries -Compress",
-]);
-
-function resolveSrtWinFromVendor(vendorRoot, label) {
-  const candidates = [
-    join(vendorRoot, process.arch, "srt-win.exe"),
-    join(vendorRoot, "x64", "srt-win.exe"),
-    join(vendorRoot, "arm64", "srt-win.exe"),
-  ];
-  const match = candidates.find((candidate) => existsSync(candidate));
-  if (!match)
-    throw new Error(`${label} srt-win.exe is missing under ${vendorRoot}`);
-  return match;
-}
-
-function resolvePackagedSrtWin(installDir) {
-  return resolveSrtWinFromVendor(
-    join(
-      installDir,
-      "resources",
-      "app.asar.unpacked",
-      "node_modules",
-      "@anthropic-ai",
-      "sandbox-runtime",
-      "vendor",
-      "srt-win",
-    ),
-    "packaged",
-  );
-}
-
-function resolveRepositorySrtWin() {
-  return resolveSrtWinFromVendor(
-    fileURLToPath(
-      new URL(
-        "../node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/",
-        import.meta.url,
-      ),
-    ),
-    "repository",
-  );
-}
-
-async function runAsrtJson(srtWin, args) {
-  const result = await runProcess(srtWin, args, { timeoutMs: 60_000 });
-  return parseJsonProcessResult(result, `srt-win ${args.join(" ")}`);
-}
-
-async function readAsrtSystemState(srtWin) {
-  return {
-    user: await runAsrtJson(srtWin, ["user", "status"]),
-    wfp: await runAsrtJson(srtWin, ["wfp", "status"]),
-  };
-}
-
-async function queryAclEntries(target) {
-  const entries = await runPowerShellJson(ACL_QUERY_SCRIPT, {
-    AVE_ACL_TARGET: target,
-  });
-  if (!Array.isArray(entries)) {
-    throw new Error(
-      `ACL query returned a non-array contract for ${target}: ${JSON.stringify(entries)}`,
-    );
-  }
-  for (const entry of entries) {
-    if (
-      !entry ||
-      typeof entry.sid !== "string" ||
-      !Number.isFinite(Number(entry.rights)) ||
-      typeof entry.type !== "string" ||
-      typeof entry.inheritance !== "string" ||
-      typeof entry.propagation !== "string" ||
-      typeof entry.inherited !== "boolean"
-    ) {
-      throw new Error(
-        `ACL query returned an invalid entry for ${target}: ${JSON.stringify(entry)}`,
-      );
-    }
-  }
-  return entries;
-}
-
-function hasReadExecute(entry) {
-  const readAndExecute = 131_241;
-  return (
-    entry.type === "Allow" &&
-    Number.isFinite(Number(entry.rights)) &&
-    (Number(entry.rights) & readAndExecute) === readAndExecute
-  );
-}
-
-function hasObjectAndContainerInheritance(entry) {
-  const inheritance = new Set(
-    String(entry.inheritance)
-      .split(",")
-      .map((value) => value.trim()),
-  );
-  return (
-    inheritance.has("ObjectInherit") && inheritance.has("ContainerInherit")
-  );
-}
-
-async function assertAclAllowsReadExecute(
-  target,
-  sid,
-  label,
-  { requireInheritance = false } = {},
-) {
-  const entries = await queryAclEntries(target);
-  if (
-    !entries.some(
-      (entry) =>
-        entry.sid === sid &&
-        hasReadExecute(entry) &&
-        (!requireInheritance || hasObjectAndContainerInheritance(entry)),
-    )
-  ) {
-    throw new Error(`${label} is missing an RX ACL for ${sid}: ${target}`);
-  }
-}
-
-async function assertAclSidAbsent(target, sid, label) {
-  const entries = await queryAclEntries(target);
-  if (entries.some((entry) => entry.sid === sid)) {
-    throw new Error(
-      `${label} left a sandbox-user holder ACL for ${sid}: ${target}`,
-    );
-  }
-}
-
-export function assertAsrtUserReady(raw) {
-  const user = raw.user ?? {};
-  const missing = [
-    ["user.exists", user.exists],
-    ["user.group_exists", user.group_exists],
-    ["user.in_builtin_users", user.in_builtin_users],
-    ["user.in_sandbox_group", user.in_sandbox_group],
-    ["user.hidden_from_logon", user.hidden_from_logon],
-    ["cred_present", raw.cred_present],
-    // ASRT 0.0.73 moved the sandbox credential, setup marker, and CA record out
-    // of %LOCALAPPDATA%\\sandbox-runtime\\state.db into
-    // HKLM\\SOFTWARE\\sandbox-runtime + %ProgramData%, and stamped the marker
-    // schema 2 along with it. Pinned to the exact version rather than a
-    // minimum: this asserts the shape the rest of these fields are read under,
-    // so a future bump should fail here and be re-read, not pass silently.
-    ["marker_version", raw.marker_version === 2],
-    [
-      "marker_user_sid",
-      typeof user.sid === "string" && raw.marker_user_sid === user.sid,
-    ],
-  ]
-    .filter(([, value]) => value !== true)
-    .map(([field]) => field);
-  if (typeof user.sid !== "string" || user.sid.length === 0)
-    missing.push("user.sid");
-  if (typeof user.group_sid !== "string" || user.group_sid.length === 0) {
-    missing.push("user.group_sid");
-  }
-  if (missing.length > 0) {
-    // The raw payload goes in the message, as the WFP and absent-state
-    // assertions below already do. Field names alone say WHICH check failed
-    // and not what was seen, so a value that legitimately changed — a vendor
-    // bump moving the marker schema, say — is indistinguishable from a genuine
-    // provisioning failure without a Windows machine to reproduce on.
-    throw new Error(
-      `ASRT provisioning precondition failed: ${missing.join(", ")}: ${JSON.stringify(raw)}`,
-    );
-  }
-}
-
-function assertWfpInstalled(raw, sandboxSid) {
-  if (
-    raw.state !== "installed" ||
-    !Number.isInteger(raw.filters) ||
-    raw.filters < 4 ||
-    raw.user_sid !== sandboxSid ||
-    JSON.stringify(raw.port_range) !== JSON.stringify([60080, 60089])
-  ) {
-    throw new Error(
-      `ASRT WFP precondition failed (run elevated or move this to the manual release gate): ${JSON.stringify(raw)}`,
-    );
-  }
-}
-
-function assertAsrtUserRemoved(raw) {
-  const user = raw?.user;
-  const violations = [];
-  if (!user || typeof user !== "object") {
-    violations.push("user object missing");
-  } else {
-    for (const field of [
-      "exists",
-      "group_exists",
-      "in_builtin_users",
-      "in_sandbox_group",
-      "hidden_from_logon",
-    ]) {
-      if (user[field] !== false) violations.push(`user.${field} must be false`);
-    }
-    if (Object.prototype.hasOwnProperty.call(user, "sid")) {
-      violations.push("user.sid must be absent");
-    }
-    if (Object.prototype.hasOwnProperty.call(user, "group_sid")) {
-      violations.push("user.group_sid must be absent");
-    }
-    if (typeof user.name !== "string" || user.name.length === 0) {
-      violations.push("user.name must be nonempty");
-    }
-  }
-  if (raw?.cred_present !== false)
-    violations.push("cred_present must be false");
-  for (const field of [
-    "marker_version",
-    "marker_user_sid",
-    "ca_cert_thumb",
-    "ca_cert_pem",
-  ]) {
-    if (raw?.[field] !== null) violations.push(`${field} must be null`);
-  }
-  if (
-    typeof raw?.real_user_sid !== "string" ||
-    raw.real_user_sid.length === 0
-  ) {
-    violations.push("real_user_sid must be nonempty");
-  }
-  if (violations.length > 0) {
-    throw new Error(
-      `ASRT absent-state contract failed (${violations.join(", ")}): ${JSON.stringify(raw)}`,
-    );
-  }
-}
-
-function assertWfpRemoved(raw) {
-  if (raw.state !== "absent" || raw.filters !== 0) {
-    throw new Error(
-      `genuine uninstall left ASRT WFP state (elevated enumeration required): ${JSON.stringify(raw)}`,
-    );
-  }
-}
-
 export function assertDisposableSmokeGate(env = process.env) {
   if (env[DISPOSABLE_SMOKE_ENV] !== "1") {
     throw new Error(
-      `${DISPOSABLE_SMOKE_ENV}=1 is required because this smoke installs machine-wide state and genuinely uninstalls ASRT; use only a disposable Windows runner or VM`,
+      `${DISPOSABLE_SMOKE_ENV}=1 is required because this smoke installs and uninstalls Ave for all users; use only a disposable Windows runner or VM`,
     );
   }
   if (
@@ -1908,13 +1660,71 @@ export function assertDisposableSmokeGate(env = process.env) {
   }
 }
 
-async function assertNoPreexistingAsrtState() {
-  const state = await readAsrtSystemState(resolveRepositorySrtWin());
-  assertAsrtUserRemoved(state.user);
-  assertWfpRemoved(state.wfp);
-  process.stdout.write(
-    "[windows-installer-smoke] clean global ASRT precondition verified\n",
-  );
+export const LEGACY_SANDBOX_STATE_SCRIPT = buildPowerShellScript([
+  "$ErrorActionPreference = 'Stop'",
+  "$legacyPrincipals = 'srt-sandbox', 'sandbox-runtime-users'",
+  "$residue = @(",
+  "  if (Get-LocalUser | Where-Object Name -eq $legacyPrincipals[0]) { 'local user srt-sandbox' }",
+  "  if (Get-LocalGroup | Where-Object Name -eq $legacyPrincipals[1]) { 'local group sandbox-runtime-users' }",
+  "  foreach ($root in @($env:ProgramData, $env:LOCALAPPDATA)) {",
+  "    $statePath = Join-Path $root 'sandbox-runtime'",
+  "    if (Test-Path -LiteralPath $statePath) { $statePath }",
+  "  }",
+  "  $netshOutput = & netsh.exe wfp show state \"file=$env:AVE_WFP_STATE_FILE\"",
+  "  if ($LASTEXITCODE -ne 0) { throw \"WFP state export failed ($LASTEXITCODE): $netshOutput\" }",
+  "  $wfp = New-Object System.Xml.XmlDocument",
+  "  $wfp.XmlResolver = $null",
+  "  $wfp.Load($env:AVE_WFP_STATE_FILE)",
+  "  $sublayerKeys = $wfp.SelectNodes(\"//*[local-name()='subLayerKey']\")",
+  "  $filterKeys = $wfp.SelectNodes(\"//*[local-name()='filterKey']\")",
+  "  if ($sublayerKeys.Count -eq 0 -or $filterKeys.Count -eq 0) { throw 'WFP export is missing sublayer or filter state' }",
+  "  foreach ($key in $sublayerKeys) {",
+  "    if ($key.InnerText.Trim().TrimStart('{').TrimEnd('}') -eq '2c5d0ad6-5f3b-4d4e-9b8f-1a3e7c9d0b21') {",
+  "      'legacy WFP sublayer or filter reference'",
+  "      break",
+  "    }",
+  "  }",
+  "  foreach ($name in $wfp.SelectNodes(\"//*[local-name()='name']\")) {",
+  "    if ($name.InnerText.Trim() -match '^srt-win-v[46]-(permit-loopback|block)-user$') { $name.InnerText }",
+  "  }",
+  "  if ($env:AVE_NSIS_INSTALL_DIR -and (Test-Path -LiteralPath $env:AVE_NSIS_INSTALL_DIR)) {",
+  "    $acl = & icacls.exe $env:AVE_NSIS_INSTALL_DIR",
+  "    if ($LASTEXITCODE -ne 0) { throw \"Install directory ACL query failed ($LASTEXITCODE): $acl\" }",
+  "    if ($acl -match '(?i)(?:^|[\\\\\\s])(?:srt-sandbox|sandbox-runtime-users):') { 'legacy install directory ACL principal' }",
+  "  }",
+  ")",
+  "ConvertTo-Json -InputObject $residue -Compress",
+]);
+
+async function assertLegacySandboxStateAbsent(phase, installDir) {
+  const probeDir = mkdtempSync(join(tmpdir(), "ave-nsis-wfp-state-"));
+  try {
+    const residue = await runPowerShellJson(LEGACY_SANDBOX_STATE_SCRIPT, {
+      AVE_WFP_STATE_FILE: join(probeDir, "wfp-state.xml"),
+      AVE_NSIS_INSTALL_DIR: installDir ?? "",
+    });
+    if (!Array.isArray(residue) || residue.some((entry) => typeof entry !== "string")) {
+      throw new Error("Legacy sandbox state query returned invalid evidence");
+    }
+
+    const sandboxKey = "SOFTWARE\\sandbox-runtime";
+    const userListKey = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList";
+    for (const view of REGISTRY_VIEWS) {
+      const [sandbox, userList] = await Promise.all([
+        queryRegistryDefault("HKLM", sandboxKey, view),
+        queryRegistryValue("HKLM", userListKey, view, "srt-sandbox"),
+      ]);
+      if (sandbox.keyExists) residue.push(`HKLM ${view}-bit ${sandboxKey}`);
+      if (userList.valueExists) residue.push(`HKLM ${view}-bit ${userListKey}\\srt-sandbox`);
+    }
+
+    if (residue.length > 0) {
+      throw new Error(`Legacy sandbox state detected ${phase}: ${residue.join(", ")}`);
+    }
+    process.stdout.write(`[windows-installer-smoke] legacy sandbox state absent ${phase}\n`);
+  } finally {
+    removeTempDirBestEffort(probeDir);
+  }
 }
 
 async function stopChildProcess(child, label) {
@@ -1944,109 +1754,6 @@ async function stopChildProcess(child, label) {
     });
     terminationReport = terminateProcessTree(child, label);
   });
-}
-
-async function prepareAsrtUninstallProbe(installDir) {
-  const srtWin = resolvePackagedSrtWin(installDir);
-  const backendRoot = join(
-    installDir,
-    "resources",
-    "app.asar.unpacked",
-    "node_modules",
-    "@anthropic-ai",
-    "sandbox-runtime",
-  );
-  const state = await readAsrtSystemState(srtWin);
-  assertAsrtUserReady(state.user);
-  const sandboxSid = state.user.user.sid;
-  const groupSid = state.user.user.group_sid;
-  assertWfpInstalled(state.wfp, sandboxSid);
-  await assertAclAllowsReadExecute(
-    backendRoot,
-    groupSid,
-    "packaged ASRT backend",
-    {
-      requireInheritance: true,
-    },
-  );
-  await assertAclAllowsReadExecute(
-    srtWin,
-    groupSid,
-    "packaged srt-win executable",
-  );
-
-  const probeRoot = mkdtempSync(join(tmpdir(), "ave-nsis-asrt-teardown-"));
-  const holderTarget = join(probeRoot, "holder-acl-target");
-  const copiedSrtWin = join(probeRoot, "srt-win.exe");
-  mkdirSync(holderTarget, { recursive: true });
-  copyFileSync(srtWin, copiedSrtWin);
-
-  const holder = spawn(
-    powershellExecutable(),
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "Start-Sleep -Seconds 300",
-    ],
-    { stdio: "ignore", windowsHide: true, env: windowsPowerShellEnv() },
-  );
-  if (holder.pid === undefined) {
-    removeTempDirBestEffort(probeRoot);
-    throw new Error("failed to start ASRT holder-ACL precondition process");
-  }
-
-  try {
-    await runProcess(
-      srtWin,
-      [
-        "acl",
-        "grant",
-        "--holder-pid",
-        String(holder.pid),
-        "--sandbox-user-sid",
-        sandboxSid,
-      ],
-      {
-        timeoutMs: 60_000,
-        input: JSON.stringify({ read: [holderTarget], write: [] }),
-      },
-    );
-    await assertAclAllowsReadExecute(
-      holderTarget,
-      sandboxSid,
-      "holder precondition",
-    );
-  } catch (error) {
-    await stopChildProcess(holder, "ACL holder").catch(() => {});
-    removeTempDirBestEffort(probeRoot);
-    throw error;
-  }
-
-  await stopChildProcess(holder, "ACL holder");
-  process.stdout.write(
-    `[windows-installer-smoke] ASRT positive preconditions verified; dead holder ${holder.pid} must be recovered during uninstall\n`,
-  );
-  return { copiedSrtWin, holderTarget, probeRoot, sandboxSid };
-}
-
-async function assertAsrtTeardown(probe) {
-  try {
-    const state = await readAsrtSystemState(probe.copiedSrtWin);
-    assertAsrtUserRemoved(state.user);
-    assertWfpRemoved(state.wfp);
-    await assertAclSidAbsent(
-      probe.holderTarget,
-      probe.sandboxSid,
-      "genuine uninstall",
-    );
-    process.stdout.write(
-      "[windows-installer-smoke] genuine uninstall removed ASRT user/group/credential, WFP, and holder ACL state\n",
-    );
-  } finally {
-    removeTempDirBestEffort(probe.probeRoot);
-  }
 }
 
 async function startInstalledApp(executable, timeoutMs) {
@@ -2221,7 +1928,6 @@ async function uninstallAndVerify(
   machineInstall,
   keepAppData,
   timeoutMs,
-  probe,
   foreignProtocolFixture,
   gui,
   deleteAppData,
@@ -2241,7 +1947,7 @@ async function uninstallAndVerify(
     await cleanupForeignProtocolFixture(foreignProtocolFixture);
   }
   await assertUninstalledSurface(machineInstall);
-  await assertAsrtTeardown(probe);
+  await assertLegacySandboxStateAbsent("after genuine uninstall", machineInstall.installDir);
   process.stdout.write(
     `[windows-installer-smoke] ${gui ? "GUI" : keepAppData ? "SILENT_KEEP_APP_DATA" : "SILENT"} genuine uninstall pass completed\n`,
   );
@@ -2429,25 +2135,9 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
     }
   });
 
-  await step("global ASRT state absent", async () => {
-    const asrtState = await readAsrtSystemState(resolveRepositorySrtWin());
-    assertAsrtUserRemoved(asrtState.user);
-    assertWfpRemoved(asrtState.wfp);
-  });
-
-  if (state.probe) {
-    await step("holder ACL residue absent", async () => {
-      if (existsSync(state.probe.holderTarget)) {
-        await assertAclSidAbsent(
-          state.probe.holderTarget,
-          state.probe.sandboxSid,
-          "failed-pass cleanup",
-        );
-      }
-    });
-    removeTempDirBestEffort(state.probe.probeRoot);
-    state.probe = null;
-  }
+  await step("legacy sandbox state absent", () =>
+    assertLegacySandboxStateAbsent("after failed-pass cleanup", state.machineInstall?.installDir),
+  );
 
   await step("user-data sentinel content preserved", async () => {
     assertUserDataTargetsExist();
@@ -2467,7 +2157,6 @@ async function runInstallerPass(
   const state = {
     keepAppData,
     machineInstall: null,
-    probe: null,
     runningApp: null,
     foreignProtocolFixture: null,
   };
@@ -2476,6 +2165,8 @@ async function runInstallerPass(
       installer,
       options.installTimeoutMs,
     );
+
+    await assertLegacySandboxStateAbsent("after install", state.machineInstall.installDir);
 
     let launchError = null;
     if (launchInstalledApp) {
@@ -2493,6 +2184,7 @@ async function runInstallerPass(
         try {
           await assertNoCurrentUserProtocolHandlers("installed app launch");
           await assertRuntimeNotificationArtifacts(state.machineInstall);
+          await assertLegacySandboxStateAbsent("after first launch", state.machineInstall.installDir);
         } catch (error) {
           launchError ??= error;
           process.stderr.write(`[windows-installer-smoke] launch postcondition failed; retaining failure while verifying uninstall: ${error.message}\n`);
@@ -2511,21 +2203,16 @@ async function runInstallerPass(
       state.foreignProtocolFixture = createForeignProtocolFixture(keepAppData);
       await seedForeignProtocolFixture(state.foreignProtocolFixture);
     }
-    state.probe = await prepareAsrtUninstallProbe(
-      state.machineInstall.installDir,
-    );
     await uninstallAndVerify(
       state.machineInstall,
       keepAppData,
       options.uninstallTimeoutMs,
-      state.probe,
       state.foreignProtocolFixture,
       gui,
       deleteAppData,
     );
     state.foreignProtocolFixture = null;
     state.machineInstall = null;
-    state.probe = null;
     assertUserDataTargetsExist();
     if (launchError) throw launchError;
   } catch (error) {
@@ -2552,7 +2239,7 @@ async function main() {
   assertDisposableSmokeGate();
   const installer = findInstaller(options);
   await assertCleanInstallSurface();
-  await assertNoPreexistingAsrtState();
+  await assertLegacySandboxStateAbsent("before install");
   assertNoExistingUserDataTargets();
 
   await runInstallerPass(installer, options, {

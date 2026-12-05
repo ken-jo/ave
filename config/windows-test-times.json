@@ -1122,7 +1122,6 @@
     "src/permissions/__tests__/hostapi-effect-completeness.test.ts": 95,
     "src/permissions/__tests__/hostapi-effect-recorder.test.ts": 16,
     "src/permissions/__tests__/hostapi-serialization-conformance.test.ts": 1945,
-    "src/permissions/__tests__/installer-nsh-proxy-port-drift.test.ts": 55,
     "src/permissions/__tests__/key-material-inspection.test.ts": 573,
     "src/permissions/__tests__/key-material-native-paths.test.ts": 283,
     "src/permissions/__tests__/key-material-network.test.ts": 27,

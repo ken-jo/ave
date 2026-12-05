@@ -17,8 +17,7 @@ import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-j
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 import {
-  ACL_QUERY_SCRIPT,
-  assertAsrtUserReady,
+  LEGACY_SANDBOX_STATE_SCRIPT,
   assertDisposableSmokeGate,
   assertLimitedUninstallResult,
   assertUninstallDialogReport,
@@ -679,7 +678,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     for (const script of [
       blockScript,
       REGISTRY_QUERY_SCRIPT,
-      ACL_QUERY_SCRIPT,
+      LEGACY_SANDBOX_STATE_SCRIPT,
       FOREIGN_PROTOCOL_FIXTURE_SCRIPT,
     ]) {
       expect(script).toContain("\n");
@@ -690,29 +689,7 @@ describe("Windows NSIS installer smoke contracts", () => {
       "$hive = switch ($env:AVE_REGISTRY_HIVE) {\n",
     );
     expect(REGISTRY_QUERY_SCRIPT).toContain("\ntry {\n");
-    expect(ACL_QUERY_SCRIPT).toContain("ForEach-Object {\n");
     expect(() => buildPowerShellScript([])).toThrow(/non-empty string array/);
-  });
-
-  it("binds each ACL rule before SID translation and never reads catch $_", () => {
-    expect(ACL_QUERY_SCRIPT).toContain("  $rule = $_\n");
-    expect(ACL_QUERY_SCRIPT).toContain(
-      "$rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value",
-    );
-    expect(ACL_QUERY_SCRIPT).toContain(
-      "catch { $sid = $rule.IdentityReference.Value }",
-    );
-    expect(ACL_QUERY_SCRIPT).not.toMatch(/catch\s*\{[^}]*\$_/s);
-    for (const field of [
-      "FileSystemRights",
-      "AccessControlType",
-      "InheritanceFlags",
-      "PropagationFlags",
-      "IsInherited",
-    ]) {
-      expect(ACL_QUERY_SCRIPT).toContain(`$rule.${field}`);
-      expect(ACL_QUERY_SCRIPT).not.toContain(`$_.${field}`);
-    }
   });
 
   it.runIf(process.platform === "win32")(
@@ -720,7 +697,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     () => {
       for (const [label, script] of Object.entries({
         registry: REGISTRY_QUERY_SCRIPT,
-        acl: ACL_QUERY_SCRIPT,
+        legacySandboxState: LEGACY_SANDBOX_STATE_SCRIPT,
         foreignProtocolFixture: FOREIGN_PROTOCOL_FIXTURE_SCRIPT,
         ownedProtocolFixture: OWNED_PROTOCOL_FIXTURE_SCRIPT,
         limitedProcessLauncher: readRepoFile("scripts/lib/run-limited-windows-process.ps1"),
@@ -1443,11 +1420,9 @@ describe("Windows NSIS installer smoke contracts", () => {
     const hkcuAfterStop = smoke.indexOf(
       'await assertNoCurrentUserProtocolHandlers("installed app launch")',
     );
-    const asrtProbe = smoke.indexOf(
-      "state.probe = await prepareAsrtUninstallProbe",
-    );
+    const postLaunchProbe = smoke.indexOf('await assertLegacySandboxStateAbsent("after first launch"');
     expect(hkcuAfterStop).toBeGreaterThan(appStop);
-    expect(hkcuAfterStop).toBeLessThan(asrtProbe);
+    expect(hkcuAfterStop).toBeLessThan(postLaunchProbe);
 
     expect(installer).toContain(
       "!macro aveIsExactEmptyUrlProtocolRegSz _root _out",
@@ -1705,11 +1680,11 @@ describe("Windows NSIS installer smoke contracts", () => {
       cleanupFunctionStart,
       cleanupFunctionEnd,
     );
-    const asrtTeardown = installer.indexOf("ASRT OS sandbox teardown");
+    const cleanupEnd = installer.indexOf("ave_skip_genuine_uninstall:");
     expect(cleanupExitSentinel).toBeGreaterThan(updaterGate);
     expect(cleanupFailureSentinel).toBeGreaterThan(cleanupExitSentinel);
     expect(productCleanup).toBeGreaterThan(cleanupFailureSentinel);
-    expect(asrtTeardown).toBeGreaterThan(productCleanup);
+    expect(cleanupEnd).toBeGreaterThan(productCleanup);
     expect(installer).toContain("${UAC_SYNCREGISTERS}");
     expect(installer).toContain("${if} $R4 != 0");
 
@@ -1885,34 +1860,37 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(earlyBoot).toContain("app.setToastActivatorCLSID(");
   });
 
-  it("requires real ASRT preconditions and verifies exact genuine teardown", () => {
+  it("checks for legacy sandbox state at every fresh-install checkpoint", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
 
-    expect(smoke).toContain('await runAsrtJson(srtWin, ["user", "status"])');
-    expect(smoke).toContain('await runAsrtJson(srtWin, ["wfp", "status"])');
-    expect(smoke).toContain('raw.state !== "installed"');
-    expect(smoke).toMatch(
-      /assertAclAllowsReadExecute\(\s*backendRoot,\s*groupSid/,
-    );
-    expect(smoke).toContain("requireInheritance: true");
-    expect(smoke).toContain('"packaged srt-win executable"');
-    expect(smoke).toMatch(/"acl",\r?\n\s+"grant"/);
-    expect(smoke).toContain('await stopChildProcess(holder, "ACL holder")');
-    expect(smoke).toContain("assertAsrtUserRemoved(state.user)");
-    expect(smoke).toContain("user[field] !== false");
-    expect(smoke).toContain('violations.push("user.sid must be absent")');
-    expect(smoke).toContain('"marker_version"');
-    expect(smoke).toContain('"marker_user_sid"');
-    expect(smoke).toContain('"ca_cert_thumb"');
-    expect(smoke).toContain('"ca_cert_pem"');
-    expect(smoke).toContain("real_user_sid must be nonempty");
-    expect(smoke).toContain("assertWfpRemoved(state.wfp)");
-    expect(smoke).toMatch(/assertAclSidAbsent\(\s*probe\.holderTarget/);
-    expect(smoke).toContain(
-      'const args = ["/S", "/allusers", ...(keepAppData ? ["/KEEP_APP_DATA"] : [])]',
-    );
-    expect(smoke).toContain("await assertNoPreexistingAsrtState()");
-    expect(smoke).toContain("resolveRepositorySrtWin()");
+    for (const phase of [
+      "before install",
+      "after install",
+      "after first launch",
+      "after genuine uninstall",
+      "after failed-pass cleanup",
+    ]) {
+      expect(smoke).toContain(`assertLegacySandboxStateAbsent("${phase}"`);
+    }
+    expect(smoke).toContain('queryRegistryDefault("HKLM", sandboxKey, view)');
+    expect(smoke).toContain('queryRegistryValue("HKLM", userListKey, view, "srt-sandbox")');
+  });
+
+  it("queries machine state and install ACLs without the legacy helper", () => {
+    for (const check of [
+      "Get-LocalUser",
+      "Get-LocalGroup",
+      "$env:ProgramData",
+      "$env:LOCALAPPDATA",
+      "netsh.exe wfp show state",
+      "2c5d0ad6-5f3b-4d4e-9b8f-1a3e7c9d0b21",
+      "filterKey",
+      "icacls.exe $env:AVE_NSIS_INSTALL_DIR",
+    ]) {
+      expect(LEGACY_SANDBOX_STATE_SCRIPT).toContain(check);
+    }
+    expect(LEGACY_SANDBOX_STATE_SCRIPT).toContain("WFP export is missing sublayer or filter state");
+    expect(readRepoFile("scripts/smoke-windows-nsis-installer.mjs")).not.toContain("srt-win.exe");
   });
 
   it("exercises the legacy deletion flag with every GUI and compatibility-flag combination", () => {
@@ -1945,28 +1923,19 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(smoke).not.toContain("assertUserDataTargetsRemoved");
   });
 
-  it("tears ASRT down regardless of the compatibility flag and skips only updater uninstall", () => {
+  it("skips per-user notification cleanup only during updater uninstall", () => {
     const installer = readRepoFile("build/installer.nsh");
     const updatedGuard = installer.indexOf("${if} ${isUpdated}");
     const updatedArg = installer.indexOf('${GetOptions} $R0 "--updated"');
-    const recover = installer.indexOf('"$R2" acl recover --force');
-    const teardown = installer.indexOf('"$R2" uninstall');
+    const cleanup = installer.indexOf("UAC_AsUser_Call Function un.aveCleanupCurrentUserNotificationArtifacts");
 
     expect(updatedGuard).toBeGreaterThanOrEqual(0);
     expect(updatedArg).toBeGreaterThan(updatedGuard);
-    expect(recover).toBeGreaterThan(updatedArg);
-    expect(teardown).toBeGreaterThan(recover);
-    expect(installer.slice(updatedGuard, recover)).toContain("Goto ave_skip_genuine_uninstall");
+    expect(cleanup).toBeGreaterThan(updatedArg);
+    expect(installer.slice(updatedGuard, updatedArg)).toContain("Goto ave_skip_genuine_uninstall");
+    expect(installer.slice(updatedArg, cleanup)).toContain("Goto ave_skip_genuine_uninstall");
     expect(installer).not.toMatch(/\$\{GetOptions\} \$R0 "\/KEEP_APP_DATA"/);
-    expect(installer).toContain(
-      'Abort "Ave uninstall failed: ASRT holder ACL recovery returned exit $R3"',
-    );
-    expect(installer).toContain(
-      'Abort "Ave uninstall failed: ASRT teardown returned exit $R3"',
-    );
-    expect(installer).toContain(
-      'Abort "Ave uninstall failed: packaged srt-win.exe is missing; ASRT teardown cannot be verified"',
-    );
+    expect(installer).not.toMatch(/srt-win|srt-sandbox|sandbox-runtime|acl recover|--proxy-port-range/i);
     expect(installer).toContain(
       'WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "InstallLocation" "$INSTDIR"',
     );
@@ -1975,8 +1944,6 @@ describe("Windows NSIS installer smoke contracts", () => {
       dependencies?: Record<string, string>;
       build?: { nsis?: { deleteAppDataOnUninstall?: boolean } };
     };
-    // Version bumps must recheck the vendored installer CLI: recovery and uninstall commands, cancellation exit 10, and removal of ambient deny stamps.
-    // The installer must not retain the sandbox user; type checks cannot verify this binary contract.
     expect(packageJson.dependencies?.["@anthropic-ai/sandbox-runtime"]).toBe(
       "0.0.80",
     );
@@ -2126,51 +2093,6 @@ describe("Windows NSIS installer smoke contracts", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     expect(smoke).toContain('"AVE_ALLOW_DISPOSABLE_WINDOWS_INSTALLER_SMOKE"');
     expect(smoke).toContain("assertDisposableSmokeGate()");
-  });
-});
-
-describe("ASRT provisioning precondition", () => {
-  const READY = {
-    user: {
-      exists: true,
-      group_exists: true,
-      in_builtin_users: true,
-      in_sandbox_group: true,
-      hidden_from_logon: true,
-      sid: "S-1-5-21-1-2-3-1001",
-      group_sid: "S-1-5-21-1-2-3-1002",
-    },
-    cred_present: true,
-    marker_version: 2,
-    marker_user_sid: "S-1-5-21-1-2-3-1001",
-  };
-
-  it("accepts a fully provisioned sandbox", () => {
-    expect(() => assertAsrtUserReady(structuredClone(READY))).not.toThrow();
-  });
-
-  it("reports the payload, not just the field name", () => {
-    // A field name says WHICH check failed and not what was seen. A value that legitimately changed; a vendor bump moving the marker schema, say;
-    // then looks identical to a genuine provisioning failure, and the run happens on a Windows CI machine that is gone by the time anyone reads the log.
-    const raw = { ...structuredClone(READY), marker_version: 99 };
-    expect(() => assertAsrtUserReady(raw)).toThrow(/marker_version/);
-    expect(() => assertAsrtUserReady(raw)).toThrow(/"marker_version":99/);
-  });
-
-  it.each([
-    ["cred_present", { cred_present: false }],
-    ["marker_user_sid", { marker_user_sid: "S-1-5-21-9-9-9-9999" }],
-  ])("still refuses a genuinely unprovisioned sandbox: %s", (field, patch) => {
-    // Widening the message must not widen what passes.
-    expect(() => assertAsrtUserReady({ ...structuredClone(READY), ...patch })).toThrow(
-      new RegExp(field),
-    );
-  });
-
-  it("refuses a missing sandbox user sid", () => {
-    const raw = structuredClone(READY);
-    delete (raw.user as { sid?: string }).sid;
-    expect(() => assertAsrtUserReady(raw)).toThrow(/user\.sid/);
   });
 });
 

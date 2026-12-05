@@ -62,25 +62,6 @@ Function aveInstallMarketplaceGit
 FunctionEnd
 !endif
 
-; ─────────────────────────────────────────────────────────────────────────────
-; Resolve the packaged srt-win.exe (ASRT Windows OS-sandbox backend) under
-; $INSTDIR into the caller-supplied register. Empty string when neither arch is
-; present. electron-after-pack (scripts/electron-after-pack.cjs) keeps at least
-; the packed arch's vendor dir, so try x64 then arm64 and use whichever exists —
-; this works regardless of which arch was packed. Relative jumps (+2/+3) count
-; NSIS instructions and mirror the IfFileExists/StrCpy pattern already used in
-; customRemoveFiles below.
-!macro resolveSrtWinPath _out
-  StrCpy ${_out} ""
-  IfFileExists "$INSTDIR\resources\app.asar.unpacked\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win\x64\srt-win.exe" 0 +2
-    StrCpy ${_out} "$INSTDIR\resources\app.asar.unpacked\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win\x64\srt-win.exe"
-  StrCmp ${_out} "" 0 +3
-  IfFileExists "$INSTDIR\resources\app.asar.unpacked\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win\arm64\srt-win.exe" 0 +2
-    StrCpy ${_out} "$INSTDIR\resources\app.asar.unpacked\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win\arm64\srt-win.exe"
-!macroend
-
-; ─────────────────────────────────────────────────────────────────────────────
-; ASRT (OS execution sandbox) — provision the Windows srt-win backend at
 
 ; Query URL Protocol with Win32 type+data constraints. ReadRegStr also accepts
 ; REG_EXPAND_SZ, so it cannot enforce the per-value ownership rule by itself.
@@ -261,33 +242,6 @@ Var pid
   Pop $1
   Pop $0
 !macroend
-; install time so the sandbox is ready at first launch (issue #1608). Runs after
-; installApplicationFiles (electron-builder installSection.nsh inserts
-; customInstall last), so srt-win.exe is present.
-;
-; A bundled srt-win.exe is NOT the same as a provisioned sandbox: provisioning
-; creates a hidden `srt-sandbox` Windows user + user-SID-keyed WFP network-filter
-; rules + filesystem ACLs. This makes the runtime Settings panel a repair-only
-; fallback instead of the primary "Install now" path.
-;
-; TWO things are required for the sandbox to actually WORK (not just provision):
-;   1. ELEVATION. This app ships oneClick:true + perMachine:true (package.json
-;      build.nsis) — an all-users Program Files install that self-elevates once.
-;      srt-win.exe self-elevates too, but invoked from the already-elevated
-;      installer it detects admin and proceeds WITHOUT a second UAC. (Confirm on
-;      a real install run; we pass no unverified skip-elevation flag.)
-;   2. FILE ACL (owner-diagnosed 2026-07-13 — the real root cause of the earlier
-;      `CreateProcessWithLogonW(srt-sandbox)` 0x80070005 access-denied). The
-;      sandbox runs the egress-probe / tool runner AS the low-privilege
-;      `srt-sandbox` user, which cannot read/execute srt-win.exe (or the ASRT
-;      package files) unless the path's ACL grants it. Program Files grants Users
-;      read+execute by default, but we ALSO grant `sandbox-runtime-users` RX
-;      explicitly (below) so it is robust regardless of the packed ACL. Without
-;      this the sandbox provisions but never initializes.
-;
-; NON-FATAL in ALL cases — provisioning/ACL failure must NEVER Abort the app
-; install (matches the non-bricking sandbox posture: win32-not-ready does not
-; hard-throw; the runtime repair panel + README recovery are the fallback).
 !macro customInstall
   Push $0
   Push $R0
@@ -295,53 +249,6 @@ Var pid
   Push $R2
   Push $R3
 
-  !insertmacro resolveSrtWinPath $R0
-  ${if} $R0 == ""
-    DetailPrint "Ave: srt-win.exe not found under $INSTDIR — skipping OS sandbox provisioning (runtime repair panel remains available)."
-    Goto ave_srtwin_install_done
-  ${endif}
-
-  DetailPrint "Ave: provisioning the Windows OS sandbox (srt-win install)…"
-  ; --proxy-port-range MUST equal ASRT's DEFAULT_WINDOWS_PROXY_PORT_RANGE
-  ; ([60080, 60089]): the WFP rule stamped here must cover exactly the range the
-  ; srt-win egress proxy binds at runtime, or all egress hard-fails. A vitest
-  ; drift guard (src/permissions/__tests__/installer-nsh-proxy-port-drift.test.ts)
-  ; pins this literal against ASRT's real export so an upstream range change
-  ; fails CI instead of silently desyncing the two paths.
-  nsExec::ExecToLog '"$R0" install --proxy-port-range 60080-60089'
-  Pop $0
-
-  ${if} $0 == 0
-    DetailPrint "Ave: OS sandbox provisioned (srt-sandbox user + WFP rules + FS ACLs)."
-  ${elseif} $0 == 13
-    ; Already provisioned with a DIFFERENT config. Do NOT auto-pass --force — a
-    ; differing port range / sandbox-user is the owner's call. Treat as
-    ; already-provisioned (success-ish) and just log for the audit trail.
-    DetailPrint "Ave: OS sandbox already provisioned with a different config (exit 13) — left as-is (no --force). Re-provision from Settings → 권한 if needed."
-  ${elseif} $0 == 10
-    DetailPrint "Ave: OS sandbox provisioning cancelled at the UAC prompt (exit 10). Provision later from Settings → 권한."
-  ${elseif} $0 == 12
-    DetailPrint "Ave: OS sandbox WFP filter install failed (exit 12). Repair later from Settings → 권한."
-  ${elseif} $0 == 14
-    DetailPrint "Ave: OS sandbox user provisioning failed (exit 14). Repair later from Settings → 권한."
-  ${else}
-    DetailPrint "Ave: OS sandbox provisioning did not complete (exit $0). Repair later from Settings → 권한."
-  ${endif}
-
-  ; FILE-ACL grant (root-cause fix — see header). srt-sandbox must be able to
-  ; read/execute the packaged ASRT backend, or the runtime egress probe spawns
-  ; access-denied (0x80070005) and the sandbox never initializes. Grant the
-  ; ASRT-created `sandbox-runtime-users` group (srt-sandbox is a member) RX on
-  ; the packaged ASRT dir, recursively. Non-fatal; harmless if the group is
-  ; absent (provisioning failed above).
-  DetailPrint "Ave: granting srt-sandbox read+execute on the ASRT backend (ACL)…"
-  nsExec::ExecToLog 'icacls "$INSTDIR\resources\app.asar.unpacked\node_modules\@anthropic-ai\sandbox-runtime" /grant "sandbox-runtime-users:(OI)(CI)(RX)" /T /C'
-  Pop $0
-  ${if} $0 != 0
-    DetailPrint "Ave: ACL grant to sandbox-runtime-users returned $0 (non-fatal). If the OS sandbox reports access-denied at runtime, re-run the icacls grant — see README → 'ASRT sandbox access denied' recovery."
-  ${endif}
-
-  ave_srtwin_install_done:
   Call aveInstallMarketplaceGit
 
   ; This installer-only marker distinguishes a completed elevated NSIS install
@@ -549,7 +456,7 @@ FunctionEnd
   ClearErrors
   ${GetParameters} $R0
 
-  ; Only electron-builder's updater uninstall may preserve machine-level ASRT.
+  ; Only electron-builder's updater uninstall skips the per-user notification cleanup.
   ; /KEEP_APP_DATA remains accepted for updater compatibility; all paths keep user data.
   ${if} ${isUpdated}
     Goto ave_skip_genuine_uninstall
@@ -588,34 +495,6 @@ FunctionEnd
   ${if} $R4 != 0
     SetErrorLevel 1
     Abort "Ave uninstall failed: current-user notification artifact cleanup returned exit $R4"
-  ${endif}
-
-  ; ── ASRT OS sandbox teardown (every genuine uninstall) ──
-  ; Recover dead holder-PID grants before deleting the sandbox principal, then
-  ; remove the WFP filters, sandbox user/group, credential and setup marker.
-  ; Both operations are fail-closed here: silently deleting app files while
-  ; leaving machine security state behind would make a green smoke misleading.
-  !insertmacro resolveSrtWinPath $R2
-  ${if} $R2 != ""
-    DetailPrint "Ave: recovering stranded ASRT holder ACLs…"
-    nsExec::ExecToLog '"$R2" acl recover --force'
-    Pop $R3
-    ${if} $R3 != 0
-      SetErrorLevel 1
-      Abort "Ave uninstall failed: ASRT holder ACL recovery returned exit $R3"
-    ${endif}
-
-    DetailPrint "Ave: removing the Windows OS sandbox (srt-win uninstall)…"
-    nsExec::ExecToLog '"$R2" uninstall'
-    Pop $R3
-    ${if} $R3 != 0
-      SetErrorLevel 1
-      Abort "Ave uninstall failed: ASRT teardown returned exit $R3"
-    ${endif}
-    DetailPrint "Ave: OS sandbox removed (holder ACLs + srt-sandbox user/group + credential + WFP rules)."
-  ${else}
-    SetErrorLevel 1
-    Abort "Ave uninstall failed: packaged srt-win.exe is missing; ASRT teardown cannot be verified"
   ${endif}
 
   ave_skip_genuine_uninstall:
