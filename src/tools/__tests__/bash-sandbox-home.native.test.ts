@@ -30,7 +30,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       execFileSync("git", ["config", "--local", "avefixture.repository", "disposable-repo"], { cwd });
       await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
 
-      const command = 'printf "HOME=%s\\n" "$HOME"; exec git config --list';
+      const command = 'printf "HOME=%s\\n" "$HOME"; git config --list';
       const prepared = prepareSandboxFixture(command, cwd);
       const home = preparedShellCommand(prepared).homePath;
       if (home === undefined) throw new Error("The prepared shell has no private HOME");

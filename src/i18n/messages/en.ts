@@ -3552,8 +3552,6 @@ export const en = {
   "inputActionBar.sandboxLoadFailed": "Could not read the sandbox status.",
   "inputActionBar.sandboxToggleFailed": "The sandbox setting was not saved.",
   "inputActionBar.sandboxCauseMissingBwrap": "bubblewrap (bwrap) is missing or not executable",
-  "inputActionBar.sandboxCauseMissingSocat": "socat is missing or not executable",
-  "inputActionBar.sandboxCauseMissingRipgrep": "ripgrep is missing",
   "inputActionBar.sandboxCauseDependencyCheckFailed": "the sandbox dependency check failed",
   "inputActionBar.sandboxCauseLinuxRuntimeProbeFailed": "bubblewrap could not run (startup check failed)",
   "inputActionBar.sandboxCauseInitFailed": "the sandbox failed to start",

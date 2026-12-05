@@ -54,8 +54,6 @@ export type SandboxGateReason =
 export type SandboxStartFailureCause =
   | "ave-home-privacy-failed"
   | "missing-bwrap"
-  | "missing-socat"
-  | "missing-ripgrep"
   | "dependency-check-failed"
   | "linux-runtime-probe-failed"
   | "windows-deny-unenforceable"

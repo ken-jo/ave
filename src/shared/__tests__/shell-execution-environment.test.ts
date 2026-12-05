@@ -163,13 +163,12 @@ describe("shell execution environment", () => {
       platform: "linux", requestedSandbox: true, unavailableCauses,
       activeCapability: { reason: "Fixture sandbox unavailable", kind: "none", confidence: "verified", platform: "linux" },
     });
-    const hint = t("shellExecution.sandboxInstallHint", { packages: "bubblewrap (bwrap), socat" });
-    expect(hint).toContain("bubblewrap (bwrap), socat");
+    const hint = t("shellExecution.sandboxInstallHint", { packages: "bubblewrap (bwrap)" });
+    expect(hint).toContain("bubblewrap (bwrap)");
     expect(hint).not.toContain("{packages}");
-    const hinted = unavailable(["missing-bwrap", "missing-socat"]);
+    const hinted = unavailable(["missing-bwrap", "dependency-check-failed"]);
     expect(shellExecutionEnvironmentLines(hinted).slice(0, 2)).toEqual([t("shellExecution.sandboxUnavailableAsk"), hint]);
     expect(environmentPrompt(hinted, true)).toContain(hint);
-    expect(shellExecutionEnvironmentLines(unavailable(["missing-ripgrep"]))[1]).toBe(t("shellExecution.sandboxInstallHint", { packages: "ripgrep (rg)" }));
     expect(shellExecutionEnvironmentLines(unavailable(["linux-runtime-probe-failed"]))[1]).toBe(t("shellExecution.location", { platform: "linux" }));
     expect(shellExecutionEnvironmentLines(unavailable([]))[1]).toBe(t("shellExecution.location", { platform: "linux" }));
   });

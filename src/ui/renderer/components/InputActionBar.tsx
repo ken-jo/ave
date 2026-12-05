@@ -574,8 +574,6 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
 const SANDBOX_CAUSE_KEYS: Record<ShellSandboxUnavailableCause, string> = {
   "ave-home-privacy-failed": "permissionsTab.homePrivacyBootFailed",
   "missing-bwrap": "inputActionBar.sandboxCauseMissingBwrap",
-  "missing-socat": "inputActionBar.sandboxCauseMissingSocat",
-  "missing-ripgrep": "inputActionBar.sandboxCauseMissingRipgrep",
   "dependency-check-failed": "inputActionBar.sandboxCauseDependencyCheckFailed",
   "linux-runtime-probe-failed": "inputActionBar.sandboxCauseLinuxRuntimeProbeFailed",
   "windows-deny-unenforceable": "inputActionBar.sandboxCauseWindowsDenyUnenforceable",

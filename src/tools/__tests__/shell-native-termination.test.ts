@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -14,22 +14,24 @@ import { prepareSandboxFixture } from "./support/prepared-shell.js";
 
 describe.skipIf(process.platform === "win32")("native shell termination observations", () => {
   it.each([
-    ["plain", "exit 7", "Shell command exited with code 7 without output."],
-    ["plain", 'kill -TERM "$$"', "Shell command terminated by signal SIGTERM without output."],
-    ["container", "exit 137", "Shell command exited with code 137 without output."],
-    ["container", 'kill -TERM "$$"', t("sandboxPolicy.containerShellNoExitCode")],
-  ])("reports %s %s from an actual child", async (route, source, expected) => {
+    ["plain", "exit 7", "Shell command exited with code 7 without output.", 7, null],
+    ["plain", 'kill -TERM "$$"', "Shell command terminated by signal SIGTERM without output.", null, "SIGTERM"],
+    ["container", "exit 137", "Shell command exited with code 137 without output.", 137, null],
+    ["container", 'kill -TERM "$$"', t("sandboxPolicy.containerShellNoExitCode"), null, "SIGTERM"],
+  ])("reports %s %s from an actual child", async (route, command, expected, code, signal) => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-shell-close-")));
     try {
-      writeFileSync(join(cwd, "child.sh"), `${source}\n`);
-      const command = route === "container" ? "exec bash ./child.sh" : "bash ./child.sh";
+      const onChildClose = vi.fn();
       const result = route === "plain"
         ? await new BashTool().execute({ command, timeoutSeconds: 5 }, { cwd, extraAllowedDirectories: [], metadata: {} })
         : await spawnWithSandbox(command, cwd, [cwd], 5, prepareSandboxFixture(command, cwd),
-          undefined, undefined, undefined, undefined, undefined, mockPosixShellChild());
+          undefined, undefined, undefined, undefined, undefined, mockPosixShellChild(onChildClose));
       expect(result).toMatchObject({ output: expected, isError: true });
       expect(result.output).not.toContain("OOM");
-      if (route === "container") expect(result.metadata?.sandboxed).toBe(true);
+      if (route === "container") {
+        expect(onChildClose).toHaveBeenCalledExactlyOnceWith(code, signal);
+        expect(result.metadata).toMatchObject({ sandboxed: true, returncode: code ?? -1 });
+      }
     } finally {
       await cleanupTmpDir(cwd);
     }

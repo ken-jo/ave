@@ -283,14 +283,14 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
       action: "degrade",
       reason: "degrade-default-cannot-activate",
       onSignal: "default-settings",
-      dependencyErrors: ["bubblewrap (bwrap) not installed", "socat not installed"],
-      causes: ["missing-bwrap", "missing-socat"],
+      dependencyErrors: ["bubblewrap (bwrap) not installed", "dependency check failed"],
+      causes: ["missing-bwrap", "dependency-check-failed"],
     });
     expect(await readShell({ osToolSandbox: true, pluginWorkerConfinement: true })).toEqual({
       state: "unavailable",
       setting: true,
       envForced: false,
-      causes: ["missing-bwrap", "missing-socat"],
+      causes: ["missing-bwrap", "dependency-check-failed"],
     });
   });
 
@@ -399,8 +399,8 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
       action: "degrade",
       reason: "degrade-default-cannot-activate",
       onSignal: "default-settings",
-      dependencyErrors: ["socat not executable at /home/example/bin/socat"],
-      causes: ["missing-socat"],
+      dependencyErrors: ["dependency check failed at /home/example/bin/bwrap"],
+      causes: ["dependency-check-failed"],
     });
     await setup({ osToolSandbox: true });
     const result = (await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())) as { boot: Record<string, unknown> };
@@ -408,7 +408,7 @@ describe("sandboxCapability shell status (the permission card's checkbox)", () =
       action: "degrade",
       reason: "degrade-default-cannot-activate",
       onSignal: "default-settings",
-      causes: ["missing-socat"],
+      causes: ["dependency-check-failed"],
     });
     expect(JSON.stringify(result)).not.toContain("/home/example");
   });

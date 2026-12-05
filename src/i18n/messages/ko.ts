@@ -3554,8 +3554,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "inputActionBar.sandboxLoadFailed": "샌드박스 상태를 읽지 못했습니다.",
   "inputActionBar.sandboxToggleFailed": "샌드박스 설정을 저장하지 못했습니다.",
   "inputActionBar.sandboxCauseMissingBwrap": "bubblewrap(bwrap)이 없거나 실행할 수 없음",
-  "inputActionBar.sandboxCauseMissingSocat": "socat이 없거나 실행할 수 없음",
-  "inputActionBar.sandboxCauseMissingRipgrep": "ripgrep이 없음",
   "inputActionBar.sandboxCauseDependencyCheckFailed": "샌드박스 의존성 확인 실패",
   "inputActionBar.sandboxCauseLinuxRuntimeProbeFailed": "bubblewrap을 실행할 수 없음 (시작 점검 실패)",
   "inputActionBar.sandboxCauseInitFailed": "샌드박스 시작 실패",

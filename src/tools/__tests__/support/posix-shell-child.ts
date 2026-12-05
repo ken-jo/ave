@@ -9,7 +9,7 @@ import { onTestFinished, vi } from "vitest";
 import { prepareMxcPosixShellLaunch } from "../../mxc-posix-shell-launch.js";
 
 // Exercise real child output and close events behind the container transport's completion contract.
-export function mockPosixShellChild() {
+export function mockPosixShellChild(onChildClose?: (code: number | null, signal: NodeJS.Signals | null) => void) {
   const platform = process.platform;
   if (platform !== "linux" && platform !== "darwin") throw new Error("Expected a POSIX shell host");
   setActiveSandboxCapability(posixContainerOnlyCapability(platform));
@@ -37,10 +37,13 @@ export function mockPosixShellChild() {
       });
       const completion = new Promise<LinuxContainerShellExit>((resolve, reject) => {
         child.once("error", reject);
-        child.once("close", code => resolve({
-          code: code ?? -1, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false,
-          runFailed: false, environmentFailed: false,
-        }));
+        child.once("close", (code, signal) => {
+          onChildClose?.(code, signal);
+          resolve({
+            code: code ?? -1, timedOut: false, cancelled: false, rejected: false, cleanupUnverified: false,
+            runFailed: false, environmentFailed: false,
+          });
+        });
       });
       lifecycle.jobStarted(completion);
       return { child, completion, readiness: Promise.resolve(true) };

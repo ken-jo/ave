@@ -110,12 +110,12 @@ describe("describeShellSandboxStatus", () => {
       action: "degrade",
       reason: "degrade-default-cannot-activate",
       onSignal: "default-settings",
-      dependencyErrors: ["bubblewrap (bwrap) not installed", "socat not installed"],
-      causes: ["missing-bwrap", "missing-socat"],
+      dependencyErrors: ["bubblewrap (bwrap) not installed", "dependency check failed"],
+      causes: ["missing-bwrap", "dependency-check-failed"],
     };
     expect(describeShellSandboxStatus(input({
       setting: true, requestedAtBoot: true, boot: degraded, shellPlanFallback: "requested-sandbox-unavailable",
-    }))).toEqual({ state: "unavailable", setting: true, envForced: false, causes: ["missing-bwrap", "missing-socat"] });
+    }))).toEqual({ state: "unavailable", setting: true, envForced: false, causes: ["missing-bwrap", "dependency-check-failed"] });
   });
 
   it("reports a helper-unavailable shell denial as a home privacy failure", () => {

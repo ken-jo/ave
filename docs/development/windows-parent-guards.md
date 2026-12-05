@@ -64,7 +64,7 @@ Start-Transcript -Path (Join-Path $RunRoot 'setup.log')
 
 bun install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
-$pins = Get-Content 'scripts/lib/srt-win-pins.json' -Raw | ConvertFrom-Json
+$pins = Get-Content 'src/permissions/srt-win-pins.json' -Raw | ConvertFrom-Json
 $sourceArchive = Join-Path $RunRoot 'source.tar.gz'
 Invoke-WebRequest -Uri $pins.source.url -OutFile $sourceArchive
 if ((Get-FileHash $sourceArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins.source.sha256) {

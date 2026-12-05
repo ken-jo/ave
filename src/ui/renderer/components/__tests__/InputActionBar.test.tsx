@@ -1218,8 +1218,7 @@ describe("permission card sandbox checkbox", () => {
 
   it.each([
     [["missing-bwrap"], "bubblewrap(bwrap)이 없거나 실행할 수 없음"],
-    [["missing-socat"], "socat이 없거나 실행할 수 없음"],
-    [["missing-bwrap", "missing-socat"], "bubblewrap(bwrap)이 없거나 실행할 수 없음, socat이 없거나 실행할 수 없음"],
+    [["missing-bwrap", "dependency-check-failed"], "bubblewrap(bwrap)이 없거나 실행할 수 없음, 샌드박스 의존성 확인 실패"],
     [["init-failed"], "샌드박스 시작 실패"],
     [["ave-home-privacy-failed"], "AVE_HOME 비공개 보호를 확인할 수 없어 격리가 꺼져 있음"],
     [["linux-runtime-probe-failed"], "bubblewrap을 실행할 수 없음 (시작 점검 실패)"],
