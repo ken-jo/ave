@@ -6,7 +6,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
-import { observeMappedImage } from "./packaged-observer.mjs";
+import { armLifetimeHold, lifetimeFixtureTargets, observeMappedImage } from "./packaged-observer.mjs";
 import { finishPackagedMain, releasePackagedPins } from "./packaged-processes.mjs";
 import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
 
@@ -36,6 +36,49 @@ test("a live mapping match separately records whether the creator object was ver
   assert.throws(() => observeMappedImage(native, leaf, "different-object-at-pid", 42, 10n, "creator"), /live process/);
   assert.throws(() => observeMappedImage(native, leaf, "pin", 42, 13n, "creator"), /live process/);
   assert.deepEqual(closed, Array(6).fill("query"));
+});
+
+test("the lifetime hold uses only independently challenged handles with duplication access", async () => {
+  const pins = [
+    { role: "container", pid: 42, createdAt: "12", handle: "transferred" },
+    { role: "grandchild", pid: 43, createdAt: "13", handle: "grandchild" },
+  ];
+  const heldRoles = ["container", "grandchild"];
+  const challenged = new Map([["container", "challenged-container"], ["grandchild", "grandchild"]]);
+  const duplicationAccess = new Set(challenged.values());
+  const attempts = [], parked = new Map();
+  const hold = {
+    armed: new Set(),
+    duplicateInto(handle) {
+      attempts.push(handle);
+      assert.ok(duplicationAccess.has(handle));
+      return `event-for-${handle}`;
+    },
+  };
+  const native = {
+    sameProcess(first, second) {
+      assert.deepEqual([first, second], ["challenged-container", "transferred"]);
+      return true;
+    },
+    pid: () => 42,
+    creationTime: () => 12n,
+  };
+  const arm = (observer, handles) => armLifetimeHold(hold, lifetimeFixtureTargets(observer, pins, handles, heldRoles),
+    (pid, nonce, handle) => {
+      assert.equal(handle, pid === 42 ? "event-for-challenged-container" : "event-for-grandchild");
+      parked.set(pid, { pid, nonce });
+    },
+    (pid) => parked.get(pid));
+
+  assert.throws(() => arm({ ...native, sameProcess: () => false }, challenged), /does not match its retained pin/);
+  assert.throws(() => arm({ ...native, pid: () => 99 }, challenged), /does not match its retained pin/);
+  assert.throws(() => arm({ ...native, creationTime: () => 99n }, challenged), /does not match its retained pin/);
+  assert.throws(() => arm(native, new Map([["grandchild", "grandchild"]])), /Missing challenged lifetime container handle/);
+  assert.deepEqual(attempts, []);
+
+  await arm(native, challenged);
+  assert.deepEqual(attempts, ["grandchild", "challenged-container"]);
+  assert.deepEqual([...hold.armed], ["grandchild", "transferred"]);
 });
 
 test("a failed native close is reported after attempting the other released pins", async () => {

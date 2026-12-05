@@ -1,8 +1,11 @@
 import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { handleSnapshot, inspectOwnerHandleCandidates, PackagedImageQueryError } from "./packaged-protocol.mjs";
 import { verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
+
+const PROCESS_DUP_HANDLE = 0x0040;
 
 export function imagePathChain(image) {
   image = path.win32.normalize(image);
@@ -43,6 +46,30 @@ export function observeMappedImage(native, leaf, pin, pid, createdNotBefore, cre
     if (native.wait(handle, 0) !== 258) throw new Error("Process exited during mapped-image query");
     return { pid, createdAt: createdAt.toString(), status, creatorBound, ...(status === 0 ? { identity: leaf.identity } : {}) };
   } finally { native.close(handle); }
+}
+
+export function lifetimeFixtureTargets(native, records, challengedHandles, heldRoles) {
+  return heldRoles.map((role) => {
+    const pin = records.find((record) => record.role === role);
+    const handle = challengedHandles.get(role);
+    if (!pin || handle === undefined) throw new Error(`Missing challenged lifetime ${role} handle`);
+    if (handle !== pin.handle && (!native.sameProcess(handle, pin.handle)
+      || native.pid(handle) !== pin.pid || native.creationTime(handle).toString() !== pin.createdAt)) {
+      throw new Error(`Challenged lifetime ${role} handle does not match its retained pin`);
+    }
+    return { pin, handle };
+  });
+}
+
+export async function armLifetimeHold(hold, targets, writeHold, readParked) {
+  // Park the grandchild first, while the parent can still report an early exit.
+  for (const { pin, handle } of [...targets].reverse()) {
+    const nonce = randomUUID();
+    await writeHold(pin.pid, nonce, hold.duplicateInto(handle));
+    const parked = await readParked(pin.pid);
+    if (parked.pid !== pin.pid || parked.nonce !== nonce) throw new Error("Mismatched lifetime hold acknowledgement");
+    hold.armed.add(pin.handle);
+  }
 }
 
 // This observer has no lifetime job: otherwise killing the measured main could
@@ -184,7 +211,8 @@ export function openPackagedObserver(executable, suppliedPins) {
       if (!getImage(handle, 0, image, length)) throw new PackagedImageQueryError(createdAt, lastError());
       return { createdAt, imagePath: realpathSync(image.toString("utf16le", 0, length[0] * 2)) };
     },
-    open: (rights, inherit, pid) => open(rights | 0x450, inherit, pid),
+    // Preserve the observer's PID open rights, including duplication access for challenged fixtures.
+    open: (rights, inherit, pid) => open(rights | 0x410 | PROCESS_DUP_HANDLE, inherit, pid),
     wait: kernel.func("uint32_t __stdcall WaitForSingleObject(void *, uint32_t)"),
     pid(handle) {
       const value = getPid(handle);
