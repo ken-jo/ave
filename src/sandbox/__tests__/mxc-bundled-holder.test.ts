@@ -404,13 +404,18 @@ describe("executable rule", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
-  it.each(["en", "ko"] as const)("explains the Windows user-folder case in %s", async (locale) => {
+  it.each([
+    ["en", /open project folder.*%APPDATA%\\npm/u],
+    ["ko", /열린 프로젝트 폴더.*%APPDATA%\\npm/u],
+  ] as const)("explains the Windows workspace executable refusal in %s", async (locale, detail) => {
     const previous = getLocale();
     try {
       setLocale(locale);
-      await expect(spawnMxcBundledHolder(input({ command: "D:\\work\\tool.exe" }))).rejects.toMatchObject({
-        code: "executable-not-admissible", message: expect.stringContaining(String.raw`%APPDATA%\npm`),
-      });
+      const refusal = await spawnMxcBundledHolder(input({ command: "D:\\work\\tool.exe" })).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(MxcExecutableNotAdmissibleError);
+      expect((refusal as { code: string }).code).toBe("executable-not-admissible");
+      expect((refusal as Error).message).toMatch(detail);
+      expect((refusal as Error).message.endsWith("(executable-not-admissible)")).toBe(true);
       expect(state.spawn).not.toHaveBeenCalled();
     } finally {
       setLocale(previous);
