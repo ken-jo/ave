@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { isLinuxSocketFilterActive } from "../../permissions/asrt-sandbox.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { isLinuxSocketFilterProven } from "../../permissions/mxc-linux.js";
 import {
   _setDocumentEngineAppCandidatesForTest,
   getDocumentEngineInstallationState,
@@ -11,7 +12,9 @@ import {
   installDocumentEngine,
 } from "../document-engine-installation.js";
 
-vi.mock("../../permissions/asrt-sandbox.js", () => ({ isLinuxSocketFilterActive: vi.fn() }));
+vi.mock("../../permissions/mxc-linux.js", () => ({ isLinuxSocketFilterProven: vi.fn() }));
+
+withSourceHostResources();
 
 const HOST_PLATFORM = process.platform;
 let home: string;
@@ -26,7 +29,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   setProcessPlatform(HOST_PLATFORM);
-  vi.mocked(isLinuxSocketFilterActive).mockReset();
+  vi.mocked(isLinuxSocketFilterProven).mockReset();
   _setDocumentEngineAppCandidatesForTest(undefined);
   if (previousHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousHome;
@@ -44,7 +47,7 @@ describe("document engine platform support", () => {
 
   it("reports app-missing on Linux with a passing boot proof and refuses the extension install", async () => {
     setProcessPlatform("linux");
-    vi.mocked(isLinuxSocketFilterActive).mockReturnValue(true);
+    vi.mocked(isLinuxSocketFilterProven).mockReturnValue(true);
     expect((await getDocumentEngineInstallationState()).phase).toBe("app-missing");
     expect(await getVerifiedDocumentEngineInstallation(new AbortController().signal)).toBeNull();
     await expect(installDocumentEngine(() => {}, new AbortController().signal))
@@ -53,7 +56,7 @@ describe("document engine platform support", () => {
 
   it("reports unsupported on Linux without a boot proof even when the app is missing", async () => {
     setProcessPlatform("linux");
-    vi.mocked(isLinuxSocketFilterActive).mockReturnValue(false);
+    vi.mocked(isLinuxSocketFilterProven).mockReturnValue(false);
     expect(await getDocumentEngineInstallationState()).toMatchObject({
       phase: "unsupported", error: "linux-socket-filter-unavailable",
     });

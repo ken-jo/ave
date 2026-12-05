@@ -1434,7 +1434,6 @@ interface LinuxSocketFilterProof {
   path: string;
   identity: string;
 }
-let linuxSocketFilterProof: LinuxSocketFilterProof | undefined;
 let sandboxInitializationPending = false;
 let sandboxResetPending: Promise<void> | undefined;
 // Set with `active` when extensions run in containers and the wrap is only the egress proxy (and, on macOS, the
@@ -1445,15 +1444,6 @@ let holderConfinementIsExternal = false;
 // Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a spawn path asks isShellSandboxActive or isPluginWorkerConfinementActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
 export function isAsrtSandboxActive(): boolean {
   return active;
-}
-
-/** The Linux wrapper's boot proof applies only to the helper it verified. */
-export function isLinuxSocketFilterActive(): boolean {
-  const proof = linuxSocketFilterProof;
-  if (process.platform !== "linux" || !active || proof === undefined) return false;
-  if (matchesLinuxSocketFilterProof(proof, loadedSandboxManagerForRelease?.getConfig()?.seccomp?.applyPath)) return true;
-  linuxSocketFilterProof = undefined;
-  return false;
 }
 
 function matchesLinuxSocketFilterProof(proof: LinuxSocketFilterProof, configuredHelper: string | undefined): boolean {
@@ -3232,7 +3222,7 @@ function executeAsrtRuntimeProbe(
 async function verifyAsrtRuntime(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>>,
   configuredHelper: string | undefined,
-): Promise<LinuxSocketFilterProof | undefined> {
+): Promise<void> {
   if (process.platform !== "linux" && process.platform !== "darwin") return;
   const RuntimeProbeError = process.platform === "darwin" ? AsrtMacRuntimeProbeError : AsrtLinuxRuntimeProbeError;
   let proof: LinuxSocketFilterProof | undefined;
@@ -3294,7 +3284,6 @@ async function verifyAsrtRuntime(
     }
   }
   requireCurrentHelper();
-  return proof;
 }
 
 // srt-win's crash recovery at initialize (carried patch part 13): what a previous session that never released its ACEs (a crash, a kill, a failed
@@ -3375,7 +3364,6 @@ async function discardFailedAsrtInitialization(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>> | undefined,
 ): Promise<void> {
   active = false;
-  linuxSocketFilterProof = undefined;
   loadedSandboxManagerForRelease = undefined;
   containerOnlyConfig = undefined;
   holderConfinementIsExternal = false;
@@ -3525,7 +3513,6 @@ async function initializeSandboxRuntime(
     windowsLiveGrants: new Map(), windowsLiveGrantCount: 0, windowsLiveGrantRevision: 0, windowsWrapDenyRead: new Set(), windowsWrapDenyWrite: new Map(), windowsPendingWrapDenies: new Set(), windowsDenyRevision: 0 };
   const session = sandboxSession;
   let fullConfig: SandboxRuntimeConfig;
-  let socketFilterProof: LinuxSocketFilterProof | undefined;
   let protectedRows: ProtectedRowLedger | undefined;
   windowsProfileReadDenyWarnings.clear();
   windowsReadDenyWarnings.clear();
@@ -3585,7 +3572,7 @@ async function initializeSandboxRuntime(
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
     // A host may reject a configured profile even when every dependency exists. Publish activity only after a real confined workload starts.
-    socketFilterProof = await verifyAsrtRuntime(SandboxManager, fullConfig.seccomp?.applyPath);
+    await verifyAsrtRuntime(SandboxManager, fullConfig.seccomp?.applyPath);
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
     refreshTailnetPortDenies(SandboxManager);
@@ -3599,7 +3586,6 @@ async function initializeSandboxRuntime(
     ? initialSettings.windows?.externalConfinement === true
     : (process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform);
   loadedSandboxManagerForRelease = SandboxManager;
-  linuxSocketFilterProof = socketFilterProof;
   active = true;
   const isCurrent = (): boolean => active && sandboxSession === session;
   if (!backgroundInitialization) return { isCurrent };
@@ -4590,7 +4576,6 @@ export function resetAsrtSandbox(): Promise<void> {
 async function resetSandboxRuntime(): Promise<void> {
   // The host owns the processes. Their invocation release, after termination, still owns bare-layout cleanup even if the runtime is reset first.
   active = false;
-  linuxSocketFilterProof = undefined;
   loadedSandboxManagerForRelease = undefined;
   holderConfinementIsExternal = false;
   const containerOnly = containerOnlyConfig !== undefined;

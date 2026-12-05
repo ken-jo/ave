@@ -21,12 +21,12 @@ import { spawnLinuxOfflineHolder, spawnMxcBundledHolder } from "../../sandbox/wr
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
-import { initializeAsrtSandbox, isLinuxSocketFilterActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "../mxc-launcher.js";
-import { _runLinuxCanaryForTest as runCanary, buildBubblewrapShellRequest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
+import { _runLinuxCanaryForTest as runCanary, buildBubblewrapShellRequest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport, isLinuxSocketFilterProven, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
 import { LINUX_RAW_IP_PROBER, primaryIpv4 } from "../mxc-linux-raw-ip.js";
 import { startMxcLinuxShell } from "../../sandbox/linux-container-shell.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
@@ -223,11 +223,12 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
       await checkHost();
 
       await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
-      expect(isLinuxSocketFilterActive()).toBe(true);
       setPluginWorkerConfinementRequestedAtBoot(true);
       const { route, support } = await detectHostMxcLinuxHolderSupport(resources);
       if (route === undefined) throw new Error(`Linux holder canary did not publish a route: ${JSON.stringify(support)}`);
       setProvenLinuxHolderRoute(route);
+      setShellSandboxRequestedAtBoot(false);
+      expect(isLinuxSocketFilterProven()).toBe(true);
 
       const holder = await spawnMxcBundledHolder({
         command: python, args, label: "test:office-pipe-holder", baseEnv: { PATH: "/usr/bin:/bin" }, holderEnv: {},
@@ -245,6 +246,8 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
         await holder.release();
       }
 
+      setPluginWorkerConfinementRequestedAtBoot(false);
+      expect(isLinuxSocketFilterProven()).toBe(true);
       const offline = await spawnLinuxOfflineHolder({
         command: python, args, label: "test:office-pipe-offline", baseEnv: { PATH: "/usr/bin:/bin" },
         signal: context.signal,
@@ -259,6 +262,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
         await offline.release();
       }
 
+      setShellSandboxRequestedAtBoot(true);
       const { launch } = await prepare([python, ...args].map(quote).join(" "));
       expect(await run(launch)).toMatchObject({ code: 0, rejected: false, stdout: "socket:EPERM\n" });
       await checkHost();

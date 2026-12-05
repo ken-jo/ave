@@ -110,7 +110,7 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
   async function expectShellSocketRefusal(ave: AveProcess) {
     const scratch = join(temp, "canary-runtime");
     mkdirSync(scratch);
-    await expect(ave._runLinuxCanaryForTest(scratch, { launcher: "/fixture/launcher", helper: "/bin/sh", env: {} }))
+    await expect(ave._runLinuxCanaryForTest(scratch, { launcher: "/fixture/launcher", helper: "/bin/sh", env: {}, validate: () => {} }))
       .resolves.toEqual({ state: "shell-socket-unavailable" });
     expect(readdirSync(scratch)).toEqual([]);
     rmdirSync(scratch);
