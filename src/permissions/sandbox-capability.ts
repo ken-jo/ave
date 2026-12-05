@@ -784,7 +784,7 @@ export function resolveReviewerSandboxCapability(
     if (active.kind === "asrt") {
       return {
         ...active,
-        reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "is wrapped"} — ${active.reason}`,
+        reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "ASRT-wrapped"} — ${active.reason}`,
       };
     }
   }
@@ -809,7 +809,7 @@ export function resolveReviewerSandboxCapability(
     if (active.kind === "asrt") {
       return {
         ...active,
-        reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "is wrapped"} — ${active.reason}`,
+        reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "ASRT-wrapped"} — ${active.reason}`,
       };
     }
   }

@@ -65,3 +65,31 @@ describe("Linux read-deny glob expansion", () => {
     }
   });
 });
+
+it("matches the source glob walker steps and masks on anchored names and re-exposed roots", async () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "ave-glob-parity-"));
+  try {
+    const anchor = join(root, "root[1]");
+    const nested = join(anchor, "a", "secrets");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "key"), "");
+    symlinkSync(nested, join(anchor, "secrets"), "dir");
+    const original = await vi.importActual<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js")>(
+      "@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js",
+    );
+    const vendored = await import("../linux-read-deny-glob.js");
+    for (const tail of ["**/secrets/**", "**/secrets/k?y", "a/sec[rs]ets/*"]) {
+      const pattern = `${anchor}/${tail}`;
+      const expectedUnread = new Set<string>();
+      const actualUnread = new Set<string>();
+      const expected = original.expandReadDenyGlobLinuxSteps(pattern, [nested], expectedUnread, { anchor });
+      const actual = vendored.expandReadDenyGlobLinuxSteps(pattern, [nested], actualUnread, { anchor });
+      let next = expected.next();
+      for (; !next.done; next = expected.next()) expect(actual.next()).toEqual(next);
+      expect(actual.next()).toEqual(next);
+      expect(actualUnread).toEqual(expectedUnread);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

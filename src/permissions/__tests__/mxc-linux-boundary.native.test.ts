@@ -18,6 +18,7 @@ import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
@@ -426,6 +427,40 @@ print('socket-controls')
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toBe("socket-controls\n");
     expect(connections).toBe(0);
+  });
+
+  it("refuses a reserved host port directly and through the relay", async () => {
+    let hostConnections = 0;
+    const port = await listen(createServer(socket => { hostConnections++; socket.destroy(); }));
+    const control = connect(port, "127.0.0.1");
+    await once(control, "connect");
+    control.destroy();
+    await vi.waitFor(() => expect(hostConnections).toBe(1));
+    const release = reserveTailnetListenerPort(port);
+    const ask = vi.fn(async () => true);
+    startEgressRelayService({ ask });
+    try {
+      const direct = `
+import socket
+for address in ("127.0.0.1", "10.0.2.2"):
+    try: socket.create_connection((address, ${port}), .25)
+    except OSError: pass
+    else: raise AssertionError("reserved port reached directly")
+`;
+      const { launch } = await prepare([
+        "set -e",
+        `python3 -c ${quote(direct)}`,
+        `if curl -fsS --max-time 3 http://tailnet-check.example:${port}/; then exit 41; fi`,
+        "printf reserved-port-refused",
+      ].join("\n"));
+      const result = await run(launch);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe("reserved-port-refused");
+      expect(hostConnections).toBe(1);
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
   });
 
   it("SN-N1 hides the account's socket directory, another holder's files included, from a shell that reads the temporary directory", async () => {

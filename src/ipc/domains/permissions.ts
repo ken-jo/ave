@@ -365,7 +365,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     // confinement is against the host only: every confined process runs as the one `srt-sandbox` account, so plugins are not isolated from each other there (owner decision 2026-10-10, plugin-hostapi-protocol-migration.md §9.8 A2).
     const potentialReason =
       platform === "darwin" || platform === "linux"
-        ? "Shell commands run in individual containers when the launch route is proven"
+        ? "Shell commands and extensions use individual containers when their routes are proven"
           : platform === "win32"
             ? "Agent shell commands run each in its own Microsoft Execution Containers container where Windows offers it (filesystem, process and network confined; no admin install). ASRT (srt-win) confines plugin processes' filesystem access and network egress against the host after a one-time admin install; every confined plugin runs as one shared sandbox account, so plugins are not isolated from each other"
             : "OS sandbox is fail-closed on this platform; tools run unconfined";

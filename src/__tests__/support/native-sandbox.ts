@@ -17,3 +17,86 @@ export async function initializeRequiredSandbox(
   await initializeAsrtSandbox(...args);
   if (!isAsrtSandboxActive()) throw new Error("Native sandbox enforcement is required");
 }
+
+/** Establish the same measured POSIX shell route the boot gate consumes. */
+export async function detectNativePosixShellSupport() {
+  const platform = process.platform;
+  if (platform !== "darwin" && platform !== "linux") throw new Error("A POSIX container fixture requires macOS or Linux");
+  const { registerSourceHostResources } = await import("./source-host-resources.js");
+  registerSourceHostResources();
+  const { getHostResources } = await import("../../main/host-resources.js");
+  const { establishMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
+  establishMxcRuntimeRoot();
+  const support = platform === "linux"
+    ? await (await import("../../permissions/mxc-linux.js")).detectHostMxcLinuxShellSupport(getHostResources())
+    : await (await import("../../permissions/mxc-macos.js")).detectHostMxcMacShellSupport(getHostResources());
+  return { platform, support };
+}
+
+export async function initializeRequiredPosixShell(...args: Parameters<typeof initializeAsrtSandbox>): Promise<void> {
+  const { platform, support } = await detectNativePosixShellSupport();
+  if (support.state !== "available") throw new Error(`Native shell detector refused the route: ${JSON.stringify(support)}`);
+  const [settings, ask, monitor, signal] = args;
+  await initializeRequiredSandbox(settings, ask ?? (async () => false), monitor, signal);
+  const { posixContainerOnlyCapability, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } =
+    await import("../../permissions/sandbox-capability.js");
+  setShellSandboxRequestedAtBoot(true);
+  setContainerShellSubstrate(platform, support);
+  setActiveSandboxCapability(posixContainerOnlyCapability(platform));
+}
+
+/** Start a native container with the test-only supervisor authorization boundary. */
+export async function runNativePosixShell(input: {
+  readonly cwd: string;
+  readonly command: string;
+  readonly toolUseId?: string;
+  readonly writeRoots?: readonly string[];
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly beforeStart?: () => void;
+}) {
+  const { createContainedShellLifecycle } = await import("../../tools/contained-shell-lifecycle.js");
+  const { openEgressInvocation } = await import("../../permissions/egress-invocations.js");
+  const { createSandboxProcessHome } = await import("../../permissions/sandbox-process-home.js");
+  const { getBuiltinShellReadPolicy, annotateWithSandboxViolations } = await import("../../permissions/asrt-sandbox.js");
+  const { getPolicyHome } = await import("../../shared/policy-home.js");
+  const { TOOL_TIMEOUT_POLICY } = await import("../../shared/tool-timeout-policy.js");
+  const { prepareMxcPosixShellLaunch } = await import("../../tools/mxc-posix-shell-launch.js");
+  const { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease } = await import("./mxc-shell-supervisor-native.js");
+  const lifecycle = createContainedShellLifecycle();
+  const invocation = openEgressInvocation({
+    kind: "shell", toolName: "bash", toolUseId: input.toolUseId, requiresListener: true,
+    context: { sessionId: undefined, workspaceRoot: input.cwd, approvalSurface: "unavailable" },
+  });
+  lifecycle.onRevoke(invocation.release);
+  const execution = async () => {
+    const home = createSandboxProcessHome();
+    lifecycle.defer(home.cleanup);
+    const allowWrite = [...(input.writeRoots ?? [input.cwd]), home.path];
+    const reads = getBuiltinShellReadPolicy([input.cwd, ...allowWrite], getPolicyHome(), home.path);
+    const launch = await prepareMxcPosixShellLaunch({
+      cwd: input.cwd, commandLine: input.command, egressToken: invocation.token,
+      allowWrite, allowRead: reads.allowRead, denyRead: reads.denyRead, floorPierces: reads.floorPierces,
+      timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...home.env, ...input.environment },
+    }, lifecycle);
+    input.beforeStart?.();
+    const { child, completion } = launch.start("test:posix-boundary", authorizeNativeFixtureGrant, authorizeNativeFixtureRelease);
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (part: string) => { stdout += part; });
+    child.stderr.setEncoding("utf8").on("data", (part: string) => { stderr += part; });
+    const result = await completion;
+    if (result.cleanupUnverified) throw new Error("Could not verify native container release");
+    const notice = "cleanupNotice" in result ? result.cleanupNotice : undefined;
+    const notices = [...reads.policyNotices, ...(notice === undefined ? [] : [notice])];
+    const output = await annotateWithSandboxViolations(invocation.token, `${stdout}\n${stderr}`, input.command, notices);
+    return { status: result.code, stdout, stderr, output };
+  };
+  const [outcome] = await Promise.allSettled([execution()]);
+  const failures = await lifecycle.dispose();
+  if (failures.length > 0) {
+    throw new AggregateError(outcome.status === "rejected" ? [outcome.reason, ...failures] : failures, "Native fixture cleanup failed");
+  }
+  if (outcome.status === "rejected") throw outcome.reason;
+  return outcome.value;
+}

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as asrtSandbox from "../asrt-sandbox.js";
 
 import {
+  _setListenerQuarantineForTest,
   canonicalDestinationHost,
   InvocationProxySocketLimitError,
   MAX_RETAINABLE_PROXY_SOCKETS,
@@ -400,4 +401,28 @@ describe("openInvocationProxyListener", () => {
       s.on("error", reject);
     })).rejects.toThrow();
   });
+});
+
+it("drops late clients and releases a quarantined port when its timer expires", async () => {
+  const proxy = await openInvocationProxyListener({ upstream: () => undefined, retainPort: () => "quarantine" });
+  vi.useFakeTimers();
+  _setListenerQuarantineForTest(25);
+  try {
+    await proxy.close();
+    const socket = net.connect(proxy.port, "127.0.0.1");
+    const closed = new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.once("close", () => resolve());
+    });
+    await closed;
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(new Promise<number | undefined>((resolve) => {
+      const next = net.connect(proxy.port, "127.0.0.1");
+      next.once("error", (error: NodeJS.ErrnoException) => resolve(error.code === "ECONNREFUSED" ? 0 : undefined));
+      next.once("connect", () => { next.destroy(); resolve(undefined); });
+    })).resolves.toBe(0);
+  } finally {
+    _setListenerQuarantineForTest(undefined);
+    vi.useRealTimers();
+  }
 });

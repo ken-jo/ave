@@ -2824,13 +2824,13 @@ identities. This boundary is covered by
 
 ## OS Execution Sandbox And Plugin Workers
 
-The OS execution sandbox is backed by
-`@anthropic-ai/sandbox-runtime` (ASRT). The active sandbox capability is
-published as `kind: "asrt"` with explicit `confines` dimensions. macOS and
-Linux ASRT substrates provide filesystem, process, and network confinement.
-Windows srt-win provides filesystem and network confinement but no process
-confinement, so shell/process relaxation must remain stricter than filesystem
-or network-bearing tool relaxation.
+On macOS and Linux, boot checks the requested shell and extension routes
+before starting the invocation egress relay. Each proven shell or holder runs
+in its own container. The relay can serve one proven scope while the other
+scope remains unavailable and follows its existing approval floor. The
+process-wide relay status carries zero confinement dimensions. Shell plans
+and live holder evidence supply confinement for individual invocations.
+Windows retains its separate container and account plans.
 
 `features.osToolSandbox` defaults to `true` on macOS, Linux and Windows.
 An explicit stored value is preserved. Plugin confinement remains independently opt-in.
@@ -2994,21 +2994,11 @@ the invocation by such processes; these temporal and failed-cleanup risks are
 defined by the
 [same policy](permission-policy-design.md#os-shell-sandbox-policy).
 
-Two ASRT 0.0.80 rules shape what a confined command can do:
+Linux containers use a pinned seccomp helper and a native launch canary.
+The shell and holder launchers recheck helper identity and the final socket
+directory mask before starting a process. The Windows account backend
+applies its own filesystem ranking:
 
-- Linux: a sandboxed command cannot create a user namespace or a mount
-  namespace of its own. The seccomp helper refuses those calls. Where the
-  helper is not in the chain, bubblewrap 0.8 or later is passed
-  `--disable-userns`. The helper is out of the chain whenever a plugin's own
-  socket directory is registered, because that turns on `allowAllUnixSockets`. So
-  anything that sandboxes itself that way fails inside Ave's sandbox:
-  Chromium's or Electron's namespace sandbox, rootless podman or buildah, a
-  nested bubblewrap, `unshare -U`. Plugin workers are not affected, because
-  they run as Node through `ELECTRON_RUN_AS_NODE` and start no Chromium
-  sandbox. Ave does not set `allowNestedUserNamespaces`. The wrap hardener
-  (`linux-sandbox-wrap.ts`) accepts only the bubblewrap options its arity table
-  lists. `linux-sandbox-wrap.test.ts` fails when the installed wrapper gains an
-  option the table does not list.
 - Windows: ASRT ranks the filesystem lists in JavaScript before `srt-win` sees
   them. A write grant at or beneath a `denyWrite` path is handed to `srt-win`
   as a read grant, and a grant at or beneath a `credentials.files` entry is
@@ -3073,11 +3063,10 @@ A native-executable child has no such worker.
 
 Isolation between plugins is a macOS and Linux property. On macOS each holder
 of plugin-owned code reads `/` minus the read floor, which denies the Ave home
-and re-allows only the plugin's own directories. On Linux every wrap of
-plugin-owned code — plugin child, delegated worker, bundled hook, bundled MCP
-stdio server — refuses the plugin roots (`<AVE_HOME>/plugins`,
+and re-allows only the plugin's own directories. On Linux an extension
+container refuses the plugin roots (`<AVE_HOME>/plugins`,
 `<AVE_HOME>/agent-plugin-data`, `<AVE_HOME>/packages/agent-plugin`) and
-re-allows only its own directories (`PerCommandFilesystem.denyPluginsRoot`).
+re-allows only its own directories.
 On Windows every confined process, every plugin included, runs as the one
 `srt-sandbox` account: the sandbox confines plugins against the host as
 configured, not against each other. A plugin child and a delegated worker each
@@ -3133,7 +3122,7 @@ foreground plugin effect-boundary may replace a pre-exec ask only when
 `isActiveSandboxFilesystemContainedForPluginEffects(tool)` returns true for
 that exact tool. A process-global "sandbox active" signal is not sufficient.
 The plugin effect provider requires a host-owned `Tool.workerId` and a matching
-`pluginId/workerId` that the main process currently tracks as ASRT-wrapped.
+`pluginId/workerId` that the main process tracks with a completed worker handshake on a proven route.
 Ordinary in-process plugin tools, degraded hosts, and sandbox-off hosts keep
 the known-safe pre-exec ask path.
 
@@ -3145,45 +3134,19 @@ category and the operation minimum. A registered category can raise inferred ris
 but cannot lower it. Command reads require active filesystem containment;
 validated ordinary read hints without commands retain their existing read lane.
 
-Every ASRT wrap carries an egress token as its `commandId`
-(`src/permissions/egress-invocations.ts`): one per Bash or PowerShell tool
-call and one per confined plugin process — plugin child, worker, bundled hook, bundled
-MCP stdio server. The token is 16 random bytes, maps to its owner only while
-the process lives, and is never written down. ASRT records each proxy refusal
-under it; the deny monitor (`src/permissions/egress-deny-monitor.ts`),
-subscribed at boot before the proxy starts, turns each
-`deny network-outbound` (or `http-request`, `socks-tunnel`) line into one
-sandbox audit row with an `egress_attempted, blocked: true` event and the
-owner's identity, or `unattributed` for a key no live invocation holds. A
-proxy deny line of an unexpected shape (ASRT's `malformed host` refusals keep
-whatever host the process sent) still becomes a row, with the remainder as its
-host, no port and the reason `unparsed deny line`. Host, method, URL and
-reason are DLP-masked, since the confined process chooses them; rows are
-neither sampled nor dropped, so their volume is bounded only by the refused
-process's connection rate and lifetime. The shell tools append ASRT's
-`<sandbox_violations>` block to their output so the model reads why a host
-failed, and Settings → Permissions → Network lists the last 24 hours of
-refusals from that audit channel.
+Every contained shell or extension holds an invocation egress lease.
+The relay records each refusal against the lease and the boot subscriber turns
+that record into a masked audit row. The shell appends attributed relay
+refusals to its output in a `<sandbox_violations>` block. Settings also shows
+those refusals in Network. The token is a label. The connection channel
+identifies the owning invocation.
 
-The token is a label; what identifies an invocation to the policy is the
-channel its connections arrive on (`src/permissions/egress-identity.ts`). On
-macOS and Linux every wrap first opens its own proxy front end (a macOS holder
-instead egresses only through its own relay lease)
-(`SandboxManager.openInvocationListener`, part 3 of the carried 0.0.80 bun
-patch): a loopback port that the wrap's Seatbelt profile alone may reach, or a
-socket path bound into that wrap's bwrap in place of the shared bridge socket.
-A connection that arrives there reaches the ask callback with
-`identity: "listener"`, and the callback (`src/permissions/egress-ask.ts`)
-denies anything that did not, so a token read off another process opens
-nothing. On Linux every lane socket and every proxy backend socket lives in
-one private 0700 directory, and each wrap mounts a tmpfs over that directory
-and binds back only its own lane socket, so no wrap can see another's socket
-even when `allowAllUnixSockets` lifts the AF_UNIX block (as registering a
-plugin socket directory does). On macOS `allowAllUnixSockets` would expose the
-shared bridge socket, so while it is set shell and extension identity is
-`shared`. The proxy refuses a destination that is a proxy front end's port on
-this host, so one invocation cannot hop onto another's listener. The
-callback is asked in two phases (part 5 of the patch). The name phase comes
+macOS and Linux give each container its own proxy endpoint. The macOS
+profile pins the shell's loopback endpoint. Linux mounts back only the
+container's own socket beneath the account-wide socket directory mask.
+The relay refuses a connection to another invocation endpoint and a
+reserved Tailnet listener port. Reserving a port closes tunnels already
+open to it. The relay asks for a decision in two phases. The name phase comes
 before anything is resolved or routed, so every refusal the name alone
 decides (unattributed, a worker off its list, asks off, nobody to ask, a
 reserved literal) costs no DNS query and no proxy lookup: the
@@ -3237,11 +3200,7 @@ meaning. Only the raw complete value `*`, without surrounding whitespace,
 bypasses everything, not a `*` token in a longer list. Entries do not support
 `host:port`; IPv6 entries are unbracketed.
 This host's own destinations remain direct under the separate local-routing
-policy. Because a PAC script can answer
-differently per destination and with a fallback list, the carried patch's
-part 4 replaces ASRT's single static `parentProxy` with a route hook
-(`SandboxManager.setParentProxyRouter`, implemented in
-`src/permissions/upstream-proxy.ts`): asked once per destination decision
+policy. The upstream router is asked once per destination decision
 with the canonical host, port and scheme, after the name phase and before
 the resolved phase; every
 answered route is judged as above (a pinned name goes as its vetted literal,
@@ -3271,18 +3230,10 @@ routes under the current generation; an allowed decision is reused only for
 the same destination class, and a changed class is asked again. A denial
 remains final, and repeated configuration churn fails closed. Changes apply
 without a restart and no tunnel outlives the setting that routed it.
-Sandboxed processes see only Ave's per-invocation proxy in their
-environment, never the upstream or its credentials. An ended
-invocation's macOS port stays bound, refusing connections, for 30 minutes,
-longer while its process group still runs, and its number is never reused. A wrap with `network.allowLocalBinding` is
-refused, and Ave never sets it. The macOS profile also denies process-info on other processes and
-the `kern.procargs` sysctls, and each non-PTY wrap starts in its own session
-(node-pty already starts one), so a sandboxed process cannot read another
-process's environment.
-Every rule of the macOS profile folds the `subpath` and `literal` filters that
-share a parent directory into one regex for that parent. The regex matches the
-same paths, and sandbox-exec, which compiles the profile on every wrap, compiles
-it several times faster.
+Sandboxed processes see only Ave's per-invocation proxy in their environment.
+The upstream and its credentials stay on the host. If a macOS invocation's
+profile may still authorize its relay port after use, that port keeps refusing
+new connections until its quarantine ends.
 
 To regenerate `patches/@anthropic-ai%2Fsandbox-runtime@0.0.80.patch`, save its
 explanatory preamble (everything before the first `diff --git`) and run
@@ -3296,7 +3247,7 @@ clean checkout with the revised manifest, lockfile and patch, run
 `diff -r <saved-dist> node_modules/@anthropic-ai/sandbox-runtime/dist`;
 no differences prove the patch reproduces the edited distribution.
 
-ASRT runs non-strict with an empty `allowedDomains`, so the callback decides
+The boot relay starts with no shared allow list, so the callback decides
 every connection: a plugin worker reaches its own extension's declared
 domains and the configured model endpoints, nothing else, and is never asked;
 a Bash or PowerShell call reaches a host a grant covers, and otherwise
@@ -3778,8 +3729,7 @@ directory and no per-login runtime directory. This is deliberate. A mask can onl
 be written for a name that every process of the account agrees on before any
 socket exists, and a second name would be one that earlier launches never
 masked. The cost is availability: while the name is held, Linux container
-starts, sandbox-runtime launches and socket placement refuse, and they work
-again once the name is free. A name that disappears while it is being claimed is
+starts and socket placement refuse until the name is free. A name that disappears while it is being claimed is
 claimed again, three times at most. The directory is never removed.
 
 **Every launch proves the mask.** Boot tries to establish the directory and goes
@@ -3799,12 +3749,6 @@ will actually be mounted, or refuses that launch alone:
   replayed: after any bind at or above the directory a tmpfs at or above it
   follows, the launch's own socket is a read-only bind made after that mask, and
   nothing is mounted at or above the directory afterwards.
-- A sandbox-runtime launch (worker, terminal, tool, and a stdio server outside
-  the container route) establishes it before it opens anything. The Linux
-  backend mounts nothing for a read deny whose target is absent, so the
-  configuration naming the directory is not the proof: the generated mounts
-  are. The last mount at or above the directory must be a tmpfs and nothing may
-  be mounted beneath it.
 
 A process that finds the directory replaced places no further socket there,
 because containers it started earlier mask the original; it still masks the

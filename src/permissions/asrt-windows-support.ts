@@ -58,6 +58,7 @@ interface AsrtWindowsAclDependencies {
 }
 
 function resolveAsrtPackageRoot(): string {
+  if (process.platform !== "win32") throw new Error("Windows runtime package resolution requires Windows");
   const require = createRequire(import.meta.url);
   return dirname(require.resolve("@anthropic-ai/sandbox-runtime/package.json"));
 }
@@ -67,6 +68,7 @@ async function loadSrtWin(runtime?: typeof import("@anthropic-ai/sandbox-runtime
   mod: typeof import("@anthropic-ai/sandbox-runtime");
   srtWin: SrtWinSpawn;
 }> {
+  if (process.platform !== "win32") throw new Error("The Windows account runtime requires Windows");
   const mod = runtime ?? await import("@anthropic-ai/sandbox-runtime");
   const srtWin = mod.resolveSrtWin({ path: prepareSrtWinExecutable(getVendoredSrtWinExePath()) });
   return { mod, srtWin };

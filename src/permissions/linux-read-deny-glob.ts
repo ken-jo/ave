@@ -76,7 +76,7 @@ interface GlobWalk {
  * '/x'); root-aware, since '/' + '/' is a prefix of nothing.
  */
 function isAtOrUnder(p: string, dir: string) {
-  return p === dir || p.startsWith(dir === "/" ? "/" : dir + "/");
+  return p === dir || p.startsWith(dir === "/" ? "/" : `${dir}/`);
 }
 /** The proper ancestors of an absolute POSIX path, nearest first, ending at '/'. */
 function* properAncestors(absolutePath: string) {
@@ -144,14 +144,14 @@ function globPositions(normalizedPattern: string, flags: string) {
     matchesDirectoryForm: (_positions: number[], _name: string, spelled: string) =>
       directoryRegex?.test(spelled) === true,
   };
-  type GlobState = { then: number | undefined } | { edges: { regex: RegExp; to: number | undefined }[] };
+  type GlobState = { nextState: number | undefined } | { edges: { regex: RegExp; to: number | undefined }[] };
   const states: GlobState[] = [];
   const star = globTokenToRegex({ kind: GlobTokenKind.Star });
   /** The automaton of one pattern, as the position it starts at. */
   const build = (pieces: GlobToken[]) => {
     const sources = pieces.map(globTokenToRegex);
     const memo = new Map<string, number>();
-    const globstar = (then: number | undefined) => states.push({ then }) - 1;
+    const globstar = (nextState: number | undefined) => states.push({ nextState }) - 1;
     /** The position of a component that starts at `pieces[i]`, after a
      *  `[^/]*` when `lead`. */
     const componentAt = (i: number, lead: boolean): number => {
@@ -159,10 +159,10 @@ function globPositions(normalizedPattern: string, flags: string) {
       const known = memo.get(key);
       if (known !== undefined) return known;
       if (!lead && pieces[i]?.kind === GlobTokenKind.GlobstarSlash) {
-        const state: { then: number | undefined } = { then: undefined };
+        const state: { nextState: number | undefined } = { nextState: undefined };
         const id = states.push(state) - 1;
         memo.set(key, id);
-        state.then = componentAt(i + 1, false);
+        state.nextState = componentAt(i + 1, false);
         return id;
       }
       if (!lead && pieces[i]?.kind === GlobTokenKind.Globstar && i === pieces.length - 1) {
@@ -205,8 +205,8 @@ function globPositions(normalizedPattern: string, flags: string) {
     };
     return componentAt(0, false);
   };
-  let starts;
-  let firstOfDirectoryForm;
+  let starts: number[];
+  let firstOfDirectoryForm: number;
   try {
     starts = [build(parseGlob(normalizedPattern))];
     firstOfDirectoryForm = states.length;
@@ -219,7 +219,7 @@ function globPositions(normalizedPattern: string, flags: string) {
     for (let p: number | undefined = position; p !== undefined && !into.has(p); ) {
       into.add(p);
       const state: GlobState = states[p];
-      p = "then" in state ? state.then : undefined;
+      p = "nextState" in state ? state.nextState : undefined;
     }
   };
   const sorted = (positions: Set<number>) => [...positions].sort((x, y) => x - y);
@@ -227,8 +227,8 @@ function globPositions(normalizedPattern: string, flags: string) {
     positions.some((p) => {
       if (p >= firstOfDirectoryForm !== ofDirectoryForm) return false;
       const state = states[p];
-      return "then" in state
-        ? state.then === undefined
+      return "nextState" in state
+        ? state.nextState === undefined
         : state.edges.some((e) => e.to === undefined && e.regex.test(name));
     });
   const start = new Set<number>();
@@ -240,7 +240,7 @@ function globPositions(normalizedPattern: string, flags: string) {
       const next = new Set<number>();
       for (const p of positions) {
         const state = states[p];
-        if ("then" in state) open(next, p);
+        if ("nextState" in state) open(next, p);
         else {
           for (const edge of state.edges) {
             if (edge.to !== undefined && edge.regex.test(name)) {
@@ -326,7 +326,7 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
       return call(real);
     } catch (first) {
       if (short === real) throw first;
-      let answer;
+      let answer: T;
       try {
         answer = call(short);
       } catch (second) {
@@ -452,7 +452,7 @@ function* walkGlobPatternSteps(globPath: string, opts: GlobWalkOptions): Steps<G
       walk.unlisted.push(dir);
       if (real !== dir) walk.realOf.set(dir, real);
     };
-    let entries;
+    let entries: GlobWalkEntry[];
     try {
       const known = listings.get(real);
       if (known instanceof Error) throw known;

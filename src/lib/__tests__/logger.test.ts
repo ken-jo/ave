@@ -265,8 +265,8 @@ describe("logger redaction (#1499 disk-persistence defense)", () => {
         AVE_LOG_FORMAT: undefined,
       }, { electronVersion: "32.0.0", defaultApp: mode === "packaged" ? null : true });
       const { bootstrapErrorForLog } = await import("../../main/bootstrap-error-log.js");
-      const { AsrtMacRuntimeProbeError } = await import("../../permissions/asrt-sandbox.js");
-      const error = new AsrtMacRuntimeProbeError("configured ASRT wrapper could not be prepared", { cause });
+      const { MxcProcessContractError } = await import("../../permissions/mxc-extension-errors.js");
+      const error = Object.assign(new MxcProcessContractError("The container could not be prepared", { cause }), { code: "container-contract" });
       createLogger("ave").error({ err: bootstrapErrorForLog(error) }, "bootstrap failed");
       const output = writes.join("");
       const record = JSON.parse(output) as { err: { type: string; message: string; stack: string; code: string }; msg: string };
@@ -274,10 +274,10 @@ describe("logger redaction (#1499 disk-persistence defense)", () => {
       expect(output.includes(syntheticToken)).toBe(false);
       expect(record.err.message.includes("[REDACTED:")).toBe(true);
       expect(record.err.stack.includes("[REDACTED:")).toBe(true);
-      expect(record.err.message.includes("configured ASRT wrapper could not be prepared")).toBe(true);
+      expect(record.err.message.includes("The container could not be prepared")).toBe(true);
       expect(record.err.stack.includes("nativePrepare")).toBe(true);
-      expect(record.err.code).toBe("asrt-macos-runtime-probe-failed");
-      expect(record.err.type).toBe("AsrtMacRuntimeProbeError");
+      expect(record.err.code).toBe("container-contract");
+      expect(record.err.type).toBe("MxcProcessContractError");
       expect(record.msg).toBe("bootstrap failed");
       expect(error.cause === cause).toBe(true);
       expect(cause.message.includes(syntheticToken)).toBe(true);

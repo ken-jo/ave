@@ -3164,6 +3164,7 @@ export async function initializeAsrtSandbox(
       // Per-launch policies own filesystem and egress enforcement. The relay starts with no shared egress grants.
       assertAveHomePrivacyForConfinement();
       admitFilesystemPolicy(settings);
+      // biome-ignore lint/correctness/useHookAtTopLevel: Establishes the host temp directory policy.
       useAppOwnedSandboxTempRoot();
       startupSignal?.throwIfAborted();
       const session = createSandboxSession();
@@ -4372,7 +4373,7 @@ export async function subscribeAsrtViolations(
   listener: (violations: readonly AsrtViolationRecord[]) => void,
 ): Promise<() => void> {
   const offRelay = subscribeEgressRelayViolations(listener);
-  if (process.platform === "darwin" || process.platform === "linux") {
+  if (process.platform !== "win32") {
     const unsubscribe = () => {
       posixViolationSubscriptions.delete(unsubscribe);
       offRelay();

@@ -325,22 +325,25 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       } else {
         let unsubscribeDenyMonitor: (() => void) | undefined;
         try {
-          const workerAllowlists = await buildWorkerEgressAllowlists();
-          const { setWorkerEgressAllowlists, createEgressAskRuntimeCallback } = await import(
-            "../../permissions/egress-runtime.js"
-          );
-          setWorkerEgressAllowlists(workerAllowlists);
-          const egressAskCallback = createEgressAskRuntimeCallback({
-            approvalGate: ctx.approvalGate,
-            permissionManager: ctx.permissionManager,
-            shellAskEnabled: () => settingsService.get("features")?.shellEgressAsk === true,
-          });
-          // Keep weakening flags unset; apply filesystem scope only at each wrap.
-          // Set the temp-root policy before the first wrap and sweep stale private homes before confined processes start, retaining this process's directories.
+          const prepareEgressAsk = async () => {
+            const workerAllowlists = await buildWorkerEgressAllowlists();
+            const { setWorkerEgressAllowlists, createEgressAskRuntimeCallback } = await import(
+              "../../permissions/egress-runtime.js"
+            );
+            setWorkerEgressAllowlists(workerAllowlists);
+            const egressAskCallback = createEgressAskRuntimeCallback({
+              approvalGate: ctx.approvalGate,
+              permissionManager: ctx.permissionManager,
+              shellAskEnabled: () => settingsService.get("features")?.shellEgressAsk === true,
+            });
+            return { workerAllowlists, egressAskCallback };
+          };
+          const windowsEgress = process.platform === "win32" ? await prepareEgressAsk() : undefined;
+          // Sweep old private homes before canaries or launches can acquire their own directories.
           await sweepSandboxPrivateRoots();
-          // Create both roots before any wrap; Linux may omit read denies for paths that do not yet exist.
+          // Establish the shared private HOME boundary before attempts to start any confined process.
           ensureSandboxPrivateRoot(appOwnedSandboxHomeRoot());
-          // The container runtime root is on the same read floor, and this is the only place that creates it: a wrap built while it was absent may carry no deny for it. The floor names its path either way, so a root that cannot be established leaves every shell sandboxed as before and refuses container starts for the rest of this process.
+          // Linux establishes and sweeps the runtime root immediately before its canaries.
           if (process.platform !== "linux") {
             const { establishMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
             try {
@@ -412,6 +415,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             if (posixGate.action === "abort") throw new PosixBootRefusalError(message);
             return;
           }
+          const { workerAllowlists, egressAskCallback } = windowsEgress ?? await prepareEgressAsk();
           const sandboxTempRoot = useAppOwnedSandboxTempRoot();
           // Subscribe before starting the proxy so no deny precedes monitoring.
           {
@@ -459,6 +463,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             queryWindowsDocumentsPath: ctx.host.queryWindowsDocumentsPath,
             ...(windowsStart === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
           }, egressAskCallback, false, startupSignal);
+          if (startupSignal?.aborted && (process.platform === "darwin" || process.platform === "linux")) {
+            const { releaseAsrtSandboxForExit } = await import("../../permissions/asrt-sandbox.js");
+            await releaseAsrtSandboxForExit();
+          }
           startupSignal?.throwIfAborted();
           if ((process.platform === "darwin" || process.platform === "linux") && !initialized.isCurrent()) {
             throw new Error("Sandbox initialization was cancelled");
@@ -491,7 +499,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             );
           }
           log.info(
-            "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
+            posix
+              ? "boot: OS sandbox session initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)"
+              : "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
             process.platform,
             process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : posix ? "container relay" : "wrap runtime",
             workerAllowlists.modelEndpointHosts.length,
@@ -547,7 +557,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             }
             // Settings activation and Windows errors warn and continue without isolation.
             log.warn(
-              "boot: OS tool sandbox is ON by default but ASRT initialization failed — " +
+              "boot: OS tool sandbox is ON by default but initialization failed — " +
                 "tools run with NO OS isolation (unsandboxed, isolation=none) this session. " +
                 "(Set AVE_SANDBOX_ENABLED=1 for shells or AVE_PLUGIN_WORKER_CONFINEMENT=1 for extension processes " +
                   "to make this fail-closed instead.) " +

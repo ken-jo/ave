@@ -74,7 +74,7 @@ function wayTo(folded: string) {
       continue;
     }
     const next = `${real}/${name}`;
-    let isLink;
+    let isLink: boolean;
     try {
       isLink = fs.lstatSync(next).isSymbolicLink();
     } catch (notThere) {

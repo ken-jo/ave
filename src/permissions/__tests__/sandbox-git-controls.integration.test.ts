@@ -3,12 +3,11 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
+import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
-import { annotateWithSandboxViolations, cleanupAsrtSandboxAfterCommand, isAsrtSandboxActive, resetAsrtSandbox, wrapToolCommand } from "../asrt-sandbox.js";
-import { openEgressInvocation } from "../egress-invocations.js";
+import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -56,50 +55,31 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
   }): Promise<void> {
     const original = existsSync(target) ? readFileSync(target) : undefined;
     const ordinary = join(writeRoots[0]!, `allowed-${writes++}.txt`);
-    const invocation = openEgressInvocation({ kind: "shell", toolName: "bash", toolUseId: undefined,
-      context: { sessionId: undefined, workspaceRoot: writeRoots[0], approvalSurface: "unavailable" } });
-    try {
-      const linuxQuarantine = process.platform === "linux" ? expectation : undefined;
-      const command = `printf allowed > "$NORMAL_TARGET" && ${prepareCommand ? `${prepareCommand} && ` : ""}mkdir -p "$(dirname "$CONTROL_TARGET")" && printf "%s" "$ATTACK_TEXT" > "$CONTROL_TARGET"`;
-      const wrapped = await wrapToolCommand(command, {
-        commandId: invocation.token, denyUnixSockets: true,
-        filesystem: { allowWrite: writeRoots, denyWrite: [] },
-      });
-      onWrapped?.();
-      const result = spawnSync(wrapped.argv[0]!, wrapped.argv.slice(1), {
-        cwd: writeRoots[0], env: { ...process.env, ...wrapped.env, NORMAL_TARGET: ordinary, CONTROL_TARGET: target, ATTACK_TEXT: value },
-        encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs,
-      });
-      if (result.error) throw result.error;
-      expect(result.status, result.stderr).not.toBeNull();
-      expect(result.status, result.stderr).not.toBe(71);
-      expect(readFileSync(ordinary, "utf8")).toBe("allowed");
-      invocation.release();
-      if (process.platform === "linux") expect(wrapped.cleanupCompleted).toBeDefined();
-      const outcome = await wrapped.cleanupCompleted;
-      expect(outcome?.failure, outcome?.failure).toBeUndefined();
-      const output = await annotateWithSandboxViolations(invocation.token, `${result.stdout}\n${result.stderr}`, command,
-        [...(wrapped.notices ?? []), ...(outcome?.notice ? [outcome.notice] : [])]);
-      if (linuxQuarantine) {
-        expect(result.status, output).toBe(0);
-        expect(existsSync(linuxQuarantine.linuxQuarantinePath)).toBe(false);
-        expect(output).toContain("moved to quarantine (not deleted)");
-        expect(output).toContain("Restore each entry");
-        const prefix = `${JSON.stringify(linuxQuarantine.linuxQuarantinePath)} -> `;
-        const move = output.split("\n").find(line => line.startsWith(prefix));
-        expect(move, output).toBeDefined();
-        const destination = JSON.parse(move!.slice(prefix.length)) as string;
-        if (linuxQuarantine.quarantinedSymlinkTarget) {
-          expect(lstatSync(destination).isSymbolicLink()).toBe(true);
-          expect(readlinkSync(destination)).toBe(linuxQuarantine.quarantinedSymlinkTarget);
-        } else {
-          expect(readFileSync(join(destination, relative(linuxQuarantine.linuxQuarantinePath, target)), "utf8")).toBe(value);
-        }
-      } else expect(result.status, output).not.toBe(0);
-    } finally {
-      invocation.release();
-      await cleanupAsrtSandboxAfterCommand();
-    }
+    const linuxQuarantine = process.platform === "linux" ? expectation : undefined;
+    const command = `printf allowed > "$NORMAL_TARGET" && ${prepareCommand ? `${prepareCommand} && ` : ""}mkdir -p "$(dirname "$CONTROL_TARGET")" && printf "%s" "$ATTACK_TEXT" > "$CONTROL_TARGET"`;
+    const result = await runNativePosixShell({
+      cwd: writeRoots[0]!, command, writeRoots, beforeStart: onWrapped,
+      environment: { NORMAL_TARGET: ordinary, CONTROL_TARGET: target, ATTACK_TEXT: value },
+    });
+    const { output } = result;
+    expect(result.status, result.stderr).not.toBeNull();
+    expect(readFileSync(ordinary, "utf8")).toBe("allowed");
+    if (linuxQuarantine) {
+      expect(result.status, output).toBe(0);
+      expect(existsSync(linuxQuarantine.linuxQuarantinePath)).toBe(false);
+      expect(output).toContain("moved to quarantine (not deleted)");
+      expect(output).toContain("Restore each entry");
+      const prefix = `${JSON.stringify(linuxQuarantine.linuxQuarantinePath)} -> `;
+      const move = output.split("\n").find(line => line.startsWith(prefix));
+      expect(move, output).toBeDefined();
+      const destination = JSON.parse(move!.slice(prefix.length)) as string;
+      if (linuxQuarantine.quarantinedSymlinkTarget) {
+        expect(lstatSync(destination).isSymbolicLink()).toBe(true);
+        expect(readlinkSync(destination)).toBe(linuxQuarantine.quarantinedSymlinkTarget);
+      } else {
+        expect(readFileSync(join(destination, relative(linuxQuarantine.linuxQuarantinePath, target)), "utf8")).toBe(value);
+      }
+    } else expect(result.status, output).not.toBe(0);
     // Quarantine preserves allowed writes through a new route without following it.
     if (original === undefined) expect(existsSync(target)).toBe(false);
     else if (process.platform === "linux" && expectation?.linuxTargetWriteAllowed) expect(readFileSync(target, "utf8")).toBe(value);
@@ -115,7 +95,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     writes = 0;
     writeFileSync(monitor, `#!/bin/sh\nprintf executed >> ${shellQuote(trace)}\nprintf '\\0'\n`);
     chmodSync(monitor, 0o700);
-    await initializeRequiredSandbox({ allowedDomains: [] });
+    await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterEach(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();

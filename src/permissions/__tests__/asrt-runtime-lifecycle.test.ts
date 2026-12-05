@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import {
   annotateWithSandboxViolations, cleanupAsrtSandboxAfterCommand, filesystemSandboxBlockForCommand,
   getUserReadDenies, getUserWriteDenies, initializeAsrtSandbox, isAsrtSandboxActive,
-  releaseAsrtSandboxForExit, resetAsrtSandbox, subscribeAsrtViolations,
+  releaseAsrtSandboxForExit, resetAsrtSandbox, subscribeAsrtViolations, wrapToolCommand, wrapWorkerCommand,
 } from "../asrt-sandbox.js";
 import { openEgressRelay, startEgressRelayService } from "../egress-relay/relay.js";
 
 vi.mock("@anthropic-ai/sandbox-runtime", () => { throw new Error("The wrap runtime loaded on POSIX"); });
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", () => { throw new Error("The wrap manager loaded on POSIX"); });
 
-useVerifiedAveHomePrivacy();
+installVerifiedAveHomePrivacy();
 const hostPlatform = process.platform;
 const commandId = "abcdefghijklmnopqrstuvwxyz";
 
@@ -61,6 +61,21 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
     startEgressRelayService({ ask: async () => false });
     await expect(initializeAsrtSandbox({}, async () => false)).rejects.toThrow("already started");
     expect(isAsrtSandboxActive()).toBe(false);
+  });
+
+  it("refuses legacy wrap entry points without a manager or a child start", async () => {
+    setProcessPlatform(platform);
+    await initializeAsrtSandbox({}, async () => false);
+    const options = { commandId, filesystem: { allowWrite: [], allowRead: [] } };
+    await expect(wrapToolCommand("true", options)).rejects.toThrow("wrap runtime is unavailable");
+    await expect(wrapWorkerCommand("true", options)).rejects.toThrow("wrap runtime is unavailable");
+  });
+
+  it("does not open a relay without an ask callback", async () => {
+    setProcessPlatform(platform);
+    const session = await initializeAsrtSandbox({});
+    expect(session.isCurrent()).toBe(true);
+    await expect(openEgressRelay(commandId)).rejects.toThrow("the service is not started");
   });
 
   it("retains the trusted deny spellings used by future launch policies", async () => {

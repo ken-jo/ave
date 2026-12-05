@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive } from "../asrt-sandbox.js";
 
@@ -9,7 +9,7 @@ vi.mock("@anthropic-ai/sandbox-runtime", () => {
   throw new Error("POSIX container initialization loaded the wrap runtime");
 });
 
-useVerifiedAveHomePrivacy();
+installVerifiedAveHomePrivacy();
 const platform = process.platform;
 
 describe.each(["darwin", "linux"] as const)("%s container runtime", (target) => {

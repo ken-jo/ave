@@ -3,6 +3,7 @@
 import os from "node:os";
 import * as path from "node:path";
 import { posix, win32 } from "node:path";
+import { leadingTildeHome } from "../shared/home-tilde.js";
 import { realPathOf } from "./sandbox-real-path.js";
 
 export function normalizeCaseForComparison(path: string): string {
@@ -65,12 +66,12 @@ function isSymlinkOutsideBoundary(originalPath: string, resolvedPath: string) {
   }
   // Handle macOS /tmp -> /private/tmp canonical resolution
   // This is a legitimate system symlink that should be allowed
-  // /tmp/claude -> /private/tmp/claude is OK
+  // /tmp/workspace -> /private/tmp/workspace is OK
   // /var/folders/... -> /private/var/folders/... is OK
-  if (normalizedOriginal.startsWith("/tmp/") && normalizedResolved === "/private" + normalizedOriginal) {
+  if (normalizedOriginal.startsWith("/tmp/") && normalizedResolved === `/private${normalizedOriginal}`) {
     return false;
   }
-  if (normalizedOriginal.startsWith("/var/") && normalizedResolved === "/private" + normalizedOriginal) {
+  if (normalizedOriginal.startsWith("/var/") && normalizedResolved === `/private${normalizedOriginal}`) {
     return false;
   }
   // If resolved path is "/" it's outside expected boundaries
@@ -84,19 +85,19 @@ function isSymlinkOutsideBoundary(originalPath: string, resolvedPath: string) {
     return true;
   }
   // If original path starts with resolved path, the resolved path is an ancestor
-  // e.g., /tmp/claude -> /tmp means the symlink points to a broader scope
-  if (normalizedOriginal.startsWith(normalizedResolved + "/")) {
+  // e.g., /tmp/workspace -> /tmp means the symlink points to a broader scope
+  if (normalizedOriginal.startsWith(`${normalizedResolved}/`)) {
     return true;
   }
   // Also check the canonical form of the original path for macOS
-  // e.g., /tmp/claude should also be checked as /private/tmp/claude
+  // e.g., /tmp/workspace should also be checked as /private/tmp/workspace
   let canonicalOriginal = normalizedOriginal;
   if (normalizedOriginal.startsWith("/tmp/")) {
-    canonicalOriginal = "/private" + normalizedOriginal;
+    canonicalOriginal = `/private${normalizedOriginal}`;
   } else if (normalizedOriginal.startsWith("/var/")) {
-    canonicalOriginal = "/private" + normalizedOriginal;
+    canonicalOriginal = `/private${normalizedOriginal}`;
   }
-  if (canonicalOriginal !== normalizedOriginal && canonicalOriginal.startsWith(normalizedResolved + "/")) {
+  if (canonicalOriginal !== normalizedOriginal && canonicalOriginal.startsWith(`${normalizedResolved}/`)) {
     return true;
   }
   // STRICT CHECK: Only allow resolutions that stay within the expected path tree
@@ -104,10 +105,10 @@ function isSymlinkOutsideBoundary(originalPath: string, resolvedPath: string) {
   // 1. Start with the original path (deeper/same) - already covered by returning false below
   // 2. Start with the canonical original (deeper/same under canonical form)
   // 3. BE the canonical form of the original (e.g., /tmp/x -> /private/tmp/x)
-  // Any other resolution (e.g., /tmp/claude -> /Users/dworken) is outside expected bounds
-  const resolvedStartsWithOriginal = normalizedResolved.startsWith(normalizedOriginal + "/");
+  // Any other resolution (e.g., /tmp/workspace -> /other/workspace) is outside expected bounds
+  const resolvedStartsWithOriginal = normalizedResolved.startsWith(`${normalizedOriginal}/`);
   const resolvedStartsWithCanonical =
-    canonicalOriginal !== normalizedOriginal && normalizedResolved.startsWith(canonicalOriginal + "/");
+    canonicalOriginal !== normalizedOriginal && normalizedResolved.startsWith(`${canonicalOriginal}/`);
   const resolvedIsCanonical = canonicalOriginal !== normalizedOriginal && normalizedResolved === canonicalOriginal;
   // If resolved path is not within expected tree, it's outside boundary
   if (!resolvedIsCanonical && !resolvedStartsWithOriginal && !resolvedStartsWithCanonical) {
@@ -116,21 +117,6 @@ function isSymlinkOutsideBoundary(originalPath: string, resolvedPath: string) {
   // Allow resolution to same directory level or deeper within expected tree
   return false;
 }
-/**
- * Expand a leading `~` to the home directory. Handles bare `~`,
- * `~/…`, and (on Windows only) the `~\…` form so callers don't each
- * open-code the variants. `~\` is gated to Windows because `\` is a
- * valid POSIX filename byte — `~\foo` is a legal relative filename
- * on Linux/macOS and must NOT tilde-expand there.
- */
-function expandTilde(p: string) {
-  if (p === "~") return os.homedir();
-  if (p.startsWith("~/") || (process.platform === "win32" && p.startsWith("~\\"))) {
-    return os.homedir() + p.slice(1);
-  }
-  return p;
-}
-
 function collapseInteriorSpellings(pathPattern: string) {
   return pathPattern.replace(/\/{2,}/g, "/").replace(/\/\.(?=\/)/g, "");
 }
@@ -195,7 +181,8 @@ export function normalizePathForSandbox(pathPattern: string, opts?: { literal?: 
   if (process.platform !== "win32" && pathPattern.endsWith("/") && !isGlobSpelling(pathPattern)) {
     pathPattern = pathPattern.replace(/\/+$/, "") || "/";
   }
-  let normalizedPath = expandTilde(pathPattern);
+  const home = leadingTildeHome(pathPattern);
+  let normalizedPath = home === undefined ? pathPattern : home + pathPattern.slice(1);
   // A pattern with no tilde to expand and no root is resolved against the
   // working directory; path.resolve covers './', '../', '.' and a bare
   // relative name alike.
@@ -248,10 +235,7 @@ export function normalizePathForSandbox(pathPattern: string, opts?: { literal?: 
     }
     return normalizedPath;
   }
-  // A trailing '/' or '/.' is not semantic outside a glob, and the empty
-  // string is not the filesystem root: an empty HOME makes expandTilde('~')
-  // empty, and '' || '/' would turn `allowWrite: ['~']` into a whole-
-  // filesystem grant.
+  // A trailing slash or dot component is not semantic outside a glob.
   if (process.platform !== "win32" && normalizedPath !== "") {
     normalizedPath = normalizedPath.replace(/\/\.$/, "").replace(/\/+$/, "") || "/";
   }

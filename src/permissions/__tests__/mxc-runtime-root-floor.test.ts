@@ -1,10 +1,8 @@
-import { TEST_COMMAND_ID } from "../../__tests__/support/egress-fixture.js";
 /**
  * The container runtime root holds what used to be staged under the Ave home. Moving it out must not make it readable:
  * it is on the same sandbox read floor as the other confined processes' private directories, so a process on the
  * sandbox route cannot read a container run's HOME, temp or sockets.
  */
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -17,19 +15,17 @@ import { configureHostResources } from "../../main/host-resources.js";
 
 import { aveHome } from "../../shared/ave-home.js";
 import {
-  appOwnedSandboxPrivateRoots, ensureSandboxTempPrincipalDir, getVendoredSrtWinExePath, protectedReadDenyCovering, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths,
-  initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, wrapWorkerCommand,
+  appOwnedSandboxPrivateRoots, getVendoredSrtWinExePath, protectedReadDenyCovering, getDefaultSensitiveReadDenyPaths,
+  initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox,
 } from "../asrt-sandbox.js";
 import {
   _forgetMxcRuntimeRootForTest, AVE_APP_ID, createMxcRunStaging, currentMxcRuntimeHost, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath,
-  MxcRuntimeRootError, mxcStagingParent, removeMxcRunStaging, requireMxcRuntimeRoot,
+  MxcRuntimeRootError, mxcStagingParent, requireMxcRuntimeRoot,
 } from "../mxc-runtime-root.js";
 import { WINDOWS_RUNTIME_HOST, windowsRuntimeRootFailure } from "../mxc-runtime-root-windows.js";
 import { readWindowsDenyAcls, WINDOWS_READ_DENY_MASK } from "../windows-deny-acl.js";
-import { asrtCanInitialize } from "./test-helpers.js";
 
 const posix = process.platform === "darwin" || process.platform === "linux";
-const darwin = process.platform === "darwin";
 
 describe.runIf(posix)("container runtime root on the sandbox read floor", () => {
   it("is one of the private roots every wrap is denied, and lies outside the Ave home", () => {
@@ -38,58 +34,6 @@ describe.runIf(posix)("container runtime root on the sandbox read floor", () => 
     expect(getDefaultSensitiveReadDenyPaths()).toContain(root);
     const home = aveHome();
     expect(root === home || root.startsWith(`${home}/`) || home.startsWith(`${root}/`)).toBe(false);
-  });
-});
-
-describe.runIf(darwin)("a sandboxed process and a container run's directories", () => {
-  const outside = realpathSync(mkdtempSync(join(tmpdir(), "ave-rt-floor-")));
-  // The run's test directory may itself sit under a denied directory; a base of its own leaves the floor as the only deny that covers the runtime root.
-  const inheritedBase = process.env.AVE_TEST_SANDBOX_BASE;
-  beforeAll(() => {
-    mkdirSync(join(outside, "base"));
-    process.env.AVE_TEST_SANDBOX_BASE = join(outside, "base");
-  });
-  afterAll(async () => {
-    await resetAsrtSandbox();
-    if (inheritedBase === undefined) delete process.env.AVE_TEST_SANDBOX_BASE;
-    else process.env.AVE_TEST_SANDBOX_BASE = inheritedBase;
-    rmSync(outside, { recursive: true, force: true });
-  });
-
-  it("cannot read or list the run's HOME, while a read outside the floor works", async () => {
-    if (!(await asrtCanInitialize())) {
-      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("ASRT cannot initialize on this machine");
-      return;
-    }
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-    // As sandbox start-up does, before the first wrap.
-    establishMxcRuntimeRoot();
-    const run = createMxcRunStaging();
-    expect(run.root.startsWith(`${outside}/base/`)).toBe(true);
-    try {
-      writeFileSync(join(run.home, "state"), "private");
-      writeFileSync(join(outside, "control"), "readable");
-      const { dir: tempDir } = ensureSandboxTempPrincipalDir({ kind: "plugin", id: "runtime-root-floor" });
-      const script = [
-        `cat '${join(run.home, "state")}' 2>/dev/null; echo "run-read=$?"`,
-        `ls '${run.home}' >/dev/null 2>&1; echo "run-list=$?"`,
-        `ls '${mxcRuntimeRootFloorPath()}' >/dev/null 2>&1; echo "root-list=$?"`,
-        `cat '${join(outside, "control")}' >/dev/null 2>&1; echo "control-read=$?"`,
-      ].join("\n");
-      const wrapped = await wrapWorkerCommand(script, {
-        commandId: TEST_COMMAND_ID,
-        filesystem: { allowWrite: [tempDir], allowRead: [], denyWrite: getDefaultSensitiveWriteDenyPaths(), pinWriteRoots: true },
-      });
-      const [program, ...args] = wrapped.argv;
-      const result = spawnSync(program as string, args, { encoding: "utf8" });
-      expect(result.stdout).not.toContain("private");
-      expect(result.stdout.trim().split("\n")).toEqual([
-        expect.stringMatching(/^run-read=[1-9]/u), expect.stringMatching(/^run-list=[1-9]/u),
-        expect.stringMatching(/^root-list=[1-9]/u), "control-read=0",
-      ]);
-    } finally {
-      removeMxcRunStaging(run);
-    }
   });
 });
 
@@ -121,23 +65,10 @@ describe.runIf(posix)("a cache directory that cannot hold the runtime root", () 
     expect(() => createMxcRunStaging()).toThrow(MxcRuntimeRootError);
   });
 
-  it.runIf(darwin)("leaves the sandbox initialized and shells sandboxed", async () => {
-    if (!(await asrtCanInitialize())) {
-      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("ASRT cannot initialize on this machine");
-      return;
-    }
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  it("keeps the runtime root refusal while the relay is initialized", async () => {
+    await initializeAsrtSandbox({}, async () => false);
     expect(isAsrtSandboxActive()).toBe(true);
-    writeFileSync(join(outside, "control"), "readable");
-    const { dir: tempDir } = ensureSandboxTempPrincipalDir({ kind: "plugin", id: "runtime-root-broken" });
-    const wrapped = await wrapWorkerCommand(`cat '${join(outside, "control")}'; echo x > '${join(outside, "written")}' 2>/dev/null; echo "write=$?"`, {
-      commandId: TEST_COMMAND_ID,
-      filesystem: { allowWrite: [tempDir], allowRead: [], denyWrite: getDefaultSensitiveWriteDenyPaths(), pinWriteRoots: true },
-    });
-    const [program, ...args] = wrapped.argv;
-    const result = spawnSync(program as string, args, { encoding: "utf8" });
-    // Sandboxed as ever: it runs, reads, and cannot write outside its grant.
-    expect(result.stdout).toMatch(/^readablewrite=[1-9]/u);
+    expect(() => createMxcRunStaging()).toThrow(MxcRuntimeRootError);
   });
 });
 
@@ -166,9 +97,13 @@ describe.runIf(windows)("container runtime root on the Windows sandbox read floo
 });
 
 describe.runIf(windows && hasNativeSrtWinBuildReceipt())("the sandbox account's deny on a real Windows runtime root", () => {
-  const cacheHome = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-rt-floor-")));
-  const host = { ...currentMxcRuntimeHost(), cacheHome };
-  beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
+  let cacheHome: string;
+  let host: ReturnType<typeof currentMxcRuntimeHost>;
+  beforeAll(() => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    cacheHome = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-rt-floor-")));
+    host = { ...currentMxcRuntimeHost(), cacheHome };
+  });
   afterAll(() => {
     _forgetMxcRuntimeRootForTest(cacheHome);
     rmSync(cacheHome, { recursive: true, force: true });
