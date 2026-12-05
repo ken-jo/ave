@@ -69,8 +69,10 @@ export interface OpenInvocationProxyListenerOptions {
   readonly admission?: InvocationProxyAdmission;
   // A profile may still authorize this TCP port when the invocation ends.
   readonly retainPort?: () => "quarantine" | "until-quit" | undefined;
+  // POSIX shell listeners give a reserved port precedence over the loopback check.
+  readonly interceptReservedPorts?: true;
   // Called for each destination refused here, with the reason. Never throws into the listener.
-  readonly onRefused?: (destination: string, reason: string) => void;
+  readonly onRefused?: (destination: string, reason: string, port?: number) => void;
   // Upper bound on the CONNECT response head read back from the upstream.
   readonly maxUpstreamHeadBytes?: number;
 }
@@ -127,11 +129,6 @@ function parseInvocationProxyDestination(authorityOrUrl: string): URL | undefine
   } catch {
     return undefined;
   }
-}
-
-function invocationProxyRefusal(target: URL): string | undefined {
-  const port = target.port === "" ? (target.protocol === "https:" ? 443 : 80) : Number(target.port);
-  return isTailnetListenerPort(port) ? TAILNET_LOOPBACK_DESTINATION : refusedInvocationProxyDestination(target.hostname);
 }
 
 // Hop-by-hop and identity headers never forwarded from the client.
@@ -217,12 +214,18 @@ async function openListener(
   const forwards = new Set<http.ClientRequest>();
   let accepting = false;
   const maxHead = options.maxUpstreamHeadBytes ?? DEFAULT_MAX_UPSTREAM_HEAD_BYTES;
-  const report = (destination: string, reason: string): void => {
+  const refuseDestination = (target: URL, response: http.ServerResponse | Duplex): boolean => {
+    const port = target.port === "" ? (target.protocol === "https:" ? 443 : 80) : Number(target.port);
+    const reserved = options.interceptReservedPorts === true && isTailnetListenerPort(port);
+    const reason = reserved ? TAILNET_LOOPBACK_DESTINATION : refusedInvocationProxyDestination(target.hostname);
+    if (reason === undefined) return false;
     try {
-      options.onRefused?.(destination, reason);
+      options.onRefused?.(target.hostname, reason, reserved ? port : undefined);
     } catch {
       // A reporting failure must not change the refusal.
     }
+    refuse(response, INVOCATION_PROXY_REFUSED_STATUS, reason);
+    return true;
   };
 
   const server = http.createServer((req, res) => {
@@ -232,12 +235,7 @@ async function openListener(
       refuse(res, 400, "absolute http URL required");
       return;
     }
-    const refused = invocationProxyRefusal(destination);
-    if (refused !== undefined) {
-      report(destination.hostname, refused);
-      refuse(res, INVOCATION_PROXY_REFUSED_STATUS, refused);
-      return;
-    }
+    if (refuseDestination(destination, res)) return;
     const upstream = options.upstream();
     if (upstream === undefined) {
       refuse(res, 502, "proxy unavailable");
@@ -273,12 +271,7 @@ async function openListener(
       refuse(client, 400, "CONNECT needs host:port");
       return;
     }
-    const refused = invocationProxyRefusal(destination);
-    if (refused !== undefined) {
-      report(destination.hostname, refused);
-      refuse(client, INVOCATION_PROXY_REFUSED_STATUS, refused);
-      return;
-    }
+    if (refuseDestination(destination, client)) return;
     const upstream = options.upstream();
     if (upstream === undefined) {
       refuse(client, 502, "proxy unavailable");

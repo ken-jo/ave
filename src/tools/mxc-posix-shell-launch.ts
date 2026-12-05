@@ -55,6 +55,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   let verifiedExit = false;
   const egress = openShellEgressAdmission({
     token: input.egressToken, lifecycle,
+    interceptReservedPorts: true,
     isRouteCurrent: () => detectMxcShellCapability() === capability,
     assertPlatform: linux ? undefined : () => { requireMxcContainerStartRoot(); },
     assertBeforeBind: linux ? () => assertShellRuntimeRoot(runtimeRoot) : undefined,
