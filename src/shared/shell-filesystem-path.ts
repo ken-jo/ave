@@ -162,15 +162,21 @@ function inspectRoutingSymlinks(path: string, cwd: string, maxComponents: number
   if (absolute) path = anchorFilesystemPath(path, cwd);
   const root = absolute ? modelShellPath(path, { dialect: "native", location: cwd }).volumeRoot : cwd;
   rejectNetworkOrDevicePath(root);
-  const route = admitLocalRoute(absolute ? path : anchorFilesystemPath(path, cwd));
+  const anchored = absolute ? path : anchorFilesystemPath(path, cwd);
+  const route = admitLocalRoute(anchored);
   const remainder = absolute ? path.slice(root.length) : path;
-  const components = remainder.split(sep === "\\" ? /[\\/]+/u : /\/+/u).filter(Boolean);
+  const splitComponents = (value: string) => value.split(sep === "\\" ? /[\\/]+/u : /\/+/u).filter(Boolean);
+  const components = splitComponents(remainder);
   if (components.length > maxComponents) {
     throw new Error("Filesystem path exceeds the component limit");
   }
-  let physicalParent = localFs.realpathNative(admitRouteAncestor(route, root));
+  // POSIX link text can contain more links and parent traversal. Start at
+  // the volume root so a relative operand also records links in its cwd.
+  const pending = (sep === "\\" ? components : splitComponents(anchorFilesystemPath(anchored, process.cwd()))).reverse();
+  let physicalParent = sep === "\\" ? localFs.realpathNative(admitRouteAncestor(route, root)) : "/";
+  let hops = 0;
   const routingSymlinkPaths: string[] = [];
-  for (const component of components) {
+  for (let component = pending.pop(); component !== undefined; component = pending.pop()) {
     if (component === ".") continue;
     if (component === "..") {
       if (sep === "\\"
@@ -183,7 +189,18 @@ function inspectRoutingSymlinks(path: string, cwd: string, maxComponents: number
     const step = admitLocalRoute(candidate);
     const entry = localFs.lstat(step.verdict);
     if (entry === undefined) break;
-    if (entry.isSymbolicLink()) routingSymlinkPaths.push(candidate);
+    if (entry.isSymbolicLink()) {
+      routingSymlinkPaths.push(candidate);
+      if (sep !== "\\") {
+        if (++hops > MAX_FILESYSTEM_SYMLINK_HOPS) {
+          throw new Error("Filesystem path exceeds the symbolic link hop limit");
+        }
+        const target = localFs.readlink(step.verdict);
+        if (isAbsolute(target)) physicalParent = "/";
+        pending.push(...splitComponents(target).reverse());
+        continue;
+      }
+    }
     physicalParent = localFs.realpathNative(step.verdict);
   }
   return routingSymlinkPaths;

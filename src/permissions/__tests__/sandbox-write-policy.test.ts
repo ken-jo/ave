@@ -13,6 +13,7 @@ import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSe
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
+import { composeSeatbeltHolderLaunch } from "../seatbelt-holder-launch.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { PROTECTED_ROOT_ENTRIES } from "../sensitive-paths.js";
 import { buildPerCommandSandboxCustomConfig, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
@@ -152,6 +153,63 @@ describe("mandatory sandbox control-file writes", () => {
       expect(readFileSync(target, "utf8")).toBe("original");
     }
   });
+
+  it.runIf(process.platform === "darwin").each(["shell", "holder"] as const)(
+    "holds every intermediate routing link in the %s profile",
+    (surface) => {
+      const project = join(root, "project");
+      const storage = join(project, "storage");
+      const directory = join(project, "physical", "subdir");
+      const target = join(directory, "config");
+      const entry = join(project, ".envrc");
+      const bridge = join(storage, "bridge");
+      const nestedLink = join(storage, "nested");
+      const ordinary = join(storage, "ordinary");
+      mkdirSync(storage, { recursive: true });
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(target, "original");
+      symlinkSync("storage/bridge/config", entry);
+      symlinkSync(nestedLink, bridge);
+      symlinkSync("../physical/subdir", nestedLink);
+
+      const mandatory = buildSeatbeltSandboxWritePolicy([project]);
+      const floors = [...mandatory.literalRows, ...mandatory.patternRows];
+      const lookups = posixPolicyLookups(root, true);
+      const model = buildPolicyModel({ floors, userGrants: [], extensionManifests: [],
+        launchGrants: mandatory.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+      });
+      const profile = surface === "shell" ? buildSeatbeltShellRequest({
+        cwd: project, commandLine: "true", model, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000",
+        env: {}, routingPins: mandatory.routingPins, lookups,
+      }).request.seatbelt.profileOverride : composeSeatbeltHolderLaunch({
+        command: "/bin/true", args: [], cwd: project, env: {}, readRoots: [], writeRoots: [project], network: "offline",
+        labels: { holder: "dev.ave.holder.itest.btest.h1", boot: "dev.ave.holder.itest.btest.all", instance: "dev.ave.holder.itest.any" },
+      }, { floors, lookups, allowWrite: mandatory.allowWrite, routingPins: mandatory.routingPins }).profile;
+      for (const link of [bridge, nestedLink, entry]) {
+        expect(mandatory.routingPins).toContain(link);
+        expect(profile).toContain(`(literal "${link}")`);
+      }
+      expect(profile).toContain(`(subpath "${target}")`);
+
+      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+        const probe = [
+          'echo works > "$1" || exit 11',
+          '/bin/ln -shf "$1" "$1.link" && /bin/ln -shf "$1" "$1.link" || exit 15',
+          'for link in "$2" "$3"; do',
+          '  if /bin/mv "$link" "$link-moved"; then exit 12; fi',
+          '  if /bin/rm "$link"; then exit 13; fi',
+          '  if /bin/ln -shf "$1" "$link"; then exit 14; fi',
+          'done',
+        ].join("\n");
+        const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", probe,
+          "probe", ordinary, bridge, nestedLink], { encoding: "utf8", timeout: 15_000, cwd: project });
+        expect(native.status, native.stderr).toBe(0);
+        expect(readFileSync(ordinary, "utf8")).toBe("works\n");
+        expect(realpathSync(entry)).toBe(target);
+        expect(readFileSync(target, "utf8")).toBe("original");
+      }
+    },
+  );
 
   const loaderEntries = [".bash_profile", ".githooks", ".pre-commit-config.yaml", "lefthook.yml", ".idea/workspace.xml", ".envrc", ".mise.toml", "mise.toml", ".tool-versions", ".npmrc", ".yarnrc.yml", "bunfig.toml", ".husky"];
 
