@@ -2386,7 +2386,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         spawnCwd,
         writePaths,
         input.timeoutSeconds, prepared, ctx.abortSignal, outputCapture,
-        outputProgress, holdsOutput, sessionId, hostSpawnAuthorization, hostShellPlan,
+        outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
@@ -3468,7 +3468,6 @@ export async function spawnWithSandbox(
   signal?: AbortSignal,
   outputCaptureFactory?: BoundOutputCaptureFactory,
   progress?: ToolOutputProgressSink,
-  _waitForClose = false,
   sessionId?: string,
   spawnAuthorization?: HostShellSpawnAuthorization,
   suppliedPlan?: HostShellExecutionPlan,
@@ -4426,7 +4425,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
         outputProgress,
         typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-        runtimeReads, verified, sessionId, hostSpawnAuthorization, commandReadPaths, workbookIdentity,
+        runtimeReads, verified, sessionId, hostSpawnAuthorization,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       const block = sandboxBlockForResult(checked.result);
@@ -4849,8 +4848,6 @@ async function spawnPowerShellWithSandbox(
   verified?: VerifiedPowerShellExecution,
   sessionId?: string,
   spawnAuthorization: HostShellSpawnAuthorization | undefined = undefined,
-  _commandReadPaths: readonly string[] = [],
-  _workbookIdentity?: string,
 ): Promise<ToolExecutionResult> {
   if (plan.substrate !== "mxc" || (plan.platform !== "linux" && plan.platform !== "darwin")) {
     return {

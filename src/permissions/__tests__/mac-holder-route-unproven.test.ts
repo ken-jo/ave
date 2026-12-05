@@ -48,7 +48,7 @@ describe.runIf(process.platform === "darwin")("macOS holder route on, holder cap
 
   it("refuses an offline host child and local inference with the named reason", async () => {
     await expect(spawnConfinedChild({
-      command: "/bin/echo", args: [], label: "offline-probe", grantMode: "deny-only", stdio: ["pipe", "pipe", "pipe"], baseEnv: {},
+      command: "/bin/echo", args: [], label: "offline-probe", stdio: ["pipe", "pipe", "pipe"], baseEnv: {},
       egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "offline-probe", network: "offline" },
     })).rejects.toMatchObject({ code: "native-entry-required" });
     expect(() => assertLocalEmbeddingRuntime()).toThrow(expect.objectContaining({ code: "local-runtime-unavailable" }));

@@ -1,5 +1,7 @@
 # Windows parent guard verification
 
+This historical record covers the v0.15.0 Windows sandbox baseline. The build and boot procedure below requires that release's source and dependencies.
+
 The native parent `FILE_DELETE_CHILD` deny is object-only. A full target deny retains inheritable `FILE_DELETE_CHILD` and existing subtree inheritance. The change must preserve owner and unrelated ACEs, protected DACL state, sibling access, and kernel delete, rename and replacement denial.
 
 Every full deny application refreshes descendant inheritance, including when the root ACEs already match. This repairs permissive ACLs retained by an unprotected subtree moved into the denied directory. Without a full deny, parent guard updates with matching inheritable entries use the local writer and leave unrelated descendants untouched.
@@ -24,9 +26,9 @@ The native helper can reuse that file only when its kernel-canonical path exactl
 
 The requested file deny and parent deletion guard protect the occupied name. Sandbox processes cannot truncate, delete, rename or replace the file to create a file or directory there. Restore removes the holder's ACEs and preserves the placeholder and namespace record.
 
-## Peer three-boot procedure
+## Historical three-boot procedure
 
-Run on a disposable Windows test host with the [Windows source prerequisites](../guides/windows-setup.md#1-prerequisites), plus `rustup`, `cargo`, `tar.exe` and the C++ compiler/linker and SDK for both native targets. The build selects the toolchain in `scripts/lib/srt-win-pins.json`; this procedure requires Bun 1.4.4. Close all prior Ave hosts and development watchers before starting. Use the same Windows account and one unchanged isolated `HOME`, `USERPROFILE`, `AVE_HOME` and `AVE_USER_DATA_DIR` for installation, build and all three boots. Do not delete `NativeDB`, reset ACLs, change the sandbox account, reinstall or recreate the isolated directories between boots. Quit each boot normally before the next so holder measurements do not overlap.
+Use a fresh checkout on a disposable Windows test host. Follow the Windows source prerequisites in `docs/guides/windows-setup.md` at v0.15.0, plus `rustup`, `cargo`, `tar.exe` and the C++ compiler/linker and SDK for both native targets. The build selects the toolchain in `src/permissions/srt-win-pins.json`; this procedure requires Bun 1.4.4. Close all prior Ave hosts and development watchers before starting. Use the same Windows account and one unchanged isolated `HOME`, `USERPROFILE`, `AVE_HOME` and `AVE_USER_DATA_DIR` for installation, build and all three boots. Do not delete `NativeDB`, reset ACLs, change the sandbox account, reinstall or recreate the isolated directories between boots. Quit each boot normally before the next so holder measurements do not overlap.
 
 Start PowerShell in the repository root with Bun 1.4.4 first on `PATH`. Establish isolation **before** dependency installation or any build:
 
@@ -34,6 +36,10 @@ Start PowerShell in the repository root with Bun 1.4.4 first on `PATH`. Establis
 $ErrorActionPreference = 'Stop'
 $Repo = (Get-Location).Path
 $Repo = (git -C $Repo rev-parse --show-toplevel).Trim()
+git -C $Repo switch --detach v0.15.0
+if ($LASTEXITCODE -ne 0 -or (git -C $Repo rev-parse HEAD).Trim() -ne 'acfe06385cde9084f48f3cf880d6a09294aa37f9') {
+  throw 'Expected the v0.15.0 release revision'
+}
 if ((bun --version).Trim() -ne '1.4.4') { throw 'Bun 1.4.4 required' }
 $RunRoot = Join-Path $env:TEMP ('ave-parent-guard-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $env:HOME = Join-Path $RunRoot 'home'
@@ -78,7 +84,7 @@ Record the helper hashes and trusted build receipts before boot 1:
 $Vendor = node -e "const p=require('node:path'); console.log(p.join(p.dirname(require.resolve('@anthropic-ai/sandbox-runtime/package.json')),'vendor','srt-win'))"
 Get-FileHash (Join-Path $Vendor 'x64/srt-win.exe'), (Join-Path $Vendor 'arm64/srt-win.exe') -Algorithm SHA256 |
   ConvertTo-Json | Set-Content (Join-Path $RunRoot 'helper-hashes.json')
-Copy-Item 'build/srt-win-receipts/srt-win-build-receipts.json' (Join-Path $RunRoot 'trusted-build-receipts.json')
+Copy-Item 'src/permissions/generated/srt-win-build-receipts.json' (Join-Path $RunRoot 'trusted-build-receipts.json')
 foreach ($arch in @('x64', 'arm64')) {
   Copy-Item (Join-Path $Vendor "$arch/build-receipt.json") (Join-Path $RunRoot "$arch-build-receipt.json")
 }

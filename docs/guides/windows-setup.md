@@ -158,7 +158,7 @@ After rebuilding, choose **Reload local content**. Review changed executable byt
 
 - **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the C++ build tools. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
 - **OS tool sandbox** is configured in Settings → Permissions. On supported PCs, Ave runs each confined shell command in a Microsoft Execution Container (MXC). Extension confinement is separately enabled and requires a verified build record. See [Sandbox isolation](../research/sandbox-isolation.md).
-- **Upgrading from older versions.** The current installer creates no sandbox account. Upgrading or uninstalling the current release leaves any legacy account, group, Windows Filtering Platform entries, registry entries, state directories and access-control entries from earlier installs in place. To remove that state, run the separate legacy Windows sandbox cleanup script supplied outside Ave.
+- **Upgrading from older versions.** The current installer creates no sandbox account. Upgrading or uninstalling the current release leaves any legacy account, group, Windows Filtering Platform entries, registry entries and state directories from earlier installs in place. Legacy access-control entries on paths outside the removed application payload also stay in place. Application files and their access-control entries follow normal removal. To remove that state, run the separate legacy Windows sandbox cleanup script supplied outside Ave.
 
 ## 6. Path-sensitive validation
 

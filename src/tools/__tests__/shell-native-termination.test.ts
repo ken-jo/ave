@@ -17,16 +17,16 @@ describe.skipIf(process.platform === "win32")("native shell termination observat
     ["plain", "exit 7", "Shell command exited with code 7 without output."],
     ["plain", 'kill -TERM "$$"', "Shell command terminated by signal SIGTERM without output."],
     ["container", "exit 137", "Shell command exited with code 137 without output."],
-    ["container", 'kill -TERM "$"', t("sandboxPolicy.containerShellNoExitCode")],
+    ["container", 'kill -TERM "$$"', t("sandboxPolicy.containerShellNoExitCode")],
   ])("reports %s %s from an actual child", async (route, source, expected) => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-shell-close-")));
     try {
       writeFileSync(join(cwd, "child.sh"), `${source}\n`);
-      const command = "bash ./child.sh";
+      const command = route === "container" ? "exec bash ./child.sh" : "bash ./child.sh";
       const result = route === "plain"
         ? await new BashTool().execute({ command, timeoutSeconds: 5 }, { cwd, extraAllowedDirectories: [], metadata: {} })
         : await spawnWithSandbox(command, cwd, [cwd], 5, prepareSandboxFixture(command, cwd),
-          undefined, undefined, undefined, false, undefined, undefined, mockPosixShellChild());
+          undefined, undefined, undefined, undefined, undefined, mockPosixShellChild());
       expect(result).toMatchObject({ output: expected, isError: true });
       expect(result.output).not.toContain("OOM");
       if (route === "container") expect(result.metadata?.sandboxed).toBe(true);

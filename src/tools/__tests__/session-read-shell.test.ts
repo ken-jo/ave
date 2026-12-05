@@ -309,8 +309,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     await expect(spawnConfinedChild({
         command: "/bin/cat", args: [ordinary, transcript], label: "session-read-confined-fixture",
         egressOwner: TEST_WORKER_EGRESS_OWNER,
-        grantMode: "allow-list", tempPrincipal: { kind: "plugin", id: "session-read-fixture" },
-        allowRead: [cwd, profile], allowWrite: [cwd], baseEnv: buildSafeChildEnv(),
+        baseEnv: buildSafeChildEnv(),
     })).rejects.toMatchObject({ code: "native-entry-required" });
   });
 

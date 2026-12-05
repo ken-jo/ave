@@ -59,7 +59,7 @@ it.each(["darwin", "linux", "win32", "freebsd"] as const)("refuses to claim conf
   setProcessPlatform(platform);
   await expect(spawnConfinedChild({
     command: process.execPath, args: [], label: "worker:x:main",
-    grantMode: "allow-list", egressOwner: EGRESS_OWNER, baseEnv: {},
+    egressOwner: EGRESS_OWNER, baseEnv: {},
   })).rejects.toMatchObject({ code: "native-entry-required" });
   expect(spawnMock).not.toHaveBeenCalled();
 });
@@ -76,12 +76,11 @@ it("refuses to start the retired helper in a Windows container", async () => {
 });
 
 describe("Windows ordinary child admission", () => {
-  it("refuses a confined start even with the legacy shell options present", async () => {
+  it("refuses a confined start before starting a host process", async () => {
     setProcessPlatform("win32");
     await expect(spawnConfinedChild({
       command: process.execPath, args: [], label: "worker:x:main",
-      grantMode: "deny-only", egressOwner: EGRESS_OWNER, baseEnv: {},
-      windowsShell: "cmd", windowsCommandLineEnv: { FIXTURE: "value" },
+      egressOwner: EGRESS_OWNER, baseEnv: {},
     })).rejects.toMatchObject({ code: "native-entry-required" });
     expect(spawnMock).not.toHaveBeenCalled();
   });
@@ -90,7 +89,7 @@ describe("Windows ordinary child admission", () => {
 describe("ordinary child launch admission", () => {
   const spec = () => ({
     egressOwner: EGRESS_OWNER, command: process.execPath, args: ["--version"],
-    label: "worker:x:main", grantMode: "deny-only" as const, baseEnv: {},
+    label: "worker:x:main", baseEnv: {},
   });
 
   it("validates at entry and again after the asynchronous authority refresh", async () => {
@@ -154,7 +153,7 @@ describe("ordinary child launch admission", () => {
     const cwd = tmpdir();
     const onSpawn = vi.fn();
     const started = await spawnConfinedChild({
-      ...spec(), command, args: argv, cwd, stdio: ["pipe", "pipe", "pipe"], windowsStdio: "relay", onSpawn,
+      ...spec(), command, args: argv, cwd, stdio: ["pipe", "pipe", "pipe"], onSpawn,
       baseEnv: { HOME: "prior-home", KEEP: "yes" }, extraEnv: { HOME: "child-home" },
     });
     expect(spawnMock).toHaveBeenCalledExactlyOnceWith(command, argv, {
@@ -189,7 +188,7 @@ describe("ordinary child launch admission", () => {
 });
 
 describe("spawnConfinedChild unconfined program lookup", () => {
-  const spec = (command: string) => ({ egressOwner: EGRESS_OWNER, command, args: [], label: "worker:x:main", grantMode: "deny-only" as const, baseEnv: { PATH: process.env.PATH } });
+  const spec = (command: string) => ({ egressOwner: EGRESS_OWNER, command, args: [], label: "worker:x:main", baseEnv: { PATH: process.env.PATH } });
 
   it("spawns a bare name found on PATH by its absolute path", async () => {
     sandboxActiveMock.mockReturnValue(false);

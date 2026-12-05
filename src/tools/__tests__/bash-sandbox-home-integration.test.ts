@@ -13,7 +13,7 @@ import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
 vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
 
 function start(command: string, cwd: string, prepared: PreparedShellInvocation, signal?: AbortSignal) {
-  return spawnWithSandbox(command, cwd, [cwd], 15, prepared, signal, undefined, undefined, false, undefined, undefined, getHostShellExecutionPlan());
+  return spawnWithSandbox(command, cwd, [cwd], 15, prepared, signal, undefined, undefined, undefined, undefined, getHostShellExecutionPlan());
 }
 
 describe.skipIf(process.platform === "win32")("spawnWithSandbox isolated HOME", () => {

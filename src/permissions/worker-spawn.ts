@@ -32,7 +32,7 @@ import {
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
 import { assertMxcDescendantOutsideParent, spawnConfinedChild, type MxcConfinedChildSpawn } from "./confined-child.js";
-import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "./launcher-environment.js";
+import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { isMxcExtensionBackendSelected, spawnMxcBundledHolder, type MxcBundledHolder } from "../sandbox/wrap-bundled-command.js";
 import { liveMxcPluginChildHolder } from "./mxc-holder-lifetime.js";
@@ -215,7 +215,7 @@ function definedEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> 
   return Object.fromEntries(Object.entries(env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
-// Spawn a plugin worker, host-mediated and (gate ON) ASRT-wrapped. See the module header for the model. A stdio-control worker resolves only after it answered the host's hello; otherwise it is stopped, its exit awaited, and the call rejects with WorkerControlFailedError.
+// Spawn a plugin worker through its admitted host or holder route. A stdio-control worker resolves only after it answered the host's hello; otherwise it is stopped, its exit awaited, and the call rejects with WorkerControlFailedError.
 const windowsWorkerParent = new AsyncLocalStorage<{ readonly holder: MxcConfinedChildSpawn | undefined }>();
 
 /** Keep delegated starts bound to the calling incarnation across consent and preparation. */
@@ -287,7 +287,6 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   const baseEnv: NodeJS.ProcessEnv = buildSafeChildEnv(configuredEnv);
   const stateDir = spec.stateDirectory === true ? await prepareWorkerStateDirectory(safePlugin, safeWorker) : undefined;
   if (stateDir !== undefined) baseEnv[WORKER_STATE_DIR_ENV] = stateDir;
-  const stateGrant = stateDir !== undefined ? [stateDir] : [];
 
   if (parent !== undefined) {
     return await spawnContainedWorker(spec, { plugin: safePlugin, worker: safeWorker }, control, label, args, stateDir, parent,
@@ -316,88 +315,24 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
     return await openHandle(child, control, label);
   }
 
-  // A wrapped worker owns a stable per-(plugin,worker) identity. Keep that key reserved while it is running OR stopping; otherwise a replacement can lose its marker when the old exit arrives.
-  const releaseWorkerReservation = reserveWrappedWorker(safePlugin, safeWorker);
-
-  let command: string;
-  let sandboxHome: ReturnType<typeof createSandboxProcessHome>;
-  try {
-    command = resolveHostProgram(spec.command, baseEnv);
-    sandboxHome = createSandboxProcessHome();
-  } catch (err) {
-    releaseWorkerReservation();
-    throw err instanceof Error ? err : new Error(String(err));
-  }
-
-  // FAIL-CLOSED write jail: the host-supplied write paths plus the worker's own HOME and state dir. The worker also needs to READ them + tmp.
-  const allowWrite = [sandboxHome.path, ...stateGrant, ...(spec.allowWritePaths ?? [])];
-  const tmpDir = process.env.TMPDIR ?? process.env.TEMP ?? process.env.TMP;
-  const allowRead = [
-    sandboxHome.path,
-    ...stateGrant,
-    ...(spec.allowReadPaths ?? []),
-    ...(spec.allowWritePaths ?? []),
-    ...(tmpDir ? [tmpDir] : []),
-  ];
-
-  let wrapped = false;
+  const command = resolveHostProgram(spec.command, baseEnv);
+  const sandboxHome = createSandboxProcessHome();
   let child: ChildProcess;
   try {
-    // Assemble the command DEFENSIVELY: shell-quote the binary + every arg so a path with spaces/metacharacters cannot mis-split. ASRT runs this branch under a POSIX shell (mac/linux). The per-command wrap carries ONLY the filesystem jail (the `--bind`).
     ({ child } = await spawnConfinedChild({
       command,
       args,
-      label: `worker:${safePlugin}:${safeWorker}:asrt`,
+      label,
       egressOwner: { kind: "worker", role: "worker", pluginId: spec.pluginId, instanceId: spec.workerId },
-      grantMode: "allow-list",
-      // A worker shares its plugin's temp directory, and no other plugin's.
-      tempPrincipal: { kind: "plugin", id: spec.pluginId },
-      allowRead,
-      allowWrite,
-      // A plugin worker is plugin-owned code: it may not remove or replace the host-created roots it writes into, its plugin's data root above all.
-      pinWriteRoots: true,
-      // Nor read what its plugin's child cannot: the plugins root is refused, and only the paths this worker was granted — which the dispatcher holds to the child's own envelope — are re-allowed inside it. Without this a child refused a neighbour's data could ask for a worker that reads it.
-      denyPluginsRoot: true,
-      ...(spec.floorPierces !== undefined ? { floorPierces: spec.floorPierces } : {}),
       baseEnv,
       extraEnv: { ...sandboxHome.env },
       stdio: WORKER_STDIO,
-      onWrapped: () => {
-        // The wrap incremented ASRT's per-command state (Linux activeSandboxCount, proxy ref); from here a failure MUST decrement it (see the catch).
-        wrapped = true;
-        // Mark the reviewer wrapped-registry: this worker genuinely runs under ASRT. Keyed plugin-scoped (NOT workerId alone) so two plugins sharing a workerId (e.g. "main") cannot collide into a false `asrt` no-leak signal.
-        markPluginWorkerWrapped(safePlugin, safeWorker);
-      },
     }));
-    trackManagedChildProcess(child, { label: `worker:${safePlugin}:${safeWorker}:asrt` });
-    void sandboxTargetSetupFailed(child)?.then(failed => {
-      if (failed) log.warn(`[worker-spawn] worker:${safePlugin}:${safeWorker}: sandbox target environment setup failed`);
-    });
-
-    // Idempotent definitive-termination cleanup (mirrors mcp-client): exit or close runs it once. A stop request and process-operation error retain ownership because neither proves the child is dead. Drops the reviewer marker and releases the per-command ASRT state.
-    let cleanupRan = false;
-    const cleanupOnce = (): void => {
-      if (cleanupRan) return;
-      cleanupRan = true;
-      unmarkPluginWorkerWrapped(safePlugin, safeWorker);
-    };
-    const finalizeOnce = (): void => {
-      cleanupOnce();
-      sandboxHome.cleanup();
-      releaseWorkerReservation();
-    };
-    child.once("exit", () => finalizeOnce());
-    child.once("error", () => {
-      // A process-operation error is not proof of death. `close` is the asynchronous-spawn-failure finalizer; live children finalize on exit.
-    });
-    child.once("close", () => finalizeOnce());
+    child.once("exit", sandboxHome.cleanup);
+    child.once("close", sandboxHome.cleanup);
+    if (child.exitCode !== null || child.signalCode !== null) sandboxHome.cleanup();
   } catch (err) {
-    // FAIL CLOSED: wrap/spawn setup failed. If the wrap had SUCCEEDED (failure was the post-wrap spawn / empty-argv), also decrement ASRT's per-command state and drop the reviewer marker — `cleanupOnce` never wired up, so the catch owns that teardown.
-    if (wrapped) {
-      unmarkPluginWorkerWrapped(safePlugin, safeWorker);
-    }
     sandboxHome.cleanup();
-    releaseWorkerReservation();
     throw err instanceof Error ? err : new Error(String(err));
   }
   // Outside the try: from here the child's own exit finalizes its resources, including after a failed hello.
@@ -480,6 +415,7 @@ async function spawnContainedWorker(
     once: (event: "exit" | "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void) => events.once(event, listener),
   };
   const handle = await openHandle(owned, control, label, owned, () => { void finish(); });
+  // Only an admitted holder with a ready worker can provide reviewer confinement evidence.
   if (finishing === undefined) markPluginWorkerWrapped(ids.plugin, ids.worker);
   return handle;
 }

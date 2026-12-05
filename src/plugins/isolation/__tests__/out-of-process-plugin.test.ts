@@ -120,7 +120,7 @@ import { type ChildProcess, spawn as spawnProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { resolvePluginSocketDir } from "../../plugin-storage-layout.js";
 import type {
   PluginHostApi,
@@ -1124,28 +1124,18 @@ describe("native floor pierces", () => {
     } finally { roots.remove(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it("names a user deny inside a pierce against the plugin only once its child is wrapped", async () => {
+  it("does not report a user deny as withheld for an ordinary child", async () => {
     const roots = spawnableRoots();
     const { dir, entryPath } = writePluginModule();
-    let spawned: { floorPierces?: readonly string[]; onWrapped?: () => void } | undefined;
-    spawnConfinedChild.mockReset().mockImplementationOnce(async (spec: typeof spawned) => {
-      spawned = spec;
-      throw new Error("fixture spawn reached");
-    });
+    spawnConfinedChild.mockReset().mockRejectedValueOnce(new Error("fixture spawn reached"));
     pierceNotices.mockClear();
     factoryWarnings.length = 0;
     try {
       const factory = createOutOfProcessPluginFactory({ manifest: { ...MANIFEST, sandbox: { read: [{ kind: "hostDirectory", segments: ["certs"], why: "Trust anchors." }] } },
         launch: { kind: "entry", entryPath }, registerSandboxEnvelope: () => ({ assertCurrent() {}, dispose() {}, quarantine() {}, terminating() {} }) });
       await expect(factory(hostContext(fakeHostApi(), roots.context))).rejects.toThrow("fixture spawn reached");
-      const certs = join(aveHome(), "certs");
-      expect(spawned?.floorPierces).toEqual([certs]);
-      // An unwrapped spawn never reaches onWrapped, so nothing is withheld and nothing is named.
       expect(pierceNotices).not.toHaveBeenCalled();
       expect(factoryWarnings).toEqual([]);
-      spawned?.onWrapped?.();
-      expect(pierceNotices).toHaveBeenCalledExactlyOnceWith([certs], `plugin:${MANIFEST.id}`);
-      expect(factoryWarnings).toEqual([`[${MANIFEST.id}] deny inside ${certs} for plugin:${MANIFEST.id}`]);
     } finally {
       spawnConfinedChild.mockReset();
       roots.remove();
@@ -1668,9 +1658,6 @@ describe("the factory's launch reaches the spawn as decided", () => {
           extraEnv: expect.objectContaining({ ...launch.env, HOME: expect.any(String) }),
           requireWrap: true,
           requireProcessGroupReaper: true,
-          grantMode: "allow-list",
-          denyPluginsRoot: true,
-          allowRead: expect.arrayContaining([roots.context.pluginRoot]),
         }));
       } finally {
         setProcessPlatform(platform);
@@ -1859,18 +1846,14 @@ describe("the factory's launch reaches the spawn as decided", () => {
     }
   });
 
-  it("uses the ordinary entry pipe without worker run roots", async () => {
+  it("uses the ordinary entry pipe", async () => {
     const roots = spawnableRoots();
     spawnConfinedChild.mockClear();
     try {
-      const data = roots.context.pluginDataDir;
-      if (!data) throw new Error("Missing plugin data root");
       await attempt({ kind: "entry", entryPath: join(tmpdir(), "never-imported.mjs") }, MANIFEST, roots);
       expect(spawnConfinedChild).toHaveBeenCalledOnce();
-      const spec = spawnConfinedChild.mock.lastCall?.[0] as { allowRead?: readonly string[]; stdio?: readonly string[] } | undefined;
+      const spec = spawnConfinedChild.mock.lastCall?.[0] as { stdio?: readonly string[] } | undefined;
       expect(spec?.stdio).toEqual(["ignore", "pipe", "pipe", "pipe"]);
-      expect(spec?.allowRead).not.toContain(join(dirname(data), "run"));
-      expect(spec?.allowRead).not.toContain(join(dirname(data), "workers"));
     } finally {
       roots.remove();
     }
@@ -2287,11 +2270,16 @@ describe("a stored '~/…' directory value: refused with guidance, and both ways
       tools: [{ name: "cache_where", description: "name the cache directory", inputSchema: EMPTY_SCHEMA }],
     };
     const confinements: string[] = [];
+    const writeGrants: string[][] = [];
     const factory = createOutOfProcessPluginFactory({
       manifest,
       childEntryPath: pluginChildEntryPath(),
       launch: { kind: "entry", entryPath },
       onChildSpawned: (confinement) => { confinements.push(confinement); },
+      registerSandboxEnvelope: (grants) => {
+        writeGrants.push(grants.filter((grant) => grant.access === "write").map((grant) => grant.path));
+        return { assertCurrent() {}, dispose() {}, quarantine() {}, terminating() {} };
+      },
     });
     const hostApi = fakeHostApi();
     // Keep host config and child construction snapshots aligned for the same incarnation.
@@ -2338,10 +2326,7 @@ describe("a stored '~/…' directory value: refused with guidance, and both ways
     own("cleared plugin session", () => cleared.stop?.());
     await expect(cleared.handlers.cache_where!()).resolves.toBe("");
     expect(spawnConfinedChild).toHaveBeenCalledTimes(2);
-    // Clearing config removes the requested grant; only the approved-value child may write the directory.
-    const writes = spawnConfinedChild.mock.calls.map(([spec]) => (spec as { allowWrite?: readonly string[] }).allowWrite ?? []);
-    expect(writes[0]).toContain(approved);
-    expect(writes[1]).not.toContain(approved);
+    expect(writeGrants).toEqual([[approved], []]);
     expect(confinements).toEqual(["unconfined", "unconfined"]);
   });
 });

@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { join, win32 as winPath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import { getDefaultSensitiveWriteDenyEntries, isPluginWorkerConfinementActive, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices, type SandboxTempPrincipal } from "./asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyEntries, isPluginWorkerConfinementActive, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices } from "./asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
@@ -75,79 +75,49 @@ export function resolvePluginChildEntryPath(): string {
   return join(mainDir, "plugin-child-main.js");
 }
 
-// How long a relayed Windows process has to start and announce its listener.
-
-// How the child's filesystem access is granted. `allow-list` puts the paths in the ASRT command itself (macOS seatbelt, Linux bwrap `--bind`). `deny-only` is Windows, where reachability is an ACL question decided outside the wrap — a grant against a holder process the caller owns for the process's lifetime (`windows-acl-grant-holder.ts`; a worker in `worker-spawn.ts`, a plugin child in `spawnConfinedPluginChild`) — so the wrap carries the deny floor and nothing else: passing allow paths there would imply a confinement the wrap does not perform. An offline service uses it on every platform, with no write roots.
-type ConfinementGrantMode = "allow-list" | "deny-only";
-
 export interface ConfinedChildSpec {
   readonly command: string;
   readonly args: readonly string[];
   // Used for the managed-child registration and in errors.
   readonly label: string;
-  // Whose plugin-owned code this is, for egress attribution: while the sandbox is active the wrap carries an egress token (`egress-invocations.ts`) minted for this owner, and every proxy deny of the child is audited under it. The token lives as long as the child.
   readonly egressOwner: WorkerEgressOwner;
-  readonly grantMode: ConfinementGrantMode;
   readonly requireWrap?: boolean;
   readonly requireProcessGroupReaper?: boolean;
-  // Ignored under `deny-only`, where ACLs grant reachability instead.
-  readonly allowRead?: readonly string[];
-  readonly allowWrite?: readonly string[];
-  // Whose temp directory the child gets: the plugin it belongs to. Required under `allow-list`, where the wrap grants that directory alone and sets the child's `TMPDIR` to it; ignored under `deny-only`, where the sandbox HOME's own `TEMP`/`TMP` is already per process (`sandbox-process-home.ts`).
-  readonly tempPrincipal?: SandboxTempPrincipal;
-  // The child may write INSIDE each write root but not unlink, rename or replace the root itself, its temp directory included. For a child whose write roots are directories the host created and keeps resolving — a plugin's data root above all — so that the child cannot `rmdir` one and leave a link in its place. Carried to the wrap as `PerCommandFilesystem.pinWriteRoots` (`asrt-sandbox.ts`), the one place every wrap of plugin-owned code pins its roots.
-  readonly pinWriteRoots?: boolean;
-  // The reads, among `allowRead`, this child may hold inside the protected read floor: a plugin's declared `hostDirectory` that pierces it. Carried to the wrap as `PerCommandFilesystem.floorPierces`; absent, none.
-  readonly floorPierces?: readonly string[];
-  // Refuse the child the plugins root beyond the protected floor, its own directories re-allowed through `allowRead`. Carried to the wrap as `PerCommandFilesystem.denyPluginsRoot` (`asrt-sandbox.ts`), which says why and why Windows refuses it: set only under `allow-list`.
-  readonly denyPluginsRoot?: boolean;
   // Secret-stripped base environment the child starts from.
   readonly baseEnv: NodeJS.ProcessEnv;
   // Overlaid last — the sandbox process HOME, which must win.
   readonly extraEnv?: Record<string, string>;
-  // Checked before and after the wrap. Throw to abort. Windows uses this for holder-process liveness: the ACL grant is only real while the holder is alive, so a holder that died between the grant and the spawn would otherwise produce a child believed to be confined by a grant that no longer exists.
+  // Revalidate authority before preparation and immediately before spawning.
   readonly assertStillValid?: (phase?: "create", confinement?: SpawnConfinement) => void;
   // Refresh asynchronous authority after launch preparation; the synchronous fence below still runs immediately before spawn.
   readonly refreshStillValid?: () => Promise<void>;
-  // Called the instant the wrap succeeds, BEFORE the spawn. The wrap increments ASRT per-command state (the Linux active-sandbox count and proxy refcount). From that moment a later failure must decrement it, and only the caller knows how its own cleanup is arranged — so this is where the caller records that the wrap happened.
-  readonly onWrapped?: () => void;
   readonly onSpawn?: (child: ChildProcess) => void;
   // The child's standard streams. Defaults to `["ignore", "pipe", "pipe"]`, so a caller with no use for stdin does not hand an idle descriptor into a confined process. Both callers pipe stdin today, for different reasons: the JS plugin child is a JSON-RPC server whose pipes the host owns, and the plugin worker's stdin is the host's liveness pipe (see `worker-spawn.ts`) — it carries no bytes and closes only when the host process is gone.
   readonly stdio?: StdioOptions;
-  // Windows direct children require exact cmd flags with delayed expansion off; checked tokens are not escaped. Refuse sandboxed spawns without this or a relay: the default inner shell loses stdin/env/exit status and may not wait for GUI children. Other platforms/unwrapped paths ignore this mode.
-  readonly windowsShell?: "cmd";
-  // Environment set ON the `"cmd"` command line, ahead of the command. srt-win gives the target the sandbox account's profile environment plus its own proxy overlay, never `baseEnv`/`extraEnv`, so a variable that must exist before the binary starts — `ELECTRON_RUN_AS_NODE` — can only arrive this way. Values are held to the same check as the tokens. Requires `windowsShell: "cmd"`.
-  readonly windowsCommandLineEnv?: Readonly<Record<string, string>>;
-  // Use returned relay streams rather than child pipes to preserve stdin, env, cwd and runtime symlink flags. Require piped stdin/stdout and exclude direct shell/env options; other platforms/unwrapped paths keep the original command.
-  readonly windowsStdio?: "relay";
-  // The authenticated request is the target create boundary, after the wrapper has started.
-  readonly assertRelayAdmission?: () => void;
   readonly windowsAttempt?: WindowsExtensionAttempt;
-  readonly windowsStartSignal?: AbortSignal;
-  // The child's working directory; on the relay, the program's too. srt-win refuses one the sandbox account cannot read, and a Windows sandboxed spawn without one is refused.
   readonly cwd?: string;
   /** The per-start consent of an extension start nothing confines; this spawn spends it. */
   readonly extensionStart?: Omit<ExtensionStartPresentation, "spend">;
 }
 
-// The wrap a spawn actually applied — never the `features.pluginWorkerConfinement` setting. A child spawned unwrapped is `unconfined` whatever the setting says, because "confined" is a claim about this process, and only the wrap makes it true. One value per substrate ASRT wraps with.
-// `windows-mxc` is a per-holder Microsoft Execution Container started through `spawnMxcConfinedChild`. Its holder adapter reports it only after the native spawn AND its own transport setup (the plugin protocol handshake) succeed, and stops reporting it when authority is revoked; `MxcConfinedChildSpawn.confinement` carries the value, never a boot plan.
-// `linux-container` is a Linux holder on the system bwrap started from the pinned launcher's recorded call
-// (`holder-admission-linux.ts`); `linux-bubblewrap` stays the wrap's.
+// The confinement reported for the specific child or holder.
 export type SpawnConfinement = "macos-sandbox" | "linux-bubblewrap" | "windows-mxc" | "macos-seatbelt" | "linux-container" | "unconfined";
 
-// A spawned, registered child and the wrap it runs under.
+// A registered child and its standard streams.
 export interface ConfinedChildSpawn {
   readonly child: ChildProcess;
   readonly confinement: SpawnConfinement;
-  // Where the caller writes the program's input and reads its output: the child's own pipes, except through the Windows relay, where they are the relay's (see ConfinedChildSpec.windowsStdio). `null` where the corresponding stdio entry is not a pipe.
+  // A stream is null when the corresponding stdio entry is not a pipe.
   readonly stdin: Writable | null;
   readonly stdout: Readable | null;
 }
 
 /** Native holders use owned streams and completion, never a fabricated ChildProcess. */
 export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
-  "command" | "args" | "label" | "egressOwner" | "allowRead" | "allowWrite" | "floorPierces" | "assertStillValid" | "baseEnv"> {
+  "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
+  readonly allowRead?: readonly string[];
+  readonly allowWrite?: readonly string[];
+  readonly floorPierces?: readonly string[];
   /** Host-owned variables the holder kind receives on its legacy path; see `MxcConfinedChildRequestInput.holderEnv`. */
   readonly holderEnv?: Readonly<Record<string, string>>;
   readonly cwd: string;

@@ -1231,14 +1231,14 @@ describe("native confined holder admission", () => {
   });
 
   it("refuses a legacy child adapter beneath an admitted container backend", async () => {
-    await expect(spawnConfinedChild({ ...spec(), grantMode: "deny-only" })).rejects.toBeInstanceOf(WorkerTransportUnsupportedError);
+    await expect(spawnConfinedChild({ ...spec() })).rejects.toBeInstanceOf(WorkerTransportUnsupportedError);
     expect(state.spawn).not.toHaveBeenCalled();
     expect(state.lease).not.toHaveBeenCalled();
   });
 
   it.each(["checking", "rejected"])("refuses legacy starts while readiness is %s", async (readiness) => {
     state.plan = { selectedBackend: "none", readiness };
-    await expect(spawnConfinedChild({ ...spec(), grantMode: "deny-only" })).rejects.toThrow("readiness");
+    await expect(spawnConfinedChild({ ...spec() })).rejects.toThrow("readiness");
     expect(state.lease).not.toHaveBeenCalled();
   });
 
@@ -1463,7 +1463,7 @@ describe("native confined holder admission", () => {
 
   it("refuses a legacy plugin-child adapter with the holder-neutral native-entry error", async () => {
     const pluginOwner = { kind: "plugin", role: "child", pluginId: "sample", instanceId: "main" } as unknown as MxcConfinedChildSpec["egressOwner"];
-    await expect(spawnConfinedChild({ ...spec(), egressOwner: pluginOwner, grantMode: "deny-only" }))
+    await expect(spawnConfinedChild({ ...spec(), egressOwner: pluginOwner }))
       .rejects.toBeInstanceOf(MxcNativeEntryRequiredError);
     expect(state.lease).not.toHaveBeenCalled();
   });

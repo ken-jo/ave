@@ -93,6 +93,7 @@ jobs:
       - name: Check documentation policy
         if: steps.docs-impact.outputs.docs_only == 'true'
         working-directory: ave
+        run: node --import ./scripts/lib/document-consumer-guard.mjs --test test/scripts/retired-name.test.mjs && node scripts/check-retired-name.mjs
       # The pinned bun from .bun-version goes under RUNNER_TEMP, not the runner
       # user's bun home; on Windows it is a checksum-verified release download
       # (see the action).
@@ -1770,6 +1771,8 @@ jobs:
           src/main/__tests__/process-group-reaper.test.ts
           src/plugins/isolation/__tests__/adversarial-escapes.test.ts
           src/tools/__tests__/session-read-shell.test.ts
+          src/tools/__tests__/bash-sandbox-home.native.test.ts
+          src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts
           src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts
           src/work-board/workflow/__tests__/host-git.test.ts
@@ -1994,6 +1997,8 @@ jobs:
           src/main/__tests__/process-group-reaper.test.ts
           src/plugins/isolation/__tests__/adversarial-escapes.test.ts
           src/tools/__tests__/session-read-shell.test.ts
+          src/tools/__tests__/bash-sandbox-home.native.test.ts
+          src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts
           src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts
           src/permissions/__tests__/egress-deny-native.test.ts

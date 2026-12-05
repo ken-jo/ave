@@ -96,7 +96,7 @@ async function invoke(dialect: "bash" | "powershell", extraAllowedDirectories: r
     if (platform !== "linux" && platform !== "darwin") throw new Error("Expected a POSIX holder");
     setContainerShellSubstrate(platform, { state: "available" });
     return spawnWithSandbox(command, cwd, [cwd, ...extraAllowedDirectories], 5, prepareSandboxFixture(command, cwd),
-      undefined, undefined, undefined, false, undefined, undefined, getHostShellExecutionPlan());
+      undefined, undefined, undefined, undefined, undefined, getHostShellExecutionPlan());
   }
   return new PowerShellTool().execute({ command: "Write-Output fixture", timeoutSeconds: 5 }, {
     cwd, extraAllowedDirectories, blockReadsOutsideWorkingDirectories: true, metadata: {},

@@ -105,7 +105,7 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
     return runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
         spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
-          undefined, false, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
+          undefined, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
   };
   return { home, out, ready, completion, started, stop, finish, markBackground, output, controller, releaseWorkload, start };
 }

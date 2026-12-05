@@ -8,6 +8,22 @@ updates:
     groups:
       bun:
         patterns: ["*"]
+    ignore:
+      # 1.0.11-1.0.13 abort on Linux (upstream issue 1405) and
+      # 1.1.0 renders PDF pages ~7x slower on the hosted Windows runner (480 ms
+      # to over the 3 s parse budget). Later releases are proposed again.
+      - dependency-name: "@napi-rs/canvas"
+        versions: ["1.0.11", "1.0.12", "1.0.13", "1.1.0"]
+      # The first release after 6.4.299 requires canvas ^1.0.13. Against the
+      # 1.0.10 pin, the installer nests canvas 1.1.0 under the PDF renderer,
+      # and both versions load in one render. Remove both ignore entries once
+      # a canvas release after 1.1.0 passes the Linux and Windows checks.
+      - dependency-name: "pdfjs-dist"
+        versions: [">= 6.5.0"]
+      # The stale 2021 canary line sorts above every 7.0.0-beta by semver.
+      # This range still allows beta and stable releases.
+      - dependency-name: "react-data-grid"
+        versions: [">= 7.0.0-canary, < 7.0.0-canaryz"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
