@@ -351,6 +351,36 @@ it.runIf(process.platform !== "win32")("remounts a mask that is the final mount 
   expect(wrapped.argv[2]).toContain("'--remount-ro' '/tmp/example' --");
 });
 
+// Rows H-01..H-04: the proof a launch asks for on its generated mounts, for a directory every wrap must hide.
+it.runIf(process.platform !== "win32")("proves a required mask on the generated mounts, in their order", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-linux-required-mask-")));
+  temporaryRoots.push(root);
+  const directory = join(root, "sockets");
+  mkdirSync(directory);
+  const required = [{ path: directory, what: "the account's socket directory" }];
+  const wrap = (mounts: string) => ({ argv: ["/bin/bash", "-c", `${BWRAP_PREFIX} --ro-bind / / ${mounts} -- /bin/bash -c true`.replace(/ {2,}/gu, " ")], env: {} });
+  const harden = (mounts: string) => hardenLinuxSandboxWrap(wrap(mounts), {}, required).argv[2];
+  // H-01: its own tmpfs, or one over a directory above it, is the last mount at or above it.
+  expect(harden(`--tmpfs ${directory}`)).toContain(`--tmpfs ${directory} '--remount-ro' '${directory}' --`);
+  expect(harden(`--tmpfs ${root}`)).toContain(`--tmpfs ${root} '--remount-ro' '${root}' --`);
+  expect(harden(`--tmpfs ${directory} --bind ${join(root, "work")} ${join(root, "work")}`)).toContain(`--tmpfs ${directory} --bind `);
+  // H-02: no mask, or the host's copy bound back at or above it afterwards.
+  const unmasked = `Linux sandbox wrapper does not mask the account's socket directory: ${directory}`;
+  expect(() => harden("")).toThrow(unmasked);
+  expect(() => harden(`--tmpfs ${join(root, "elsewhere")}`)).toThrow(unmasked);
+  expect(() => harden(`--tmpfs ${directory} --ro-bind ${root} ${root}`)).toThrow(unmasked);
+  expect(() => harden(`--tmpfs ${directory} --bind ${directory} ${directory}`)).toThrow(unmasked);
+  // H-03: nothing is mounted beneath it, before or after the mask.
+  const inside = join(directory, "h-other");
+  expect(() => harden(`--tmpfs ${directory} --ro-bind ${inside} ${inside}`)).toThrow(`Linux sandbox wrapper mounts inside the account's socket directory: ${directory}`);
+  expect(() => harden(`--tmpfs ${directory} --tmpfs ${inside}`)).toThrow(`Linux sandbox wrapper mounts inside the account's socket directory: ${directory}`);
+  // H-04: a caller that asks for no proof gets the wrapper as before.
+  expect(hardenLinuxSandboxWrap(wrap("")).argv[2]).toBe(wrap("").argv[2]);
+  // A wrapper that mounts nothing of the host at or above the directory shows none of it.
+  const rootless = { argv: ["/bin/bash", "-c", `${BWRAP_PREFIX} --ro-bind /usr /usr -- /bin/bash -c true`], env: {} };
+  expect(hardenLinuxSandboxWrap(rootless, {}, required).argv[2]).toBe(rootless.argv[2]);
+});
+
 it("refuses a wrapper whose mount options cannot be located", () => {
   expect(() => hardenLinuxSandboxWrap({ argv: ["/bin/bash", "-c", "printf unconfined"], env: {} }))
     .toThrow(/bubblewrap/);

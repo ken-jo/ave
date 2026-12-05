@@ -2,12 +2,13 @@ import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
 import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
+import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 import {
   assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_OPTIONS_FD, linuxHolderReplay, parseBwrapRecord,
   readLinuxResidentSet, startLinuxHolder, translateLinuxHolderRequest, type LinuxProcessReader,
@@ -92,6 +93,61 @@ describe("Linux holder bwrap record", () => {
   it("accepts the empty device read-only over a denied file, the launcher's file deny", () => {
     const checked = checkBwrapCall(parseBwrapRecord(record([...measured, "--ro-bind", "/dev/null", "/work/.ave/hooks", "--", "sh", "-c", request.process.commandLine], fds)), request);
     expect(checked.options.slice(-3)).toEqual(["--ro-bind", "/dev/null", "/work/.ave/hooks"]);
+  });
+
+  // Rows V-01..V-07: the account's socket directory in the call the launcher made, read in mount order.
+  describe("the account's socket directory in the recorded mounts", () => {
+    const [directory] = linuxPrivateSocketRoots();
+    if (directory === undefined) throw new Error("this host names no socket directory");
+    const above = dirname(directory);
+    const socket = join(directory, "h-own", "proxy.sock");
+    const other = join(directory, "h-other", "proxy.sock");
+    const holder = {
+      process: request.process,
+      filesystem: { readwritePaths: ["/work"], readonlyPaths: ["/usr", "/app", above, socket], deniedPaths: ["/work/.ave/hooks", directory] },
+    };
+    const base = measured.slice(0, measured.indexOf("--chdir"));
+    const tail = measured.slice(measured.indexOf("--chdir"));
+    const check = (mounts: readonly string[], shape = holder) =>
+      checkBwrapCall(parseBwrapRecord(record([...base, ...mounts, ...tail, "--", "sh", "-c", request.process.commandLine], fds)), shape);
+    const reach = ["--ro-bind", above, above];
+    const mask = ["--tmpfs", directory, "--remount-ro", directory];
+    const own = ["--ro-bind", socket, socket];
+
+    it("V-01 accepts the mask after the bind that reaches the directory, then the launch's own socket", () => {
+      const checked = check([...reach, ...mask, ...own]);
+      expect(checked.options.join(" ")).toContain(`--ro-bind ${above} ${above} --tmpfs ${directory} --remount-ro ${directory} --ro-bind ${socket} ${socket}`);
+      // The read-only remount may equally follow the socket's bind: it is not a mount.
+      expect(() => check([...reach, "--tmpfs", directory, ...own, "--remount-ro", directory])).not.toThrow();
+    });
+
+    it("V-02 accepts a call that mounts nothing at or above the directory, with or without the launch's socket", () => {
+      const narrow = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", socket], deniedPaths: ["/work/.ave/hooks"] } };
+      expect(() => check([], narrow)).not.toThrow();
+      expect(() => check(own, narrow)).not.toThrow();
+    });
+
+    it.each([
+      ["V-03 no mask after the bind that reaches the directory", [...reach], "shows the account's socket directory without a mask over it"],
+      ["V-03 a mask made before the bind that reaches the directory", [...mask, ...reach], "shows the account's socket directory without a mask over it"],
+      ["V-03 the directory bound again after its mask", [...reach, ...mask, ...reach], "shows the account's socket directory without a mask over it"],
+      ["V-04 the launch's socket bound before the mask", [...reach, ...own, ...mask], `--ro-bind mounts ${JSON.stringify(socket)} before the account's socket directory is masked`],
+      ["V-05 a mask made again over the launch's socket", [...reach, ...mask, ...own, ...mask], `--tmpfs mounts ${JSON.stringify(directory)} over the account's socket directory after the launch's socket was mounted in it`],
+      ["V-05 a bind above the directory after the launch's socket", [...reach, ...mask, ...own, ...reach], `--ro-bind mounts ${JSON.stringify(above)} over the account's socket directory after the launch's socket was mounted in it`],
+    ] as const)("refuses %s", (_name, mounts, reason) => {
+      expect(() => check(mounts)).toThrow(reason);
+    });
+
+    it("V-06 refuses a writable bind or a tmpfs inside the directory", () => {
+      const writable = { ...holder, filesystem: { ...holder.filesystem, readwritePaths: ["/work", socket] } };
+      expect(() => check([...reach, ...mask, "--bind", socket, socket], writable)).toThrow(`--bind mounts ${JSON.stringify(socket)} inside the account's socket directory`);
+      const denied = { ...holder, filesystem: { ...holder.filesystem, deniedPaths: ["/work/.ave/hooks", directory, dirname(socket)] } };
+      expect(() => check([...reach, ...mask, "--tmpfs", dirname(socket)], denied)).toThrow(`--tmpfs mounts ${JSON.stringify(dirname(socket))} inside the account's socket directory`);
+    });
+
+    it("V-07 still refuses a bind inside the directory that is not a path of the request", () => {
+      expect(() => check([...reach, ...mask, "--ro-bind", other, other])).toThrow("not a path of the request");
+    });
   });
 
   it.each([

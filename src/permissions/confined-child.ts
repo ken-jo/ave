@@ -756,7 +756,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         label: spec.label, route: linuxRoute, rows: linuxRows, staging,
         argv: [spec.command, ...spec.args], cwd: spec.cwd,
         env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
-        proxySocket: staging.socketPath, commandId: egress.token,
+        proxySocket: staging.sockets, commandId: egress.token,
         assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
         recheck: () => withLocalityDecision(() => {
           recheck("before native creation");

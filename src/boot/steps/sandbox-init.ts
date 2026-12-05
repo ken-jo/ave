@@ -723,9 +723,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
 }
 
 /**
- * Linux only: the directory every Unix socket of this account lives under is on the read floor, and a wrap built while
- * it was absent carries no deny for it, so boot establishes it before the first wrap and before either canary. A name
- * that cannot be established refuses container starts and socket placement by name; boot goes on.
+ * Linux only: the directory every Unix socket of this account lives under is on the read floor, so boot establishes it
+ * before either canary. This is best effort and no launch relies on it: every container start and every
+ * sandbox-runtime launch establishes the directory again and proves its mask, or refuses by name. Boot goes on.
  */
 async function establishLinuxSocketDirectory(): Promise<void> {
   if (process.platform !== "linux") return;

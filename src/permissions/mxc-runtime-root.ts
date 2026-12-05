@@ -766,8 +766,9 @@ function establishLinuxSocketNamespace(): { readonly path: string; readonly held
 
 /**
  * Establish the account's socket namespace and return its path: the one directory every Unix socket of this account
- * lives under, and the one every Linux container masks. Every container start comes here before its rows are ranked,
- * so no container starts while the name is absent or held by another entry. There is no second name: an entry of
+ * lives under, and the one every Linux container and sandbox-runtime wrap masks. Every container start comes here
+ * before its rows are ranked, and every sandbox-runtime launch before it is wrapped, so neither starts while the name
+ * is absent or held by another entry. There is no second name: an entry of
  * another account, a file or a link there refuses by name. The directory is never removed.
  */
 export function requireLinuxSocketNamespace(): string {
@@ -794,10 +795,33 @@ function makePrivateSocketDirectory(prefix: string, uid: number): string {
   }
 }
 
+/** One launch's socket allocation: its two socket paths in a per-run directory of the account's socket namespace. */
+export interface LinuxPrivateSockets {
+  readonly proxyPath: string;
+  readonly probePath: string;
+  remove(): void;
+}
+
+/** The allocations this process made and has not removed. Membership is by object, so a path spelled like an endpoint,
+ * another holder's endpoint included, is not one. */
+const liveSocketAllocations = new WeakSet<LinuxPrivateSockets>();
+
+/**
+ * The one path a container request may open inside the account's socket namespace: an endpoint of the allocation the
+ * launch itself holds. The caller proves ownership by presenting the allocation, not a path; an object this process
+ * did not allocate, or one already removed, refuses.
+ */
+export function ownLinuxSocketEndpoint(sockets: LinuxPrivateSockets, endpoint: "proxy" | "probe"): string {
+  if (!liveSocketAllocations.has(sockets)) {
+    throw new LinuxPrivateSocketError("A container request names a socket endpoint its launch does not hold");
+  }
+  return endpoint === "proxy" ? sockets.proxyPath : sockets.probePath;
+}
+
 /** A private per-run directory for pathname sockets inside the account's socket namespace. The fixed system temp base
  * keeps addresses independent of cache paths and TMPDIR. Requests and other staged files belong in the container
  * runtime root. `remove` takes the per-run directory alone: the namespace stays for the containers that mask it. */
-export function createLinuxPrivateSockets() {
+export function createLinuxPrivateSockets(): LinuxPrivateSockets {
   try {
     const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
     // A replaced namespace takes no socket from this process again: containers it started earlier mask the original.
@@ -816,10 +840,15 @@ export function createLinuxPrivateSockets() {
       if (limit === undefined || Buffer.byteLength(proxyPath) > limit || Buffer.byteLength(probePath) > limit) {
         throw new Error(`Private socket paths exceed the ${limit}-byte address limit`);
       }
-      return {
+      const sockets: LinuxPrivateSockets = Object.freeze({
         proxyPath, probePath,
-        remove: () => removeSocketDirectory(directory),
-      };
+        remove: () => {
+          liveSocketAllocations.delete(sockets);
+          removeSocketDirectory(directory);
+        },
+      });
+      liveSocketAllocations.add(sockets);
+      return sockets;
     } catch (error) {
       try { removeSocketDirectory(directory); } catch { /* Under a replaced namespace the directory is no longer this process's to find. */ }
       throw error;

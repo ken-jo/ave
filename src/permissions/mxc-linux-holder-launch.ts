@@ -12,7 +12,7 @@ import { parseProcStat } from "../lib/proc-stat.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
-import { currentMxcRuntimeHost } from "./mxc-runtime-root.js";
+import { currentMxcRuntimeHost, linuxPrivateSocketRoots } from "./mxc-runtime-root.js";
 
 /**
  * The translation step of a Linux extension holder (design 1.3). The pinned launcher turns Ave's request into one
@@ -108,6 +108,42 @@ function canonicalOrSelf(path: string): string {
   try { return realpathSync.native(path); } catch { return path; }
 }
 
+const atOrBeneath = (path: string, ancestor: string): boolean => path === ancestor || path.startsWith(ancestor === "/" ? "/" : `${ancestor}/`);
+
+/**
+ * The account's socket directory in the call's mounts, read in the order bwrap makes them. The request's rows are
+ * checked when it is built; this is the same property on what the launcher turned them into, so it holds whatever
+ * order a launcher gives nested mounts. A bind at or above the directory shows the host's copy until a tmpfs at or
+ * above it follows: the call must end with that tmpfs in place. The launch's own socket, the only mount inside the
+ * directory, is a read-only bind made after the mask, and nothing is mounted at or above the directory after it.
+ */
+function socketDirectoryMounts() {
+  const directories = linuxPrivateSocketRoots().map(path => ({ path, exposed: false, opened: false }));
+  return {
+    mount(option: string, destination: string): void {
+      for (const directory of directories) {
+        if (atOrBeneath(directory.path, destination)) {
+          if (directory.opened) {
+            throw new LinuxHolderRequestRejected(`${option} mounts ${JSON.stringify(destination)} over the account's socket directory after the launch's socket was mounted in it`);
+          }
+          directory.exposed = option !== "--tmpfs";
+        } else if (atOrBeneath(destination, directory.path)) {
+          if (option !== "--ro-bind") throw new LinuxHolderRequestRejected(`${option} mounts ${JSON.stringify(destination)} inside the account's socket directory`);
+          if (directory.exposed) {
+            throw new LinuxHolderRequestRejected(`--ro-bind mounts ${JSON.stringify(destination)} before the account's socket directory is masked`);
+          }
+          directory.opened = true;
+        }
+      }
+    },
+    finish(): void {
+      if (directories.some(directory => directory.exposed)) {
+        throw new LinuxHolderRequestRejected("the bwrap call shows the account's socket directory without a mask over it");
+      }
+    },
+  };
+}
+
 /** The structure checks of design 1.3, in order. Any failure names its reason and has no fallback. */
 export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestShape): LinuxHolderCall {
   const words = record.words;
@@ -119,6 +155,7 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
   // Walked by arity, so an operand (an environment value of `--`, `--seccomp` or `--file`) is never read as an option
   // and the command starts at the `--` that stands where an option would.
   const descriptorFds = new Map<string, number>();
+  const socketDirectory = socketDirectoryMounts();
   const renumbered: string[] = [];
   let end = -1;
   for (let index = 0; index < words.length;) {
@@ -141,6 +178,9 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
         throw new LinuxHolderRequestRejected(`${option} mounts ${JSON.stringify(operands[0])} at another path`);
       }
     }
+    if (option === "--bind" || option === "--ro-bind" || option === "--ro-bind-try" || option === "--tmpfs") {
+      socketDirectory.mount(option, operands.at(-1) ?? "");
+    }
     // The two data descriptors are renumbered where they stand as options, never where an operand spells the word.
     const renumber = option === "--seccomp" ? LINUX_HOLDER_SECCOMP_FD : option === "--file" ? LINUX_HOLDER_RESOLVER_FD : undefined;
     if (renumber !== undefined) descriptorFds.set(option, Number(operands[0]));
@@ -148,6 +188,7 @@ export function checkBwrapCall(record: BwrapRecord, request: LinuxHolderRequestS
     index += 1 + arity;
   }
   if (end < 0) throw new LinuxHolderRequestRejected("the bwrap call has no command");
+  socketDirectory.finish();
   const command = words.slice(end + 1);
   for (const required of REQUIRED_OPTIONS) {
     if (!present.has(required)) throw new LinuxHolderRequestRejected(`the bwrap call lacks ${required}`);

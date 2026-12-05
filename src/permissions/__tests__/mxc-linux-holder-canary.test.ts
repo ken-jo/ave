@@ -18,6 +18,7 @@ const hooks = vi.hoisted(() => ({
   beforeProxyBind: vi.fn<(path: string) => void>(),
   afterProxyClose: vi.fn<() => void>(),
   dryRunShell: vi.fn<(path: string) => Promise<void>>(), enforceSocketBudget: false,
+  checkedCalls: [] as (readonly string[])[],
   connect: vi.fn(), realSockets: false, ipv6Unavailable: false, ipv6: undefined as Server | undefined, ipv6Connections: 0,
 }));
 vi.mock("node:child_process", async importOriginal => {
@@ -111,12 +112,30 @@ vi.mock("../mxc-linux-placeholders.js", async importOriginal => ({
     grants: rank(lookups), validate() {}, recordHolder: hooks.recordHolder, async recordLauncher() {}, release: hooks.release,
   }),
 }));
-vi.mock("../mxc-linux-holder-launch.js", async importOriginal => ({
-  ...await importOriginal<typeof import("../mxc-linux-holder-launch.js")>(),
-  translateLinuxHolderRequest: async ({ requestPath }: { requestPath: string }) => requestPath,
-  linuxHolderLaunchDigest: () => "fixture",
-  startLinuxHolder: hooks.start,
-}));
+vi.mock("../mxc-linux-holder-launch.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../mxc-linux-holder-launch.js")>();
+  type Request = Parameters<typeof actual.checkBwrapCall>[1];
+  return {
+    ...actual,
+    // No launcher runs here. Each leg's request still passes the real recorded-call check, as a call in a flat order:
+    // a private /tmp, the read-only rows, the writable rows, then each deny. That order is enough only because a
+    // canary's rows reach nothing above the socket directory; how the pinned launcher orders a socket nested in a
+    // masked directory is measured by the native suite, not here.
+    translateLinuxHolderRequest: async ({ requestPath, request }: { requestPath: string; request: Request }) => {
+      const { readonlyPaths, readwritePaths, deniedPaths } = request.filesystem;
+      const words = [
+        "--new-session", "--unshare-user", "--unshare-pid", "--die-with-parent", "--unshare-net", "--tmpfs", "/tmp",
+        ...readonlyPaths.flatMap(path => ["--ro-bind", path, path]), ...readwritePaths.flatMap(path => ["--bind", path, path]),
+        ...deniedPaths.flatMap(path => ["--tmpfs", path, "--remount-ro", path]),
+        "--seccomp", "10", "--", "sh", "-c", request.process.commandLine,
+      ];
+      hooks.checkedCalls.push(actual.checkBwrapCall({ words, descriptors: new Map([[10, Buffer.from("filter")]]) }, request).options);
+      return requestPath;
+    },
+    linuxHolderLaunchDigest: () => "fixture",
+    startLinuxHolder: hooks.start,
+  };
+});
 
 const route: ProvenLinuxHolderRoute = {
   programs: { helper: "/bin/sh", launcher: "/fixture/launcher", env: {}, validate() {} },
@@ -161,6 +180,7 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     hooks.recordHolder.mockImplementation(() => writeFileSync(join(root, "holder-marker"), "owned"));
     hooks.release.mockImplementation(() => rmSync(join(root, "holder-marker"), { force: true }));
     hooks.realSockets = false;
+    hooks.checkedCalls = [];
     hooks.ipv6Unavailable = false;
     hooks.ipv6 = undefined;
     hooks.ipv6Connections = 0;
@@ -228,6 +248,10 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
     });
     await expect(_runLinuxHolderCanaryForTest(runtime, route)).resolves.toMatchObject({ offlineProven: true });
     expect(hooks.start).toHaveBeenCalledTimes(2);
+    // V-08: both legs passed the recorded-call check with their own sockets as the only mounts in the socket directory.
+    const namespace = dirname(dirname(sockets[0] ?? ""));
+    const mountedInside = hooks.checkedCalls.map(options => options.filter((word, index) => options[index - 2] === "--ro-bind" && word.startsWith(`${namespace}/`)));
+    expect(mountedInside).toEqual([sockets, sockets.filter(path => path.endsWith("/probe.sock"))]);
     expect(sockets.every(socket => !existsSync(dirname(socket)))).toBe(true);
     expect(await readdir(runtime)).toEqual([]);
   });

@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { once } from "node:events";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect, createServer, type Server } from "node:net";
@@ -33,8 +33,9 @@ import { openInvocationProxyListener } from "../egress-invocation-listener.js";
 import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
 import {
-  _forgetMxcRuntimeRootForTest, createLinuxPrivateSockets, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot,
+  _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot,
 } from "../mxc-runtime-root.js";
+import { startForeignSocketHolder } from "../../__tests__/support/foreign-socket-holder.js";
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
   setActiveSandboxCapability, setContainerShellSubstrate, setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
@@ -420,28 +421,30 @@ print('socket-controls')
   });
 
   it("SN-N1 hides the account's socket directory, another holder's files included, from a shell that reads the temporary directory", async () => {
-    // Another holder's per-run directory, with a benign file beside its sockets to measure visibility.
-    const other = createLinuxPrivateSockets();
-    const sibling = join(dirname(other.proxyPath), "sibling");
-    const socketDirectory = dirname(dirname(other.proxyPath));
+    // Another holder's socket and a file beside it, placed by a separate process: this process never placed a socket
+    // and was never told of the directory, so the mask is its own doing.
+    const socketDirectory = join(realpathSync.native("/tmp"), `ave-holder-sockets-${process.geteuid?.()}`);
+    const other = await startForeignSocketHolder(socketDirectory);
     // Control: a file in the same temporary directory, outside the socket directory, is read by the same shell.
     const control = join(root, "temp-control");
-    writeFileSync(sibling, "socket-directory-content");
     writeFileSync(control, "temp-control\n");
     try {
+      expect(lstatSync(other.socketPath).isSocket()).toBe(true);
+      expect(readFileSync(other.siblingPath, "utf8")).toBe("foreign-sibling");
       const { launch } = await prepare([
         "set -e",
         `/bin/cat ${quote(control)}`,
-        `if /bin/cat ${quote(sibling)} 2>/dev/null; then exit 21; fi`,
-        `if [ -n "$(/bin/ls -A ${quote(socketDirectory)} 2>/dev/null)" ]; then exit 22; fi`,
-        `if [ -e ${quote(other.proxyPath)} ] || [ -e ${quote(dirname(other.proxyPath))} ]; then exit 23; fi`,
+        `if /bin/cat ${quote(other.siblingPath)}; then exit 21; fi`,
+        // The listing must succeed, and only then count as empty: a listing that failed proves nothing about content.
+        `listing=$(/bin/ls -A ${quote(socketDirectory)}) || exit 24`,
+        'printf \'listed:%s\\n\' "$listing"',
+        `if [ -e ${quote(other.socketPath)} ] || [ -e ${quote(dirname(other.socketPath))} ]; then exit 23; fi`,
       ].join("\n"));
       const result = await run(launch);
       expect(result.code, result.stderr).toBe(0);
-      expect(result.stdout).toBe("temp-control\n");
+      expect(result.stdout).toBe("temp-control\nlisted:\n");
     } finally {
-      rmSync(sibling, { force: true });
-      other.remove();
+      await other.stop();
     }
   });
 

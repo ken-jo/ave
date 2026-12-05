@@ -22,6 +22,7 @@ import {
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
+import { startForeignSocketHolder } from "../../__tests__/support/foreign-socket-holder.js";
 import { spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { egressInvocationOwner } from "../egress-invocations.js";
@@ -472,14 +473,16 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
 
   it("translates the holder request Ave builds, with its proxy socket as a read-only row", async () => {
     const programs = await requireMxcLinuxShellPrograms(resources);
-    const socketPath = join(root, "proxy.sock");
+    // The holder's own allocation: a request opens no other path inside the account's socket directory.
+    const sockets = createLinuxPrivateSockets();
+    const socketPath = sockets.proxyPath;
     const server = createUnixServer(() => {});
     await new Promise<void>(done => server.listen(socketPath, done));
     try {
       const request = buildBubblewrapHolderRequest({
         grants: { readwrite: [work], readonly: ["/usr", "/etc"], denied: [], chainFolders: [], ungrantedDenies: [] },
         lookups: { ...posixPolicyLookups(root, false) }, argv: ["/usr/bin/true"], cwd: work, env: { TOKEN: "x" },
-        proxySocket: socketPath, helper: programs.helper,
+        proxySocket: sockets, helper: programs.helper,
       });
       const requestPath = join(root, "holder-request.json");
       writeFileSync(requestPath, JSON.stringify(request), { mode: 0o600 });
@@ -490,6 +493,8 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
       expect(call.command).toEqual(["sh", "-c", request.process.commandLine]);
     } finally {
       await new Promise<void>(done => server.close(() => done()));
+      rmSync(socketPath, { force: true });
+      sockets.remove();
     }
   });
 
@@ -1158,10 +1163,11 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     // working proves that mount, while another holder's per-run directory beside it stays out of sight.
     it("N8: a holder reaches an allowed host through its bridge and the relay's ask, and the upstream sees the request", async () => {
       const { createServer: createHttpServer } = await import("node:http");
-      const other = createLinuxPrivateSockets();
-      const otherRun = posix.dirname(other.proxyPath);
-      const sibling = join(otherRun, "sibling");
-      writeFileSync(sibling, "socket-directory-content");
+      // Placed by a separate process: nothing in this process learned of the directory from it.
+      const other = await startForeignSocketHolder(join(realpathSync.native("/tmp"), `ave-holder-sockets-${process.geteuid?.()}`));
+      const otherRun = posix.dirname(other.socketPath);
+      const sibling = other.siblingPath;
+      expect(lstatSync(other.socketPath).isSocket()).toBe(true);
       const hits: string[] = [];
       const upstream = createHttpServer((req, res) => { hits.push(req.url ?? ""); res.end("n8-upstream"); });
       const upstreamPort = await new Promise<number>(done => upstream.listen(0, "127.0.0.1", () => done((upstream.address() as { port: number }).port)));
@@ -1176,7 +1182,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstreamPort, resolvesNames: true }] }),
       });
       try {
-        const get = `if [ -e '${otherRun}' ] || /bin/cat '${sibling}' 2>/dev/null; then echo socket-directory-visible; exit 21; fi
+        const get = `if [ -e '${otherRun}' ] || [ -e '${other.socketPath}' ] || /bin/cat '${sibling}' 2>/dev/null; then echo socket-directory-visible; exit 21; fi
           port=\${HTTP_PROXY##*:}; exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 9
           printf 'GET http://allowed-n8.example:${upstreamPort + 1}/ok HTTP/1.1\\r\\nHost: allowed-n8.example:${upstreamPort + 1}\\r\\nConnection: close\\r\\n\\r\\n' >&3
           /bin/cat <&3`;
@@ -1190,8 +1196,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         expect(asked.map(entry => `${entry.host}:${entry.phase}`)).toEqual(["allowed-n8.example:name", "allowed-n8.example:resolved"]);
         for (const entry of asked) expect(JSON.parse(entry.owner)).toMatchObject({ role: "mcp-server", instanceId: "n8-allowed" });
       } finally {
-        rmSync(sibling, { force: true });
-        other.remove();
+        await other.stop();
         upstream.close();
         await stopEgressRelayService();
         startEgressRelayService({ ask: async () => false });

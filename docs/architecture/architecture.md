@@ -3833,23 +3833,64 @@ own process gets the Unix-socket filter. The socket lives in a private per-run
 directory inside the account's socket directory: one fixed name under the
 verified system temporary directory, independent of the account's cache path.
 The name is a function of that directory and the account alone, so every Ave
-process of the account names the same path on its read floor. Each Linux
-container start establishes the directory before its rows are ranked, and the
-rendered request is refused unless it masks the directory wherever the container
-can see the temporary directory. Each holder mounts only its own socket file.
-There is no second name: when another entry holds the name, container starts and
-socket placement refuse. The directory is never removed. A process that finds it
-replaced places no further socket there, because containers it started earlier
-mask the original. The canary also mounts its Unix-socket probe from this
-directory. Failure to establish it or bind a canary socket reports
+process of the account names the same path on its read floor.
+
+**One name, by design.** The directory has exactly one name. When an entry that
+is not this account's private directory holds that name (another account's
+entry, a file, a link, or a directory open to others), Ave refuses by a named
+reason and uses no other place: no random alternate under the temporary
+directory and no per-login runtime directory. This is deliberate. A mask can only
+be written for a name that every process of the account agrees on before any
+socket exists, and a second name would be one that earlier launches never
+masked. The cost is availability: while the name is held, Linux container
+starts, sandbox-runtime launches and socket placement refuse, and they work
+again once the name is free. A name that disappears while it is being claimed is
+claimed again, three times at most. The directory is never removed.
+
+**Every launch proves the mask.** Boot tries to establish the directory and goes
+on when it cannot; a launch never relies on that. Each launch that can show a
+confined process the system temporary directory establishes the directory
+itself (this account's, mode 0700, not a link) and then proves the mask on what
+will actually be mounted, or refuses that launch alone:
+
+- A container start establishes it before its rows are ranked. The request is
+  refused unless, in its complete final list of rows (the ranked rows, the filter
+  helper's folder and the launch's own endpoints), a deny for the directory is
+  more specific than every row that reaches it, nothing inside it is writable,
+  and the only read-only rows inside it are socket files of the allocation that
+  launch holds. A request names such an endpoint by presenting the allocation,
+  not a path, so another holder's socket cannot be named.
+- A holder's recorded launcher call is checked again in mount order before it is
+  replayed: after any bind at or above the directory a tmpfs at or above it
+  follows, the launch's own socket is a read-only bind made after that mask, and
+  nothing is mounted at or above the directory afterwards.
+- A sandbox-runtime launch (worker, terminal, tool, and a stdio server outside
+  the container route) establishes it before it opens anything. The Linux
+  backend mounts nothing for a read deny whose target is absent, so the
+  configuration naming the directory is not the proof: the generated mounts
+  are. The last mount at or above the directory must be a tmpfs and nothing may
+  be mounted beneath it.
+
+A process that finds the directory replaced places no further socket there,
+because containers it started earlier mask the original; it still masks the
+replacement in what it starts next. The canary also mounts its Unix-socket probe
+from this directory. Failure to establish it or bind a canary socket reports
 `shell-socket-unavailable` or `holder-socket-unavailable`.
 
-**Known limit.** A mask belongs to the directory that existed when the
-container started. If root or the account itself removes the socket directory
-while containers run, and another Ave process then creates it again and places a
-socket there, those earlier containers are not masked from the new directory.
-The Unix-socket filter still applies to them. Ave refreshes the directory's
-times at each container start so that an age-based cleaner treats it as in use.
+**Known limit.** The invariant above assumes a stable verified system temporary
+directory: once the account's socket directory exists there, it stays the same
+directory for as long as anything started against it runs. A mask belongs to
+the directory that existed when the launch was built. If the superuser or the
+account itself removes the socket directory while confined processes run, and
+another Ave process then creates it again and places a socket there, those
+earlier processes are not masked from the new directory. The paths are also
+opened, bound and mounted by name; the descriptor a process keeps on the
+directory detects a replacement at each check and does not make those
+operations atomic against the superuser or an unconfined process of the same
+account. Another account cannot remove or replace the directory. The
+Unix-socket filter still applies wherever a launch sets it. Ave refreshes the
+directory's times at each launch that establishes it, so that an age-based
+cleaner treats it as in use; that refresh is best effort.
 
 **Verified.** The ready byte arrives after the filters are in place; the
 resident set is read then: outer bwrap, inner bwrap, the launcher's `sh -c` where

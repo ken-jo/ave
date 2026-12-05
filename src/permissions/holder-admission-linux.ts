@@ -18,7 +18,7 @@ import {
   linuxHolderLaunchDigest, startLinuxHolder, translateLinuxHolderRequest, type LinuxHolder,
 } from "./mxc-linux-holder-launch.js";
 import { gitExclusions, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { createLinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import { createLinuxPrivateSockets, type LinuxPrivateSockets, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
 import { restrictSandboxGitControlSnapshot } from "./sandbox-write-policy.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
@@ -67,7 +67,10 @@ export function rankLinuxHolderRows(rows: LinuxHolderRows): PosixFilesystemGrant
 /** The holder's request and log under the runtime root, and its proxy socket on a short path. */
 export interface LinuxHolderStaging {
   readonly folder: string;
+  /** Where the host binds the holder's proxy listener: the proxy endpoint of `sockets`. */
   readonly socketPath: string;
+  /** The allocation this staging owns. The holder's request names its proxy endpoint by presenting it. */
+  readonly sockets: LinuxPrivateSockets;
   /** Only after a verified stop: an unverified one keeps the folder. */
   remove(): Promise<void>;
 }
@@ -77,7 +80,7 @@ export async function createLinuxHolderStaging(): Promise<LinuxHolderStaging> {
   try {
     const sockets = createLinuxPrivateSockets();
     return Object.freeze({
-      folder, socketPath: sockets.proxyPath,
+      folder, socketPath: sockets.proxyPath, sockets,
       remove: () => runLinuxCleanup("Linux holder staging cleanup failed", [
         sockets.remove, () => rm(folder, { recursive: true, force: true }),
       ]),
@@ -121,7 +124,8 @@ export async function startLinuxContainerHolder(input: {
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  readonly proxySocket: string | "offline";
+  /** The socket allocation of this holder's staging, or `offline` for a holder with no proxy. */
+  readonly proxySocket: LinuxPrivateSockets | "offline";
   readonly commandId: string;
   /** Row 2's grant checks (the captured write envelope) on the rows ranked under the lock. */
   readonly assertGrants: (grants: PosixFilesystemGrants) => void;

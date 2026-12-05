@@ -4,6 +4,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { startForeignSocketHolder } from "../../__tests__/support/foreign-socket-holder.js";
 
 const paths = vi.hoisted(() => ({
   base: "", foreign: "", untrustedBase: false, runtime: "", home: "",
@@ -91,7 +92,7 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
   const captureModel = (ave: AveProcess) => ave.linuxContainerPolicyModel({
     allowRead: [], allowWrite: [work], denyRead: [], userDenyRead: [], floorPierces: [], derivedRows: [], programs,
   });
-  function requests(ave: AveProcess, model: ReturnType<typeof captureModel>, proxySocket: string | "offline" = "offline") {
+  function requests(ave: AveProcess, model: ReturnType<typeof captureModel>, proxySocket: ReturnType<AveProcess["createLinuxPrivateSockets"]> | "offline" = "offline") {
     const lookups = ave.posixPolicyLookups(paths.home, false);
     const grants = ave.rankPosixContainerRows(model, "bubblewrap", lookups);
     return {
@@ -202,7 +203,7 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
     expect(readdirSync(join(paths.base, `ave-holder-sockets-${process.geteuid?.()}`))).toEqual([]);
   });
 
-  it("SN-09 names one floor path in every Ave process of the account, before any socket exists", async () => {
+  it("SN-09 names one floor path in every Ave process, and each masks a socket a separate process placed", async () => {
     const first = await aveProcess();
     const second = await aveProcess();
     // No process has established or allocated anything: the name is a function of the base and the account alone.
@@ -214,58 +215,83 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
     expect(actual.appOwnedSandboxPrivateRoots()).toContain(namespace);
     vi.restoreAllMocks();
 
-    const a = first.createLinuxPrivateSockets();
-    const held = lstatSync(namespace);
-    const b = second.createLinuxPrivateSockets();
-    // The second process adopts the first's directory: both sockets sit under the one masked name.
-    expect(lstatSync(namespace).ino).toBe(held.ino);
-    expect(dirname(dirname(a.proxyPath))).toBe(namespace);
-    expect(dirname(dirname(b.proxyPath))).toBe(namespace);
-    expect(dirname(a.proxyPath)).not.toBe(dirname(b.proxyPath));
-    // A container of the first process masks the second process's socket, and the other way round.
-    for (const [ave, other] of [[first, b.proxyPath], [second, a.proxyPath]] as const) {
-      const rendered = requests(ave, captureModel(ave));
-      for (const filesystem of [rendered.shell(), rendered.holder()]) {
-        expect(filesystem.deniedPaths).toContain(namespace);
-        expect(covers([...filesystem.readwritePaths, ...filesystem.readonlyPaths], dirname(namespace))).toBe(true);
-        expect([...filesystem.readwritePaths, ...filesystem.readonlyPaths].filter(row => row.startsWith(`${namespace}/`))).toEqual([]);
-        expect(covers(filesystem.deniedPaths, other)).toBe(true);
+    // A separate process creates the directory and holds a listening socket in it. Neither Ave process placed a
+    // socket, established the directory or was told of it.
+    const foreign = await startForeignSocketHolder(namespace);
+    try {
+      expect(lstatSync(foreign.socketPath).isSocket()).toBe(true);
+      expect(dirname(dirname(foreign.socketPath))).toBe(namespace);
+      const held = lstatSync(namespace).ino;
+      for (const ave of [first, second]) {
+        const rendered = requests(ave, captureModel(ave));
+        for (const filesystem of [rendered.shell(), rendered.holder()]) {
+          expect(filesystem.deniedPaths).toContain(namespace);
+          expect(covers([...filesystem.readwritePaths, ...filesystem.readonlyPaths], dirname(namespace))).toBe(true);
+          expect([...filesystem.readwritePaths, ...filesystem.readonlyPaths].filter(row => row.startsWith(`${namespace}/`))).toEqual([]);
+          expect(covers(filesystem.deniedPaths, foreign.socketPath)).toBe(true);
+          expect(covers(filesystem.deniedPaths, foreign.siblingPath)).toBe(true);
+        }
       }
-    }
-    a.remove();
-    b.remove();
+      // Both adopt that directory: a socket either places afterwards sits beside the foreign one, under the one name.
+      const a = first.createLinuxPrivateSockets();
+      const b = second.createLinuxPrivateSockets();
+      expect(lstatSync(namespace).ino).toBe(held);
+      expect([dirname(dirname(a.proxyPath)), dirname(dirname(b.proxyPath))]).toEqual([namespace, namespace]);
+      expect(new Set([dirname(a.proxyPath), dirname(b.proxyPath), dirname(foreign.socketPath)]).size).toBe(3);
+      a.remove();
+      b.remove();
+    } finally { await foreign.stop(); }
   });
 
   it("SN-10 masks the namespace in a shell and a holder request of a process that never placed a socket", async () => {
-    const ave = await aveProcess();
+    const starter = await aveProcess();
     expect(existsSync(namespace)).toBe(false);
-    const rendered = requests(ave, captureModel(ave));
+    requests(starter, captureModel(starter));
     // The container start established the directory, so the mask is rendered, not dropped as an absent deny.
+    expect(existsSync(namespace)).toBe(true);
     expect(lstatSync(namespace).mode & 0o777).toBe(0o700);
-    // A benign sibling another holder could leave there measures visibility.
-    const sibling = join(namespace, "h-other", "sibling");
-    expect(covers(rendered.shell().deniedPaths, sibling)).toBe(true);
-    expect(covers(rendered.holder().deniedPaths, sibling)).toBe(true);
-    // An online holder is given its own socket file and nothing else inside the namespace.
-    const own = ave.createLinuxPrivateSockets();
-    const online = requests(ave, captureModel(ave), own.proxyPath).holder();
-    expect(online.deniedPaths).toContain(namespace);
-    expect(online.readonlyPaths.filter(row => row.startsWith(`${namespace}/`))).toEqual([own.proxyPath]);
-    own.remove();
+
+    // Another holder's socket and a file beside it, placed by a separate process, measure visibility.
+    const foreign = await startForeignSocketHolder(namespace);
+    try {
+      const ave = await aveProcess();
+      const rendered = requests(ave, captureModel(ave));
+      for (const filesystem of [rendered.shell(), rendered.holder()]) {
+        expect(covers([...filesystem.readwritePaths, ...filesystem.readonlyPaths], foreign.socketPath)).toBe(true);
+        expect(covers(filesystem.deniedPaths, foreign.socketPath)).toBe(true);
+        expect(covers(filesystem.deniedPaths, foreign.siblingPath)).toBe(true);
+      }
+      // An online holder is given its own socket file and nothing else inside the namespace.
+      const own = ave.createLinuxPrivateSockets();
+      const online = requests(ave, captureModel(ave), own).holder();
+      expect(online.deniedPaths).toContain(namespace);
+      expect(online.readonlyPaths.filter(row => row.startsWith(`${namespace}/`))).toEqual([own.proxyPath]);
+      own.remove();
+    } finally { await foreign.stop(); }
   });
 
   it("SN-11 refuses a holder whose captured rows meet a namespace removed before its launch", async () => {
     const ave = await aveProcess();
+    // Prerequisite, stated: this process holds a socket allocation at the capture, so the capture carries the mask
+    // under every design, the one that named a directory only while the process had placed a socket there included.
+    const placed = ave.createLinuxPrivateSockets();
     const model = captureModel(ave);
-    expect(requests(ave, model).holder().deniedPaths).toContain(namespace);
+    const captured = requests(ave, model);
+    expect(captured.grants.denied).toContain(namespace);
+    expect(captured.holder().deniedPaths).toContain(namespace);
+    placed.remove();
     rmdirSync(namespace);
-    // The launch ranks the captured rows again: the absent deny is dropped, and the rendered request is refused for it.
+    // Prerequisite of the guard: ranked again, the deny of the now absent path is dropped while the rows still reach it.
     const later = requests(ave, model);
     expect(later.grants.denied).not.toContain(namespace);
+    expect(covers([...later.grants.readwrite, ...later.grants.readonly], namespace)).toBe(true);
+    // What the row asserts: the rendered request is refused for it, by name.
     expect(() => later.holder()).toThrow(expect.objectContaining({
       message: "A container that can see the account's socket directory does not mask it",
     }));
-    expect(() => later.shell()).toThrow(ave.LinuxPrivateSocketError);
+    expect(() => later.shell()).toThrow(expect.objectContaining({
+      message: "A container that can see the account's socket directory does not mask it",
+    }));
   });
 
   it("SN-12 places no socket in a namespace replaced after this process first used it, and masks the replacement", async () => {
@@ -273,26 +299,26 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
     const model = captureModel(ave);
     const first = ave.createLinuxPrivateSockets();
     first.remove();
-    // Replaced on the host: removed, then created again by another Ave process.
+    // Replaced on the host: removed, then created again by a separate process that holds a socket in it.
     rmdirSync(namespace);
-    const other = await aveProcess();
-    const foreign = other.createLinuxPrivateSockets();
-    expect(dirname(dirname(foreign.proxyPath))).toBe(namespace);
-    // Containers this process started earlier mask the original, so it places nothing in the replacement, for good.
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      expect(() => ave.createLinuxPrivateSockets()).toThrow(expect.objectContaining({
-        message: "The account's socket directory was replaced after this process first used it",
-      }));
-    }
-    await expect(ave.createLinuxHolderStaging()).rejects.toBeInstanceOf(ave.LinuxPrivateSocketError);
-    expect(readdirSync(paths.runtime).filter(name => name.startsWith("holder-"))).toEqual([]);
-    expect(readdirSync(namespace)).toEqual([dirname(foreign.proxyPath).slice(namespace.length + 1)]);
-    // A container it starts now masks the directory that holds the other process's socket.
-    for (const rendered of [requests(ave, model), requests(ave, captureModel(ave))]) {
-      expect(covers(rendered.holder().deniedPaths, foreign.proxyPath)).toBe(true);
-      expect(covers(rendered.shell().deniedPaths, foreign.proxyPath)).toBe(true);
-    }
-    foreign.remove();
+    const foreign = await startForeignSocketHolder(namespace);
+    try {
+      expect(dirname(dirname(foreign.socketPath))).toBe(namespace);
+      // Containers this process started earlier mask the original, so it places nothing in the replacement, for good.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        expect(() => ave.createLinuxPrivateSockets()).toThrow(expect.objectContaining({
+          message: "The account's socket directory was replaced after this process first used it",
+        }));
+      }
+      await expect(ave.createLinuxHolderStaging()).rejects.toBeInstanceOf(ave.LinuxPrivateSocketError);
+      expect(readdirSync(paths.runtime).filter(name => name.startsWith("holder-"))).toEqual([]);
+      expect(readdirSync(namespace)).toEqual([dirname(foreign.socketPath).slice(namespace.length + 1)]);
+      // A container it starts now masks the directory that holds the other process's socket.
+      for (const rendered of [requests(ave, model), requests(ave, captureModel(ave))]) {
+        expect(covers(rendered.holder().deniedPaths, foreign.socketPath)).toBe(true);
+        expect(covers(rendered.shell().deniedPaths, foreign.socketPath)).toBe(true);
+      }
+    } finally { await foreign.stop(); }
   });
 
   it("SN-13 never places a socket outside the one floor path, whatever happened to the name", async () => {
@@ -328,13 +354,20 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
 
   it("SN-14 refuses a request whose rows open anything inside the namespace", async () => {
     const ave = await aveProcess();
-    const { grants } = requests(ave, captureModel(ave));
-    const lookups = ave.posixPolicyLookups(paths.home, false);
+    // Prerequisite, stated: this process holds a socket allocation, so the directory exists and the ranked rows mask
+    // it under every design; another holder's folder sits beside it before anything is rendered.
+    const placed = ave.createLinuxPrivateSockets();
     const inside = join(namespace, "h-other");
-    mkdirSync(inside);
+    mkdirSync(inside, { mode: 0o700 });
+    const { grants } = requests(ave, captureModel(ave));
+    expect(grants.denied).toContain(namespace);
+    const lookups = ave.posixPolicyLookups(paths.home, false);
     for (const opened of [{ ...grants, readonly: [...grants.readonly, inside] }, { ...grants, readwrite: [...grants.readwrite, inside] }]) {
       expect(() => ave.buildBubblewrapHolderRequest({
         grants: opened, lookups, argv: ["/usr/bin/true"], cwd: work, env: {}, proxySocket: "offline", helper: programs.helper,
+      })).toThrow(`A container row opens the account's socket directory: ${inside}`);
+      expect(() => ave.buildBubblewrapShellRequest({
+        grants: opened, lookups, cwd: work, commandLine: "true", timeoutMs: 3000, env: {}, proxyUrl: "http://127.0.0.1:12345", helper: programs.helper,
       })).toThrow(`A container row opens the account's socket directory: ${inside}`);
     }
     // Control: rows that do not reach the temporary directory need no mask.
@@ -342,17 +375,85 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
       grants: { readwrite: [work], readonly: [], denied: [], chainFolders: [], ungrantedDenies: [] },
       lookups, argv: ["/usr/bin/true"], cwd: work, env: {}, proxySocket: "offline", helper: programs.helper,
     })).not.toThrow();
+    placed.remove();
+  });
+
+  it("R-01 checks the rows a request adds after ranking: the filter helper's folder cannot sit inside the namespace", async () => {
+    const ave = await aveProcess();
+    const lookups = ave.posixPolicyLookups(paths.home, false);
+    const folder = join(namespace, "h-other");
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const helper = join(folder, "apply-seccomp");
+    writeFileSync(helper, "");
+    // Rows that neither reach the directory nor deny it: no ranked row opens it, and no deny covers the helper. The
+    // helper's folder is a row only the final list holds.
+    const grants = { readwrite: [work], readonly: [], denied: [], chainFolders: [], ungrantedDenies: [] };
+    expect(() => ave.buildBubblewrapHolderRequest({
+      grants, lookups, argv: ["/usr/bin/true"], cwd: work, env: {}, proxySocket: "offline", helper,
+    })).toThrow(`A container row opens the account's socket directory: ${folder}`);
+    expect(() => ave.buildBubblewrapShellRequest({
+      grants, lookups, cwd: work, commandLine: "true", timeoutMs: 3000, env: {}, proxyUrl: "http://127.0.0.1:12345", helper,
+    })).toThrow(`A container row opens the account's socket directory: ${folder}`);
+    // Control: the same rows with the helper where it belongs are a request.
+    expect(() => ave.buildBubblewrapHolderRequest({
+      grants, lookups, argv: ["/usr/bin/true"], cwd: work, env: {}, proxySocket: "offline", helper: programs.helper,
+    })).not.toThrow();
+  });
+
+  it("R-02 opens inside the namespace only an endpoint of the allocation the launch holds", async () => {
+    const ave = await aveProcess();
+    const own = ave.createLinuxPrivateSockets();
+    const { grants } = requests(ave, captureModel(ave));
+    const lookups = ave.posixPolicyLookups(paths.home, false);
+    const inside = (rows: readonly string[]) => rows.filter(row => row.startsWith(`${namespace}/`));
+    const holder = (input: Partial<Parameters<AveProcess["buildBubblewrapHolderRequest"]>[0]>) => ave.buildBubblewrapHolderRequest({
+      grants, lookups, argv: ["/usr/bin/true"], cwd: work, env: {}, proxySocket: "offline", helper: programs.helper, ...input,
+    });
+    const shell = (input: Partial<Parameters<AveProcess["buildBubblewrapShellRequest"]>[0]>) => ave.buildBubblewrapShellRequest({
+      grants, lookups, cwd: work, commandLine: "true", timeoutMs: 3000, env: {}, proxyUrl: "http://127.0.0.1:12345", helper: programs.helper, ...input,
+    });
+    // The launch's own endpoints, and the mask that every other entry of the directory stays behind.
+    const online = holder({ proxySocket: own, probe: own });
+    expect(inside(online.filesystem.readonlyPaths)).toEqual([own.proxyPath, own.probePath]);
+    expect(inside(online.filesystem.readwritePaths)).toEqual([]);
+    expect(online.filesystem.deniedPaths).toContain(namespace);
+    expect(online.process.commandLine).toContain(`'--proxy-bridge' '${ave.LINUX_HOLDER_BRIDGE_PORT}' '${own.proxyPath}'`);
+    expect(inside(shell({ probe: own }).request.filesystem.readonlyPaths)).toEqual([own.probePath]);
+
+    const refusal = "A container request names a socket endpoint its launch does not hold";
+    // An object spelled like the allocation is not the allocation.
+    expect(() => holder({ proxySocket: { ...own } })).toThrow(refusal);
+    expect(() => holder({ probe: { ...own } })).toThrow(refusal);
+    expect(() => shell({ probe: { ...own } })).toThrow(refusal);
+    // Another Ave process's allocation: a real endpoint in the same directory, and not this launch's.
+    const other = await aveProcess();
+    const theirs = other.createLinuxPrivateSockets();
+    expect(dirname(dirname(theirs.proxyPath))).toBe(namespace);
+    expect(() => holder({ proxySocket: theirs })).toThrow(refusal);
+    // The same path as a ranked row, read-only or writable, is another holder's endpoint opened by the rows.
+    expect(() => holder({ grants: { ...grants, readonly: [...grants.readonly, theirs.proxyPath] } }))
+      .toThrow(`A container row opens the account's socket directory: ${theirs.proxyPath}`);
+    expect(() => holder({ proxySocket: own, grants: { ...grants, readwrite: [...grants.readwrite, own.proxyPath] } }))
+      .toThrow(`A container row opens the account's socket directory: ${own.proxyPath}`);
+    theirs.remove();
+    // Removed, the allocation is no longer held.
+    own.remove();
+    expect(() => holder({ proxySocket: own })).toThrow(refusal);
   });
 
   it("SN-15 removes a run's socket directory and its staging after a verified stop, and keeps the namespace", async () => {
     const ave = await aveProcess();
     const staging = await ave.createLinuxHolderStaging();
     const held = lstatSync(namespace);
+    expect(staging.socketPath).toBe(staging.sockets.proxyPath);
+    expect(ave.ownLinuxSocketEndpoint(staging.sockets, "proxy")).toBe(staging.socketPath);
     writeFileSync(join(staging.folder, "request.json"), "{}");
     await staging.remove();
     expect(existsSync(staging.folder)).toBe(false);
     expect(readdirSync(namespace)).toEqual([]);
     expect(lstatSync(namespace).ino).toBe(held.ino);
+    // The removed staging's endpoint can no longer be named by a request.
+    expect(() => ave.ownLinuxSocketEndpoint(staging.sockets, "proxy")).toThrow("A container request names a socket endpoint its launch does not hold");
     // The next run of the same process reuses it.
     const next = ave.createLinuxPrivateSockets();
     expect(lstatSync(namespace).ino).toBe(held.ino);
@@ -376,8 +477,14 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
 
   it("SN-18 keeps the namespace's times current at each container start", async () => {
     const ave = await aveProcess();
-    captureModel(ave);
+    // Prerequisite, stated: the directory exists, this account's and private, and has not been touched for a month.
+    mkdirSync(namespace, { mode: 0o700 });
     const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    utimesSync(namespace, old, old);
+    expect(Date.now() - lstatSync(namespace).mtimeMs).toBeGreaterThan(29 * 24 * 60 * 60 * 1000);
+    captureModel(ave);
+    expect(Date.now() - lstatSync(namespace).mtimeMs).toBeLessThan(60_000);
+    // And again at a later start of the same process, which already holds the directory.
     utimesSync(namespace, old, old);
     captureModel(ave);
     expect(Date.now() - lstatSync(namespace).mtimeMs).toBeLessThan(60_000);

@@ -41,7 +41,8 @@ import {
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import {
-  canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, linuxPrivateSocketRoots, requireLinuxSocketNamespace,
+  canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, type LinuxPrivateSockets, linuxPrivateSocketRoots,
+  ownLinuxSocketEndpoint, requireLinuxSocketNamespace,
   requireMxcContainerStartRoot,
 } from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
@@ -297,21 +298,25 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
  * deny, the filter helper's folder as a read-only row that no deny covers, the 400-row cap, and the environment
  * without proxy variables.
  */
+/** An endpoint a request opens inside the account's socket namespace, named by the allocation its launch holds. */
+type OwnSocketEndpoint = { readonly sockets: LinuxPrivateSockets; readonly endpoint: "proxy" | "probe" };
+
 /**
  * Every Linux container request is rendered through here, so this is where the account's socket namespace is proved
- * masked in the rows the launcher will mount: a container that can see the folder holding the namespace carries a deny
- * for the namespace itself, and no row opens anything inside it. A deny for an absent path is never rendered, and a
- * holder ranks rows captured earlier, so the check reads the ranked rows, not the model. The one path a request adds
- * inside the namespace is its own socket file, which the request builders add after this check.
+ * masked in the complete list of rows the launcher will mount: the ranked rows, the filter helper's folder and the
+ * launch's own endpoints together. A container that can see the folder holding the namespace carries a deny for the
+ * namespace itself, more specific than every row that reaches it. Nothing is writable inside the namespace, and the
+ * only read-only rows inside it are `own`: socket files of the allocation this launch holds. A deny for an absent path
+ * is never rendered, and a holder ranks rows captured earlier, so the check reads the final rows, not the model.
  */
-function assertSocketNamespaceMasked(grants: PosixFilesystemGrants): void {
+function assertSocketNamespaceMasked(rows: { readonly readwrite: readonly string[]; readonly readonly: readonly string[]; readonly denied: readonly string[] }, own: readonly string[]): void {
   for (const namespace of linuxPrivateSocketRoots()) {
-    const rows = [...grants.readwrite, ...grants.readonly];
-    const inside = rows.find(row => row !== namespace && atOrUnder(row, namespace, false));
-    if (inside !== undefined) throw new LinuxPrivateSocketError(`A container row opens the account's socket directory: ${inside}`);
-    const reaching = Math.max(-1, ...rows.filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
+    const inside = (row: string): boolean => row !== namespace && atOrUnder(row, namespace, false);
+    const opened = rows.readwrite.find(inside) ?? rows.readonly.find(row => inside(row) && !own.includes(row));
+    if (opened !== undefined) throw new LinuxPrivateSocketError(`A container row opens the account's socket directory: ${opened}`);
+    const reaching = Math.max(-1, ...[...rows.readwrite, ...rows.readonly].filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
     if (reaching < 0) continue;
-    const masking = Math.max(-1, ...grants.denied.filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
+    const masking = Math.max(-1, ...rows.denied.filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
     if (masking <= reaching) throw new LinuxPrivateSocketError("A container that can see the account's socket directory does not mask it");
   }
 }
@@ -322,7 +327,7 @@ function bubblewrapRequestCore(input: {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly helper: string;
-  readonly extraReadonly?: readonly string[];
+  readonly ownEndpoints?: readonly OwnSocketEndpoint[];
 }) {
   const { grants, lookups } = input;
   const cwd = canonicalPath(input.cwd, true, lookups);
@@ -336,8 +341,9 @@ function bubblewrapRequestCore(input: {
   if (grants.denied.some((path) => atOrUnder(helper, path, false) || atOrUnder(path, helperFolder, false))) {
     throw new Error("Container filter helper is covered by a filesystem deny");
   }
-  const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...input.extraReadonly ?? []])];
-  assertSocketNamespaceMasked(grants);
+  const own = (input.ownEndpoints ?? []).map(({ sockets, endpoint }) => ownLinuxSocketEndpoint(sockets, endpoint));
+  const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...own])];
+  assertSocketNamespaceMasked({ readwrite: grants.readwrite, readonly: readonlyPaths, denied: grants.denied }, own);
   if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400) {
     throw new Error("Container grant limit exceeded by the filter helper");
   }
@@ -358,12 +364,15 @@ export function buildBubblewrapShellRequest(input: {
   readonly env: Readonly<Record<string, string>>;
   readonly proxyUrl: string;
   readonly helper: string;
-  readonly extraReadonly?: readonly string[];
+  /** The canary's allocation: its probe socket is the one file this request mounts beside its ranked rows. */
+  readonly probe?: LinuxPrivateSockets;
 }) {
   const { grants } = input;
   const port = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
   if (!Number.isInteger(port) || port > 65535) throw new Error("Container proxy must be an IPv4 loopback listener");
-  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore(input);
+  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({
+    ...input, ownEndpoints: input.probe === undefined ? [] : [{ sockets: input.probe, endpoint: "probe" }],
+  });
   // EOF only closes the release channel. The host must send the byte count, environment and terminator.
   // The final dot preserves trailing newlines through command substitution. Check the frame before evaluating
   // any exports. A subshell catches failed assignments even when the POSIX shell treats them as fatal.
@@ -412,22 +421,25 @@ export function buildBubblewrapHolderRequest(input: {
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  readonly proxySocket: string | "offline";
+  /** The allocation this holder's launch holds; its proxy endpoint is the socket the bridge forwards to. */
+  readonly proxySocket: LinuxPrivateSockets | "offline";
   readonly helper: string;
-  /** The canary's own probe socket: a file this request mounts beside its ranked rows. */
-  readonly extraReadonly?: readonly string[];
+  /** The canary's allocation: its probe socket is a file this request mounts beside its ranked rows. */
+  readonly probe?: LinuxPrivateSockets;
 }) {
   if (input.argv.length === 0) throw new Error("Linux holder needs a program to run");
   // An environment that selects startup files, imports functions or steers the loader refuses by name.
   assertContainedHolderEnvironment(input.env);
-  const online = input.proxySocket !== "offline";
-  if (online && !posix.isAbsolute(input.proxySocket)) throw new Error("Linux holder proxy socket must be an absolute path");
+  const proxy = input.proxySocket === "offline" ? undefined : input.proxySocket;
   const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({
-    ...input, extraReadonly: [...(online ? [input.proxySocket] : []), ...input.extraReadonly ?? []],
+    ...input, ownEndpoints: [
+      ...(proxy === undefined ? [] : [{ sockets: proxy, endpoint: "proxy" } as const]),
+      ...(input.probe === undefined ? [] : [{ sockets: input.probe, endpoint: "probe" } as const]),
+    ],
   });
   const proxyUrl = `http://127.0.0.1:${LINUX_HOLDER_BRIDGE_PORT}`;
-  const proxyWords = online ? [
-    "--proxy-bridge", String(LINUX_HOLDER_BRIDGE_PORT), input.proxySocket,
+  const proxyWords = proxy !== undefined ? [
+    "--proxy-bridge", String(LINUX_HOLDER_BRIDGE_PORT), ownLinuxSocketEndpoint(proxy, "proxy"),
     ...[...HOLDER_PROXY_NAMES.map(name => `${name}=${proxyUrl}`), "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1"]
       .flatMap(assignment => ["--env", assignment]),
   ] : [];
@@ -705,7 +717,7 @@ async function runLinuxCanary(
       const { request, environment } = buildBubblewrapShellRequest({
         grants: held.grants, lookups, cwd: working, commandLine, timeoutMs: timeout,
         env: { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
-        proxyUrl: proxy.url, helper: programs.helper, extraReadonly: [endpoints.probePath],
+        proxyUrl: proxy.url, helper: programs.helper, probe: endpoints,
       });
       const config = posix.join(scratch, "request.json");
       await writeFile(config, JSON.stringify(request), { mode: 0o600, flag: "wx" });
@@ -947,10 +959,10 @@ async function runLinuxHolderCanary(
         'exit "$status"',
       ].join("\n");
       const env = { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" };
-      const launch = async (argv: readonly [string, ...string[]], proxySocket: string, leg: "online" | "offline") => {
+      const launch = async (argv: readonly [string, ...string[]], proxySocket: LinuxPrivateSockets | "offline", leg: "online" | "offline") => {
         const request = buildBubblewrapHolderRequest({
           grants: hold.grants, lookups, argv, cwd: working, env, proxySocket, helper: route.programs.helper,
-          extraReadonly: [endpoints.probePath],
+          probe: endpoints,
         });
         const requestPath = posix.join(scratch, `${leg}-request.json`);
         const bytes = Buffer.from(JSON.stringify(request));
@@ -969,7 +981,7 @@ async function runLinuxHolderCanary(
           startMs: TOOL_TIMEOUT_POLICY.mxcLinuxHolderStartMs,
         });
       };
-      const holder = await launch(["/bin/sh", "-c", script], proxy.socketPath, "online");
+      const holder = await launch(["/bin/sh", "-c", script], endpoints, "online");
       const stdout: Buffer[] = [];
       const exit = await (async () => {
         try {

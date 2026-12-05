@@ -21,6 +21,7 @@ vi.mock("../mxc-runtime-root.js", async (importOriginal) => ({
 }));
 
 const { buildBubblewrapHolderRequest, linuxContainerPolicyModel, linuxHolderPolicyModel, LINUX_HOLDER_BRIDGE_PORT } = await import("../mxc-linux.js");
+const { createLinuxPrivateSockets } = await import("../mxc-runtime-root.js");
 const { posixPolicyLookups, rankPosixContainerRows } = await import("../mxc-posix.js");
 
 // POSIX only: a Linux holder request is built over this host's real folders (canonical POSIX paths, owner and mode
@@ -47,14 +48,17 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     return { lookups, grants: rankPosixContainerRows(model, "bubblewrap", lookups) };
   }
 
-  function build(grants: Awaited<ReturnType<typeof grantsFor>>, proxySocket: string, env: Record<string, string> = {}) {
+  function build(grants: Awaited<ReturnType<typeof grantsFor>>, proxySocket: ReturnType<typeof createLinuxPrivateSockets> | "offline", env: Record<string, string> = {}) {
     return buildBubblewrapHolderRequest({ ...grants, argv: ["/usr/bin/node", "server.js"], cwd: work, env, proxySocket, helper: programs.helper });
   }
 
   it("has no proxy URL and no timeout, and exactly one proxy socket row, none offline", async () => {
     const grants = await grantsFor({ allowWrite: [work] });
-    const socket = join(floors.root, "runtime", "holder-x", "proxy.sock");
-    const request = build(grants, socket);
+    // The holder's own allocation, in the account's socket directory under the system temporary directory.
+    const sockets = createLinuxPrivateSockets();
+    const socket = sockets.proxyPath;
+    let request: ReturnType<typeof build>;
+    try { request = build(grants, sockets); } finally { sockets.remove(); }
     expect(request).not.toHaveProperty("runtimeConfig");
     expect(request.process).not.toHaveProperty("timeout");
     expect(request.filesystem.readonlyPaths.filter(path => path === socket)).toHaveLength(1);

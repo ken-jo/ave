@@ -4,7 +4,7 @@ import { queryWindowsDocumentsDirectorySync } from "../main/windows-path-kind-la
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
 import { assertMxcExtensionFilesystemOwnership, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
-import { linuxPrivateSocketRoots, mxcRuntimeRootFloorPath } from "./mxc-runtime-root.js";
+import { linuxPrivateSocketRoots, mxcRuntimeRootFloorPath, requireLinuxSocketNamespace } from "./mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { heldIssuedContainerHome, issuedContainerHome, liveSandboxProcessHomes, type IssuedContainerHome } from "./sandbox-home-registry.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyGrantRow, type PolicyModel } from "./policy-model.js";
@@ -1401,15 +1401,17 @@ function applySandboxFilesystemPolicy(
   wrapped: SandboxWrapResult,
   applied: Partial<FilesystemConfig> | undefined,
   cleanupAfterCommand: () => void,
+  linuxSocketDirectory: string | undefined,
 ): SandboxWrapResult {
   try {
     if (process.platform === "darwin") return hardenMacSandboxGitMetadata(wrapped, macWriteRootRules(applied));
     if (process.platform !== "linux") return wrapped;
+    if (linuxSocketDirectory === undefined) throw new Error("Linux sandbox wrap was not given the account's socket directory to prove masked");
     // The same slice the wrap was built from — the re-allows and write denies ASRT was given, after the floor withheld what it withholds.
     return hardenLinuxSandboxWrap(wrapped, {
       ...(applied?.allowRead !== undefined ? { allowRead: spelledPathEntries(applied.allowRead, "allowRead") } : {}),
       ...(applied?.denyWrite !== undefined ? { denyWrite: spelledPathEntries(applied.denyWrite, "denyWrite") } : {}),
-    });
+    }, [{ path: linuxSocketDirectory, what: "the account's socket directory" }]);
   } catch (error) {
     cleanupAfterCommand();
     throw error;
@@ -3679,6 +3681,11 @@ export async function checkAsrtDependencies(): Promise<{
   return SandboxManager.checkDependenciesAsync();
 }
 
+// Every Linux wrap comes here before it opens anything. Another Ave process of this account may place a holder's proxy socket in the account's socket directory at any moment, and the Linux backend mounts nothing for a read deny whose target is absent, so a wrap is built only once the directory is there, this account's own and private; a name another entry holds refuses the launch by that reason. The wrap's generated mounts are then proved to mask it (applySandboxFilesystemPolicy). Boot goes on without it; each launch asks again.
+function requireLinuxSocketDirectoryForWrap(): string | undefined {
+  return process.platform === "linux" ? requireLinuxSocketNamespace() : undefined;
+}
+
 // Wrap a TOOL command for sandboxed execution, returning the `{ argv, env }` the host must spawn. Uses `wrapWithSandboxArgv` (the cross-platform form; unlike `wrapWithSandbox` it does not throw on Windows).
 export async function wrapToolCommand(
   command: string,
@@ -3690,6 +3697,7 @@ export async function wrapToolCommand(
     throw new Error("wrapToolCommand: ASRT sandbox is not active (initialize at boot first)");
   }
   assertWrapRuntime("wrapToolCommand");
+  const linuxSocketDirectory = requireLinuxSocketDirectoryForWrap();
   assertWindowsDenyProtection();
   // A wrapped command is a confined process that may write a plugin tree.
   noteConfinedProcessesMayRun();
@@ -3730,7 +3738,7 @@ export async function wrapToolCommand(
       throw windowsAclBudgetError(error, hasConfiguredDenies(filesystem) || hasConfiguredDenies(_baseTrustedSettings));
     });
     checkWindowsSandboxStampTargets(customConfig?.filesystem);
-    const result = applySandboxFilesystemPolicy(wrapped, customConfig?.filesystem, () => SandboxManager.cleanupAfterCommand());
+    const result = applySandboxFilesystemPolicy(wrapped, customConfig?.filesystem, () => SandboxManager.cleanupAfterCommand(), linuxSocketDirectory);
     commitWindowsWrapDenies(session, grantRevision, filesystem);
     return trackBareRepositoryCleanup({ ...result, ...(gitControlSnapshot ? { gitControlSnapshot } : {}), ...(customConfig?.filesystem ? { filesystemPolicy: customConfig.filesystem } : {}), ...(notices.length ? { notices: Object.freeze(notices) } : {}) }, options.commandId, cleanupBare ?? watchedRowsCleanup(options.commandId, command),
       () => invocation !== undefined && egressInvocationOwner(options.commandId) === undefined, invocation === undefined ? undefined : lateWatchedRowsSweep(options.commandId, command));
@@ -3893,6 +3901,7 @@ async function wrapLongLivedCommand(
   if (process.platform === "linux" && options.denyUnixSockets === true && getVendoredApplySeccompPath() === undefined) {
     throw new Error(`${caller}: Unix socket filtering helper is unavailable`);
   }
+  const linuxSocketDirectory = requireLinuxSocketDirectoryForWrap();
   assertWindowsDenyProtection();
   noteConfinedProcessesMayRun();
   // Publish before wrapping: the runtime sets TMPDIR inside the command, ahead of any environment the spawning caller supplies. Idempotent.
@@ -3933,7 +3942,7 @@ async function wrapLongLivedCommand(
       throw windowsAclBudgetError(error, hasConfiguredDenies(filesystem) || hasConfiguredDenies(_baseTrustedSettings));
     });
     checkWindowsSandboxStampTargets(customConfig?.filesystem);
-    const result = applySandboxFilesystemPolicy(wrapped, customConfig?.filesystem, () => SandboxManager.cleanupAfterCommand());
+    const result = applySandboxFilesystemPolicy(wrapped, customConfig?.filesystem, () => SandboxManager.cleanupAfterCommand(), linuxSocketDirectory);
     commitWindowsWrapDenies(session, grantRevision, filesystem);
     return trackBareRepositoryCleanup({ ...result, ...(gitControlSnapshot ? { gitControlSnapshot } : {}), ...(customConfig?.filesystem ? { filesystemPolicy: customConfig.filesystem } : {}), ...(notices.length ? { notices: Object.freeze(notices) } : {}) }, options.commandId, cleanupBare ?? watchedRowsCleanup(options.commandId, command),
       () => invocation !== undefined && egressInvocationOwner(options.commandId) === undefined, invocation === undefined ? undefined : lateWatchedRowsSweep(options.commandId, command));
