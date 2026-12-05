@@ -1,9 +1,54 @@
 /** Explicit sandbox activation fails closed; settings-based activation may degrade. */
 import { describe, expect, it } from "vitest";
+import { describeShellSandboxStatus } from "../../shared/sandbox-capability-info.js";
 import {
+  decidePosixContainerGate,
   decideSandboxGate,
   shouldWarnHostClassifyInterlock,
 } from "../steps/sandbox-gate.js";
+
+describe.each(["darwin", "linux"] as const)("POSIX container gate on %s", (platform) => {
+  const available = { state: "available" } as const;
+  const shellFailed = { state: "unavailable", reason: "shell-start-failed" } as const;
+  const holderFailed = { state: "unavailable", reason: "holder-start-failed" } as const;
+  const missingBwrap = { state: "unavailable", reason: "tools-missing", detail: ["bwrap"] } as const;
+  const probeCause = platform === "linux" ? "linux-runtime-probe-failed" : "init-failed";
+
+  it.each([
+    { caseName: "shell available", shell: available, holder: undefined, shellExplicit: false, action: "activate", causes: [] },
+    { caseName: "forced shell canary failed", shell: shellFailed, holder: undefined, shellExplicit: true, action: "abort", causes: [probeCause] },
+    { caseName: "shell canary failed", shell: shellFailed, holder: undefined, shellExplicit: false, action: "degrade", causes: [probeCause] },
+    { caseName: "shell prerequisite missing", shell: missingBwrap, holder: undefined, shellExplicit: false, action: "degrade", causes: ["missing-bwrap"] },
+    { caseName: "holder available alone", shell: undefined, holder: available, shellExplicit: false, action: "activate", causes: [] },
+    { caseName: "holder unavailable alone", shell: undefined, holder: holderFailed, shellExplicit: false, action: "degrade", causes: [probeCause] },
+    { caseName: "only the shell available", shell: available, holder: holderFailed, shellExplicit: false, action: "activate", causes: [] },
+    { caseName: "only the holder available", shell: shellFailed, holder: available, shellExplicit: false, action: "activate", causes: [] },
+    { caseName: "forced shell unavailable with holder available", shell: shellFailed, holder: available, shellExplicit: true, action: "abort", causes: [probeCause] },
+    { caseName: "both unavailable", shell: shellFailed, holder: holderFailed, shellExplicit: false, action: "degrade", causes: [probeCause] },
+    { caseName: "both unavailable with forced shell", shell: shellFailed, holder: holderFailed, shellExplicit: true, action: "abort", causes: [probeCause] },
+  ])("$caseName produces a consistent Settings state", ({ shell, holder, shellExplicit, action, causes }) => {
+    const shellRequested = shell !== undefined;
+    const decision = decidePosixContainerGate({
+      platform, shellRequested, workerRequested: holder !== undefined, shellExplicit,
+      shellProof: shell, holderProof: holder,
+    });
+    const reason = action === "activate" ? "deps-present"
+      : causes.some(cause => cause === "linux-runtime-probe-failed") ? `${action}-linux-runtime-probe-failed`
+      : action === "abort" ? "abort-explicit-cannot-activate" : "degrade-default-cannot-activate";
+    expect(decision).toMatchObject({ action, causes, reason });
+    expect(decision.dependencyErrors).toHaveLength(action === "activate" ? 0 : !shellExplicit && shell === shellFailed && holder === holderFailed ? 2 : 1);
+
+    const shellReady = shell === available;
+    const fallback = action === "activate" ? "active-sandbox-not-shell-contained" : "requested-sandbox-unavailable";
+    const status = describeShellSandboxStatus({
+      platformSupported: true, setting: shellRequested, envForced: shellExplicit, requestedAtBoot: shellRequested,
+      boot: { ...decision, onSignal: shellExplicit ? "explicit-env" : "default-settings" },
+      shellPlanMode: shellReady ? "asrt" : "plain",
+      shellPlanFallback: shellReady ? "none" : fallback,
+    });
+    expect(status.state).toBe(shellRequested ? shellReady ? "on" : "unavailable" : "off");
+  });
+});
 
 describe("decideSandboxGate", () => {
   it("skips when neither the setting nor the env opt-in is on", () => {

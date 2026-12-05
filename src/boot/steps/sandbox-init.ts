@@ -207,6 +207,15 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
 
     // Interlock warnings use actual activation so requested-but-degraded confinement cannot suppress them.
     let sandboxActive = false;
+    const warnHostClassifyInterlock = () => {
+      if (!shouldWarnHostClassifyInterlock({ sandboxActive: sandboxActive && workerRequested })) return;
+      log.warn(
+        "boot: plugin-worker confinement (pluginWorkerConfinement / AVE_PLUGIN_WORKER_CONFINEMENT) is NOT active — " +
+          "effect-boundary classification does NOT contain off-hostApi mutations (direct node:fs, bare fetch, " +
+          "detached async frames) without the OS sandbox. Install/enable plugin-worker confinement to contain them; " +
+          "unconfined tools retain the pre-exec permission gate.",
+      );
+    };
     if (sandboxOptIn) {
       // Record every Windows substrate branch for Settings; available containers carry agent shells independently of the other runtime.
       const windowsInputs = process.platform === "win32"
@@ -413,6 +422,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             log.warn("boot: %s", message);
             recordGate(posixGate.action, posixGate.reason, posixGate.dependencyErrors, posixGate.causes);
             if (posixGate.action === "abort") throw new PosixBootRefusalError(message);
+            warnHostClassifyInterlock();
             return;
           }
           const { workerAllowlists, egressAskCallback } = windowsEgress ?? await prepareEgressAsk();
@@ -555,7 +565,17 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               recordGate("abort", failureReason, [cause], failureCauses);
               throw initErr;
             }
-            log.warn("boot: OS isolation could not start this session. Cause: %s", cause);
+            if (process.platform === "win32") {
+              log.warn(
+                "boot: OS tool sandbox is ON by default but initialization failed — " +
+                  "tools run with NO OS isolation (unsandboxed, isolation=none) this session. " +
+                  "(Set AVE_SANDBOX_ENABLED=1 for shells or AVE_PLUGIN_WORKER_CONFINEMENT=1 for extension processes " +
+                  "to make this fail-closed instead.) " +
+                  `Cause: ${cause}`,
+              );
+            } else {
+              log.warn("boot: OS isolation could not start this session. Cause: %s", cause);
+            }
             recordWindows(windowsStart ?? "none", true);
             recordGate("degrade", failureReason, [cause], failureCauses);
             // Probe failure must leave capability none for UI and reviewer.
@@ -576,20 +596,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       recordGate("skip", "gate-off");
     }
 
-    // Host risk classification always applies; warn when plugin code lacks active OS confinement.
-    if (
-      shouldWarnHostClassifyInterlock({
-        // Only worker confinement contains plugin code; shell-only runtime activation does not.
-        sandboxActive: sandboxActive && workerRequested,
-      })
-    ) {
-      log.warn(
-        "boot: plugin-worker confinement (pluginWorkerConfinement / AVE_PLUGIN_WORKER_CONFINEMENT) is NOT active — " +
-          "effect-boundary classification does NOT contain off-hostApi mutations (direct node:fs, bare fetch, " +
-          "detached async frames) without the OS sandbox. Install/enable plugin-worker confinement to contain them; " +
-          "unconfined tools retain the pre-exec permission gate.",
-      );
-    }
+    warnHostClassifyInterlock();
   }
 }
 

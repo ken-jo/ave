@@ -1118,12 +1118,15 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
   });
 
   it("reports an unavailable extension container even when shell isolation works", async () => {
-    const api = installApi([[]]);
-    api.permission.sandboxCapability.mockResolvedValueOnce({
+    installApi([[]]);
+    vi.mocked(window.ave.permission.sandboxCapability).mockResolvedValueOnce({
       platform: "linux", enabled: true, available: true, kind: "full", reason: "Container support",
       runtime: { available: true, kind: "full", reason: "Shell container ready" },
       workerRuntime: { available: false, kind: "none", reason: "Extension container unavailable" },
       extensionHolderReadiness: "unavailable",
+      workerRestartPending: false,
+      shell: { state: "on", setting: true, envForced: false, causes: [] },
+      confines: { filesystem: true, process: true, network: true },
     });
     await renderPermissionsTab();
     expect(screen.getByTestId("worker-confinement-runtime-reason")).toHaveTextContent("익스텐션 격리를 사용할 수 없습니다");

@@ -7,6 +7,7 @@ import {
   releaseAsrtSandboxForExit, resetAsrtSandbox, subscribeAsrtViolations, wrapToolCommand, wrapWorkerCommand,
 } from "../asrt-sandbox.js";
 import { openEgressRelay, startEgressRelayService } from "../egress-relay/relay.js";
+import { posixContainerOnlyCapability, setActiveSandboxCapability } from "../sandbox-capability.js";
 
 vi.mock("@anthropic-ai/sandbox-runtime", () => { throw new Error("The wrap runtime loaded on POSIX"); });
 vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", () => { throw new Error("The wrap manager loaded on POSIX"); });
@@ -32,6 +33,12 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
       expect(observation).toHaveBeenLastCalledWith([expect.objectContaining({
         encodedCommand: Buffer.from(commandId).toString("base64"),
       })]);
+      setActiveSandboxCapability(posixContainerOnlyCapability(platform));
+      relay.recordRefusal("other.example.invalid:443", undefined, "refused after capability publication");
+      expect(observation.mock.calls.flatMap(([records]) => records)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ encodedCommand: Buffer.from(commandId).toString("base64"), line: expect.stringContaining("refused for this invocation") }),
+        expect.objectContaining({ encodedCommand: Buffer.from(commandId).toString("base64"), line: expect.stringContaining("refused after capability publication") }),
+      ]));
       const result = await annotateWithSandboxViolations(commandId, "permission denied", "true", ["policy notice"]);
       expect(result).toContain("policy notice");
       expect(result).toContain("refused for this invocation");
@@ -85,5 +92,14 @@ describe.each(["darwin", "linux"] as const)("%s container relay lifecycle", (pla
     await initializeAsrtSandbox({ denyRead, denyWrite }, async () => false);
     expect(getUserReadDenies()).toEqual(denyRead);
     expect(getUserWriteDenies()).toEqual(denyWrite);
+  });
+
+  it("rejects a literal policy path whose expansion would become a pattern", async () => {
+    setProcessPlatform(platform);
+    using cwd = vi.spyOn(process, "cwd").mockReturnValue("/workspace/[literal]");
+    await expect(initializeAsrtSandbox({ denyRead: ["relative-secret"] }, async () => false))
+      .rejects.toThrow("filesystem-expansion-glob");
+    expect(cwd).toHaveBeenCalled();
+    expect(isAsrtSandboxActive()).toBe(false);
   });
 });

@@ -173,9 +173,11 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
   });
 
   it("seals the shell sandbox alone without requesting worker confinement", async () => {
+    h.checkDeps.mockResolvedValue({ errors: ["socat missing", "ripgrep missing"], warnings: [] });
     await initSandboxGate(harness.context(true, false));
 
     expect(h.initialize).toHaveBeenCalledOnce();
+    expect(h.checkDeps).not.toHaveBeenCalled();
     expect(isShellSandboxRequestedAtBoot()).toBe(true);
     expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(false);
     expect(getHostShellExecutionPlan()).toMatchObject({ requestedSandbox: true, mode: "asrt" });
@@ -234,6 +236,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(getSandboxBootOutcome()).toMatchObject({
       onSignal: "explicit-env", action: "degrade", causes: ["missing-bwrap"],
     });
+    expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining("plugin-worker confinement"));
   });
 
   it("keeps the proven shell route when the forced holder is unavailable", async () => {
