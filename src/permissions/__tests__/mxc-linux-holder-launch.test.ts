@@ -1,6 +1,6 @@
 import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -10,7 +10,8 @@ import { measurePosixExecutableIdentity } from "../holder-admission-darwin.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 import {
-  assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_OPTIONS_FD, linuxHolderReplay, parseBwrapRecord,
+  assertLinuxCaptureFolder, checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_LINKS, LINUX_HOLDER_OPTIONAL_BINDS, LINUX_HOLDER_OPTIONS_FD,
+  linuxHolderReplay, parseBwrapRecord,
   readLinuxResidentSet, startLinuxHolder, translateLinuxHolderRequest, type LinuxProcessReader,
 } from "../mxc-linux-holder-launch.js";
 
@@ -143,6 +144,54 @@ describe("Linux holder bwrap record", () => {
       expect(() => check([...reach, ...mask, "--bind", socket, socket], writable)).toThrow(`--bind mounts ${JSON.stringify(socket)} inside the account's socket directory`);
       const denied = { ...holder, filesystem: { ...holder.filesystem, deniedPaths: ["/work/.ave/hooks", directory, dirname(socket)] } };
       expect(() => check([...reach, ...mask, "--tmpfs", dirname(socket)], denied)).toThrow(`--tmpfs mounts ${JSON.stringify(dirname(socket))} inside the account's socket directory`);
+    });
+
+    // Rows V-09..V-13 (round 10): binds the request's rows do not cover, and names that hide what a bind reaches.
+    it.each([
+      ["V-09 the root at another path, as an optional bind", ["--ro-bind-try", "/", "/usr/share"], `--ro-bind-try binds "/" at "/usr/share", which is not a system folder the launcher may add`],
+      ["V-09 the root at its own path, as an optional bind", ["--ro-bind-try", "/", "/"], `--ro-bind-try binds "/" at "/", which is not a system folder the launcher may add`],
+      ["V-10 the temporary directory at a system folder, as an optional bind", ["--ro-bind-try", above, "/etc"], `--ro-bind-try binds ${JSON.stringify(above)} at "/etc", which is not a system folder the launcher may add`],
+      ["V-10 the temporary directory at its own path, as an optional bind", ["--ro-bind-try", above, above], "which is not a system folder the launcher may add"],
+      ["V-11 the socket directory itself, as an optional bind after its mask", [...reach, ...mask, "--ro-bind-try", directory, directory], "which is not a system folder the launcher may add"],
+      ["V-11 a folder outside the list, as an optional bind", ["--ro-bind-try", "/home", "/home"], "which is not a system folder the launcher may add"],
+      ["V-11 a listed folder spelled with a trailing separator", ["--ro-bind-try", "/etc/", "/etc/"], `--ro-bind-try names "/etc/", which is not one plain absolute path`],
+      ["V-11 a link outside the list", ["--symlink", above, "/usr/share/host-temp"], "which is not a link the launcher may add"],
+    ] as const)("refuses %s", (_name, mounts, reason) => {
+      expect(() => check(mounts)).toThrow(reason);
+    });
+
+    it("V-12 refuses a row that reaches the directory under another spelling or another name", () => {
+      // A second spelling of the temporary directory: the request lists it, so the row check alone would pass it.
+      for (const spelled of [`${above}/.`, `${above}/`, `/${above}`, `${above}/../${above.split("/").at(-1)}`]) {
+        const shape = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", spelled] } };
+        expect(() => check(["--ro-bind", spelled, spelled], shape), spelled).toThrow(`--ro-bind names ${JSON.stringify(spelled)}, which is not one plain absolute path`);
+      }
+      // A link to it: a plain path, and another name for the folder that holds the directory.
+      const links = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-holder-names-")));
+      try {
+        const link = join(links, "temp");
+        symlinkSync(above, link);
+        const shape = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", link] } };
+        expect(() => check(["--ro-bind", link, link], shape))
+          .toThrow(`--ro-bind binds ${JSON.stringify(link)}, another name for a folder that holds the account's socket directory`);
+        // Control: a link to a folder that holds no part of the directory is an ordinary row.
+        const elsewhere = join(links, "elsewhere");
+        symlinkSync(links, elsewhere);
+        expect(() => check(["--ro-bind", elsewhere, elsewhere], { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", elsewhere] } })).not.toThrow();
+      } finally { rmSync(links, { recursive: true, force: true }); }
+    });
+
+    it("V-13 accepts the narrow canary call with every listed optional bind and link, and no bind kind outside the list", () => {
+      const narrow = { ...holder, filesystem: { ...holder.filesystem, readonlyPaths: ["/usr", "/app", socket], deniedPaths: ["/work/.ave/hooks"] } };
+      const listed = [
+        ...[...LINUX_HOLDER_OPTIONAL_BINDS].flatMap(path => ["--ro-bind-try", path, path]),
+        ...[...LINUX_HOLDER_LINKS].flatMap(link => ["--symlink", ...link.split(" ")]),
+      ];
+      const checked = check([...listed, ...own], narrow);
+      expect(checked.options.filter(word => word === "--ro-bind-try")).toHaveLength(LINUX_HOLDER_OPTIONAL_BINDS.size + 1);
+      // A device bind is no option of the measured call at all.
+      expect(() => check(["--dev-bind", above, above], narrow)).toThrow("outside the allowlist: --dev-bind");
+      expect(() => check(["--bind-try", above, above], narrow)).toThrow("outside the allowlist: --bind-try");
     });
 
     it("V-07 still refuses a bind inside the directory that is not a path of the request", () => {

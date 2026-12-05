@@ -75,22 +75,35 @@ export interface LinuxHolderStaging {
   remove(): Promise<void>;
 }
 
+/** The stagings this process created, by object. An online holder's proxy socket is read from its staging here, so a
+ * folder and a socket allocation that were not created together cannot be paired at the launch. */
+const holderStagings = new WeakSet<object>();
+
 export async function createLinuxHolderStaging(): Promise<LinuxHolderStaging> {
   const folder = await mkdtemp(posix.join(requireMxcContainerStartRoot(), "holder-"));
   try {
     const sockets = createLinuxPrivateSockets();
-    return Object.freeze({
+    const staging: LinuxHolderStaging = Object.freeze({
       folder, socketPath: sockets.proxyPath, sockets,
       remove: () => runLinuxCleanup("Linux holder staging cleanup failed", [
         sockets.remove, () => rm(folder, { recursive: true, force: true }),
       ]),
     });
+    holderStagings.add(staging);
+    return staging;
   } catch (error) {
     try { await rm(folder, { recursive: true, force: true }); } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "Linux holder staging could not be established or removed");
     }
     throw error;
   }
+}
+
+function stagingProxySockets(staging: LinuxHolderStaging | { readonly folder: string }): LinuxPrivateSockets {
+  if (!holderStagings.has(staging) || !("sockets" in staging)) {
+    throw new MxcHolderStartRefusedError("request-rejected", "the holder's staging is not one this process created with a proxy socket");
+  }
+  return staging.sockets;
 }
 
 /** The holder as row 2's callers see it. A signal exit reads as 128 + its number, as a shell reports it. */
@@ -120,12 +133,13 @@ export async function startLinuxContainerHolder(input: {
   readonly label: string;
   readonly route: ProvenLinuxHolderRoute;
   readonly rows: LinuxHolderRows;
-  readonly staging: Pick<LinuxHolderStaging, "folder">;
+  /** An online holder passes the staging `createLinuxHolderStaging` returned, itself; an offline one needs a folder alone. */
+  readonly staging: LinuxHolderStaging | { readonly folder: string };
   readonly argv: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  /** The socket allocation of this holder's staging, or `offline` for a holder with no proxy. */
-  readonly proxySocket: LinuxPrivateSockets | "offline";
+  /** `staging`: the proxy socket this holder's staging owns. `offline`: a holder with no proxy. */
+  readonly proxySocket: "staging" | "offline";
   readonly commandId: string;
   /** Row 2's grant checks (the captured write envelope) on the rows ranked under the lock. */
   readonly assertGrants: (grants: PosixFilesystemGrants) => void;
@@ -169,7 +183,7 @@ export async function startLinuxContainerHolder(input: {
     input.assertGrants(hold.grants);
     const request = buildBubblewrapHolderRequest({
       grants: hold.grants, lookups: rows.lookups, argv: input.argv, cwd: input.cwd, env: input.env,
-      proxySocket: input.proxySocket, helper: route.programs.helper,
+      proxySocket: input.proxySocket === "offline" ? "offline" : stagingProxySockets(staging), helper: route.programs.helper,
     });
     const requestPath = posix.join(staging.folder, "request.json");
     const written = Buffer.from(JSON.stringify(request));

@@ -11,6 +11,7 @@ const fake = vi.hoisted(() => ({
   release: vi.fn(async (): Promise<void> => {}),
   dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
   runtimeRoot: vi.fn<() => string>(),
+  built: vi.fn<(proxySocket: unknown) => void>(),
 }));
 
 vi.mock("../mxc-runtime-root.js", async (actual) => ({
@@ -27,7 +28,7 @@ vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
 }));
 vi.mock("../mxc-linux.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux.js")>(),
-  buildBubblewrapHolderRequest: () => ({ process: { cwd: "/" } }),
+  buildBubblewrapHolderRequest: (input: { proxySocket: unknown }) => { fake.built(input.proxySocket); return { process: { cwd: "/" } }; },
 }));
 vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
   ...await actual<typeof import("../mxc-linux-holder-launch.js")>(),
@@ -122,6 +123,34 @@ describe("a Linux holder start that fails after its ready byte", () => {
     fake.validate.mockImplementation(() => { throw new ContainerPlaceholderChangedError("/w/.vscode"); });
     await expect(start()).rejects.toMatchObject({ reason: "integrity" });
     expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  // Row O-01 (round 10): the online endpoint is read from the staging, so only what was created together is paired.
+  it.skipIf(process.platform === "win32")("O-01 takes an online holder's proxy socket from its own staging, and refuses a staging paired with another's socket", async () => {
+    fake.runtimeRoot.mockReturnValue(folder);
+    const own = await createLinuxHolderStaging();
+    const other = await createLinuxHolderStaging();
+    const online = (staging: Parameters<typeof startLinuxContainerHolder>[0]["staging"]) => startLinuxContainerHolder({
+      label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
+        bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
+      rows: { model: {} as never, lookups: {} as never, gitControlSnapshot: undefined, writeRoots: [] },
+      staging, argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "staging", commandId: "c", assertGrants: () => {}, recheck: () => {},
+      signal: new AbortController().signal,
+    });
+    try {
+      const refusal = "the holder's staging is not one this process created with a proxy socket";
+      // A genuine, live allocation of another staging, beside this staging's folder.
+      await expect(online({ ...own, sockets: other.sockets, socketPath: other.socketPath })).rejects.toThrow(refusal);
+      await expect(online({ folder: own.folder })).rejects.toThrow(refusal);
+      expect(fake.built).not.toHaveBeenCalled();
+      expect(fake.dispose).not.toHaveBeenCalled();
+      // The staging itself: the request is built with the allocation that staging owns.
+      await expect(online(own)).resolves.toMatchObject({ confinement: "linux-container" });
+      expect(fake.built.mock.calls).toEqual([[own.sockets]]);
+    } finally {
+      await own.remove();
+      await other.remove();
+    }
   });
 
   it("returns the holder when both steps pass (control)", async () => {

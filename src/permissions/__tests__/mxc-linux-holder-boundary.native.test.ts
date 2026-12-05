@@ -16,7 +16,7 @@ import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { captureLinuxHolderRows } from "../holder-admission-linux.js";
 import { holdMxcLinuxPlaceholders, installMxcLinuxWatchedPlaceholderOccupant } from "../mxc-linux-placeholders.js";
 import {
-  checkBwrapCall, establishLinuxCaptureFolder, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
+  checkBwrapCall, establishLinuxCaptureFolder, LINUX_HOLDER_ROOT_FOLDERS, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
   translateLinuxHolderRequest, type LinuxHolderCall,
 } from "../mxc-linux-holder-launch.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
@@ -45,7 +45,7 @@ const HOLDER_LEADING_FLAGS = [
   "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
 ];
 // Both measured layouts emit each root row, even for a missing path.
-const HOLDER_ROOT_PATHS = ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] as const;
+const HOLDER_ROOT_PATHS = LINUX_HOLDER_ROOT_FOLDERS;
 const HOLDER_SYSTEM_ROWS: readonly (readonly [string, string, string, optional?: true])[] = [
   ["--ro-bind-try", "/usr/bin", "/usr/bin"],
   ["--ro-bind-try", "/usr/sbin", "/usr/sbin"],
@@ -439,11 +439,11 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
   // A product-shaped holder request: no proxy URL and no timeout, so the launcher uses its isolated network mode.
-  function stage(commandLine: string, env: readonly string[] = []) {
+  function stage(commandLine: string, env: readonly string[] = [], filesystem = holderFilesystem(work)) {
     const request = {
       version: "0.9.0-alpha", containment: "bubblewrap",
       process: { commandLine, cwd: work, inheritDefaultEnv: false, env: [...env] },
-      filesystem: holderFilesystem(work),
+      filesystem,
       network: { egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } },
     };
     const requestPath = join(root, `request-${Math.random().toString(16).slice(2)}.json`);
@@ -495,6 +495,68 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
       await new Promise<void>(done => server.close(() => done()));
       rmSync(socketPath, { force: true });
       sockets.remove();
+    }
+  });
+
+  // Row V-N2 (round 10): a request that grants the host's temporary directory, the folder above the account's socket
+  // directory. What the pinned launcher makes of it is measured here and nowhere else: the mask after the bind that
+  // reaches the directory, the holder's own socket after the mask, and a holder that sees neither another holder's
+  // socket nor its file while a file beside the directory, outside the mask, is read.
+  it("V-N2 masks the socket directory after the bind of the temporary directory above it, and shows the holder its own socket alone", async () => {
+    const programs = await requireMxcLinuxShellPrograms(resources);
+    const temp = realpathSync.native("/tmp");
+    const directory = join(temp, `ave-holder-sockets-${process.geteuid?.()}`);
+    const foreign = await startForeignSocketHolder(directory);
+    const sockets = createLinuxPrivateSockets();
+    const server = createUnixServer(() => {});
+    await new Promise<void>(done => server.listen(sockets.proxyPath, done));
+    const control = join(root, "outside-the-mask");
+    writeFileSync(control, "outside-the-mask\n");
+    try {
+      expect(posix.dirname(posix.dirname(sockets.proxyPath))).toBe(directory);
+      expect(readFileSync(foreign.siblingPath, "utf8")).toBe("foreign-sibling");
+      const commandLine = [
+        "set -e",
+        `/bin/cat '${control}'`,
+        `if /bin/cat '${foreign.siblingPath}'; then exit 21; fi`,
+        `listing=$(/bin/ls -A '${directory}') || exit 24`,
+        'printf \'listed:%s\\n\' "$listing"',
+        `[ -S '${sockets.proxyPath}' ] || exit 25`,
+        `if [ -e '${foreign.socketPath}' ] || [ -e '${posix.dirname(foreign.socketPath)}' ]; then exit 23; fi`,
+      ].join("\n");
+      const staged = stage(commandLine, [], {
+        readwritePaths: [work], readonlyPaths: ["/usr", "/etc", "/bin", "/lib", temp, sockets.proxyPath],
+        deniedPaths: [posix.join(work, ".ave"), directory],
+      });
+      // The translation runs the product's recorded-call check, the ordered mask rule included.
+      const call = await translateLinuxHolderRequest({ launcher: programs.launcher, env: programs.env,
+        captureFolder: establishLinuxCaptureFolder(root, programs.helper, pin), helperSha256: pin, bwrap: BWRAP, ...staged });
+      const at = (...words: string[]) => call.options.findIndex((_, index) => words.every((word, offset) => call.options[index + offset] === word));
+      const reach = at("--ro-bind", temp, temp);
+      const mask = at("--tmpfs", directory);
+      const own = at("--ro-bind", sockets.proxyPath, sockets.proxyPath);
+      expect({ reach: reach >= 0, mask: mask > reach, own: own > mask }, call.options.join(" ")).toEqual({ reach: true, mask: true, own: true });
+      // No bind at or above the directory follows its mask.
+      const later = call.options.slice(mask + 2).filter((word, index, rest) => (rest[index - 2] === "--ro-bind" || rest[index - 2] === "--bind")
+        && (directory === word || directory.startsWith(word === "/" ? "/" : `${word}/`)));
+      expect(later).toEqual([]);
+
+      const replay = linuxHolderReplay(call);
+      const stdio: ("pipe" | "ignore")[] = ["ignore", "pipe", "pipe", "ignore", "ignore", "pipe", "pipe", "pipe"];
+      const child = spawn(BWRAP, replay.argv, { stdio });
+      for (const [fd, bytes] of replay.descriptors) (child.stdio[fd] as Writable).end(bytes);
+      const stdout = collect(child.stdout);
+      const stderr = collect(child.stderr);
+      const code = await new Promise<number | null>(done => child.once("close", done));
+      // The control is read, the listing succeeds and holds the holder's own run folder alone.
+      expect({ code, stdout: await stdout }, await stderr).toEqual({
+        code: 0, stdout: `outside-the-mask\nlisted:${posix.basename(posix.dirname(sockets.proxyPath))}\n`,
+      });
+    } finally {
+      await new Promise<void>(done => server.close(() => done()));
+      rmSync(sockets.proxyPath, { force: true });
+      sockets.remove();
+      await foreign.stop();
     }
   });
 
