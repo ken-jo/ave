@@ -78,21 +78,45 @@ function globBody(pattern: string, trustedClasses: boolean): string {
   return output;
 }
 
-function seatbeltDenyGlob(pattern: string, trustedClasses: boolean, lookups?: SuffixLookups): string {
+function denyGlobParts(pattern: string, trustedClasses: boolean, lookups?: SuffixLookups): [prefix: string, body: string, suffix: string] {
   if (pattern === "" || CONTROL_CHARACTER.test(pattern)) undecidable(pattern);
   const glob = pattern.replace(/(?:\/\*\*)+$/u, "") || "/";
-  if (glob === "/") return "^/.*$";
+  if (glob === "/") return ["^/", ".*", "$"];
   // Resolve the literal directory prefix without interpreting metacharacters in its canonical spelling.
   const firstPattern = glob.search(PATTERN_SPELLING);
   const staticEnd = glob.lastIndexOf("/", firstPattern === -1 ? glob.length : firstPattern);
   const absolute = posix.isAbsolute(glob) || glob.startsWith("~/");
-  if (lookups === undefined) return `^${globBody(glob, trustedClasses)}(/.*)?$`;
-  if (!absolute) return `^/(.*/)?${globBody(glob.replace(/^\*\*\//u, ""), trustedClasses)}(/.*)?$`;
+  if (lookups === undefined) return ["^", globBody(glob, trustedClasses), "(/.*)?$"];
+  if (!absolute) return ["^/(.*/)?", globBody(glob.replace(/^\*\*\//u, ""), trustedClasses), "(/.*)?$"];
   const prefix = glob.slice(0, staticEnd + 1);
   const canonicalPrefix = lookups.canonical(prefix.startsWith("~/") ? lookups.home + prefix.slice(1) : prefix);
   if (CONTROL_CHARACTER.test(canonicalPrefix) || !posix.isAbsolute(canonicalPrefix)) undecidable(pattern);
   const tail = glob.slice(staticEnd + 1);
-  return `^${escapeRegex(canonicalPrefix.replace(/\/+$/u, ""))}/${globBody(tail, trustedClasses)}(/.*)?$`;
+  return [`^${escapeRegex(canonicalPrefix.replace(/\/+$/u, ""))}/`, globBody(tail, trustedClasses), "(/.*)?$"];
+}
+
+function seatbeltDenyGlob(pattern: string, trustedClasses: boolean): string {
+  return denyGlobParts(pattern, trustedClasses).join("");
+}
+
+function groupedRegexFilters(prefix: string, bodies: ReadonlySet<string>, suffix: string): string[] {
+  const filters: string[] = [];
+  let alternatives: string[] = [];
+  let bytes = Buffer.byteLength(prefix + suffix) + 1;
+  const flush = () => {
+    if (alternatives.length === 1) filters.push(regexFilter(prefix + alternatives[0] + suffix));
+    if (alternatives.length > 1) filters.push(regexFilter(`${prefix}(${alternatives.join("|")})${suffix}`));
+    alternatives = [];
+    bytes = Buffer.byteLength(prefix + suffix) + 1;
+  };
+  for (const body of bodies) {
+    const nextBytes = Buffer.byteLength(body) + 1;
+    if (alternatives.length > 0 && bytes + nextBytes > MAX_SEATBELT_STRING_BYTES) flush();
+    alternatives.push(body);
+    bytes += nextBytes;
+  }
+  flush();
+  return filters;
 }
 
 function regexFilter(regex: string): string {
@@ -172,7 +196,7 @@ function pathFilter(operation: "literal" | "subpath", path: string): string {
 }
 
 function addDeny(forms: string[], operations: string, filters: readonly string[]): void {
-  if (filters.length > 0) forms.push(`(deny ${operations} ${filters.join(" ")})`);
+  if (filters.length > 0) forms.push(`(deny ${operations} ${[...new Set(filters)].join(" ")})`);
 }
 
 function patternBase(path: string, lookups: SuffixLookups): string | undefined {
@@ -335,11 +359,17 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   const literal = (path: string) => pathFilter("literal", path);
   const atOrBelow = (path: string, root: string) => atOrUnder(path, root, lookups.foldsCase);
 
-  const rows = [...readwrite, ...readonly].toSorted((a, b) => a.split("/").length - b.split("/").length);
+  const rows = [...new Set([...readwrite, ...readonly])];
   const writable = new Set(readwrite);
-  const forms = [SHELL_BASELINE, ...rows.map(path =>
-    `(allow file-read*${writable.has(path) ? " file-write*" : ""} ${subpath(path)})`)];
-  for (const root of unixSocketRoots) {
+  const forms = [SHELL_BASELINE];
+  for (const [operations, paths] of [
+    ["file-read* file-write*", writable],
+    ["file-read*", rows.filter(path => !writable.has(path))],
+  ] as const) {
+    const filters = [...paths].map(subpath);
+    if (filters.length > 0) forms.push(`(allow ${operations} ${filters.join(" ")})`);
+  }
+  for (const root of new Set(unixSocketRoots)) {
     forms.push(`(allow network-bind (local unix-socket ${subpath(root)}))`);
     forms.push(`(allow network-outbound (remote unix-socket ${subpath(root)}))`);
   }
@@ -349,25 +379,21 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     const root = readwrite.filter(parent => atOrBelow(path, parent)).sort((a, b) => b.length - a.length)[0];
     return root === undefined ? [] : [{ path, root }];
   });
-  addDeny(forms, WRITE_DENY, strips.map(({ path }) => subpath(path)));
-  if (!lookups.foldsCase) {
-    for (const { path, root } of strips) {
-      addDeny(forms, WRITE_DENY, [caseVariantFilter(path, root)]);
-    }
-  }
-  addDeny(forms, READ_DENY, denied.map(subpath));
-  const plainDenies: string[] = [];
+  addDeny(forms, WRITE_DENY, [
+    ...strips.map(({ path }) => subpath(path)),
+    ...(lookups.foldsCase ? [] : strips.map(({ path, root }) => caseVariantFilter(path, root))),
+  ]);
+  const readDenies = denied.map(subpath);
   for (const path of ungrantedDenies) {
     const filter = subpath(path);
     const exceptions = [
       ...rows.filter(root => root !== path && atOrBelow(root, path)).map(subpath),
       ...chainFolders.filter(folder => atOrBelow(folder, path)).map(literal),
     ];
-    if (exceptions.length === 0) plainDenies.push(filter);
-    else addDeny(forms, READ_DENY, ["(require-all " + filter + " " +
-      exceptions.map(exception => `(require-not ${exception})`).join(" ") + ")"]);
+    readDenies.push(exceptions.length === 0 ? filter : "(require-all " + filter + " " +
+      [...new Set(exceptions)].map(exception => `(require-not ${exception})`).join(" ") + ")");
   }
-  addDeny(forms, READ_DENY, plainDenies);
+  addDeny(forms, READ_DENY, readDenies);
 
   forms.push(macWriteRootNameRules(readwrite), macWriteRootLinkedNameRules(readwrite), GIT_METADATA_RULES);
   const pins = new Set<string>();
@@ -375,14 +401,25 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     .map(row => canonicalPath(row.path, row.literal, lookups))]) {
     for (let parent = posix.dirname(path); parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
   }
+  const patterns = new Map<string, { operations: string; prefix: string; suffix: string; bodies: Set<string> }>();
   for (const row of patternRows) {
-    addDeny(forms, row.access === "ro" ? FILE_WRITE_DENY : READ_DENY,
-      [regexFilter(seatbeltDenyGlob(row.path, row.reason === "protected-name", lookups))]);
+    const operations = row.access === "ro" ? FILE_WRITE_DENY : READ_DENY;
+    const [prefix, body, suffix] = denyGlobParts(row.path, row.reason === "protected-name", lookups);
+    // Preserve the per-pattern refusal even when the common prefix fits a group.
+    if (Buffer.byteLength(prefix + body + suffix) > MAX_SEATBELT_STRING_BYTES) undecidable(row.path);
+    const key = JSON.stringify([operations, prefix, suffix]);
+    const group = patterns.get(key) ?? { operations, prefix, suffix, bodies: new Set<string>() };
+    group.bodies.add(body);
+    patterns.set(key, group);
     const base = patternBase(row.path, lookups);
     if (base !== undefined) {
       if (!posix.isAbsolute(base)) throw new SeatbeltDenyError("relative-row", `Invalid container pattern base: ${base}`);
       for (let parent = posix.normalize(base).replace(/\/+$/u, "") || "/"; parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
     }
+  }
+  for (const operations of [FILE_WRITE_DENY, READ_DENY]) {
+    addDeny(forms, operations, [...patterns.values()].filter(group => group.operations === operations)
+      .flatMap(({ prefix, bodies, suffix }) => groupedRegexFilters(prefix, bodies, suffix)));
   }
   addDeny(forms, MOVE_DENY, [...pins].map(literal));
   const profile = `${forms.filter(Boolean).join("\n")}\n`;
