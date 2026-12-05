@@ -64,7 +64,7 @@ const PATHS = [
   "C:\\Users\\alice\\**\\*.ts", "\\\\?\\C:\\Users\\alice", "\\\\?\\c:\\x", "\\\\?\\UNC\\server\\share\\dir", "\\\\?\\unc\\Server\\Share", "\\\\?\\Unc\\s\\s", "\\\\?\\UNCX\\server",
   "\\\\?\\", "\\\\?\\UNC\\", "\\\\.\\UNC\\server\\share", "\\\\.\\pipe\\name", "\\\\server\\share\\dir", "//server/share/dir", "//?/UNC/server/share", "\\\\?\\Volume{0}\\x",
   "\\??\\C:\\x", "\\\\", "\\", "C:", "C:\\", "relative\\path", "..\\up", "%USERPROFILE%\\Documents", "%userprofile%/docs", "%UserProfile%", "%HOMEDRIVE%%HOMEPATH%\\x",
-  "%homedrive%\\x", "%HOMEPATH%", "%USERPROFILE%%USERPROFILE%", "%APPDATA%\\x", "%USERPROFILE", "USERPROFILE%", "%%USERPROFILE%%",
+  "%homedrive%\\x", "%HOMEPATH%", "%USERPROFILE%\\%USERPROFILE%", "%APPDATA%\\x", "%USERPROFILE", "USERPROFILE%", "%%USERPROFILE%%",
   "/home/alice/project", "/home/alice/project/", "/home/alice/*.txt", "/home/alice/**/*.ts", "/home/alice/a?.txt", "/home/alice/[ab].txt", "/home/alice/x]y",
   "/home/alice/dir/*", "/home/alice/dir/**", "/*", "/**", "*", "**/*.ts", "?", "[", "]", "/", "//", "/a", "a", "a/b*", "a/*/b", "./a/*", "~/x/*", "~", "~/x",
   "C:/Users/alice/**", "C:/Users/alice/dir/f*.txt", "C:/*", "C:*", "/home/alice/файл", "/home/alice/a b/c",
