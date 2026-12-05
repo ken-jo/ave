@@ -844,7 +844,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
 
   it("refuses every start while the route is unproven", async () => {
     setProvenLinuxHolderRoute(undefined);
-    await expect(spawnHolder("true")).rejects.toThrow("Native extension backend is not ready for this start");
+    await expect(spawnHolder("true")).rejects.toThrow("Extension container backend is not ready");
   });
 
   it("refuses a holder whose executable lies inside a live holder's writable root, and a nested co-holder", async () => {
