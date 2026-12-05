@@ -48,7 +48,11 @@ function releaseHolder(holder: MxcHolderLifetime): Promise<void> {
 
 export function assertMxcHolderLifetimeAdmissionOpen(replacementScope?: string): void {
   if (admissionClosedReason !== undefined) throw new Error(`Container holder admission is closed: ${admissionClosedReason}`);
-  if (replacementScope !== undefined && replacementScopes.has(replacementScope)) {
+  if (replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(replacementScope);
+}
+
+export function assertMxcHolderReplacementScopeAvailable(replacementScope: string): void {
+  if (replacementScopes.has(replacementScope)) {
     throw new Error("Container holder scope is still owned");
   }
 }

@@ -212,7 +212,7 @@ describe.runIf(process.platform !== "win32")("Linux offline holder canary lifecy
       expect(mounts.filter(path => path.startsWith(`${dirname(dirname(socket))}/`))).toEqual([socket]);
     });
     await expect(_runLinuxCanaryForTest(runtime, {
-      helper: "/bin/sh", launcher, env: { CANARY_RUNTIME: runtime },
+      helper: "/bin/sh", launcher, env: { CANARY_RUNTIME: runtime }, validate: () => {},
     }, undefined, { hostAddress: "" })).resolves.toMatchObject({ state: "available" });
     expect(hooks.dryRunShell).toHaveBeenCalledOnce();
     expect(socketDirectory).toBeDefined();

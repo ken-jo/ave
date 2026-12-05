@@ -388,12 +388,16 @@ export function setContainerShellSubstrate(platform: "darwin" | "linux", support
   notifySandboxStatusChanged();
 }
 
+export function getContainerShellSubstrate(platform: "darwin" | "linux"): SandboxContainerShellSupport | undefined {
+  return containerShellSubstrates[platform];
+}
+
 // The capability of a Bash/PowerShell tool command launched in an MXC container, or undefined when that route is not live: MXC carries the shells this boot, the shell sandbox was requested, and the process-wide ASRT runtime (whose proxy the containers reach) is still published.
 export function detectMxcShellCapability(): SandboxCapability | undefined {
   if (!_shellSandboxRequestedAtBoot || _activeCapability?.kind !== "asrt") return undefined;
   const platform = process.platform;
   if ((platform === "darwin" || platform === "linux") && isContainerShellRouteEnabled(platform)) {
-    if (containerShellSubstrates[platform]?.state !== "available") return undefined;
+    if (getContainerShellSubstrate(platform)?.state !== "available") return undefined;
     return platform === "darwin" ? MAC_CONTAINER_SHELL_CAPABILITY : LINUX_CONTAINER_SHELL_CAPABILITY;
   }
   return _mxcShellCapability;
@@ -409,7 +413,7 @@ export function __resetContainerShellSubstrateForTest(): void {
 export function getContainerShellInfo(): SandboxContainerShellInfo | undefined {
   const platform = process.platform;
   if ((platform !== "darwin" && platform !== "linux") || !isShellSandboxRequestedAtBoot()) return undefined;
-  const recorded = containerShellSubstrates[platform];
+  const recorded = getContainerShellSubstrate(platform);
   if (recorded === undefined) return undefined;
   const support = recorded.state === "available" && detectMxcShellCapability() === undefined
     ? { state: "unavailable", reason: "shell-start-failed" } as const : recorded;

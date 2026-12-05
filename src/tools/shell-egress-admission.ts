@@ -29,6 +29,8 @@ export function openShellEgressAdmission(input: {
   readonly isRouteCurrent: () => boolean;
   /** A platform's own admission check, run after the shared ones. */
   readonly assertPlatform?: () => void;
+  /** Revalidate platform resources only at the listener bind boundary. */
+  readonly assertBeforeBind?: () => void;
   /** Reserve socket budget and decide at disposal whether the shell may still reach this port. */
   readonly proxyPortRetention?: () => "quarantine" | "until-quit" | undefined;
   /** Release the invocation when the lifecycle is revoked, for a launch whose caller does not. */
@@ -64,7 +66,7 @@ export function openShellEgressAdmission(input: {
   let active = false;
   const admission = {
     signal: lifecycle.signal,
-    assertCanBind: assertAdmission,
+    assertCanBind: () => { assertAdmission(); input.assertBeforeBind?.(); },
     acceptsConnections: () => active && !lifecycle.signal.aborted,
     adopt: (close: () => Promise<void>) => lifecycle.defer(close),
   };

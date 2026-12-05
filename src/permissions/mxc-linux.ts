@@ -29,10 +29,14 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
 import {
   appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
-  getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, runWithSandboxWritePreflight,
+  getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
 } from "./asrt-sandbox.js";
 import { assertContainedHolderEnvironment, assertShellExportableName } from "./launcher-environment.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
+import {
+  type PinnedMxcLinuxShellPrograms, requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness,
+  requireLinuxShellLaunchReadiness, setProvenLinuxShellPrograms,
+} from "./mxc-linux-launch-readiness.js";
 import { holdMxcLinuxPlaceholders } from "./mxc-linux-placeholders.js";
 import {
   LINUX_RAW_IP_PROBER, linuxRawIpHostInBackendNetwork, linuxRawIpProberArguments, linuxRawIpUdpArrival, linuxRawIpUdpSend, linuxRawIpVerdict, openLinuxRawIpHostTargets, parseLinuxRawIpProbeOutput, primaryIpv4,
@@ -47,6 +51,7 @@ import {
 } from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
+import { getHostShellExecutionPlan, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
 import { quoteSandboxWrappedWord as quote } from "./sandbox-wrapped-command.js";
@@ -215,13 +220,24 @@ async function detectMxcLinuxShellSupport(deps: LinuxShellProbeDependencies): Pr
   return verdict.state === "available" ? { state: "available", rawIpProbe: verdict.rawIpProbe } : unavailable(verdict.state);
 }
 
-export interface MxcLinuxShellPrograms {
-  readonly launcher: string;
-  readonly helper: string;
-  readonly env: Readonly<Record<string, string>>;
+/** The document engine requires a current filter proof from every Linux confinement route in use. */
+export function isLinuxSocketFilterProven(): boolean {
+  if (process.platform !== "linux") return false;
+  const shellRequested = isShellSandboxRequestedAtBoot();
+  const hookPlan = getHostShellExecutionPlan("default", "hook");
+  const onlineHolderRequired = isPluginWorkerConfinementRequestedAtBoot()
+    || (hookPlan.mode === "asrt" && hookPlan.substrate === "mxc");
+  const offlineHolderRequired = isOfflineHolderConfinementActive();
+  try {
+    if (shellRequested) requireLinuxShellLaunchReadiness();
+    if (onlineHolderRequired) requireLinuxOnlineHolderLaunchReadiness();
+    if (offlineHolderRequired) requireLinuxOfflineHolderLaunchReadiness();
+    return shellRequested || onlineHolderRequired || offlineHolderRequired;
+  } catch {
+    return false;
+  }
 }
-
-export async function requireMxcLinuxShellPrograms(resources: HostResources) {
+export async function requireMxcLinuxShellPrograms(resources: HostResources): Promise<PinnedMxcLinuxShellPrograms> {
   const { target, launcher, helper, helperArch, env } = linuxShellPrograms(resources, process.arch);
   if (target === undefined || launcher === undefined || helper === undefined || helperArch === undefined) {
     throw new Error("Linux container shell programs are unavailable on this architecture");
@@ -255,19 +271,21 @@ function linuxShellPrograms(resources: HostResources, arch: string) {
 }
 
 export async function detectHostMxcLinuxShellSupport(resources: HostResources, signal?: AbortSignal): Promise<SandboxContainerShellSupport> {
+  setProvenLinuxShellPrograms(undefined);
   signal?.throwIfAborted();
-  const { target, launcher, helper, helperArch, directories, env } = linuxShellPrograms(resources, process.arch);
+  const { launcher, helper, directories, env } = linuxShellPrograms(resources, process.arch);
   const probeOptions = { env, signal, timeout: TOOL_TIMEOUT_POLICY.mxcLinuxShellProbeMs, killSignal: "SIGKILL" as const };
-  return detectMxcLinuxShellSupport({
+  let programs: PinnedMxcLinuxShellPrograms | undefined;
+  const support = await detectMxcLinuxShellSupport({
     supportedHelper: helper !== undefined && executable(helper),
     launcherExists: launcher !== undefined && executable(launcher),
     async verifyLauncher() {
-      if (launcher === undefined || target === undefined || helper === undefined || helperArch === undefined) return false;
-      const [launcherVerified, helperVerified] = await Promise.all([
-        verifyLinuxExecutable(launcher, pinnedLauncherSha256(target)),
-        verifyLinuxExecutable(helper, filterPins[helperArch]),
-      ]);
-      return launcherVerified !== undefined && helperVerified !== undefined;
+      try {
+        programs = await requireMxcLinuxShellPrograms(resources);
+        return true;
+      } catch {
+        return false;
+      }
     },
     requireRuntimeRoot: requireMxcContainerStartRoot,
     missingTools: () => LINUX_TOOLS.filter(tool => {
@@ -275,22 +293,33 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
       return candidate === undefined || !trustedTool(candidate);
     }),
     async listBackends() {
-      if (launcher === undefined) return undefined;
+      if (programs === undefined) throw new Error("Linux shell programs were not verified");
       try {
-        return JSON.parse((await runFile(launcher, ["--available-backends"], probeOptions)).stdout) as unknown;
+        programs.validate();
+        return JSON.parse((await runFile(programs.launcher, ["--available-backends"], probeOptions)).stdout) as unknown;
       } catch {
         signal?.throwIfAborted();
         return undefined;
       }
     },
     async canary(root) {
-      if (launcher === undefined || helper === undefined) return { state: "shell-start-failed" };
-      try { return await runLinuxCanary(root, { launcher, helper, env }, signal); } catch {
+      if (programs === undefined) throw new Error("Linux shell programs were not verified");
+      try {
+        const result = await runLinuxCanary(root, programs, signal);
+        programs.validate();
+        return result;
+      } catch {
         signal?.throwIfAborted();
         return { state: "shell-start-failed" };
       }
     },
   });
+  signal?.throwIfAborted();
+  if (support.state === "available") {
+    if (programs === undefined) throw new Error("Linux shell programs were not verified");
+    setProvenLinuxShellPrograms(programs);
+  }
+  return support;
 }
 
 /**
@@ -461,10 +490,10 @@ export function buildBubblewrapHolderRequest(input: {
  * (design 7.1): only a long-lived holder's (plugin child, worker) roots outside every Ave-owned root. A placeholder in
  * a user folder would stand there for the holder's whole life. The plugin does not choose.
  */
-export function linuxHolderWatchedRoots(writeRoots: readonly string[], longLived: boolean): string[] {
+export function linuxHolderWatchedRoots(writeRoots: readonly string[], longLived: boolean, runtimeRoot: string): string[] {
   if (!longLived) return [];
   // Compared, and returned, in the canonical form the ranker's rows take.
-  const aveOwned = [...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(), requireMxcContainerStartRoot()].map(root => canonicalWhereItExists(root));
+  const aveOwned = [...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots(), runtimeRoot].map(root => canonicalWhereItExists(root));
   return writeRoots.map(root => canonicalWhereItExists(root)).filter(root => !aveOwned.some(owned => atOrUnder(root, owned, false)));
 }
 
@@ -486,12 +515,13 @@ export function linuxContainerPolicyModel(input: {
   readonly floorPierces: readonly string[];
   readonly derivedRows: readonly PolicyFloorRow[];
   readonly programs: { readonly launcher: string; readonly helper: string };
+  readonly runtimeRoot: string;
 }): PolicyModel {
   const base = [...input.allowRead, ...input.allowWrite, ...input.floorPierces].find(isRootSpelling);
   if (base !== undefined) throw new Error(`A Linux container caller passed the read base ${JSON.stringify(base)}`);
   const userDenyRead = input.userDenyRead;
   const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
-  const runtimeRoot = requireMxcContainerStartRoot();
+  const { runtimeRoot } = input;
   // Established before the rows are ranked: the mask is rendered only for a directory that exists, and a name held by
   // another entry refuses the start. On the protected floor, where no nested grant re-opens it.
   const socketNamespace = requireLinuxSocketNamespace();
@@ -530,6 +560,7 @@ export async function linuxHolderPolicyModel(input: {
   readonly floorPierces: readonly string[];
   readonly lookups: PosixPolicyLookups;
   readonly programs: { readonly launcher: string; readonly helper: string };
+  readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
 }): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy> }> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
@@ -550,7 +581,7 @@ export async function linuxHolderPolicyModel(input: {
     mandatory,
     model: linuxContainerPolicyModel({
       allowRead: input.allowRead, allowWrite: mandatory.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
-      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], programs: input.programs,
+      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], programs: input.programs, runtimeRoot: input.runtimeRoot,
     }),
   };
 }
@@ -644,7 +675,7 @@ interface LinuxCanaryTestOverrides {
 }
 
 async function runLinuxCanary(
-  root: string, programs: MxcLinuxShellPrograms, signal?: AbortSignal, overrides: LinuxCanaryTestOverrides = {},
+  root: string, programs: PinnedMxcLinuxShellPrograms, signal?: AbortSignal, overrides: LinuxCanaryTestOverrides = {},
 ): Promise<LinuxCanaryResult> {
   const scratch = await mkdtemp(posix.join(root, "p-"));
   // The raw-IP control goes through a real invocation listener: it refuses `<nonce>.localhost` as a loopback
@@ -723,11 +754,13 @@ async function runLinuxCanary(
       await writeFile(config, JSON.stringify(request), { mode: 0o600, flag: "wx" });
       // Handed over on its descriptor as a pipe the run writes.
       const options = { signal, env: programs.env, timeout: timeout + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs, killSignal: "SIGKILL" as const };
+      programs.validate();
       try { await runFile(programs.launcher, ["--dry-run", "--config", config], options); } catch {
         signal?.throwIfAborted();
         return { state: "request-rejected" };
       }
       held.validate();
+      programs.validate();
       const execution = runLauncherWithEnvironment(programs.launcher, ["--config", config], Buffer.from(environment), options);
       const pid = execution.child.pid;
       let ended = false;

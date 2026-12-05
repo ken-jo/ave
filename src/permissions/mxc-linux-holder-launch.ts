@@ -379,6 +379,12 @@ interface LinuxHolderBwrap {
   readonly identity: string;
 }
 
+export function assertLinuxHolderBwrapIdentity(bwrap: LinuxHolderBwrap): void {
+  if (measurePosixExecutableIdentity(bwrap.path) !== bwrap.identity) {
+    throw new MxcHolderStartRefusedError("integrity", "the system bwrap changed since the holder canary proved it");
+  }
+}
+
 /** What admission saw: the staged request's bytes, the checked call and the holder executable's identity. */
 export function linuxHolderLaunchDigest(input: { readonly request: Buffer; readonly call: LinuxHolderCall; readonly executable: string }): string {
   const hash = createHash("sha256");
@@ -578,9 +584,7 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
     },
     assertStillValid: () => {
       options.assertStillValid();
-      if (measurePosixExecutableIdentity(options.bwrap.path) !== options.bwrap.identity) {
-        throw new MxcHolderStartRefusedError("integrity", "the system bwrap changed since the holder canary proved it");
-      }
+      assertLinuxHolderBwrapIdentity(options.bwrap);
       if (options.currentDigest() !== options.admittedDigest) {
         throw new MxcProcessContractError("Container holder launch changed after admission");
       }

@@ -73,19 +73,38 @@ for the app only at the platform's standard locations, never on PATH:
 - macOS: `/Applications/LibreOffice.app`, then `~/Applications/LibreOffice.app`.
 - Windows remains unsupported. The session readiness check uses the POSIX single-instance pipe.
 - Linux: `/usr/lib/libreoffice` or `/usr/lib64/libreoffice`, with `soffice` and
-  `unopkg` under `program`. The owner picked “조건부로 켬” (2026-11-28) and
-  described the installed app as “크롬을 설치하는 것처럼”. Ave starts the
-  system-installed app unconfined, as on macOS. It offers the engine and starts
-  it only while this boot’s ASRT Linux runtime probe confirms that the pinned
-  AF_UNIX seccomp helper (`apply-seccomp`) is present and working. Ave hashes
-  the opened helper and takes its file identity from the same descriptor.
-  Before and after the probe, at engine decisions, and before spawn, Ave
-  checks that the live wrapper configuration still names that file identity.
-  The wrapper executes the helper by path inside its namespace and has no
-  interface for executing the verified descriptor. A same-user replacement
-  between the last check and execution is a known limit. If the proof fails
-  or stops matching, the status is `unsupported` with
-  `linux-socket-filter-unavailable`, and Ave refuses installation and launch.
+  `unopkg` under `program`. Ave starts the system-installed app unconfined, as
+  on macOS. Before offering or starting the engine, Ave runs the same
+  read-only readiness checks that the Linux launchers run before allocation. Every
+  applicable route must pass, and at least one route must apply. The shell
+  check applies when shell confinement was requested. The online holder
+  check applies when extension confinement was requested or the current
+  hook plan selects that holder. The offline holder check applies when
+  offline inference confinement is active.
+
+  The shell and holder boot checks exercise the pinned AF_UNIX seccomp helper
+  (`apply-seccomp`). The shared checks require each route's live capability
+  or canary proof, the original private runtime root, valid launcher and helper
+  pins, and a verified system temporary path for the account's socket namespace.
+  Any entry at the namespace path must be private to the account. The shell and
+  offline holder can mask a private replacement. Online holders allocate proxy
+  sockets, so their namespace must match the identity already held by the
+  process. The shell and online holder also require the running invocation relay.
+  All three routes require open managed-child admission. Both holder routes
+  also require a private staging parent if it exists, the pinned capture helper,
+  and the system `bwrap` identity
+  recorded at boot. Online holders also require open holder-lifetime admission.
+  The offline holder requires the host process start identity for the staging
+  owner marker. Launch creates missing staging directories, rechecks the paths,
+  and verifies the resources allocated for each invocation.
+  The launcher executes the helper by path.
+  A same-user replacement between the launch check and execution is a known
+  limit. Missing proof or changed programs result in `unsupported` with
+  `linux-socket-filter-unavailable` and prevent installation and launch.
+
+An approved command running on the host route can reach the office pipe.
+This includes a [host-route command block](architecture.md#host-terminals-and-conversation-shells)
+(G2) and an explicit `executionMode: "host"` command.
 
 On aarch64 with LibreOffice 24.2.7, the live
 `/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_*` socket was refused with `EPERM` at
@@ -96,7 +115,7 @@ unavailable. Bubblewrap namespaces alone allowed the connection, so seccomp
 provides the pipe boundary. x64 relies on the same filter with its own binary
 pin. The office pipe was measured on aarch64.
 
-The old Linux x64 payload remains removable, including when the boot probe
+The old Linux x64 payload remains removable, including when the filter proof
 fails. Its schema 2 receipt must match the earlier release identity, slot name,
 and digests. The slot must be a plain private directory in the namespace.
 The status carries `legacyPayload` and the card offers "Uninstall engine".
