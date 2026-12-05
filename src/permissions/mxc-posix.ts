@@ -54,6 +54,8 @@ export interface PosixFilesystemGrants extends MxcFilesystemGrants {
   readonly chainFolders: readonly string[];
   readonly ungrantedDenies: readonly string[];
   readonly carvedReadLimitedAt?: readonly string[];
+  /** Seatbelt write authority from before a broad read grant was carved, with its original write floor. */
+  readonly carvedWrites?: { readonly roots: readonly string[]; readonly readonly: readonly string[] };
   readonly pins?: readonly string[];
   readonly placeholders?: readonly BubblewrapPlaceholder[];
 }
@@ -221,6 +223,8 @@ function carveGrants(
   // one (a plugin's install root above its data root, both inside the Ave home) stays a grant of its own, its subpath.
   const coversCarvedDeny = (path: string) => [...carvedDenies].some(deny => covers(path, deny));
   const carvedChain = (path: string) => chain.has(key(path)) && (path === "/" || coversCarvedDeny(path));
+  const carvedWriteRoots = readwrite.filter(path => path !== "/" && carvedChain(path));
+  const carvedWriteFloor = writeFloor.filter(path => carvedWriteRoots.some(root => covers(root, path)));
   let rw = readwrite.filter(path => !carvedChain(path));
   let ro = readonly.filter(path => !carvedChain(path));
   const denied = readDenies.filter(deny => !carvedDenies.has(deny));
@@ -300,6 +304,7 @@ function carveGrants(
   return {
     ...final,
     chainFolders,
+    ...(carvedWriteRoots.length > 0 ? { carvedWrites: { roots: carvedWriteRoots, readonly: carvedWriteFloor } } : {}),
     ...(limited.length > 0 ? { carvedReadLimitedAt: limited } : {}),
   };
 }

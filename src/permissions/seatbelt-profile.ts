@@ -358,17 +358,20 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     throw new SeatbeltDenyError("proxy-invalid", "Container profile requires a valid loopback proxy port");
   }
   const { literalModel, patternRows } = splitSeatbeltPolicyRows(model);
-  const { readwrite, readonly, denied, chainFolders, ungrantedDenies } = grants;
+  const { readwrite, readonly, denied, chainFolders, ungrantedDenies, carvedWrites } = grants;
   const subpath = (path: string) => pathFilter("subpath", path);
   const literal = (path: string) => pathFilter("literal", path);
   const atOrBelow = (path: string, root: string) => atOrUnder(path, root, lookups.foldsCase);
 
   const rows = [...new Set([...readwrite, ...readonly])];
   const writable = new Set(readwrite);
+  const carvedWriteRoots = carvedWrites?.roots ?? [];
+  const effectiveWriteRoots = [...writable, ...carvedWriteRoots];
   const forms = [SHELL_BASELINE];
   for (const [operations, paths] of [
     ["file-read* file-write*", writable],
     ["file-read*", rows.filter(path => !writable.has(path))],
+    ["file-write*", carvedWriteRoots],
   ] as const) {
     const filters = [...paths].map(subpath);
     if (filters.length > 0) forms.push(`(allow ${operations} ${filters.join(" ")})`);
@@ -379,14 +382,19 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   }
   if (proxyPort !== null) forms.push(seatbeltProxyEgressAllow(proxyPort));
 
-  const strips = readonly.flatMap(path => {
-    const root = readwrite.filter(parent => atOrBelow(path, parent)).sort((a, b) => b.length - a.length)[0];
+  const strips = [...new Set([...readonly, ...(carvedWrites?.readonly ?? [])])].flatMap(path => {
+    const root = effectiveWriteRoots.filter(parent => atOrBelow(path, parent)).sort((a, b) => b.length - a.length)[0];
     return root === undefined ? [] : [{ path, root }];
   });
   addDeny(forms, WRITE_DENY, [
     ...strips.map(({ path }) => subpath(path)),
     ...(lookups.foldsCase ? [] : strips.map(({ path, root }) => caseVariantFilter(path, root))),
   ]);
+  // A carved deny reopens chain entries for metadata. Keep writes to the entries
+  // themselves closed while the original grant permits ordinary children beside them.
+  const coveredByCarvedWrite = (path: string) => carvedWriteRoots.some(root => atOrBelow(path, root));
+  addDeny(forms, FILE_WRITE_DENY, chainFolders.filter(folder => coveredByCarvedWrite(folder)
+    && !readwrite.some(root => atOrBelow(folder, root))).map(literal));
   const readDenies = denied.map(subpath);
   for (const path of ungrantedDenies) {
     const filter = subpath(path);
@@ -399,14 +407,15 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   }
   addDeny(forms, READ_DENY, readDenies);
 
-  forms.push(macWriteRootNameRules(readwrite, true), macWriteRootLinkedNameRules(readwrite, true), GIT_METADATA_RULES);
+  forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
   // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
   const routingPins = input.routingPins ?? [];
   for (const path of routingPins) {
     if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", "Container routing pin must be absolute");
   }
   const pins = new Set(routingPins);
-  for (const path of [...routingPins, ...strips.map(strip => strip.path), ...denied, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
+  const carvedDenyPins = ungrantedDenies.filter(coveredByCarvedWrite);
+  for (const path of [...routingPins, ...strips.map(strip => strip.path), ...denied, ...carvedDenyPins, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
     .map(row => canonicalPath(row.path, row.literal, lookups))]) {
     for (let parent = posix.dirname(path); parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
   }

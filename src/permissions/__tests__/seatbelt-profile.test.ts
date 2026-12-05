@@ -367,3 +367,52 @@ it.runIf(process.platform === "darwin")("encodes physical path filters, pins and
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+it.runIf(process.platform === "darwin")("preserves ordinary writes beside a read carve and the issued home", () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "profile-carved-write-")));
+  try {
+    const state = join(work, "app-state");
+    const ownHome = join(state, "homes", "issued");
+    const otherHome = join(state, "homes", "other");
+    const control = join(work, "settings");
+    const withheld = join(work, "future-settings");
+    const sibling = join(work, "new-sibling");
+    const child = join(work, "project");
+    const existing = join(child, "existing");
+    for (const root of [ownHome, otherHome, child]) mkdirSync(root, { recursive: true });
+    for (const file of [control, existing, join(otherHome, "private")]) writeFileSync(file, "original");
+    const model = buildPolicyModel({ userGrants: [], extensionManifests: [],
+      launchGrants: [work, ownHome, child].map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+      floors: [policyFloorRow(state, "denied", "read-boundary", true),
+        ...[control, withheld].map(path => policyFloorRow(path, "ro", "protected-name", true))],
+    });
+    const lookups = posixPolicyLookups(work, true);
+    const { request, grants } = buildSeatbeltShellRequest({ model, lookups, cwd: work, commandLine: "true",
+      env: { HOME: ownHome }, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+    expect(grants.carvedWrites).toEqual({ roots: [work], readonly: [control, withheld] });
+    expect([...grants.readonly, ...grants.readwrite]).not.toContain(work);
+    expect(grants.readwrite).toContain(ownHome);
+    const profile = request.seatbelt.profileOverride;
+    expect(profile).toContain(`(allow file-write* (subpath "${work}"))`);
+    expect(profile).toContain(`(require-not (subpath "${ownHome}"))`);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const probe = [
+        'test "$HOME" = "$1" || exit 10',
+        'echo home > "$HOME/local" || exit 11',
+        'echo sibling > "$2" || exit 12',
+        'echo child > "$3" || exit 13',
+        'if (echo changed > "$4"); then exit 14; fi',
+        'if /bin/cat "$5"; then exit 15; fi',
+        'if (echo changed > "$5"); then exit 16; fi',
+        'if /bin/mv "$6" "$6-moved"; then exit 17; fi',
+        'if (echo new > "$7"); then exit 18; fi',
+      ].join("\n");
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", probe,
+        "probe", ownHome, sibling, existing, control, join(otherHome, "private"), state, withheld],
+      { encoding: "utf8", timeout: 15_000, env: { PATH: "/usr/bin:/bin", HOME: ownHome } });
+      expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
