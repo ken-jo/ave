@@ -80,11 +80,10 @@ vi.mock("../../permissions/mxc-filesystem-ownership.js", async (original) => {
     },
   };
 });
-// The staging parent start-up establishes under the runtime root, on the in-memory drive below.
-vi.mock("../../permissions/srt-win-integrity.js", async (original) => ({
-  ...await original<typeof import("../../permissions/srt-win-integrity.js")>(),
-  srtWinConfinementStatePaths: () => state.helperStatePaths,
+vi.mock("../../permissions/legacy-sandbox-state.js", () => ({
+  legacySandboxStatePaths: () => state.helperStatePaths,
 }));
+// The staging parent start-up establishes under the runtime root, on the in-memory drive below.
 vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {
   const { SYNTHETIC_MXC_STAGING_PARENT } = await import("../../__tests__/support/mxc-staging-parent.js");
   return {
