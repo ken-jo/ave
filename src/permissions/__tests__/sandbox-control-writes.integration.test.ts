@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,12 +6,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { settingsFilePath } from "../../data/settings-store.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
-import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
+import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import {
-  annotateWithSandboxViolations, cleanupAsrtSandboxAfterCommand,
-  isAsrtSandboxActive, resetAsrtSandbox, wrapToolCommand,
+  isAsrtSandboxActive, resetAsrtSandbox,
 } from "../asrt-sandbox.js";
-import { openEgressInvocation } from "../egress-invocations.js";
 import { permissionSettingsPath } from "../permission-settings-store.js";
 import { permissionsFilePath } from "../permissions-store.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
@@ -36,7 +34,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("sandbox control-file write boun
     userData = join(root, "desktop-data");
     vi.stubEnv("AVE_HOME", join(root, "ave"));
     mkdirSync(join(root, "ave", "config"), { recursive: true, mode: 0o700 });
-    await initializeRequiredSandbox({ allowedDomains: [], userDataDir: userData });
+    await initializeRequiredPosixShell({ allowedDomains: [], userDataDir: userData });
   });
   afterAll(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
@@ -49,40 +47,11 @@ describe.skipIf(shouldSkipNativeSandboxTests())("sandbox control-file write boun
     target: string,
     command = 'mkdir -p "$(dirname "$CONTROL_TARGET")" && printf changed >> "$CONTROL_TARGET"',
     writeRoots: string[] = [root],
-    extraEnv: NodeJS.ProcessEnv = {},
+    extraEnv: Readonly<Record<string, string>> = {},
   ): Promise<{ status: number | null; output: string }> {
-    const invocation = openEgressInvocation({ kind: "shell", toolName: "bash", toolUseId: undefined,
-      context: { sessionId: undefined, workspaceRoot: root, approvalSurface: "unavailable" } });
-    try {
-      const wrapped = await wrapToolCommand(command, {
-        commandId: invocation.token, denyUnixSockets: true,
-        // An explicit empty caller deny cannot remove mandatory host policy.
-        filesystem: { allowWrite: writeRoots, denyWrite: [] },
-      });
-      const result = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
-        const child = spawn(wrapped.argv[0]!, wrapped.argv.slice(1), {
-          env: { ...process.env, ...wrapped.env, ...extraEnv, CONTROL_TARGET: target }, cwd: root, stdio: ["ignore", "ignore", "pipe"],
-        });
-        let stderr = "";
-        child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
-        child.once("error", reject);
-        child.once("close", (code) => {
-          if (code === 71) reject(new Error(stderr));
-          else resolve({ status: code, stderr });
-        });
-      });
-      expect(result.status, result.stderr).not.toBeNull();
-      invocation.release();
-      if (process.platform === "linux") expect(wrapped.cleanupCompleted).toBeDefined();
-      const outcome = await wrapped.cleanupCompleted;
-      expect(outcome?.failure, outcome?.failure).toBeUndefined();
-      const output = await annotateWithSandboxViolations(invocation.token, result.stderr, command,
-        [...(wrapped.notices ?? []), ...(outcome?.notice ? [outcome.notice] : [])]);
-      return { status: result.status, output };
-    } finally {
-      invocation.release();
-      await cleanupAsrtSandboxAfterCommand();
-    }
+    return runNativePosixShell({
+      cwd: root, command, writeRoots, environment: { ...extraEnv, CONTROL_TARGET: target },
+    });
   }
 
   it.each(CONTROL_ENTRIES)("keeps %s protected when absent and present", async (entry) => {

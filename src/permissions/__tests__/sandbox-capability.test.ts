@@ -772,13 +772,16 @@ describe("sandbox-capability — Windows MXC substrate", () => {
 });
 
 describe("extension selection is not per-process confinement evidence", () => {
+  const originalPlatform = process.platform;
   afterEach(() => {
+    setProcessPlatform(originalPlatform);
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
     __resetWindowsSandboxSubstrateForTest();
   });
 
   it("does not borrow the account backend's dimensions for selected container extensions", () => {
+    setProcessPlatform("win32");
     setPluginWorkerConfinementRequestedAtBoot(true);
     setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: "win32",
       reason: "account backend active", confines: { filesystem: true, process: false, network: true } });

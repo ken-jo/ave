@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import childProcess, { type ChildProcess } from "node:child_process";
@@ -259,3 +260,5 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
       } finally { holder.emit("exit", 0, null); }
     });
 });
+
+withSourceHostResources();

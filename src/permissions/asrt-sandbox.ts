@@ -12,13 +12,10 @@ import { srtWriteFloorRow, toSrtConfig } from "./srt-policy-adapter.js";
 import { isMxcReadPattern } from "./mxc-windows.js";
 import { issueFilesystemSandboxBlock, type SandboxBlock } from "../shared/sandbox-block.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
-import { buildLauncherEnvironment } from "./launcher-environment.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
-import { normalizePathForSandbox } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
-import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, globPatternBaseDir, isUncPath, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
+import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, globPatternBaseDir, isUncPath, normalizePathForSandbox, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
 import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { assertWindowsGrantGrammar, expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
@@ -29,6 +26,8 @@ import { noteConfinedProcessesMayRun } from "../lib/confined-process-phase.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { listAuthorizedWorkspaceRoots } from "./workspace-authorized-roots.js";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { getConfiguredHostResources } from "../main/host-resources.js";
 import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { EOL, homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
@@ -46,28 +45,26 @@ import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { projectLocalWindowsFilesystemPath, relativeNativePath, resolvePhysicalFilesystemPath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs, matcherMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { admitObligations, consumeObligations, ObligationRefusedError, type ObligationRow, type ObligationSource, obligationWithin, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
-import { compileGlobMatcher, globMatch } from "../lib/glob-matcher.js";
+import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
-import { executableIdentity, readPinnedLinuxExecutableIdentity } from "./linux-executable-pin.js";
 import { hardenLinuxSandboxWrap } from "./linux-sandbox-wrap.js";
-import { assertMacSandboxWrapperSize, hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
+import { hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
 import { onTailnetListenerPortsChanged, tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { isDeepStrictEqual } from "node:util";
 import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-cleanup.js";
 import { createLogger } from "../lib/logger.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { errorMessage } from "../shared/error-message.js";
-import { findHostProgram, hostProgramSearchDirectories } from "../shared/host-program-path.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
 import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin, restrictSandboxGitControlSnapshot, type SandboxGitControlSnapshot, windowsDenyOperandKey } from "./sandbox-write-policy.js";
 export { isGrantPathWithin } from "./sandbox-write-policy.js";
-import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "./egress-invocations.js";
+import { egressInvocationOwner, onEgressInvocationReleased } from "./egress-invocations.js";
 import {
   closeAllEgressRelayConnections,
   closeEgressRelayConnections,
@@ -80,10 +77,13 @@ import {
 } from "./egress-relay/relay.js";
 import { asrtInvocationListenersSupported, noteAsrtUnixSocketPolicy } from "./egress-identity.js";
 import {
+  clearPosixRelayCapability,
   getExtensionBackendPlan,
+  getExtensionHolderReadiness,
   getLinuxHolderSupport,
   getMacHolderCapability,
   isPluginWorkerConfinementRequestedAtBoot,
+  isPosixExtensionConfinementForcedAtBoot,
   isShellSandboxRequestedAtBoot,
 } from "./sandbox-capability.js";
 import { defaultHooksDir } from "../hooks/hook-discovery.js";
@@ -119,8 +119,16 @@ export function rewriteAsarPathToUnpacked(pathValue: string): string {
   return pathValue.replace(APP_ASAR_PATH_SEGMENT, "$1app.asar.unpacked");
 }
 
-// Every initialization, dependency and grant helper must receive the explicit trusted binary path; implicit resolution could execute a planted workspace broker. Resolve the unpacked architecture payload synchronously and pin layout equality with the package export.
+function posixBrokerWriteDenyPath(): string {
+  const resources = getConfiguredHostResources();
+  const appRoot = resources === undefined ? fileURLToPath(new URL("../..", import.meta.url))
+    : resources.isPackaged ? join(resources.resourcePath, "app.asar.unpacked") : dirname(resources.resourcePath);
+  return join(appRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
+}
+
+// Pin the unpacked broker path to the package layout so execution cannot select a workspace binary.
 export function getVendoredSrtWinExePath(): string {
+  if (process.platform !== "win32") throw new Error("The Windows broker requires Windows");
   const packageJson = createRequire(import.meta.url).resolve(
     "@anthropic-ai/sandbox-runtime/package.json",
   );
@@ -137,70 +145,6 @@ export function getVerifiedSrtWinExePath(): string {
     invalidateSrtWinIntegrity();
     throw error;
   }
-}
-
-// ASRT's vendored seccomp arch directories (`getVendorArchitecture`); ia32 and others have none.
-const SECCOMP_VENDOR_PINS: Readonly<Partial<Record<string, string>>> = {
-  arm64: "4fee55ac7f22dd023ba1674ff1c3fa1b502ef8121800a78ae1bc9c515091ab17",
-  x64: "7effeb0f2d94f7b8bbb8d25a9b21fe77416e5f5c7e408cefea5a07f7560ca24a",
-};
-
-// The seccomp helper must be executable and visible inside the namespace even under read denies. Canonicalize its unpacked disk path so execution and read grants agree; virtual archive existence is insufficient. Unsupported/missing helpers return undefined with a one-time warning, and capability requires a successful native probe.
-export function getVendoredApplySeccompPath(): string | undefined {
-  if (process.platform !== "linux") return undefined;
-  const arch = process.arch;
-  if (!Object.hasOwn(SECCOMP_VENDOR_PINS, arch)) return undefined;
-  const packageJson = createRequire(import.meta.url).resolve(
-    "@anthropic-ai/sandbox-runtime/package.json",
-  );
-  const root = rewriteAsarPathToUnpacked(dirname(packageJson));
-  const path = join(root, "vendor", "seccomp", arch, "apply-seccomp");
-  let real: string;
-  try {
-    real = realpathSync(path);
-  } catch (error) {
-    warnSeccompHelperUnavailable(`unreadable (${(error as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
-    return undefined;
-  }
-  if (!lstatSync(real).isFile()) {
-    warnSeccompHelperUnavailable(`not a file: ${real}`);
-    return undefined;
-  }
-  return real;
-}
-
-let seccompHelperWarned = false;
-
-// Report missing Unix socket filtering once before capability verification fails.
-function warnSeccompHelperUnavailable(detail: string): void {
-  if (seccompHelperWarned) return;
-  seccompHelperWarned = true;
-  log.warn(
-    `[sandbox-seccomp-unavailable] Vendored apply-seccomp helper is ${detail}; ` +
-      "Linux sandbox capability remains unavailable without Unix socket filtering",
-  );
-}
-
-// The seccomp helper file when one of a wrap's configured read denies would hide it, else `undefined` (always off Linux). The wrap then re-allows exactly that file, which ASRT emits as one `--ro-bind` of itself inside the deny's tmpfs — never its directory or the package.
-function seccompHelperHiddenBy(denyRead: readonly string[]): string | undefined {
-  const helper = getVendoredApplySeccompPath();
-  if (helper === undefined) return undefined;
-  const canonical = canonicalizePathForMatch(helper);
-  return denyRead.some((denied) => readDenyCoversPath(denied, canonical)) ? helper : undefined;
-}
-
-// Resolve the external JVM's agent from the physical packaged payload.
-export function getVendoredJavaProxyAgentJarPath(): string {
-  const packageJson = createRequire(import.meta.url).resolve(
-    "@anthropic-ai/sandbox-runtime/package.json",
-  );
-  const root = rewriteAsarPathToUnpacked(dirname(packageJson));
-  const path = join(root, "vendor", "java-proxy-agent", "srt-proxy-agent.jar");
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size === 0) {
-    throw new Error("[sandbox-java-agent-unavailable] Packaged JVM proxy agent is missing or invalid");
-  }
-  return path;
 }
 
 // Only trusted host/user settings may enable weakening flags; never source them from manifests, project config or servers. Keep allowedDomains empty with strict mode off so every connection reaches its attributed ask policy; global domains bypass asks for all processes. Weak network isolation can exfiltrate through trust services, and all-socket access removes socket scoping.
@@ -366,11 +310,25 @@ function refreshTailnetPortDenies(manager: Awaited<ReturnType<typeof loadSandbox
 }
 
 onTailnetListenerPortsChanged(() => refreshTailnetPortDenies(loadedSandboxManagerForRelease));
-// The session's config when Windows children are confined in containers only: the wrap runtime is then never loaded or initialized.
+// Configuration and identity of the live relay-only session.
 let containerOnlyConfig: SandboxRuntimeConfig | undefined;
+const posixViolationSubscriptions = new Set<() => void>();
+
+function wrapRuntimeAbsent(): boolean {
+  return process.platform !== "win32" || containerOnlyConfig !== undefined;
+}
+
+export class PosixShellPlanRequiredError extends Error {
+  constructor() {
+    super("A confined POSIX Bash launch requires a host-issued container plan");
+    this.name = "PosixShellPlanRequiredError";
+  }
+}
 
 function assertWrapRuntime(caller: string): void {
-  if (containerOnlyConfig !== undefined) throw new Error(`${caller}: this session confines Windows children in containers; the wrap runtime is not initialized`);
+  if (wrapRuntimeAbsent()) {
+    throw new Error(`${caller}: the wrap runtime is unavailable on this route`);
+  }
 }
 interface PendingGitCleanup {
   cleanup: () => string | undefined | Promise<string | undefined>;
@@ -473,7 +431,6 @@ type WindowsDocumentsQuery = (signal?: AbortSignal) => Promise<string>;
 type WindowsAccountRuntime = Pick<typeof import("@anthropic-ai/sandbox-runtime"), "getWindowsSandboxUserStatus" | "getWindowsSandboxUserStatusAsync" | "resolveSrtWin" | "verifyWindowsWfpEgress">;
 
 interface AsrtSandboxSession {
-  readonly linuxWrapperPrograms?: LinuxWrapperPrograms;
   readonly windowsAccountRuntime?: WindowsAccountRuntime;
   readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
   sharedWindowsDocumentsPath?: () => string;
@@ -490,6 +447,19 @@ interface AsrtSandboxSession {
 interface WindowsLiveGrantSnapshot {
   readonly allowRead?: readonly FilesystemPathEntry[];
   readonly allowWrite?: readonly FilesystemPathEntry[];
+}
+
+function createSandboxSession(
+  windowsAccountRuntime?: WindowsAccountRuntime,
+  queryWindowsDocumentsPath?: WindowsDocumentsQuery,
+  sharedWindowsDocumentsPath?: () => string,
+): AsrtSandboxSession {
+  return {
+    windowsAccountRuntime, queryWindowsDocumentsPath, sharedWindowsDocumentsPath,
+    windowsLiveGrants: new Map(), windowsLiveGrantCount: 0, windowsLiveGrantRevision: 0,
+    windowsWrapDenyRead: new Set(), windowsWrapDenyWrite: new Map(),
+    windowsPendingWrapDenies: new Set(), windowsDenyRevision: 0,
+  };
 }
 
 let sandboxSession: AsrtSandboxSession | undefined;
@@ -807,7 +777,7 @@ interface WindowsDenyLists {
 }
 
 function windowsAclBudgetError(error: unknown, configured: boolean): unknown {
-  return error instanceof WindowsSandboxError && error.code === "acl_policy_too_large"
+  return process.platform === "win32" && error instanceof WindowsSandboxError && error.code === "acl_policy_too_large"
     ? new Error(t(configured ? "sandboxPolicy.configuredDeniesTooLarge" : "sandboxPolicy.tooLarge"), { cause: error })
     : error;
 }
@@ -1117,7 +1087,6 @@ export function buildPerCommandSandboxCustomConfig(
     const lists = () => toSrtConfig(buildPolicyModel({ floors, userGrants: [], extensionManifests: [], launchGrants }));
     const floor = getProtectedReadDenyPaths();
     // A per-command deny REPLACES the shared one, so the trusted custom denies are restated here once for every wrap rather than by each composer.
-    let hiddenSeccompHelper: string | undefined;
     // What the wrap may be granted on Windows: per-exec grants are refused there (see above), so the session's and the live worker grants.
     const requestedWindows = admittedWindowsPolicies.get(grants)?.requested;
     const requestedWriteSpellings = new Set(requestedWindows?.allowWrite.map(grant => grant.original));
@@ -1140,7 +1109,6 @@ export function buildPerCommandSandboxCustomConfig(
     if (filesystem.denyRead !== undefined) {
       const pluginRoots = filesystem.denyPluginsRoot === true ? ensurePluginOwnedReadRoots() : [];
       const denyRead = [...new Set([...grants.denyRead, ...pluginRoots])];
-      hiddenSeccompHelper = seccompHelperHiddenBy(denyRead);
       // Each row names the floor its path came from, judged on the spelling the caller gave: the protected read floor, the Ave
       // home boundary, or anything else the caller restated.
       const userRows = new Set(getUserReadDenies());
@@ -1216,11 +1184,11 @@ export function buildPerCommandSandboxCustomConfig(
         { user: _baseTrustedSettings?.denyWrite, product: [...requestedOwnDenies(filesystem.denyWrite), ...pinnedDenies] },
       );
     }
-    if (filesystem.allowRead !== undefined || hiddenSeccompHelper !== undefined) {
+    if (filesystem.allowRead !== undefined) {
       // A per-command allowRead REPLACES the shared one, so a wrap that only restates its denies keeps the shared grants alongside the seccomp helper. The helper joins before the floor filter: a protected deny still wins.
       const readGrants = grants.allowRead ?? [];
       launchGrants.push(...readGrantsOutsideReadDenies(
-        hiddenSeccompHelper === undefined || readGrants.includes(hiddenSeccompHelper) ? readGrants : [...readGrants, hiddenSeccompHelper],
+        readGrants,
         floor,
         // Restated shared grants keep the shared config's pierces (none, as in buildSandboxConfig); a wrap's own pierces cover only its own grants.
         filesystem.allowRead !== undefined ? (filesystem.floorPierces ?? []) : [],
@@ -1420,20 +1388,18 @@ function applySandboxFilesystemPolicy(
 
 // Dynamically import the ESM-only ASRT package. Kept in one place so the dynamic-import shape (and the ESM-in-Electron rationale above) lives in a single spot. Resolved lazily — importing this module has no side effects.
 async function loadSandboxManager() {
+  if (process.platform !== "win32") throw new Error("The wrap manager requires Windows");
   const mod = await import("@anthropic-ai/sandbox-runtime");
   return mod.SandboxManager;
 }
 
 async function loadWindowsSandboxRuntime() {
+  if (process.platform !== "win32") throw new Error("The account runtime requires Windows");
   return await import("@anthropic-ai/sandbox-runtime");
 }
 
 // Whether initializeAsrtSandbox has run to completion in this process. This is the host-tool spawn path's gate: tool code (bash.ts/powershell.ts) asks THIS module — not the settings service — whether to route through ASRT, so the gate is decided once at boot and cannot be re-evaluated mid-run. That preserves the seal-after-boot security property the registry had: there is no runtime channel to flip the sandbox on/off after boot. Set to `true` only on a successful `initialize`; stays `false` after resetAsrtSandbox.
 let active = false;
-interface LinuxSocketFilterProof {
-  path: string;
-  identity: string;
-}
 let sandboxInitializationPending = false;
 let sandboxResetPending: Promise<void> | undefined;
 // Set with `active` when extensions run in containers and the wrap is only the egress proxy (and, on macOS, the
@@ -1446,18 +1412,9 @@ export function isAsrtSandboxActive(): boolean {
   return active;
 }
 
-function matchesLinuxSocketFilterProof(proof: LinuxSocketFilterProof, configuredHelper: string | undefined): boolean {
-  try {
-    return configuredHelper === proof.path && getVendoredApplySeccompPath() === proof.path
-      && executableIdentity(proof.path) === proof.identity;
-  } catch {
-    return false;
-  }
-}
-
 /** Offline host processes always require OS isolation, independently of shell and extension routing. */
 export function isOfflineProcessConfinementActive(): boolean {
-  return active && !holderConfinementIsExternal && getAveHomePrivacyFailure() === undefined;
+  return process.platform === "win32" && active && !holderConfinementIsExternal && getAveHomePrivacyFailure() === undefined;
 }
 
 /** The offline holder requires this boot's proof and the shared Ave home privacy floor. */
@@ -1519,7 +1476,7 @@ export async function isWindowsAccountConfinementOperational(): Promise<boolean>
 
 // Host-shell spawn gate (bash / powershell tools, the workspace terminal): ASRT is active AND the shell sandbox (`features.osToolSandbox`) was requested at boot.
 export function isShellSandboxActive(): boolean {
-  return active && isShellSandboxRequestedAtBoot();
+  return process.platform === "win32" && active && isShellSandboxRequestedAtBoot();
 }
 
 // The extension scope follows its own boot request and the Windows no-record policy.
@@ -1538,6 +1495,12 @@ export function probeExtensionStart(holder?: "worker"): ExtensionStartRecheck {
   }
 }
 
+export function assertForcedPosixExtensionStartAllowed(): void {
+  if (isPosixExtensionConfinementForcedAtBoot() && getExtensionHolderReadiness() !== "ready") {
+    throw new MxcProcessContractError("Extension start refused: AVE_PLUGIN_WORKER_CONFINEMENT=1 requires an available extension container");
+  }
+}
+
 // Refuse an extension start that nothing would confine unless a person consented to this one start.
 // `backend: "mxc"` is the native entry. A legacy adapter may declare `holder: "worker"` so a selected container backend refuses it with the worker transport code (D1); every other legacy holder gets the holder-neutral native-entry refusal.
 // `start` carries the per-start consent. `hostOwned` is a host process (the inference child): outside this floor, so it has no consent route and keeps its own gate.
@@ -1551,6 +1514,10 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     || ((process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform));
   const plan = containerPlatform ? getExtensionBackendPlan() : undefined;
   const nativeEntry = options !== undefined && "backend" in options;
+  const legacy = nativeEntry ? undefined : options;
+  if (legacy?.hostOwned !== true && (!nativeEntry || options.userHook !== true)) {
+    assertForcedPosixExtensionStartAllowed();
+  }
   // A macOS user hook follows the shell setting: its native entry needs this run's holder route, not the extension plan.
   if (nativeEntry && options.userHook === true && process.platform === "darwin") {
     if (!containerPlatform || getMacHolderCapability()?.state !== "ready") {
@@ -1563,7 +1530,6 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     if (provenLinuxHolderRoute() === undefined) throw new MxcProcessContractError("Native extension backend is not ready for this start");
     return;
   }
-  const legacy = options !== undefined && "backend" in options ? undefined : options;
   // Linux once its holder route is on and extension isolation was requested (design 6.3): while the holder canary runs,
   // a start waits as a checking plan makes it wait; once the route is proven every start takes the holder. A host-owned
   // process is outside this floor and keeps its own gate, and a user who turned isolation off is not routed or asked.
@@ -2172,15 +2138,6 @@ function readDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPat
 }
 
 // Use the shared policy grammar; unrepresented runtime patterns keep the deny.
-function readDenyCoversPath(denied: string, canonicalPath: string, normalized = false): boolean {
-  // Native patterns additionally support character classes and, on Windows, environment references. Do not claim a safe carve-out from those forms.
-  if (/[\[\]]/.test(denied) || (process.platform === "win32" && denied.includes("%"))) return true;
-  const pattern = normalized ? denied : canonicalizePathForMatch(expandLeadingTilde(denied));
-  for (let candidate = canonicalPath; ; candidate = dirname(candidate)) {
-    if (globMatch(candidate, pattern) || globMatch(`${candidate}/`, pattern)) return true;
-    if (dirname(candidate) === candidate) return false;
-  }
-}
 
 function sensitiveDenyHomes(): string[] {
   return policyHomeAnchors();
@@ -2214,7 +2171,7 @@ function writePersistenceDirectories(homes: readonly string[]): string[] {
       join(home, ".npm", "_logs"),
       join(home, ".claude", "debug"),
     ]),
-    dirname(dirname(getVendoredSrtWinExePath())),
+    ...(process.platform === "win32" ? [dirname(dirname(getVendoredSrtWinExePath()))] : []),
   ];
 }
 
@@ -2756,61 +2713,29 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
     // macOS per-user Launch Agents — launchd runs the plist at login
     join(home, "Library", "LaunchAgents") + (process.platform === "win32" ? sep : ""),
   ]);
+  const posixBroker = process.platform === "win32" ? undefined : posixBrokerWriteDenyPath();
   const writePersistence = [
     ...hostScriptWriteDenyPaths(),
     ...(profiles === undefined ? [] : [...srtWinPrivateDirectories(), ...profiles.paths]),
     ...homeWritePersistence,
     // Deny cron persistence paths because later scheduler execution escapes the sandbox.
     ...POSIX_CRON_DENIES,
-    // ASRT vendored srt-win backend dir (re-exec vector) A sandboxed process must never be able to WRITE/overwrite the broker binary it is itself spawned through. 0.0.67's explicit srt-win path closes the IMPLICIT-resolution vector; denying WRITE to the vendored srt-win tree also closes the PLANTED-binary vector (ASRT's own VENDORED_SRT_WIN_EXE doc warns that in a dev checkout this exe can sit inside a write grant). Grandparent of the exe → covers every arch subdir + build script. Inert off win32.
-    dirname(dirname(getVendoredSrtWinExePath())),
+    // Isolated processes cannot replace the Windows broker used to start them.
+    posixBroker ?? dirname(dirname(getVendoredSrtWinExePath())),
   ];
   const seen = new Set<string>();
-  const profilePaths = new Set(profiles?.paths);
+  const literalPaths = new Set(profiles?.paths);
+  if (posixBroker !== undefined && /[*?[\]{}]/u.test(posixBroker)) literalPaths.add(posixBroker);
   const out: FilesystemPathEntry[] = [];
   for (const p of [...readDeny, ...writePersistence]) {
     // Lexical key: a link alias is a separate spelling the sandbox must deny.
     const key = caseFoldForMatch(resolve(p));
     if (!seen.has(key)) {
       seen.add(key);
-      out.push(profilePaths.has(p) ? Object.freeze({ path: p, literal: true }) : p);
+      out.push(literalPaths.has(p) ? Object.freeze({ path: p, literal: true }) : p);
     }
   }
   return { entries: out, bounded: profiles?.bounded ?? true };
-}
-
-interface LinuxWrapperPrograms {
-  readonly bwrapPath: string;
-  readonly socatPath: string;
-  readonly ripgrep: { readonly command: string };
-}
-
-function discoverLinuxWrapperPrograms(): { programs: LinuxWrapperPrograms } | { errors: string[] } {
-  const bwrapPath = findHostProgram("bwrap");
-  const socatPath = findHostProgram("socat");
-  const rg = findHostProgram("rg");
-  if (bwrapPath && socatPath && rg) return { programs: { bwrapPath, socatPath, ripgrep: { command: rg } } };
-
-  const searched = hostProgramSearchDirectories().join(":") || "(no fully qualified entries)";
-  const errors: string[] = [];
-  if (rg === null) errors.push(`ripgrep (rg) not found on PATH. Searched ${searched}`);
-  if (bwrapPath === null) errors.push(`bubblewrap (bwrap) not installed on PATH. Searched ${searched}`);
-  if (socatPath === null) errors.push(`socat not installed on PATH. Searched ${searched}`);
-  return { errors };
-}
-
-function requireLinuxWrapperPrograms(): LinuxWrapperPrograms {
-  const result = discoverLinuxWrapperPrograms();
-  if ("errors" in result) throw new Error(result.errors.join("\n"));
-  return result.programs;
-}
-
-function configuredLinuxWrapperPrograms(): LinuxWrapperPrograms | undefined {
-  if (process.platform !== "linux") return undefined;
-  if (sandboxSession?.linuxWrapperPrograms !== undefined) return sandboxSession.linuxWrapperPrograms;
-  // Tests can compose a configuration outside a session. Initialization requires every program before installing it.
-  const result = discoverLinuxWrapperPrograms();
-  return "programs" in result ? result.programs : undefined;
 }
 
 interface SandboxWatchPublication {
@@ -2971,18 +2896,10 @@ export function buildSandboxConfig(
             ...(srtWinPath !== undefined ? { srtWin: { path: srtWinPath } } : {}),
           }
         : undefined;
-    // Linux-only: pin the helper bwrap execs to the one path each wrap is granted (see getVendoredApplySeccompPath); ASRT's own search would find an `app.asar` virtual path in a packaged build.
-    const applySeccompPath = getVendoredApplySeccompPath();
-
     const config: SandboxRuntimeConfig = {
       network,
       filesystem: finishFilesystemPolicy(filesystem, trustedSettings, trustedSettings.denyWrite ?? [], hasConfiguredDenies(trustedSettings)) as FilesystemConfig,
       ...(windows !== undefined ? { windows } : {}),
-      ...(applySeccompPath !== undefined ? { seccomp: { applyPath: applySeccompPath } } : {}),
-      ...configuredLinuxWrapperPrograms(),
-      ...(process.platform === "darwin" || process.platform === "linux"
-        ? { javaAgentJarPath: getVendoredJavaProxyAgentJarPath() }
-        : {}),
       // TRUSTED-ONLY weakening flags (see TrustedSandboxSettings trust-boundary note). Only set when explicitly supplied by trusted settings.
       ...(trustedSettings.weakening?.allowAppleEvents !== undefined
         ? { allowAppleEvents: trustedSettings.weakening.allowAppleEvents }
@@ -3089,203 +3006,6 @@ function publishRequiredWindowsWriteDenies(ledger: ProtectedRowLedger | undefine
   for (const watch of publish) watch();
 }
 
-// A fixed, no-I/O workload used only to prove that Linux can actually start the configured ASRT/bwrap wrapper. ASRT 0.0.80's dependency check verifies binaries, but cannot detect hosts that prohibit the wrapper's user namespace / seccomp setup until a wrapped process starts. This command has no arguments, performs no writes, and makes no network request. It is passed through the SAME initialized ASRT config that tools use (no custom config), so a successful probe proves the real wrapper path rather than merely the presence of `bwrap` on PATH.
-const ASRT_LINUX_RUNTIME_PROBE_COMMAND = "true";
-const ASRT_LINUX_RUNTIME_PROBE_TIMEOUT_MS = 5_000;
-// A SIGKILL request is not proof that bwrap has released its mount state. Give the child a short, bounded chance to emit `close` before ASRT cleanup/reset.
-const ASRT_LINUX_RUNTIME_PROBE_CLOSE_GRACE_MS = 1_000;
-
-// Stable machine code for a Linux ASRT wrapper that cannot actually execute.
-export const ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE = "asrt-linux-runtime-probe-failed";
-
-// Typed boot-time degradation signal for a Linux ASRT wrapper runtime failure. Boot catches this separately from generic initialization failures so audit telemetry can distinguish a missing binary from a host policy that blocks the configured bwrap/user-namespace/seccomp path. The message is deliberately bounded and never includes child stdout/stderr or environment data.
-export class AsrtLinuxRuntimeProbeError extends Error {
-  readonly code = ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE;
-
-  constructor(detail: string, options?: ErrorOptions) {
-    super(`ASRT Linux runtime probe failed: ${detail}`, options);
-    this.name = "AsrtLinuxRuntimeProbeError";
-  }
-}
-
-export function isAsrtLinuxRuntimeProbeError(
-  error: unknown,
-): error is AsrtLinuxRuntimeProbeError {
-  return error instanceof AsrtLinuxRuntimeProbeError;
-}
-
-// Stable failure code for a host that cannot execute its configured profile.
-export const ASRT_MAC_RUNTIME_PROBE_ERROR_CODE = "asrt-macos-runtime-probe-failed";
-
-export class AsrtMacRuntimeProbeError extends Error {
-  readonly code = ASRT_MAC_RUNTIME_PROBE_ERROR_CODE;
-  constructor(detail: string, options?: ErrorOptions) {
-    super(`ASRT macOS runtime probe failed: ${detail}`, options);
-    this.name = "AsrtMacRuntimeProbeError";
-  }
-}
-
-export function isAsrtMacRuntimeProbeError(error: unknown): error is AsrtMacRuntimeProbeError {
-  return error instanceof AsrtMacRuntimeProbeError;
-}
-
-type AsrtRuntimeProbeError = AsrtLinuxRuntimeProbeError | AsrtMacRuntimeProbeError;
-
-// Spawn the exact argv returned by ASRT for the fixed runtime-probe command. There is intentionally no host-shell/plain-spawn retry: the caller needs a real ASRT execution or a typed boot degradation, never a false active state.
-function executeAsrtRuntimeProbe(
-  wrapped: SandboxWrapResult,
-  abortController: AbortController,
-): Promise<void> {
-  const RuntimeProbeError = process.platform === "darwin" ? AsrtMacRuntimeProbeError : AsrtLinuxRuntimeProbeError;
-  const [executable, ...args] = wrapped.argv;
-  if (typeof executable !== "string" || executable.length === 0) {
-    return Promise.reject(
-      new RuntimeProbeError("configured ASRT wrapper returned no executable"),
-    );
-  }
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let closeGraceTimeout: ReturnType<typeof setTimeout> | undefined;
-    let timeoutFailure: AsrtRuntimeProbeError | undefined;
-    const finish = (error?: AsrtRuntimeProbeError) => {
-      if (settled) return;
-      settled = true;
-      if (timeout !== undefined) clearTimeout(timeout);
-      if (closeGraceTimeout !== undefined) clearTimeout(closeGraceTimeout);
-      if (error !== undefined) reject(error);
-      else resolve();
-    };
-
-    let child: ReturnType<typeof spawn>;
-    try {
-      // Use ASRT's exact descriptor and shell:false. `true` is the only workload here; this probe never falls back to a plain host shell command.
-      child = spawn(executable, args, {
-        cwd: process.cwd(),
-        windowsHide: true,
-        env: process.platform === "linux" ? buildLauncherEnvironment() : wrapped.env,
-        shell: false,
-        stdio: "ignore",
-      });
-    } catch {
-      finish(
-        new RuntimeProbeError("configured ASRT wrapper could not be spawned"),
-      );
-      return;
-    }
-
-    child.once("error", () => {
-      // Once SIGKILL has been requested, wait for `close` (or the bounded grace) so cleanup cannot race bwrap's exit/mount teardown.
-      if (timeoutFailure !== undefined) return;
-      finish(
-        new RuntimeProbeError("configured ASRT wrapper could not be spawned"),
-      );
-    });
-    child.once("close", (code, signal) => {
-      if (timeoutFailure !== undefined) {
-        finish(timeoutFailure);
-        return;
-      }
-      if (code === 0 && signal == null) {
-        finish();
-        return;
-      }
-      finish(
-        new RuntimeProbeError(
-          signal != null
-            ? `configured ASRT wrapper terminated by ${signal}`
-            : `configured ASRT wrapper exited with status ${code ?? "unknown"}`,
-        ),
-      );
-    });
-    timeout = setTimeout(() => {
-      // Mark the timeout before kill so a synchronous `close` is still classified as timeout, then wait for exit before cleanup/reset.
-      timeoutFailure = new RuntimeProbeError(
-        `configured ASRT wrapper timed out after ${ASRT_LINUX_RUNTIME_PROBE_TIMEOUT_MS}ms`,
-      );
-      closeGraceTimeout = setTimeout(() => {
-        // Do not wait forever for a broken ChildProcess implementation. The probe remains failed; this merely bounds boot before best-effort cleanup/reset runs.
-        finish(timeoutFailure);
-      }, ASRT_LINUX_RUNTIME_PROBE_CLOSE_GRACE_MS);
-      abortController.abort();
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // The grace still bounds the failed probe before best-effort cleanup.
-      }
-    }, ASRT_LINUX_RUNTIME_PROBE_TIMEOUT_MS);
-  });
-}
-
-// Verify the actual configured native wrapper on supported Unix hosts before publishing activity. Dependency presence alone cannot prove OS admission.
-async function verifyAsrtRuntime(
-  SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>>,
-  configuredHelper: string | undefined,
-): Promise<void> {
-  if (process.platform !== "linux" && process.platform !== "darwin") return;
-  const RuntimeProbeError = process.platform === "darwin" ? AsrtMacRuntimeProbeError : AsrtLinuxRuntimeProbeError;
-  let proof: LinuxSocketFilterProof | undefined;
-  if (process.platform === "linux") {
-    if (configuredHelper === undefined) throw new RuntimeProbeError("Unix socket filtering helper is unavailable");
-    const pin = SECCOMP_VENDOR_PINS[process.arch];
-    const identity = pin === undefined ? undefined : await readPinnedLinuxExecutableIdentity(configuredHelper, pin);
-    if (identity === undefined) {
-      throw new RuntimeProbeError("Unix socket filtering helper does not match its release pin");
-    }
-    proof = { path: configuredHelper, identity };
-  }
-  const requireCurrentHelper = () => {
-    if (proof !== undefined && !matchesLinuxSocketFilterProof(proof, SandboxManager.getConfig()?.seccomp?.applyPath)) {
-      throw new RuntimeProbeError("Unix socket filtering helper changed during runtime verification");
-    }
-  };
-
-  const abortController = new AbortController();
-  const invocation = openEgressInvocation({
-    kind: "shell", toolName: "bash", toolUseId: undefined,
-    context: { sessionId: undefined, workspaceRoot: process.cwd(), approvalSurface: "unavailable" },
-  }, { abortSignal: abortController.signal });
-  let listenerOpened = false;
-  let wrapped = false;
-  try {
-    await openEgressListener(SandboxManager, "sandbox runtime probe", invocation.token);
-    listenerOpened = true;
-    requireCurrentHelper();
-    // The probe uses the regular wrapper's default shell and initialized configuration with the fixed `true` command.
-    const probe = await SandboxManager.wrapWithSandboxArgv(
-      ASRT_LINUX_RUNTIME_PROBE_COMMAND,
-      DEFAULT_POSIX_WRAPPER_SHELL,
-      undefined,
-      abortController.signal,
-      process.cwd(),
-      { commandId: invocation.token, denyUnixSockets: true },
-    );
-    wrapped = true;
-    if (process.platform === "darwin") assertMacSandboxWrapperSize(probe.argv);
-    const prepared = process.platform === "linux" ? hardenLinuxSandboxWrap(probe) : probe;
-    requireCurrentHelper();
-    await executeAsrtRuntimeProbe(prepared, abortController);
-  } catch (error) {
-    if (isAsrtLinuxRuntimeProbeError(error) || isAsrtMacRuntimeProbeError(error)) throw error;
-    throw new RuntimeProbeError("configured ASRT wrapper could not be prepared", { cause: error });
-  } finally {
-    abortController.abort();
-    if (listenerOpened) SandboxManager.closeInvocationListener(invocation.token);
-    invocation.release();
-    if (wrapped) {
-      try {
-        // bwrap may leave mount-point artifacts even for this no-I/O command.
-        SandboxManager.cleanupAfterCommand();
-      } catch {
-        // Cleanup failure means the configured runtime path is not healthy enough to publish. The initialize caller resets the singleton before surfacing this typed degradation.
-        throw new RuntimeProbeError("configured ASRT wrapper cleanup failed");
-      }
-    }
-  }
-  requireCurrentHelper();
-}
-
 // srt-win's crash recovery at initialize (carried patch part 13): what a previous session that never released its ACEs (a crash, a kill, a failed
 // quit) left behind. Counts only; nothing to report when both are zero.
 function logWindowsAclRecovery({ deadBrokers, acesRevoked }: WindowsAclRecoveryReport): void {
@@ -3359,7 +3079,7 @@ function logResetRows(report: SandboxResetReport | undefined): void {
   }
 }
 
-// Forget a just-initialized ASRT singleton after the runtime probe fails. `active` is not set until after the probe, but the manager may already own proxy/helper state; reset it best-effort without masking the typed failure.
+// Release a Windows runtime whose startup failed. `active` is not set until after the probe, but the manager may already own proxy/helper state; reset it best-effort without masking the typed failure.
 async function discardFailedAsrtInitialization(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>> | undefined,
 ): Promise<void> {
@@ -3451,10 +3171,8 @@ export interface AsrtSandboxInitialization {
 }
 
 export async function initializeAsrtSandbox(
-  { queryWindowsDocumentsPath, linuxWrapperPrograms, ...settings }: TrustedSandboxSettings & {
+  { queryWindowsDocumentsPath, ...settings }: TrustedSandboxSettings & {
     readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
-    /** The helpers this boot attempt's dependency check resolved; absent, initialization resolves them once. */
-    readonly linuxWrapperPrograms?: LinuxWrapperPrograms;
   },
   askCb?: SandboxAskCallback,
   enableLogMonitor = false,
@@ -3470,10 +3188,28 @@ export async function initializeAsrtSandbox(
   sandboxInitializationPending = true;
   // Cancellation must not release the startup barrier before its current resource owner settles.
   try {
-    const trustedSettings = process.platform === "win32" && queryWindowsDocumentsPath !== undefined
+    if (process.platform === "darwin" || process.platform === "linux") {
+      // Per-launch policies own filesystem and egress enforcement. The relay starts with no shared egress grants.
+      assertAveHomePrivacyForConfinement();
+      admitFilesystemPolicy(settings);
+      // biome-ignore lint/correctness/useHookAtTopLevel: Establishes the host temp directory policy.
+      useAppOwnedSandboxTempRoot();
+      startupSignal?.throwIfAborted();
+      const session = createSandboxSession();
+      if (askCb !== undefined) {
+        startEgressRelayService({ ask: askCb, ...(settings.upstreamRouter ? { router: settings.upstreamRouter } : {}) });
+      }
+      _baseTrustedSettings = settings;
+      sandboxSession = session;
+      holderConfinementIsExternal = true;
+      active = true;
+      return { isCurrent: () => active && sandboxSession === session };
+    }
+    if (process.platform !== "win32") throw new Error("The OS sandbox is unavailable on this platform");
+    const trustedSettings = queryWindowsDocumentsPath !== undefined
       ? { ...settings, resolveWindowsDocumentsPath: await resolveWindowsDocumentsPath(queryWindowsDocumentsPath, startupSignal) }
       : settings;
-    return await initializeSandboxRuntime(trustedSettings, askCb, enableLogMonitor, startupSignal, queryWindowsDocumentsPath, linuxWrapperPrograms);
+    return await initializeSandboxRuntime(trustedSettings, askCb, enableLogMonitor, startupSignal, queryWindowsDocumentsPath);
   } finally {
     sandboxInitializationPending = false;
   }
@@ -3485,7 +3221,6 @@ async function initializeSandboxRuntime(
   enableLogMonitor: boolean,
   startupSignal: AbortSignal | undefined,
   queryWindowsDocumentsPath: WindowsDocumentsQuery | undefined,
-  preflightLinuxPrograms: LinuxWrapperPrograms | undefined,
 ): Promise<AsrtSandboxInitialization> {
   assertWindowsPolicyBudget(trustedSettings, true);
   const configuredDenies = hasConfiguredDenies(trustedSettings);
@@ -3493,13 +3228,9 @@ async function initializeSandboxRuntime(
     assertAveHomePrivacyForConfinement();
   }
   // Containers confine this session's Windows children, so only the egress relay serves them: the wrap runtime stays unloaded.
-  const isWindows = process.platform === "win32";
-  const runtime = isWindows && trustedSettings.windows?.externalConfinement !== true
-    ? await loadWindowsSandboxRuntime()
-    : undefined;
-  const SandboxManager = isWindows ? runtime?.SandboxManager : await loadSandboxManager();
+  const runtime = trustedSettings.windows?.externalConfinement !== true ? await loadWindowsSandboxRuntime() : undefined;
+  const SandboxManager = runtime?.SandboxManager;
   startupSignal?.throwIfAborted();
-  const linuxWrapperPrograms = process.platform === "linux" ? preflightLinuxPrograms ?? requireLinuxWrapperPrograms() : undefined;
   const backgroundInitialization = process.platform === "win32"
     && trustedSettings.windows?.backgroundInitialization === true
     && trustedSettings.windows.externalConfinement !== true;
@@ -3508,9 +3239,7 @@ async function initializeSandboxRuntime(
     : trustedSettings;
   // Remember the base settings so worker-UDS register/unregister can rebuild the SHARED config additively (see the WORKER UDS header). On a fresh init there are no registered worker sockets yet, so the effective config equals the base; withWorkerUnixSockets is a no-op until a worker registers.
   _baseTrustedSettings = initialSettings;
-  sandboxSession = { linuxWrapperPrograms, windowsAccountRuntime: process.platform === "win32" ? runtime : undefined,
-    queryWindowsDocumentsPath, sharedWindowsDocumentsPath: trustedSettings.resolveWindowsDocumentsPath,
-    windowsLiveGrants: new Map(), windowsLiveGrantCount: 0, windowsLiveGrantRevision: 0, windowsWrapDenyRead: new Set(), windowsWrapDenyWrite: new Map(), windowsPendingWrapDenies: new Set(), windowsDenyRevision: 0 };
+  sandboxSession = createSandboxSession(runtime, queryWindowsDocumentsPath, trustedSettings.resolveWindowsDocumentsPath);
   const session = sandboxSession;
   let fullConfig: SandboxRuntimeConfig;
   let protectedRows: ProtectedRowLedger | undefined;
@@ -3521,7 +3250,6 @@ async function initializeSandboxRuntime(
   _workerUnixSocketDirs.clear();
   try {
     useAppOwnedSandboxTempRoot();
-    if (process.platform !== "win32") await gatherWindowsReadDenyEvidence(trustedSettings);
     startupSignal?.throwIfAborted();
     const config = buildSandboxConfig(withWorkerUnixSockets(trustedSettings), gatherWindowsReadDenyEvidence, snapshotWindowsLiveGrants(sandboxSession));
     fullConfig = config;
@@ -3571,20 +3299,12 @@ async function initializeSandboxRuntime(
     refreshTailnetPortDenies(SandboxManager);
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
-    // A host may reject a configured profile even when every dependency exists. Publish activity only after a real confined workload starts.
-    await verifyAsrtRuntime(SandboxManager, fullConfig.seccomp?.applyPath);
-    startupSignal?.throwIfAborted();
-    if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
-    refreshTailnetPortDenies(SandboxManager);
-    publishRequiredWindowsWriteDenies(protectedRows);
+      publishRequiredWindowsWriteDenies(protectedRows);
   } catch (error) {
     await discardFailedAsrtInitialization(SandboxManager);
     throw windowsAclBudgetError(error, configuredDenies);
   }
-  // macOS and Linux once their holder route is on: extensions run as holders or, consented, unconfined; never on the wrap.
-  holderConfinementIsExternal = process.platform === "win32"
-    ? initialSettings.windows?.externalConfinement === true
-    : (process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform);
+  holderConfinementIsExternal = initialSettings.windows?.externalConfinement === true;
   loadedSandboxManagerForRelease = SandboxManager;
   active = true;
   const isCurrent = (): boolean => active && sandboxSession === session;
@@ -3611,7 +3331,6 @@ export async function checkAsrtDependencies(): Promise<{
   dependencyFailure?: unknown;
   /** Affirmative Windows inventory evidence. Dependency and setup errors cannot supply it. */
   accountBackendAbsent?: true;
-  linuxWrapperPrograms?: LinuxWrapperPrograms;
 }> {
   if (process.platform === "win32") {
     const mod = await import("@anthropic-ai/sandbox-runtime");
@@ -3637,21 +3356,7 @@ export async function checkAsrtDependencies(): Promise<{
       return { errors: [errorMessage(error)], warnings: [], dependencyFailure: error };
     }
   }
-  const SandboxManager = await loadSandboxManager();
-  if (process.platform === "linux" && SandboxManager.isSupportedPlatform()) {
-    const result = discoverLinuxWrapperPrograms();
-    if ("errors" in result) return { errors: result.errors, warnings: [] };
-    const [{ checkLinuxDependencies }, { getApplySeccompBinaryPathAsync }] = await Promise.all([
-      import("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js"),
-      import("@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js"),
-    ]);
-    const { bwrapPath, socatPath } = result.programs;
-    const applyPath = getVendoredApplySeccompPath();
-    await getApplySeccompBinaryPathAsync(applyPath);
-    const checked = await checkLinuxDependencies({ bwrapPath, socatPath, seccompConfig: { applyPath } });
-    return { ...checked, linuxWrapperPrograms: result.programs };
-  }
-  return SandboxManager.checkDependenciesAsync();
+  throw new Error("The wrap runtime dependency check requires Windows");
 }
 
 // Every Linux wrap comes here before it opens anything. Another Ave process of this account may place a holder's proxy socket in the account's socket directory at any moment, and the Linux backend mounts nothing for a read deny whose target is absent, so a wrap is built only once the directory is there, this account's own and private; a name another entry holds refuses the launch by that reason. The wrap's generated mounts are then proved to mask it (applySandboxFilesystemPolicy). Boot goes on without it; each launch asks again.
@@ -3664,6 +3369,7 @@ export async function wrapToolCommand(
   command: string,
   options: AttributedWrapOptions,
 ): Promise<SandboxWrapResult> {
+  if (process.platform === "darwin" || process.platform === "linux") throw new PosixShellPlanRequiredError();
   const invocation = egressInvocationOwner(options.commandId);
   // Self-enforcing gate. Do not depend on the caller to check isAsrtSandboxActive first — a wrap with no initialized SandboxManager is a bug, so throw rather than silently wrapping against an uninitialized singleton.
   if (!isAsrtSandboxActive()) {
@@ -3871,9 +3577,6 @@ async function wrapLongLivedCommand(
   if (!isAsrtSandboxActive()) {
     throw new Error(`${caller}: ASRT sandbox is not active (initialize at boot first)`);
   }
-  if (process.platform === "linux" && options.denyUnixSockets === true && getVendoredApplySeccompPath() === undefined) {
-    throw new Error(`${caller}: Unix socket filtering helper is unavailable`);
-  }
   const linuxSocketDirectory = requireLinuxSocketDirectoryForWrap();
   assertWindowsDenyProtection();
   noteConfinedProcessesMayRun();
@@ -3994,6 +3697,7 @@ export function computeDynamicEndpointHosts(
 
 // Only host-allocated socket directories may update shared policy; never accept plugin/manifest/server paths. Register before wrapping, refcount holders and preserve trusted base config. macOS needs a directory subpath; Linux needs AF_UNIX plus the writable bind, since per-command network overrides are inert.
 export async function registerWorkerUnixSocketDir(socketDir: string, holder: object): Promise<void> {
+  assertWrapRuntime("registerWorkerUnixSocketDir");
   if (!active || _baseTrustedSettings === undefined) {
     throw new Error(
       "registerWorkerUnixSocketDir: ASRT sandbox is not active (initialize at boot first)",
@@ -4043,6 +3747,7 @@ export async function registerWorkerUnixSocketDir(socketDir: string, holder: obj
 
 // Release one holder of a socket dir's UDS allowance; the last release drops it and pushes the rebuilt SHARED config. Unknown dirs are a no-op. Called by spawnWorker on worker exit/stop and by a plugin child's teardown, so a dead holder's allowance does not linger and a live one's is not dropped.
 export async function unregisterWorkerUnixSocketDir(socketDir: string, holder: object): Promise<void> {
+  if (wrapRuntimeAbsent()) return;
   const entry = _workerUnixSocketDirs.get(socketDir);
   if (entry === undefined || !entry.holders.delete(holder)) return;
   if (entry.holders.size > 0) return;
@@ -4560,7 +4265,7 @@ function assertPrivateHelperGrants(read: readonly string[], write: readonly stri
 
 // Per-command cleanup pass-through (`SandboxManager.cleanupAfterCommand`). Call after a wrapped command finishes.
 export async function cleanupAsrtSandboxAfterCommand(): Promise<void> {
-  if (containerOnlyConfig !== undefined) return;
+  if (wrapRuntimeAbsent()) return;
   const SandboxManager = await loadSandboxManager();
   SandboxManager.cleanupAfterCommand();
 }
@@ -4578,7 +4283,9 @@ async function resetSandboxRuntime(): Promise<void> {
   active = false;
   loadedSandboxManagerForRelease = undefined;
   holderConfinementIsExternal = false;
-  const containerOnly = containerOnlyConfig !== undefined;
+  const containerOnly = wrapRuntimeAbsent();
+  clearPosixRelayCapability();
+  for (const unsubscribe of posixViolationSubscriptions) unsubscribe();
   containerOnlyConfig = undefined;
   // Reset base settings and live socket holders so reinitialization cannot inherit stale allowances.
   _baseTrustedSettings = undefined;
@@ -4618,6 +4325,7 @@ async function resetSandboxRuntime(): Promise<void> {
 // teardown; the release then stays pending, so the private helper copy is kept for the runtime's exit handler and the next boot's recovery
 // to retry.
 async function resetWrapRuntime(): Promise<void> {
+  if (process.platform !== "win32") throw new Error("Wrap reset requires Windows");
   const SandboxManager = await loadSandboxManager();
   try {
     logResetRows(await SandboxManager.reset());
@@ -4632,11 +4340,14 @@ async function resetWrapRuntime(): Promise<void> {
 // Windows the session's ACEs are revoked and restored now rather than by the next boot's recovery. A failure propagates to the caller's shutdown outcome.
 export async function releaseAsrtSandboxForExit(): Promise<void> {
   // An initializing owner can already hold proxies or bridges without an active capability.
-  if (active || sandboxInitializationPending || sandboxResetPending !== undefined) await resetAsrtSandbox();
+  if (active || sandboxInitializationPending || sandboxResetPending !== undefined || posixViolationSubscriptions.size > 0) {
+    await resetAsrtSandbox();
+  }
 }
 
 // Introspection: whether the current platform supports ASRT sandboxing. Pass-through to `SandboxManager.isSupportedPlatform`.
 export async function isAsrtSandboxSupported(): Promise<boolean> {
+  if (process.platform !== "win32") throw new Error("Wrap support inspection requires Windows");
   const SandboxManager = await loadSandboxManager();
   return SandboxManager.isSupportedPlatform();
 }
@@ -4649,7 +4360,7 @@ export async function annotateWithSandboxViolations(
   notices: readonly string[] = [],
 ): Promise<string> {
   const joined = [text, ...new Set(notices)].filter(Boolean).join("\n");
-  const wrapped = containerOnlyConfig !== undefined ? joined
+  const wrapped = wrapRuntimeAbsent() ? joined
     : (await loadSandboxManager()).annotateStderrWithSandboxFailures(commandId, joined);
   // A contained route's refusals are the relay's records, in the same block.
   const relayed = egressRelayViolationLines(commandId);
@@ -4671,7 +4382,7 @@ export async function annotateWithSandboxViolations(
  * Proxy denials and transport errors are separate policy decisions, never a host retry signal. */
 export async function filesystemSandboxBlockForCommand(commandId: string, command: string, cwd: string): Promise<SandboxBlock | undefined> {
   assertCommandId("filesystemSandboxBlockForCommand", commandId);
-  if (containerOnlyConfig !== undefined) return undefined;
+  if (wrapRuntimeAbsent()) return undefined;
   const SandboxManager = await loadSandboxManager();
   const records = SandboxManager.getSandboxViolationStore().getViolationsForCommand(commandId);
   const denied = records.some(({ line }) => !/^(?:deny|fail)\s/u.test(line)
@@ -4691,6 +4402,14 @@ export async function subscribeAsrtViolations(
   listener: (violations: readonly AsrtViolationRecord[]) => void,
 ): Promise<() => void> {
   const offRelay = subscribeEgressRelayViolations(listener);
+  if (process.platform !== "win32") {
+    const unsubscribe = () => {
+      posixViolationSubscriptions.delete(unsubscribe);
+      offRelay();
+    };
+    posixViolationSubscriptions.add(unsubscribe);
+    return unsubscribe;
+  }
   const SandboxManager = await loadSandboxManager();
   const offStore = SandboxManager.getSandboxViolationStore().subscribe(listener);
   return () => {

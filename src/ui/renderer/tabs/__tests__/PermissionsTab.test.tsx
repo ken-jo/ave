@@ -1117,6 +1117,22 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     expect(screen.queryByTestId("os-sandbox-forced")).toBeNull();
   });
 
+  it("reports an unavailable extension container even when shell isolation works", async () => {
+    installApi([[]]);
+    vi.mocked(window.ave.permission.sandboxCapability).mockResolvedValueOnce({
+      platform: "linux", enabled: true, available: true, kind: "full", reason: "Container support",
+      runtime: { available: true, kind: "full", reason: "Shell container ready" },
+      workerRuntime: { available: false, kind: "none", reason: "Extension container unavailable" },
+      extensionHolderReadiness: "unavailable",
+      workerRestartPending: false,
+      shell: { state: "on", setting: true, envForced: false, causes: [] },
+      confines: { filesystem: true, process: true, network: true },
+    });
+    await renderPermissionsTab();
+    expect(screen.getByTestId("worker-confinement-runtime-reason")).toHaveTextContent("익스텐션 격리를 사용할 수 없습니다");
+    expect(screen.getByText(/명령과 익스텐션을 각각 별도 컨테이너에서 실행합니다/)).toBeTruthy();
+  });
+
   it("shows forced extension confinement as on and not clickable, whatever is stored", async () => {
     // Native run 3: with AVE_PLUGIN_WORKER_CONFINEMENT=1 the row read "disabled" under a notice saying the variable forces it on.
     installApi([[]], ["features.pluginWorkerConfinement"]);
@@ -1866,6 +1882,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       runtime: { available: true, kind: "full", reason: "" },
       containerShell: { state: "unavailable", reason: "tools-missing", detail: ["slirp4netns"], egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } },
       containerHolder,
+      extensionHolderReadiness: containerHolder.state === "available" ? "ready" : containerHolder.state,
       confines: { filesystem: true, process: true, network: true },
     } as never);
     await act(async () => { render(<PermissionsTab />); });
@@ -1873,6 +1890,23 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     const row = screen.getByTestId("os-sandbox-linux-holder");
     expect(row).toHaveAttribute("data-state", containerHolder.state);
     expect(row).toHaveTextContent(copy());
+  });
+
+  it("shows extension isolation unavailable when the Linux canary passes but the relay fails", async () => {
+    const { ave } = installApiWithWindows();
+    ave.permission.sandboxCapability.mockResolvedValue({
+      platform: "linux", enabled: false, available: true, kind: "full", reason: "",
+      runtime: { available: false, kind: "none", reason: "" },
+      workerRuntime: { available: false, kind: "none", reason: "" },
+      containerHolder: { state: "available" },
+      extensionHolderReadiness: "unavailable",
+      boot: { action: "degrade", causes: ["init-failed"] },
+      confines: { filesystem: false, process: false, network: false },
+    } as never);
+    await act(async () => { render(<PermissionsTab />); });
+    const row = screen.getByTestId("os-sandbox-linux-holder");
+    expect(row).toHaveAttribute("data-state", "unavailable");
+    expect(row).toHaveTextContent(t("sandboxStatus.extensionsUnavailable"));
   });
 
   it("shows no Linux extensions line before the holder route is on", async () => {

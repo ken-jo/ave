@@ -27,7 +27,7 @@ export function executableIdentity(path: string): string {
   return statIdentity(statSync(path, { bigint: true }));
 }
 
-export async function readPinnedLinuxExecutableIdentity(path: string, expected: string): Promise<string | undefined> {
+async function readPinnedLinuxExecutableIdentity(path: string, expected: string): Promise<string | undefined> {
   try {
     // The runtime sets O_CLOEXEC on Unix opens. Nonblocking open lets fstat reject a substituted FIFO.
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

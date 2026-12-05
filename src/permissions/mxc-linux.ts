@@ -7,17 +7,17 @@ import { posix } from "node:path";
 import { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { expandReadDenyGlobLinuxSteps } from "@anthropic-ai/sandbox-runtime/dist/sandbox/read-deny-glob.js";
-import { finishInTurns, type GlobWalkListings } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
 import { createLogger } from "../lib/logger.js";
 import type { HostResources } from "../main/host-resources.js";
 import { containerTarget } from "../shared/container-platform.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
+import { getPolicyHome } from "../shared/policy-home.js";
 import type {
   LinuxRawIpVerdict, SandboxContainerHolderSupport, SandboxContainerHolderUnavailableReason, SandboxContainerShellSupport,
   SandboxContainerShellUnavailableReason,
 } from "../shared/sandbox-capability-info.js";
+import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } from "./linux-read-deny-glob.js";
 import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
@@ -121,33 +121,38 @@ export async function projectLinuxSavedSessionDenies(input: {
   const root = session.allowRead[0];
   const generated = new Set(session.denyRead);
   const configured = new Set(userDenyRead);
-  const projected = new Map<string, { pattern: string; user: boolean }>();
+  const projected = new Map<string, { pattern: string; user: boolean; walkFromRoot: boolean }>();
   for (const entry of new Set([...denyRead, ...userDenyRead])) {
     if (root === undefined || !containsGlobChars(entry)) continue;
     const user = configured.has(entry);
     const pattern = entry.startsWith("~/") ? lookups.home + entry.slice(1) : entry;
     const base = globPatternBaseDir(pattern);
-    if ((user && posix.isAbsolute(base) && atOrUnder(canonicalPath(base, true, lookups), root, false))
-      || (generated.has(entry) && !user)) projected.set(entry, { pattern, user });
+    const walkFromRoot = user && posix.isAbsolute(pattern) && (base === "" || base === "/");
+    const canonicalBase = walkFromRoot ? "/" : posix.isAbsolute(base) ? canonicalPath(base, true, lookups) : undefined;
+    const overlapsSessionRoot = canonicalBase !== undefined
+      && (atOrUnder(canonicalBase, root, false) || atOrUnder(root, canonicalBase, false));
+    if ((user && overlapsSessionRoot) || (generated.has(entry) && !user)) projected.set(entry, { pattern, user, walkFromRoot });
   }
   const grants = input.grants.map(path => canonicalPath(path, false, lookups));
   const listings: GlobWalkListings = new Map();
-  const unlistable = new Set<string>();
   const rows = await finishInTurns((function* () {
     const rows: ReturnType<typeof policyFloorRow>[] = [];
-    for (const { pattern, user } of projected.values()) {
+    for (const { pattern, user, walkFromRoot } of projected.values()) {
+      const unlistable = new Set<string>();
       const matches = yield* expandReadDenyGlobLinuxSteps(pattern, grants, unlistable, {
-        listings, ...(root !== undefined && pattern.startsWith(`${root}/`) ? { anchor: root } : {}),
+        listings, walkFromRoot, ...(root !== undefined && pattern.startsWith(`${root}/`) ? { anchor: root } : {}),
       });
+      // Root walks have already refused any unreadable directory. Below a literal base,
+      // the covering mask is sufficient only if no grant can expose the unresolved paths.
+      for (const path of unlistable) {
+        if (grants.some(grant => atOrUnder(grant, path, false))) {
+          throw new Error(`Cannot resolve Linux container read denies beneath: ${path}`);
+        }
+      }
       rows.push(...matches.map(path => policyFloorRow(path, "denied", user ? "user-deny" : "read-boundary", true)));
     }
     return rows;
   })(), signal);
-  for (const path of unlistable) {
-    if (grants.some(grant => atOrUnder(grant, path, false))) {
-      throw new Error(`Cannot resolve Linux container read denies beneath: ${path}`);
-    }
-  }
   return { denyRead: denyRead.filter(path => !projected.has(path)), userDenyRead: userDenyRead.filter(path => !projected.has(path)), rows };
 }
 
@@ -520,30 +525,44 @@ export function linuxContainerPolicyModel(input: {
   const base = [...input.allowRead, ...input.allowWrite, ...input.floorPierces].find(isRootSpelling);
   if (base !== undefined) throw new Error(`A Linux container caller passed the read base ${JSON.stringify(base)}`);
   const userDenyRead = input.userDenyRead;
-  const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
+  const explicitUserDenies = getUserReadDenies();
+  const protectedFloor = getProtectedReadDenyFloor().filter(path => !explicitUserDenies.includes(path));
   const { runtimeRoot } = input;
   // Established before the rows are ranked: the mask is rendered only for a directory that exists, and a name held by
   // another entry refuses the start. On the protected floor, where no nested grant re-opens it.
   const socketNamespace = requireLinuxSocketNamespace();
   if (!protectedFloor.includes(socketNamespace) && !userDenyRead.includes(socketNamespace)) protectedFloor.push(socketNamespace);
   const denyRead = input.denyRead.includes(runtimeRoot) ? input.denyRead : [...input.denyRead, runtimeRoot];
+  const floors = [
+    ...input.derivedRows,
+    ...getDefaultSensitiveWriteDenyEntries().map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
+    ...getUserWriteDenies().map(entry => policyFloorRow(
+      typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string" && entry.literal === true,
+    )),
+    ...[input.programs.launcher, input.programs.helper].map(path => policyFloorRow(posix.dirname(path), "ro", "protected-name", true)),
+    ...denyRead.map(path => policyFloorRow(path, "denied", "read-boundary", false)),
+    ...protectedFloor.map(path => policyFloorRow(path, "denied", "secrets", false)),
+    ...userDenyRead.map(path => policyFloorRow(path, "denied", "user-deny", false)),
+  ];
+  const lookups = posixPolicyLookups(getPolicyHome(), false);
+  const physical = (path: string) => canonicalPath(path, true, lookups);
+  const floorPaths = floors.map(row => physical(row.path));
+  const writableRoots = input.allowWrite.map(physical).filter(root => lookups.exists(root)
+    && !floorPaths.some(floor => atOrUnder(root, floor, false)));
+  // A read grant already provided by a write root must not add a nested read-only mount.
+  // Keep the read row when it crosses a floor, so the ranker still decides the carve.
+  const independentReads = input.allowRead.filter(path => {
+    const candidate = physical(path);
+    return !writableRoots.some(root => atOrUnder(candidate, root, false)
+      && !floorPaths.some(floor => atOrUnder(floor, root, false) && atOrUnder(candidate, floor, false)));
+  });
   return buildPolicyModel({
-    floors: [
-      ...input.derivedRows,
-      ...getDefaultSensitiveWriteDenyEntries().map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
-      ...getUserWriteDenies().map(entry => policyFloorRow(
-        typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string" && entry.literal === true,
-      )),
-      ...[input.programs.launcher, input.programs.helper].map(path => policyFloorRow(posix.dirname(path), "ro", "protected-name", true)),
-      ...denyRead.map(path => policyFloorRow(path, "denied", "read-boundary", false)),
-      ...protectedFloor.map(path => policyFloorRow(path, "denied", "secrets", false)),
-      ...userDenyRead.map(path => policyFloorRow(path, "denied", "user-deny", false)),
-    ],
+    floors,
     userGrants: [],
     extensionManifests: [],
     launchGrants: [
       ...input.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", false)),
-      ...["/", ...input.allowRead].map(path => policyGrantRow(path, "ro", "launch-grant", false)),
+      ...["/", ...independentReads].map(path => policyGrantRow(path, "ro", "launch-grant", false)),
       ...input.floorPierces.map(path => policyGrantRow(path, "ro", "floor-pierce", false)),
     ],
   });

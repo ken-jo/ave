@@ -78,7 +78,7 @@ function captureHostWindowsApps(): WindowsDirectoryIdentity | null {
 
 const hostFs: ProgramFs = { statSync, lstatSync, accessSync, pinWindowsDirectory, windowsApps: captureHostWindowsApps() };
 
-export function hostProgramSearchDirectories(
+function hostProgramSearchDirectories(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string[] {

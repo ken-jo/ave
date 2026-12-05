@@ -4,12 +4,11 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { createUpstreamProxyRouter, type UpstreamProxyRouterDeps } from "../upstream-proxy.js";
 import { DEFAULT_UPSTREAM_PROXY, type UpstreamProxySettings } from "../../shared/upstream-proxy.js";
-import { sandboxCasesRequired, sandboxCasesRun } from "../../plugins/isolation/__tests__/sandbox-cases.js";
-import { spawnWithSandbox } from "../../tools/shell-tools.js";
-import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
+import { requireSandboxCases, sandboxCasesRequired } from "../../plugins/isolation/__tests__/sandbox-cases.js";
+import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const CURL = "/usr/bin/curl";
@@ -17,7 +16,7 @@ const nativePlatform = process.platform === "darwin" || process.platform === "li
 const SECRET = "s3cret-pa55";
 
 async function requireNativeCase(context: TestContext): Promise<void> {
-  if (!(await sandboxCasesRun())) context.skip("ASRT cannot initialize (sandbox dependencies missing)");
+  await requireSandboxCases(context);
   if (!existsSync(CURL)) {
     if (sandboxCasesRequired()) throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but ${CURL} is missing`);
     context.skip(`${CURL} is missing`);
@@ -85,13 +84,14 @@ async function startSandbox(deps: Partial<UpstreamProxyRouterDeps> & { settings:
     env: () => process.env,
     ...deps,
   });
-  await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: false, upstreamRouter: upstream.router }, async () => true);
+  await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: false, upstreamRouter: upstream.router }, async () => true);
 }
 
-async function runSandboxed(command: string): Promise<string> {
+async function runSandboxed(command: string, beforeStart?: (proxyPort: number) => void): Promise<string> {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "upstream-proxy-native-")));
   try {
-    const result = await spawnWithSandbox(command, cwd, [cwd], 30, prepareSandboxFixture(command, cwd, { toolUseId: "toolu_upstream_fixture" }));
+    const result = await runNativePosixShell({ cwd, command, toolUseId: "toolu_upstream_fixture", beforeStart });
+    expect(result.status, result.output).toBe(0);
     return result.output;
   } finally {
     await cleanupTmpDir(cwd);
@@ -106,8 +106,10 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       process.env.HTTP_PROXY = `http://user:${SECRET}@127.0.0.1:${upstream.port}`;
       process.env.https_proxy = `http://user:${SECRET}@127.0.0.1:${upstream.port}`;
       await startSandbox({ settings: () => ({ ...DEFAULT_UPSTREAM_PROXY }) });
+      let invocationPort: number | undefined;
       const output = await runSandboxed(
         `${CURL} -sS -m 10 http://203.0.113.10/plain ; ${CURL} -sS -m 10 -o /dev/null https://203.0.113.10/ ; env | grep -i '_proxy=' ; echo run-done`,
+        port => { invocationPort = port; },
       );
       expect(output).toContain("UPSTREAM-OK");
       expect(output).toContain("run-done");
@@ -119,7 +121,13 @@ describe.runIf(nativePlatform)("upstream proxy through the sandbox (native)", ()
       // The child sees Ave's per-invocation proxy only.
       expect(output).not.toContain(SECRET);
       expect(output).not.toContain(`127.0.0.1:${upstream.port}`);
-      expect(output).toMatch(/HTTPS_PROXY=http:\/\/[^\s]*localhost:\d+/u);
+      const httpProxy = output.match(/^http_proxy=(\S+)$/imu)?.[1];
+      const httpsProxy = output.match(/^https_proxy=(\S+)$/imu)?.[1];
+      expect(invocationPort).toBeGreaterThan(0);
+      expect(httpsProxy).toBe(process.platform === "linux"
+        ? `http://10.0.2.2:${invocationPort}/`
+        : `http://127.0.0.1:${invocationPort}`);
+      expect(httpProxy).toBe(httpsProxy);
     } finally {
       await upstream.close();
     }

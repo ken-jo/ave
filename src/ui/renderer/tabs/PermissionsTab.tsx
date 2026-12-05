@@ -129,12 +129,17 @@ const LINUX_HOLDER_REASON_KEY = {
 } as const satisfies Record<SandboxContainerHolderUnavailableReason, string>;
 
 /** The second Linux line (design 6.3): extensions and hooks run as holders, which need bwrap alone. */
-function LinuxHolderStatus({ status }: { status: NonNullable<SandboxCapabilityInfo["containerHolder"]> }) {
+function LinuxHolderStatus({ status, readiness }: {
+  status: NonNullable<SandboxCapabilityInfo["containerHolder"]>;
+  readiness: SandboxCapabilityInfo["extensionHolderReadiness"];
+}) {
   const { t } = useTranslation();
+  const routeUnavailable = status.state === "available" && readiness !== "ready";
   return (
-    <div data-testid="os-sandbox-linux-holder" data-state={status.state}
+    <div data-testid="os-sandbox-linux-holder" data-state={routeUnavailable ? "unavailable" : status.state}
       className="rounded-md border bg-muted/(--opacity-light) px-3 py-2 text-dense text-muted-foreground">
-      <p>{status.state === "checking" ? t("permissionsTab.osSandboxLinuxHolderChecking")
+      <p>{routeUnavailable ? t("sandboxStatus.extensionsUnavailable")
+        : status.state === "checking" ? t("permissionsTab.osSandboxLinuxHolderChecking")
         : status.state === "available" ? `${t("permissionsTab.osSandboxLinuxHolderAvailable")} ${macRawIpSentence(status.rawIpProbe)}`
           : t("permissionsTab.osSandboxLinuxHolderUnavailable", { reason: t(LINUX_HOLDER_REASON_KEY[status.reason]) })}</p>
     </div>
@@ -1096,7 +1101,8 @@ export function PermissionsTab({
   const windowsSubstrate = sandboxCapability?.windowsSubstrate ?? null;
   const macContainer = sandboxCapability?.platform === "darwin" ? sandboxCapability.containerShell : undefined;
   const linuxContainer = sandboxCapability?.platform === "linux" ? sandboxCapability.containerShell : undefined;
-  const linuxHolder = sandboxCapability?.platform === "linux" ? sandboxCapability.containerHolder : undefined;
+  const linuxHolder = sandboxCapability?.platform === "linux" && sandboxCapability.extensionHolderReadiness !== "off"
+    ? sandboxCapability.containerHolder : undefined;
 
   // The OS sandbox disclosure reads its own host snapshot and never waits on the panel reads; only the two rows that state stored settings do.
   const settingsNotice = panelLoadNotice("os-sandbox-settings", ["settings"]);
@@ -1228,7 +1234,9 @@ export function PermissionsTab({
               ) : null}
               {sandboxCapability.workerRuntime ? (
                 <p data-testid="worker-confinement-runtime-reason">
-                  {t("permissionsTab.workerConfinementRuntimeReason", { reason: sandboxKindText(sandboxCapability.workerRuntime.kind) })}
+                  {sandboxCapability.extensionHolderReadiness === "unavailable"
+                    ? t("sandboxStatus.extensionsUnavailable")
+                    : t("permissionsTab.workerConfinementRuntimeReason", { reason: sandboxKindText(sandboxCapability.workerRuntime.kind) })}
                 </p>
               ) : null}
             </div>
@@ -1278,7 +1286,7 @@ export function PermissionsTab({
             </p>
           ) : null}
           {linuxContainer ? <LinuxContainerStatus status={linuxContainer} /> : null}
-          {linuxHolder ? <LinuxHolderStatus status={linuxHolder} /> : null}
+          {linuxHolder ? <LinuxHolderStatus status={linuxHolder} readiness={sandboxCapability?.extensionHolderReadiness} /> : null}
           {windowsSubstrate ? (
             <div
               data-testid="os-sandbox-windows-substrate"

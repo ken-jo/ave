@@ -37,7 +37,6 @@ vi.mock("node:fs", async original => {
 });
 
 // The sandbox read deny covers the Ave home as one directory: no per-file rows, every child denied unless re-allowed.
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -62,6 +61,7 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => {
 import { aveHome, aveHomeBoundaryFailure } from "../../shared/ave-home.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { AVE_HOME_READ_REALLOWS, isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
@@ -69,21 +69,17 @@ import {
   aveHomeReadBoundaryCovering,
   buildPerCommandSandboxCustomConfig,
   buildSandboxConfig,
-  cleanupAsrtSandboxAfterCommand,
   getBuiltinShellReadPolicy,
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyPaths,
   getProtectedReadDenyFloor,
-  initializeAsrtSandbox,
   isAsrtSandboxActive,
   resetAsrtSandbox,
-  wrapWorkerCommand,
 } from "../asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { SENSITIVE_PATH_ENTRIES } from "../sensitive-paths.js";
 import { windowsReadDenyEvidence, windowsReadDenyKey } from "../../shared/windows-read-deny-evidence.js";
-import { TEST_COMMAND_ID } from "../../__tests__/support/egress-fixture.js";
-import { asrtCanInitialize } from "./test-helpers.js";
+import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 
 installVerifiedAveHomePrivacy();
 
@@ -560,29 +556,23 @@ describe("a profile-child Ave home on Windows", () => {
   });
 });
 
-describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macOS wrap", () => {
+describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macOS container", () => {
   afterEach(async () => { if (isAsrtSandboxActive()) await resetAsrtSandbox(); });
 
-  it("reads a granted child and nothing else under the root", async () => {
-    if (!(await asrtCanInitialize())) {
-      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("ASRT cannot initialize on this machine");
-      return;
-    }
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  it("reads a granted child and nothing else under the root", async (context) => {
+    await requireSandboxCases(context);
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const child = join(aveHome(), "workspace", "alice-project");
     const other = join(aveHome(), "logs");
     mkdirSync(child, { recursive: true });
     mkdirSync(other, { recursive: true });
     writeFileSync(join(child, "a.txt"), "CHILD");
     writeFileSync(join(other, "b.log"), "OTHER");
-    const { argv, env } = await wrapWorkerCommand(`cat ${join(child, "a.txt")}; cat ${join(other, "b.log")}; echo done`, {
-      commandId: TEST_COMMAND_ID,
-      filesystem: { allowRead: [child], denyRead: getDefaultSensitiveReadDenyPaths() },
+    const run = await runNativePosixShell({
+      cwd: child, readRoots: [child],
+      command: `cat "${join(child, "a.txt")}"; cat "${join(other, "b.log")}"; echo done`,
     });
-    const [command, ...args] = argv;
-    if (command === undefined) throw new Error("sandboxed argv is empty");
-    const run = spawnSync(command, args, { env, encoding: "utf-8", timeout: 30_000 });
-    await cleanupAsrtSandboxAfterCommand();
+    expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("CHILD");
     expect(run.stdout).not.toContain("OTHER");
     expect(readFileSync(join(other, "b.log"), "utf8")).toBe("OTHER");
@@ -592,28 +582,19 @@ describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macO
 describe.runIf(HOST_PLATFORM === "darwin" || HOST_PLATFORM === "linux")("the browser download staging folder in a real sandboxed shell", () => {
   afterEach(async () => { if (isAsrtSandboxActive()) await resetAsrtSandbox(); });
 
-  it("cannot read, list or add to the folder even when the shell asks to read it", async () => {
-    if (!(await asrtCanInitialize())) {
-      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("ASRT cannot initialize on this machine");
-      return;
-    }
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  it("cannot read, list or add to the folder even when the shell asks to read it", async (context) => {
+    await requireSandboxCases(context);
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const workspace = join(aveHome(), "workspace", "alice-project");
     mkdirSync(workspace, { recursive: true });
     mkdirSync(stagingDir(), { recursive: true, mode: 0o700 });
     writeFileSync(stagedFile(), "STAGED");
     writeFileSync(join(workspace, "a.txt"), "CHILD");
-    // The read policy a sandboxed agent shell gets when its command names the staging folder, and the write floor every wrap restates.
-    const policy = getBuiltinShellReadPolicy([workspace, stagingDir()], homedir());
-    const { argv, env } = await wrapWorkerCommand(
-      `cat ${join(workspace, "a.txt")}; cat ${stagedFile()}; ls ${stagingDir()}; echo planted > ${join(stagingDir(), "planted")}; echo done`, {
-        commandId: TEST_COMMAND_ID,
-        filesystem: { allowRead: [...policy.allowRead], denyRead: [...policy.denyRead], allowWrite: [workspace], denyWrite: getDefaultSensitiveWriteDenyPaths() },
-      });
-    const [command, ...args] = argv;
-    if (command === undefined) throw new Error("sandboxed argv is empty");
-    const run = spawnSync(command, args, { env, encoding: "utf-8", timeout: 30_000 });
-    await cleanupAsrtSandboxAfterCommand();
+    const run = await runNativePosixShell({
+      cwd: workspace, readRoots: [stagingDir()],
+      command: `cat a.txt; cat "${stagedFile()}"; ls "${stagingDir()}"; echo planted > "${join(stagingDir(), "planted")}"; echo done`,
+    });
+    expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("CHILD");
     expect(run.stdout).toContain("done");
     expect(run.stdout).not.toContain("STAGED");

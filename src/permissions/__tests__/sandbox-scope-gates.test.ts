@@ -1,19 +1,15 @@
 // Shell and plugin-worker settings have separate gates over one runtime; activating either must never confine the other scope.
-// Simulated Linux here is Linux before its holder route, the one POSIX place an extension still met the wrap these
-// cases pin; with the route on a Linux extension is a holder (mxc-linux-holder-boundary.native, adversarial-escapes),
-// which the invariant case below switches on.
+// A relay session and the requested scope flags do not confer launch evidence.
 const linuxRoute = vi.hoisted(() => ({ on: false }));
 vi.mock("../../shared/container-platform.js", async (original) => {
   const actual = await original<typeof import("../../shared/container-platform.js")>();
   return { ...actual, isContainerHolderRouteEnabled: (platform: NodeJS.Platform) =>
     platform === "linux" ? linuxRoute.on && actual.isContainerHolderRouteEnabled(platform) : actual.isContainerHolderRouteEnabled(platform) };
 });
-import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { registerLinuxWrapperProgramFixtures } from "../../__tests__/support/linux-wrapper-programs.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { ConversationShellRouteStore } from "../conversation-shell-route-store.js";
@@ -39,28 +35,6 @@ const LINUX_ONLINE_ROUTE: ProvenLinuxHolderRoute = {
   programs: { launcher: "/test/launcher", helper: "/test/filter", env: {}, validate() {} },
   helperSha256: "test-filter-pin", captureFolder: "/test/capture", bwrap: { path: "/test/bwrap", identity: "test-bwrap" },
 };
-const CONFIGURED_LINUX_BWRAP_COMMAND =
-  "/configured/asrt/bwrap --new-session --die-with-parent --unshare-pid --unshare-user --cap-drop ALL --ro-bind / / --proc /proc -- /bin/bash -c true";
-const probeMocks = vi.hoisted(() => ({
-  wrapWithSandboxArgv: vi.fn(),
-  spawn: vi.fn(),
-}));
-
-// Gate state only: these tests do not claim OS confinement.
-vi.mock("@anthropic-ai/sandbox-runtime", async () => {
-  const { withSandboxManagerConfig } = await import("../../__tests__/support/linux-wrapper-programs.js");
-  return { SandboxManager: withSandboxManagerConfig({
-    setParentProxyRouter: () => undefined,
-    wrapWithSandboxArgv: probeMocks.wrapWithSandboxArgv,
-    // The runtime probe runs through an attributed egress listener, as shells do.
-    openInvocationListener: async () => undefined,
-    closeInvocationListener: () => undefined,
-    cleanupAfterCommand: () => undefined,
-  }) };
-});
-
-vi.mock("node:child_process", () => ({ spawn: probeMocks.spawn }));
-
 afterEach(async () => {
   try {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
@@ -74,41 +48,20 @@ afterEach(async () => {
 });
 
 describe("scoped sandbox gates", () => {
-  registerLinuxWrapperProgramFixtures();
-  beforeEach(() => {
-    setProcessPlatform("linux");
-    probeMocks.wrapWithSandboxArgv.mockResolvedValue({
-      argv: ["/bin/bash", "-c", CONFIGURED_LINUX_BWRAP_COMMAND],
-      env: {},
-    });
-    probeMocks.spawn.mockImplementation(() => {
-      const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
-      // Match the asynchronous close after the adapter registers its listeners.
-      queueMicrotask(() => child.emit("close", 0, null));
-      return child;
-    });
-  });
-
+  beforeEach(() => setProcessPlatform("linux"));
   it.each([
     { shell: false, workers: false },
     { shell: true, workers: false },
     { shell: false, workers: true },
     { shell: true, workers: true },
-  ])("with ASRT active, shell=$shell workers=$workers gates only the requested scopes", async ({ shell, workers }) => {
+  ])("a live relay does not enable legacy wrapping with shell=$shell workers=$workers", async ({ shell, workers }) => {
     setShellSandboxRequestedAtBoot(shell);
     setPluginWorkerConfinementRequestedAtBoot(workers);
     await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
 
     expect(isAsrtSandboxActive()).toBe(true);
-    expect(isShellSandboxActive()).toBe(shell);
-    expect(isPluginWorkerConfinementActive()).toBe(workers);
-    expect(probeMocks.wrapWithSandboxArgv).toHaveBeenCalledExactlyOnceWith(
-      "true", "/bin/bash", undefined, expect.any(AbortSignal), process.cwd(),
-      { commandId: expect.any(String), denyUnixSockets: true },
-    );
-    expect(probeMocks.spawn).toHaveBeenCalledExactlyOnceWith(
-      "/bin/bash", ["-c", CONFIGURED_LINUX_BWRAP_COMMAND], expect.objectContaining({ shell: false }),
-    );
+    expect(isShellSandboxActive()).toBe(false);
+    expect(isPluginWorkerConfinementActive()).toBe(false);
   });
 
   it.each([true, false])("with the Linux holder route on and ASRT active, workers=%s never confines an extension on the wrap", async (workers) => {
@@ -225,12 +178,12 @@ describe("each spawn path reads only its own scope's gate", () => {
     expect(body).toContain("requestedSandbox: isShellSandboxRequestedAtBoot()");
     // The shell plan takes its own published container proof. A macOS or Linux hook, once its holder route is on, takes
     // the container only with its holder proof (the macOS capability, the Linux canary), never the wrap.
-    expect(body).toContain("activeCapability: mxc ?? detectShellSandboxCapability()");
+    expect(body).toContain("detectMxcShellCapability()");
     expect(body).toContain('const holderHook = posix && consumer === "hook" && isContainerHolderRouteEnabled(process.platform);');
-    expect(body).toContain('const holderReady = darwin ? _macHolderCapability?.state === "ready" : _linuxHolderSupport?.state === "available";');
+    expect(body).toContain('const holderReady = posix && posixHolderRouteProven(darwin ? "darwin" : "linux");');
     expect(body).toContain('const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();');
     expect(body).toContain("const mxc = holderHook && !holderReady ? undefined : shellContainer;");
-    expect(body).toContain('shellSubstrate: mxc !== undefined ? "mxc" : selectsPosixContainer ? "none" : "asrt"');
+    expect(body).toContain('shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt"');
   });
 
   // A Windows or macOS holder's release must run its egress release and identity cleanup in the same turn as before the
@@ -241,10 +194,9 @@ describe("each spawn path reads only its own scope's gate", () => {
     const release = text.slice(text.indexOf("const staging = linuxStaging;"));
     const egress = release.indexOf("egress.release();");
     expect(egress).toBeGreaterThan(0);
-    expect(release.slice(0, egress).trim()).toBe([
-      "const staging = linuxStaging;",
-      '      if (staging) await runLinuxCleanup("Linux holder endpoint cleanup failed", [() => lease?.close(), staging.remove]);',
-      "      else await lease?.close();",
-    ].join("\n"));
+    const endpointCleanup = release.slice(0, egress);
+    expect(endpointCleanup).toMatch(/const staging = linuxStaging;\s+if \(staging\) \{\s+await runLinuxCleanup/u);
+    expect(endpointCleanup).toContain("await staging.remove();");
+    expect(endpointCleanup.trim()).toMatch(/\} else await lease\?\.close\(\);$/u);
   });
 });

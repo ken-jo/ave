@@ -1,47 +1,26 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
+import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { t } from "../../i18n/index.js";
-import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { cleanupAsrtSandboxAfterCommand, isAsrtSandboxActive, resetAsrtSandbox, wrapToolCommand } from "../asrt-sandbox.js";
-import { openEgressInvocation } from "../egress-invocations.js";
+import { appOwnedSandboxHomeRoot, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { mxcRuntimeRootFloorPath } from "../mxc-runtime-root.js";
-import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
-import { spawnWithSandbox } from "../../tools/shell-tools.js";
+import { BashTool } from "../../tools/shell-tools.js";
 
 describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())("native typed repository markers", () => {
   let root: string;
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-marker-types-")));
-    await initializeRequiredSandbox({ allowedDomains: [] });
+    await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  async function run(command: string, directory: string) {
-    const invocation = openEgressInvocation({ kind: "shell", toolName: "bash", toolUseId: undefined,
-      context: { sessionId: undefined, workspaceRoot: directory, approvalSurface: "unavailable" } });
-    try {
-      const wrapped = await wrapToolCommand(command, {
-        commandId: invocation.token, denyUnixSockets: true,
-        filesystem: { allowWrite: [directory], denyWrite: [] },
-      });
-      const result = spawnSync(wrapped.argv[0]!, wrapped.argv.slice(1), {
-        cwd: directory, env: { ...process.env, ...wrapped.env }, encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs,
-      });
-      if (result.error) throw result.error;
-      expect(result.status, result.stderr).not.toBeNull();
-      expect(result.status, result.stderr).not.toBe(71);
-      return result;
-    } finally {
-      invocation.release();
-      await cleanupAsrtSandboxAfterCommand();
-    }
+  async function run(command: string, cwd: string) {
+    return await runNativePosixShell({ command, cwd });
   }
 
   it("allows writes within an existing metadata directory while pinning its entry", async () => {
@@ -73,88 +52,19 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
   });
 });
 
-// One confined bash command, wrapped the way the shell tool wraps it: the given write roots, the mandatory floor, no unix sockets.
-async function runConfined(command: string, directory: string, allowWrite: readonly string[] = [directory]) {
-  const invocation = openEgressInvocation({ kind: "shell", toolName: "bash", toolUseId: undefined,
-    context: { sessionId: undefined, workspaceRoot: directory, approvalSurface: "unavailable" } });
-  try {
-    const wrapped = await wrapToolCommand(command, {
-      commandId: invocation.token, denyUnixSockets: true,
-      filesystem: { allowWrite: [...allowWrite], denyWrite: [] },
-    });
-    const [program = "", ...args] = wrapped.argv;
-    const result = spawnSync(program, args, {
-      cwd: directory, env: { ...process.env, ...wrapped.env }, encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs,
-    });
-    if (result.error) throw result.error;
-    expect(result.status, result.stderr).not.toBe(71);
-    return { stdout: result.stdout, grantedWrite: (wrapped.filesystemPolicy?.allowWrite ?? []).map(entry => typeof entry === "string" ? entry : entry.path) };
-  } finally {
-    invocation.release();
-    await cleanupAsrtSandboxAfterCommand();
-  }
+async function runConfined(command: string, cwd: string, writeRoots: readonly string[] = [cwd]) {
+  return await runNativePosixShell({ command, cwd, writeRoots });
 }
 
 function statuses(stdout: string): Record<string, string> {
   return Object.fromEntries(stdout.trim().split("\n").filter(line => line.includes("=")).map(line => line.split("=") as [string, string]));
 }
 
-describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())("native egress proxy socket directory", () => {
-  // The sandbox runtime keeps every proxy backend socket of this process in one `srt-sock-*` directory under the host temp directory,
-  // and the shell's write roots include that temp directory. The suite gives this process a temp directory of its own, so the root
-  // holds nothing but the socket directory and its scan cannot be withdrawn over another suite's fixtures.
-  const inheritedTemp = process.env.TMPDIR;
-  let root: string;
-  let temp: string;
-  let socketDirectory: string;
-  beforeAll(async () => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-socket-floor-")));
-    temp = join(root, "t");
-    mkdirSync(temp);
-    mkdirSync(join(root, "project"));
-    process.env.TMPDIR = temp;
-    await initializeRequiredSandbox({ allowedDomains: [] });
-    const created = readdirSync(temp).filter(name => name.startsWith("srt-sock-"));
-    expect(created).toHaveLength(1);
-    socketDirectory = join(temp, ...created);
-  });
-  afterAll(async () => {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
-    if (inheritedTemp === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = inheritedTemp;
-    if (root) rmSync(root, { recursive: true, force: true });
-  });
-
-  it("keeps another run's backend socket from being renamed, removed or replaced when only the temp root is writable", async () => {
-    const sockets = readdirSync(socketDirectory);
-    expect(sockets.length).toBeGreaterThan(0);
-    const socket = join(socketDirectory, sockets[0] ?? "");
-    const project = join(root, "project");
-    // Each row leaves the directory as it found it when it is refused, so no row depends on an earlier one.
-    const result = await runConfined([
-      `mv '${socket}' '${socket}.moved' 2>/dev/null; echo "rename=$?"`,
-      `rm -f '${socket}' '${socket}.moved' 2>/dev/null; echo "unlink=$?"`,
-      `printf x > '${socketDirectory}/planted' 2>/dev/null; echo "plant=$?"`,
-      `mv '${socketDirectory}' '${temp}/renamed' 2>/dev/null; echo "rename-directory=$?"`,
-      `mkdir '${temp}/srt-sock-forged' 2>/dev/null; echo "forge-directory=$?"`,
-      `printf x > '${temp}/control' && mv '${temp}/control' '${temp}/control-moved' && rm '${temp}/control-moved'; echo "temp-write=$?"`,
-      `printf x > ordinary; echo "project-write=$?"`,
-    ].join("\n"), project, [project, temp]);
-    // Production shape: the temp root is granted, the socket directory is not named.
-    expect(result.grantedWrite).toEqual([project, temp]);
-    expect(statuses(result.stdout)).toEqual({
-      rename: "1", unlink: "1", plant: "1", "rename-directory": "1", "forge-directory": "1", "temp-write": "0", "project-write": "0",
-    });
-    expect(readdirSync(socketDirectory)).toEqual(sockets);
-    expect(readdirSync(temp)).toEqual([socketDirectory.slice(temp.length + 1)]);
-  });
-});
-
 describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())("native named entries beneath a write root", () => {
   let root: string;
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-name-floor-")));
-    await initializeRequiredSandbox({ allowedDomains: [] });
+    await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
@@ -316,7 +226,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     expect(statuses(result.stdout)).toEqual({ ordinary: "0", sibling: "0", "beside-target": "0", plant: "1", "move-pinned": "1" });
   });
 
-  it("refuses the wrap when an entry links to a work folder or a folder that holds one", async () => {
+  it("refuses the launch when an entry links to a work folder or a folder that holds one", async () => {
     const same = join(root, "self");
     mkdirSync(same);
     symlinkSync(".", join(same, ".agents"));
@@ -371,7 +281,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     process.env.AVE_TEST_SANDBOX_BASE = join(account, "Library", "Caches");
     runtimeRoot = mxcRuntimeRootFloorPath();
     expect(runtimeRoot.startsWith(`${account}/Library/Caches/`)).toBe(true);
-    await initializeRequiredSandbox({ allowedDomains: [] });
+    await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
@@ -382,7 +292,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     if (outside) rmSync(outside, { recursive: true, force: true });
   });
 
-  it("keeps the Ave home and the runtime root read-only, and the wrap's own directories inside the home writable", async () => {
+  it("keeps the Ave home and runtime root read-only while allowing the issued HOME", async () => {
     const hostState = {
       "other-home": join(aveHomeDirectory, "sandbox", "home", "other", "marker"),
       handoff: join(aveHomeDirectory, "sandbox", "handoff", "terminal", "command"),
@@ -395,24 +305,22 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
       mkdirSync(join(path, ".."), { recursive: true });
       writeFileSync(path, "host");
     }
-    const ownHome = join(aveHomeDirectory, "sandbox", "home", "own");
     const workspace = join(aveHomeDirectory, "workspace");
-    for (const directory of [ownHome, workspace]) mkdirSync(directory, { recursive: true });
+    for (const directory of [workspace]) mkdirSync(directory, { recursive: true });
     const planted = [join(aveHomeDirectory, "runtime", "planted"), join(aveHomeDirectory, "planted"), join(runtimeRoot, "planted")];
     const result = await runConfined([
       ...Object.entries(hostState).map(([name, path]) => `printf x >> '${path}' 2>/dev/null; echo "${name}=$?"`),
       ...planted.map((path, index) => `printf x > '${path}' 2>/dev/null; echo "plant-${index}=$?"`),
       `mkdir '${join(aveHomeDirectory, "sandbox", "home", "new")}' 2>/dev/null; echo "new-home=$?"`,
       `rm -f '${hostState.plugin}' 2>/dev/null; echo "remove=$?"`,
-      `mv '${join(aveHomeDirectory, "sandbox", "home", "other")}' '${join(ownHome, "taken")}' 2>/dev/null; echo "take=$?"`,
+      `mv '${join(aveHomeDirectory, "sandbox", "home", "other")}' "$HOME/taken" 2>/dev/null; echo "take=$?"`,
       `mv '${aveHomeDirectory}' '${aveHomeDirectory}-moved' 2>/dev/null; echo "move-home=$?"`,
       `mv '${join(account, "Library")}' '${join(account, "Library-moved")}' 2>/dev/null; echo "move-ancestor=$?"`,
-      `printf x > '${join(ownHome, "file")}'; echo "own-home=$?"`,
-      `mkdir '${join(ownHome, "tmp")}'; echo "own-home-create=$?"`,
+      `printf x > "$HOME/file"; echo "own-home=$?"`,
+      `mkdir "$HOME/tmp"; echo "own-home-create=$?"`,
       `printf x > '${join(workspace, "file")}'; echo "workspace=$?"`,
       `printf x > '${join(account, "ordinary")}'; echo "account=$?"`,
-    ].join("\n"), account, [account, ownHome, workspace]);
-    expect(result.grantedWrite).toEqual([account, ownHome, workspace]);
+    ].join("\n"), account, [account, workspace]);
     expect(statuses(result.stdout)).toEqual({
       "other-home": "1", handoff: "1", plugin: "1", runtime: "1", mcp: "1", "runtime-root": "1",
       "plant-0": "1", "plant-1": "1", "plant-2": "1", "new-home": "1", remove: "1", take: "1",
@@ -420,10 +328,9 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     });
     for (const path of Object.values(hostState)) expect(readFileSync(path, "utf8")).toBe("host");
     for (const path of planted) expect(existsSync(path)).toBe(false);
-    expect(readdirSync(ownHome).sort()).toEqual(["file", "tmp"]);
   });
 
-  // The shell tool's own path: its read policy re-opens the command's HOME, which is created under the Ave home.
+  // The shell tool's read policy re-opens the command's issued private HOME.
   it("leaves the bash tool's own HOME and temp fully usable under an ancestor working directory", async () => {
     const victim = join(aveHomeDirectory, "runtime", "layout");
     mkdirSync(join(aveHomeDirectory, "runtime"), { recursive: true });
@@ -433,27 +340,32 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
       `printf x > "$HOME/file" && mv "$HOME/file" "$HOME/moved" && rm "$HOME/moved"; echo "own-home=$?"`,
       `made=$(mktemp "$TMPDIR/probe.XXXXXX") && printf x > "$made" && rm "$made"; echo "own-temp=$?"`,
       `cat <<'TEXT' > "$HOME/heredoc" && rm "$HOME/heredoc"; echo "heredoc=$?"\nline\nTEXT`,
-      `case "$HOME" in '${aveHomeDirectory}'/*) echo "home-under-ave-home=0";; *) echo "home-under-ave-home=1";; esac`,
+      `printf 'issued-home:%s\\n' "$HOME"`,
       `printf x > ordinary; echo "account=$?"`,
     ].join("\n");
     writeFileSync(join(account, "probe.sh"), script);
-    const command = "bash ./probe.sh";
-    const result = await spawnWithSandbox(command, account, [account], 30, prepareSandboxFixture(command, account));
+    const result = await new BashTool().execute({ command: "bash ./probe.sh", timeoutSeconds: 30 }, {
+      cwd: account, extraAllowedDirectories: [], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
+    expect(result.isError, result.output).toBe(false);
+    expect(result.metadata?.sandboxed).toBe(true);
+    const childHome = result.output.match(/^issued-home:([^\r\n]+)$/mu)?.[1];
+    expect(childHome).toBeDefined();
+    expect(childHome && dirname(childHome)).toBe(realpathSync(appOwnedSandboxHomeRoot()));
     expect(statuses(result.output)).toEqual({
-      "home-state": "1", "own-home": "0", "own-temp": "0", heredoc: "0", "home-under-ave-home": "0", account: "0",
+      "home-state": "1", "own-home": "0", "own-temp": "0", heredoc: "0", account: "0",
     });
     expect(readFileSync(victim, "utf8")).toBe("host");
   });
 
-  it("adds nothing for a wrap whose roots do not hold the home", async () => {
+  it("keeps the Ave home write floor with a project outside it", async () => {
     const project = join(outside, "project");
-    const ownHome = join(aveHomeDirectory, "sandbox", "home", "own");
-    for (const directory of [project, ownHome]) mkdirSync(directory, { recursive: true });
+    mkdirSync(project, { recursive: true });
     const result = await runConfined([
       `printf x > ordinary; echo "project=$?"`,
-      `printf x > '${join(ownHome, "file")}'; echo "own-home=$?"`,
+      `printf x > "$HOME/file"; echo "own-home=$?"`,
       `printf x > '${join(aveHomeDirectory, "planted")}' 2>/dev/null; echo "home=$?"`,
-    ].join("\n"), project, [project, ownHome]);
+    ].join("\n"), project, [project]);
     expect(statuses(result.stdout)).toEqual({ project: "0", "own-home": "0", home: "1" });
   });
 });
@@ -470,7 +382,7 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     mkdirSync(join(account, "Library", "Caches"), { recursive: true });
     process.env.AVE_HOME = join(account, "ave-data");
     process.env.AVE_TEST_SANDBOX_BASE = join(account, "Library", "Caches");
-    await initializeRequiredSandbox({ allowedDomains: [] });
+    await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterAll(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();
@@ -481,22 +393,21 @@ describe.skipIf(process.platform !== "darwin" || shouldSkipNativeSandboxTests())
     if (resolved) rmSync(resolved, { recursive: true, force: true });
   });
 
-  it("denies the home and keeps the wrap's own directories writable in either spelling", async () => {
+  it("denies the Ave home in either spelling and keeps the issued HOME writable", async () => {
     const home = join(account, "ave-data");
     const victim = join(home, "runtime", "layout");
-    const ownHome = join(home, "sandbox", "home", "own");
     const workspace = join(home, "workspace");
-    for (const directory of [join(home, "runtime"), ownHome, workspace]) mkdirSync(directory, { recursive: true });
+    for (const directory of [join(home, "runtime"), workspace]) mkdirSync(directory, { recursive: true });
     writeFileSync(victim, "host");
     const physical = (path: string) => join("/private", path);
     const result = await runConfined([
       `printf x >> '${victim}' 2>/dev/null; echo "state=$?"`,
       `printf x >> '${physical(victim)}' 2>/dev/null; echo "state-resolved=$?"`,
       `printf x > '${join(home, "planted")}' 2>/dev/null; echo "plant=$?"`,
-      `printf x > '${join(ownHome, "file")}'; echo "own-home=$?"`,
+      `printf x > "$HOME/file"; echo "own-home=$?"`,
       `printf x > '${physical(join(workspace, "file"))}'; echo "workspace=$?"`,
       `printf x > '${join(account, "ordinary")}'; echo "account=$?"`,
-    ].join("\n"), account, [account, ownHome, workspace]);
+    ].join("\n"), account, [account, workspace]);
     expect(statuses(result.stdout)).toEqual({ state: "1", "state-resolved": "1", plant: "1", "own-home": "0", workspace: "0", account: "0" });
     expect(readFileSync(victim, "utf8")).toBe("host");
   });

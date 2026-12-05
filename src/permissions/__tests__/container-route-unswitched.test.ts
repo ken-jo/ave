@@ -14,6 +14,8 @@ import {
   setShellSandboxRequestedAtBoot,
 } from "../sandbox-capability.js";
 
+import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
+
 const platform = process.platform;
 
 describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and holder routes", () => {
@@ -99,9 +101,15 @@ describe.runIf(platform === "darwin" || platform === "linux")("POSIX shell and h
     // A proven holder canary is the hook's substrate, with the holder canary's own raw-IP verdict, never the shells'.
     setLinuxHolderSupport({ state: "available" });
     try {
+      expect(getHostShellExecutionPlan("default", "hook").substrate).toBe("none");
+      setProvenLinuxHolderRoute({
+        programs: { launcher: "/test/launcher", helper: "/test/filter", env: {}, validate() {} },
+        helperSha256: "fixture-filter", captureFolder: "/test/capture", bwrap: { path: "/test/bwrap", identity: "fixture-bwrap" },
+      });
       expect(getHostShellExecutionPlan("default", "hook")).toMatchObject({ identity: "host-shell-execution-plan/v4:linux:mxc", substrate: "mxc", sandboxed: true });
       expect(getHostShellExecutionPlan("default", "hook").egressProtocolCoverage.rawIp).toBe("unknown");
     } finally {
+      setProvenLinuxHolderRoute(undefined);
       setLinuxHolderSupport(undefined);
     }
   });
@@ -148,7 +156,7 @@ describe("container route call sites", () => {
     // The macOS shell and holder share the Seatbelt admission step before ranking through the POSIX function.
     expect(callers(/\brankSeatbeltPolicy\s*\(/u, "src/permissions/seatbelt-profile.ts"))
       .toEqual(["src/permissions/mxc-macos.ts", "src/permissions/seatbelt-holder-launch.ts"]);
-    expect(callers(/\brankPosixContainerRows\b/u, "src/permissions/mxc-posix.ts"))
+    expect(callers(/\brankPosixContainerRows\s*\(/u, "src/permissions/mxc-posix.ts"))
       .toEqual(["src/permissions/holder-admission-linux.ts", "src/permissions/mxc-linux.ts",
         "src/permissions/seatbelt-profile.ts", "src/tools/mxc-posix-shell-launch.ts"]);
     expect(callers(/\bmxc-macos\.[jt]s\b|\bdetectHostMxcMacShellSupport\b/u, "src/permissions/mxc-macos.ts"))
@@ -171,7 +179,7 @@ describe("container route call sites", () => {
     expect(route).toMatch(/if \(result\.cleanupUnverified[^\n]*\) \{\s*child\.kill\("SIGKILL"\);/u);
   });
 
-  it("limits the route selector to relay startup and holder selection", () => {
+  it("limits the route selector to startup, holder selection and filter proof", () => {
     const definition = "src/shared/container-platform.ts";
     expect(callers(/\bisContainerRouteEnabled\b/u, definition)).toEqual([]);
     expect(callers(/\bisContainerShellRouteEnabled\s*\(/u, definition)).toEqual([

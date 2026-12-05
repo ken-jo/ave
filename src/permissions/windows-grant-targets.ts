@@ -1,4 +1,4 @@
-import { stripExtendedPathPrefix } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js";
+import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
 import { homedir } from "node:os";
 import { win32 } from "node:path";

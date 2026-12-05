@@ -998,6 +998,11 @@ req.end();
       expect(hits).toEqual([`http://tailnet-check.example:${upstreamPort + 1}/`]);
       expect(tailnetConnections).toBe(0);
       expect(asked).not.toContain(tailnet);
+      await new Promise<void>((resolve, reject) => {
+        const socket = connect(tailnet, "127.0.0.1", () => { socket.destroy(); resolve(); });
+        socket.once("error", reject);
+      });
+      await vi.waitFor(() => expect(tailnetConnections).toBe(1));
     } finally {
       release();
     }

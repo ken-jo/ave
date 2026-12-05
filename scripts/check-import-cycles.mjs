@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, extname, relative, resolve, parse, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { posixRuntimeBoundaryViolations } from "./lib/posix-runtime-boundary.mjs";
 import { parseSourceFiles } from "./lib/ts7-ast.mjs";
 
 const SOURCE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
@@ -113,7 +114,7 @@ function resolveLocalImport(from, specifier, fileSet, packageConfig) {
 }
 
 // Type-only imports and exports do not create runtime graph edges.
-export function buildRuntimeImportGraph(rootInput, { includeBuiltins = false } = {}) {
+export function buildRuntimeImportGraph(rootInput, { includeBuiltins = false, inspectSource } = {}) {
   const root = resolve(rootInput);
   const files = collectSourceFiles(root);
   const fileSet = new Set(files);
@@ -124,6 +125,7 @@ export function buildRuntimeImportGraph(rootInput, { includeBuiltins = false } =
   for (const file of files) {
     const source = sources.get(file);
     if (!source) continue;
+    inspectSource?.(normalizeDisplayPath(relative(root, file)), source);
     for (const node of source.statements) {
       const importsAtRuntime = isImportDeclaration(node) && !isTypeOnlyImport(node);
       const exportsAtRuntime = isExportDeclaration(node) && !isTypeOnlyExport(node);
@@ -138,9 +140,9 @@ export function buildRuntimeImportGraph(rootInput, { includeBuiltins = false } =
   return graph;
 }
 
-export function findRuntimeImportCycles(rootInput) {
+export function findRuntimeImportCycles(rootInput, inspectSource) {
   const root = resolve(rootInput);
-  const graph = buildRuntimeImportGraph(root);
+  const graph = buildRuntimeImportGraph(root, { inspectSource });
   const files = [...graph.keys()];
 
   let nextIndex = 0;
@@ -194,7 +196,14 @@ export function normalizeDisplayPath(path, pathSeparator = sep) {
 function runCli() {
   const root = resolve(process.argv[2] ?? "src");
   if (!existsSync(root)) throw new Error(`import-cycle root not found: ${root}`);
-  const cycles = findRuntimeImportCycles(root);
+  const boundary = [];
+  const cycles = findRuntimeImportCycles(root, (file, source) => boundary.push(...posixRuntimeBoundaryViolations(file, source)));
+  if (boundary.length > 0) {
+    process.stderr.write(`[posix-runtime-boundary] FAIL\n${boundary.join("\n")}\n`);
+    process.exitCode = 1;
+  } else {
+    process.stdout.write("[posix-runtime-boundary] OK\n");
+  }
   if (cycles.length === 0) {
     process.stdout.write(`[import-cycles] OK root=${relative(process.cwd(), root) || "."} cycles=0\n`);
     return;

@@ -45,6 +45,9 @@ license text referenced above, and changed from the original:
 - `src/permissions/egress-relay/address-set.ts`
 - `src/permissions/egress-relay/domain-pattern.ts`
 - `src/permissions/sandbox-path-spelling.ts`
+- `src/permissions/sandbox-real-path.ts`
+- `src/permissions/linux-read-deny-glob.ts`
+- `src/permissions/linux-read-deny-glob-pattern.ts`
 - `src/permissions/egress-relay/destination.ts` (`formatAuthority`)
 
 ---

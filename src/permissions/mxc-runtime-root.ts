@@ -790,6 +790,11 @@ export function checkLinuxSocketNamespace(use: "mask" | "allocate"): LinuxSocket
   }
 }
 
+/** Masking accepts a private replacement without inheriting the original directory's socket allocations. */
+export function checkLinuxSocketNamespaceForMask(): LinuxSocketNamespaceLocation {
+  return checkLinuxSocketNamespace("mask");
+}
+
 /**
  * The account's socket namespace as it stands now. `held` is false once the name no longer holds the directory this
  * process established first: containers it started earlier mask that one, not its replacement.
@@ -833,7 +838,7 @@ function establishLinuxSocketNamespace({ path, uid }: LinuxSocketNamespaceLocati
  * another account, a file or a link there refuses by name. The directory is never removed.
  */
 export function requireLinuxSocketNamespace(): string {
-  return establishLinuxSocketNamespace(checkLinuxSocketNamespace("mask")).path;
+  return establishLinuxSocketNamespace(checkLinuxSocketNamespaceForMask()).path;
 }
 
 function removeSocketDirectory(path: string): void {
@@ -884,7 +889,7 @@ export function ownLinuxSocketEndpoint(sockets: LinuxPrivateSockets, endpoint: "
  * runtime root. `remove` takes the per-run directory alone: the namespace stays for the containers that mask it. */
 export function createLinuxPrivateSockets(): LinuxPrivateSockets {
   try {
-    const location = checkLinuxSocketNamespace("mask");
+    const location = checkLinuxSocketNamespaceForMask();
     // A replaced namespace takes no socket from this process again: containers it started earlier mask the original.
     const { path, held } = establishLinuxSocketNamespace(location);
     assertSocketNamespaceHeld(held);

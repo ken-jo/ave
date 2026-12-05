@@ -13,10 +13,10 @@ import {
 import { isOfflineHolderConfinementActive } from "../asrt-sandbox.js";
 import { type ProvenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { isLinuxSocketFilterProven } from "../mxc-linux.js";
-import { setProvenLinuxShellPrograms } from "../mxc-linux-launch-readiness.js";
+import { requireLinuxOnlineHolderLaunchReadiness, setProvenLinuxShellPrograms } from "../mxc-linux-launch-readiness.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
-  detectMxcShellCapability, getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setLinuxHolderSupport,
+  detectMxcShellCapability, getHostShellExecutionPlan, posixContainerOnlyCapability, setActiveSandboxCapability, setContainerShellSubstrate, setLinuxHolderSupport,
   setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot,
 } from "../sandbox-capability.js";
 
@@ -176,6 +176,17 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
     expect(shellPrograms.validate).not.toHaveBeenCalled();
   });
 
+  it("refuses a forced online holder until boot activates the extension route", () => {
+    setPluginWorkerConfinementRequestedAtBoot(true, true);
+    setProvenLinuxHolderRoute(holderRoute);
+    setLinuxHolderSupport({ state: "available" });
+    expect(isLinuxSocketFilterProven()).toBe(false);
+    expect(() => requireLinuxOnlineHolderLaunchReadiness()).toThrow("AVE_PLUGIN_WORKER_CONFINEMENT=1");
+    setActiveSandboxCapability(posixContainerOnlyCapability("linux"));
+    expect(isLinuxSocketFilterProven()).toBe(true);
+    expect(requireLinuxOnlineHolderLaunchReadiness().route).toEqual(holderRoute);
+  });
+
   it("accepts the offline holder with both confinement settings off and no relay", async () => {
     await stopEgressRelayService();
     setProvenLinuxHolderRoute({ ...holderRoute, offlineProven: true });
@@ -295,8 +306,11 @@ describe.skipIf(HOST_PLATFORM === "win32")("Linux document engine socket filter 
       expect(readyWithoutNamespace).toBe(false);
       setPluginWorkerConfinementRequestedAtBoot(false);
       selectRoute("shell");
+      expect(isLinuxSocketFilterProven()).toBe(true);
+      expect(requireLinuxSocketNamespace()).toBe(namespace);
       selectRoute("offline");
       expect(isLinuxSocketFilterProven()).toBe(true);
+      expect(requireLinuxSocketNamespace()).toBe(namespace);
     } finally {
       rmSync(namespace, { recursive: true });
       renameSync(`${namespace}-held`, namespace);

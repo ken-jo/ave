@@ -4,10 +4,19 @@ import { chmodSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
-import { refuseInvocationListenerConnections, scheduleInvocationListenerRelease } from "@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { isTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { getWindowsProxyPortRange } from "./asrt-sandbox.js";
+
+// An ended profile can still address its port. Keep it unavailable for reuse while late traffic is dropped.
+const INVOCATION_LISTENER_QUARANTINE_MS = 30 * 60 * 1_000;
+let listenerQuarantineMsForTest: number | undefined;
+
+export function _setListenerQuarantineForTest(ms: number | undefined): void {
+  if (process.env.VITEST !== "true") throw new Error("Quarantine clock overrides require the test runner");
+  listenerQuarantineMsForTest = ms;
+}
 
 // Where the listener forwards, and as whom. Read once per forwarded request.
 interface InvocationProxyUpstream {
@@ -60,8 +69,10 @@ export interface OpenInvocationProxyListenerOptions {
   readonly admission?: InvocationProxyAdmission;
   // A profile may still authorize this TCP port when the invocation ends.
   readonly retainPort?: () => "quarantine" | "until-quit" | undefined;
+  // POSIX shell listeners give a reserved port precedence over the loopback check.
+  readonly interceptReservedPorts?: true;
   // Called for each destination refused here, with the reason. Never throws into the listener.
-  readonly onRefused?: (destination: string, reason: string) => void;
+  readonly onRefused?: (destination: string, reason: string, port?: number) => void;
   // Upper bound on the CONNECT response head read back from the upstream.
   readonly maxUpstreamHeadBytes?: number;
 }
@@ -106,11 +117,15 @@ function refusedIPv6(address: string): string | undefined {
 
 // The hostname a client asked for, in the WHATWG spelling a resolver would act on (`2130706433` and `0x7f.1` become `127.0.0.1`), or undefined when the authority does not parse.
 export function canonicalDestinationHost(authorityOrUrl: string): string | undefined {
+  return parseInvocationProxyDestination(authorityOrUrl)?.hostname;
+}
+
+function parseInvocationProxyDestination(authorityOrUrl: string): URL | undefined {
   try {
     const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(authorityOrUrl)
       ? new URL(authorityOrUrl)
       : new URL(`http://${authorityOrUrl}`);
-    return url.hostname;
+    return url;
   } catch {
     return undefined;
   }
@@ -199,27 +214,28 @@ async function openListener(
   const forwards = new Set<http.ClientRequest>();
   let accepting = false;
   const maxHead = options.maxUpstreamHeadBytes ?? DEFAULT_MAX_UPSTREAM_HEAD_BYTES;
-  const report = (destination: string, reason: string): void => {
+  const refuseDestination = (target: URL, response: http.ServerResponse | Duplex): boolean => {
+    const port = target.port === "" ? (target.protocol === "https:" ? 443 : 80) : Number(target.port);
+    const reserved = options.interceptReservedPorts === true && isTailnetListenerPort(port);
+    const reason = reserved ? TAILNET_LOOPBACK_DESTINATION : refusedInvocationProxyDestination(target.hostname);
+    if (reason === undefined) return false;
     try {
-      options.onRefused?.(destination, reason);
+      options.onRefused?.(target.hostname, reason, reserved ? port : undefined);
     } catch {
       // A reporting failure must not change the refusal.
     }
+    refuse(response, INVOCATION_PROXY_REFUSED_STATUS, reason);
+    return true;
   };
 
   const server = http.createServer((req, res) => {
     const target = req.url ?? "";
-    const hostname = canonicalDestinationHost(target);
-    if (hostname === undefined || !/^https?:\/\//i.test(target)) {
+    const destination = parseInvocationProxyDestination(target);
+    if (destination === undefined || !/^https?:\/\//i.test(target)) {
       refuse(res, 400, "absolute http URL required");
       return;
     }
-    const refused = refusedInvocationProxyDestination(hostname);
-    if (refused !== undefined) {
-      report(hostname, refused);
-      refuse(res, INVOCATION_PROXY_REFUSED_STATUS, refused);
-      return;
-    }
+    if (refuseDestination(destination, res)) return;
     const upstream = options.upstream();
     if (upstream === undefined) {
       refuse(res, 502, "proxy unavailable");
@@ -250,17 +266,12 @@ async function openListener(
     client.on("close", () => sockets.delete(client));
     client.on("error", () => client.destroy());
     const authority = req.url ?? "";
-    const hostname = canonicalDestinationHost(authority);
-    if (hostname === undefined || !/:\d+$/.test(authority)) {
+    const destination = parseInvocationProxyDestination(authority);
+    if (destination === undefined || !/:\d+$/.test(authority)) {
       refuse(client, 400, "CONNECT needs host:port");
       return;
     }
-    const refused = refusedInvocationProxyDestination(hostname);
-    if (refused !== undefined) {
-      report(hostname, refused);
-      refuse(client, INVOCATION_PROXY_REFUSED_STATUS, refused);
-      return;
-    }
+    if (refuseDestination(destination, client)) return;
     const upstream = options.upstream();
     if (upstream === undefined) {
       refuse(client, 502, "proxy unavailable");
@@ -371,13 +382,15 @@ async function openListener(
       // Shed the HTTP callbacks and their invocation authority. The bound sockets only drop connections.
       server.removeAllListeners("request");
       server.removeAllListeners("connect");
-      refuseInvocationListenerConnections(server);
+      server.removeAllListeners("connection");
+      server.on("connection", socket => socket.destroy());
       server.unref();
       hold.unref();
       if (retention === "quarantine") {
-        scheduleInvocationListenerRelease(() => {
+        const timer = setTimeout(() => {
           void release().catch((error: unknown) => log.error(`Could not release quarantined invocation proxy sockets: ${errorMessage(error)}`));
-        });
+        }, listenerQuarantineMsForTest ?? INVOCATION_LISTENER_QUARANTINE_MS);
+        timer.unref();
       }
     })().catch((error: unknown) => {
       // The port may still be bound: a later close tries again.

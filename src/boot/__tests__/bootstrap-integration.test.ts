@@ -533,7 +533,8 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => (
   ...await importOriginal<typeof import("../../permissions/sandbox-process-home.js")>(),
   warmSandboxHomeOwner: vi.fn(),
 }));
-vi.mock("../../permissions/sandbox-capability.js", () => ({
+vi.mock("../../permissions/sandbox-capability.js", async original => ({
+  ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   detectSandboxCapability: vi.fn(() => ({
     kind: "none",
     confidence: "verified",
@@ -567,7 +568,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       mkdirSync(root, { recursive: true, mode: 0o700 });
       return root;
     },
-    initializeAsrtSandbox: vi.fn(async () => {}),
+    initializeAsrtSandbox: vi.fn(async () => ({ isCurrent: () => true })),
     useAppOwnedSandboxTempRoot: vi.fn(() => `${h.root}/sandbox-tmp`),
     checkAsrtDependencies: vi.fn(async () => ({ errors: [], warnings: [] })),
     isAsrtLinuxRuntimeProbeError: vi.fn(() => false),

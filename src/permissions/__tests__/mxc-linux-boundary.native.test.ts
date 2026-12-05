@@ -18,10 +18,11 @@ import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
 import { spawnLinuxOfflineHolder, spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { filesystemSandboxBlockForCommand, initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
@@ -155,7 +156,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
       backgroundable: options.backgroundable,
       env: { HOME: home, TMPDIR: home, PATH: "/usr/local/bin:/usr/bin:/bin", ...options.env },
     }, lease);
-    return { launch, lease };
+    return { launch, lease, token: invocation.token };
   }
 
   function run(launch: Awaited<ReturnType<typeof prepare>>["launch"]) {
@@ -344,7 +345,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     mkdirSync(join(work, ".git", "hooks"), { recursive: true });
     writeFileSync(join(work, ".git", "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(work, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
-    const { launch } = await prepare([
+    const { launch, token } = await prepare([
       "set -eu", "test -d /sys", "test ! -d /run/user", "test -w \"$HOME\"", "test -w \"$TMPDIR\"",
       "if touch /tmp/should-stay-readonly; then exit 31; fi",
       "if cat sealed/secret; then exit 32; fi", "printf open > sealed/open/control",
@@ -364,6 +365,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     expect(readFileSync(join(work, "ordinary", "control"), "utf8")).toBe("ordinary");
     expect(existsSync(join(work, ".vscode"))).toBe(false);
     expect(existsSync(join(work, ".ave", "commands"))).toBe(false);
+    await expect(filesystemSandboxBlockForCommand(token, "touch .git/hooks/new", work)).resolves.toBeUndefined();
   });
 
   it("names a placeholder the host replaced while the command ran, at exit", async () => {
@@ -430,6 +432,123 @@ print('socket-controls')
     expect(result.stdout).toBe("socket-controls\n");
     expect(connections).toBe(0);
   });
+
+  it("TN-L1 refuses a reserved host port directly and through the relay while another port still relays", async () => {
+    const lan = primaryIpv4();
+    if (lan === undefined) throw new Error("The native Tailnet control needs a non-loopback IPv4 address");
+    let hostConnections = 0;
+    const port = await listenOn(createServer(socket => { hostConnections++; socket.destroy(); }), "0.0.0.0");
+    const hits: string[] = [];
+    const upstreamPort = await listen(createHttpServer((req, res) => { hits.push(req.url ?? ""); res.end("relay-control"); }));
+    const controlPort = port === 18080 ? 18081 : 18080;
+    const release = reserveTailnetListenerPort(port);
+    const asked: number[] = [];
+    startEgressRelayService({
+      ask: async (request) => { asked.push(request.port); return true; },
+      resolve: async () => [{ address: "93.184.215.14" }],
+      router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstreamPort, resolvesNames: true }] }),
+    });
+    try {
+      const direct = `
+import socket
+for address in ("127.0.0.1", "10.0.2.2", ${JSON.stringify(lan)}):
+    try: socket.create_connection((address, ${port}), .25)
+    except OSError: pass
+    else: raise AssertionError("reserved port reached directly")
+`;
+      const { launch } = await prepare([
+        "set -e",
+        `python3 -c ${quote(direct)}`,
+        `if curl --noproxy '*' -fsS --max-time 3 http://10.0.2.2:${port}/; then exit 40; fi`,
+        `if curl -fsS --max-time 3 http://tailnet-check.example:${port}/; then exit 41; fi`,
+        `test "$(curl -fsS --max-time 3 http://tailnet-check.example:${controlPort}/)" = relay-control`,
+        "printf reserved-port-refused",
+      ].join("\n"));
+      const result = await run(launch);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe("reserved-port-refused");
+      expect(hostConnections).toBe(0);
+      expect(asked).not.toContain(port);
+      expect(hits).toEqual([`http://tailnet-check.example:${controlPort}/`]);
+      for (const address of ["127.0.0.1", lan]) {
+        const control = connect(port, address);
+        await once(control, "connect");
+        control.destroy();
+      }
+      await vi.waitFor(() => expect(hostConnections).toBe(2));
+    } finally {
+      release();
+    }
+  }, 20_000);
+
+  it("B9-L1 starts the relay without listening or launching a helper until a command starts", async () => {
+    const listeners = () => execFileSync("ss", ["-Hltnp"], { encoding: "utf8" }).split("\n")
+      .filter(line => line.includes(`pid=${process.pid},`));
+    const helpers = () => {
+      const processes = execFileSync("ps", ["-eo", "pid=,ppid=,comm="], { encoding: "utf8" })
+        .trim().split("\n").map(row => row.trim().split(/\s+/u));
+      const children = (parent: string): string[] => processes
+        .flatMap(([pid, ppid, name]) => pid !== undefined && ppid === parent && name !== undefined ? [name, ...children(pid)] : []);
+      return children(String(process.pid)).filter(name => name === "socat" || name === "bwrap");
+    };
+    const idleListeners = listeners();
+    await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+    try {
+      expect(listeners()).toEqual(idleListeners);
+      expect(helpers()).toEqual([]);
+      const { launch } = await prepare("touch inventory-ready; while test ! -e inventory-release; do sleep 0.02; done");
+      const running = run(launch);
+      try {
+        await vi.waitFor(() => expect(existsSync(join(work, "inventory-ready"))).toBe(true));
+        expect(listeners().some(line => !idleListeners.includes(line))).toBe(true);
+        expect(helpers()).toContain("bwrap");
+      } finally {
+        writeFileSync(join(work, "inventory-release"), "");
+        expect(await running).toMatchObject({ code: 0 });
+      }
+    } finally {
+      await resetAsrtSandbox();
+    }
+  }, 20_000);
+
+  it("LP-L1 reaches a server on the container's own loopback", async () => {
+    startEgressRelayService({ ask: async () => false });
+    const program = `
+import http.server, pathlib, threading, time, urllib.request
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"loopback-control")
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_port
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    print(client.open(f"http://127.0.0.1:{port}/", timeout=2).read().decode())
+    temporary = pathlib.Path("pending-loopback-port")
+    temporary.write_text(str(port))
+    temporary.rename("loopback-port")
+    while not pathlib.Path("release-loopback").exists():
+        time.sleep(0.02)
+`;
+    const { launch } = await prepare(`python3 -c ${quote(program)}`);
+    const running = run(launch);
+    try {
+      const publishedPort = join(work, "loopback-port");
+      await vi.waitFor(() => expect(existsSync(publishedPort)).toBe(true));
+      const port = Number(readFileSync(publishedPort, "utf8"));
+      const connected = await new Promise<boolean>((resolve) => {
+        const socket = connect(port, "127.0.0.1");
+        socket.once("connect", () => { socket.destroy(); resolve(true); });
+        socket.once("error", () => resolve(false));
+        socket.setTimeout(1000, () => { socket.destroy(); resolve(false); });
+      });
+      console.info("Linux container loopback port reachable from host: %s", connected);
+    } finally {
+      writeFileSync(join(work, "release-loopback"), "");
+      expect(await running).toMatchObject({ code: 0, stdout: "loopback-control\n" });
+    }
+  }, 20_000);
 
   it("SN-N1 hides the account's socket directory, another holder's files included, from a shell that reads the temporary directory", async () => {
     startEgressRelayService({ ask: async () => false });

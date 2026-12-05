@@ -1,17 +1,15 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
+import { detectNativePosixShellSupport, initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { detectHostMxcMacShellSupport } from "../../permissions/mxc-macos.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
-import { appOwnedSandboxHomeRoot, cleanupAsrtSandboxAfterCommand, getBuiltinShellSessionReadPolicy, initializeAsrtSandbox, isAsrtSandboxActive, registerWorkerUnixSocketDir, resetAsrtSandbox, unregisterWorkerUnixSocketDir, useAppOwnedSandboxTempRoot } from "../../permissions/asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, cleanupAsrtSandboxAfterCommand, getBuiltinShellSessionReadPolicy, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, useAppOwnedSandboxTempRoot } from "../../permissions/asrt-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import { spawnConfinedChild } from "../../permissions/confined-child.js";
 import { baseAllowedDirectories } from "../../permissions/base-allowed-directories.js";
@@ -19,6 +17,7 @@ import {
   __resetActiveSandboxCapabilityForTest,
   __resetContainerShellSubstrateForTest,
   __resetSandboxRequestedAtBootForTest,
+  posixContainerOnlyCapability,
   setActiveSandboxCapability,
   setContainerShellSubstrate,
   setPluginWorkerConfinementRequestedAtBoot,
@@ -26,13 +25,17 @@ import {
 } from "../../permissions/sandbox-capability.js";
 import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { sessionStorePath } from "../../shared/session-store-path.js";
-import { BashTool, spawnWithSandbox } from "../shell-tools.js";
-import { prepareSandboxFixture } from "./support/prepared-shell.js";
+import { BashTool } from "../shell-tools.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 import { TEST_WORKER_EGRESS_OWNER } from "../../__tests__/support/egress-fixture.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../__tests__/support/mac-holder-route.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../__tests__/support/linux-holder-route.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+
+async function nativeShell(command: string, cwd: string, writeRoots: readonly string[]) {
+  const result = await runNativePosixShell({ command, cwd, writeRoots });
+  return { output: result.output, isError: result.status !== 0 };
+}
 
 let root: string;
 let cwd: string;
@@ -87,38 +90,65 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const nestedSecret = join(defaultSessions, ".env");
     writeFileSync(ordinaryHomeFile, "ordinary-home-fixture");
     writeFileSync(nestedSecret, "private-nested-fixture");
-    const userData = join(root, "user-data");
-    const protectedProject = join(userData, "project");
-    const protectedFile = join(protectedProject, "private.txt");
-    mkdirSync(protectedProject, { recursive: true });
-    writeFileSync(protectedFile, "private-user-data-fixture");
     vi.stubEnv("AVE_HOME", defaultProfile);
     useAppOwnedSandboxTempRoot();
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const command = "/bin/cat " + shellQuote(defaultTranscript);
-    const read = await spawnWithSandbox(command, cwd, [cwd, ...baseAllowedDirectories()], 15, prepareSandboxFixture(command, cwd));
+    const read = await nativeShell(command, cwd, [cwd, ...baseAllowedDirectories()]);
     expect(read.isError, read.output).toBe(false);
-    expect(read.metadata.sandboxed).toBe(true);
     expect(read.output).toContain(CONTENT.trim());
     const ordinaryHomeCommand = "/bin/cat " + shellQuote(ordinaryHomeFile);
-    const ordinaryHomeRead = await spawnWithSandbox(ordinaryHomeCommand, cwd, [cwd, ...baseAllowedDirectories()], 15, prepareSandboxFixture(ordinaryHomeCommand, cwd));
+    const ordinaryHomeRead = await nativeShell(ordinaryHomeCommand, cwd, [cwd, ...baseAllowedDirectories()]);
     expect(ordinaryHomeRead.isError, ordinaryHomeRead.output).toBe(false);
-    expect(ordinaryHomeRead.metadata.sandboxed).toBe(true);
     expect(ordinaryHomeRead.output).toContain("ordinary-home-fixture");
     for (const path of [nestedSecret]) {
       const deniedCommand = "/bin/cat " + shellQuote(path);
-      const denied = await spawnWithSandbox(deniedCommand, cwd, [cwd, ...baseAllowedDirectories()], 15, prepareSandboxFixture(deniedCommand, cwd));
+      const denied = await nativeShell(deniedCommand, cwd, [cwd, ...baseAllowedDirectories()]);
       expect(denied.isError, denied.output).toBe(true);
       expect(denied.output).not.toContain("private-nested-fixture");
     }
     const writeCommand = "printf changed > " + shellQuote(defaultTranscript);
-    const write = await spawnWithSandbox(writeCommand, cwd, [cwd, ...baseAllowedDirectories()], 15, prepareSandboxFixture(writeCommand, cwd));
+    const write = await nativeShell(writeCommand, cwd, [cwd, ...baseAllowedDirectories()]);
     expect(write.isError, write.output).toBe(true);
     expect(readFileSync(defaultTranscript, "utf8")).toBe(CONTENT);
-    const protectedCommand = "/bin/cat " + shellQuote(protectedFile);
-    const protectedRead = await spawnWithSandbox(protectedCommand, protectedProject, [protectedProject, ...baseAllowedDirectories()], 15, prepareSandboxFixture(protectedCommand, protectedProject));
-    expect(protectedRead.isError, protectedRead.output).toBe(true);
-    expect(protectedRead.output).not.toContain("private-user-data-fixture");
+  });
+
+  it("refuses a protected working directory before starting the shell", async (test) => {
+    await requireSandboxCases(test);
+    const userData = join(root, "user-data");
+    const protectedProject = join(userData, "project");
+    mkdirSync(protectedProject, { recursive: true });
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+    const command = "echo child-started";
+    const refusal = "Container shell working directory is outside its filesystem grants";
+    const pending = runNativePosixShell({ command, cwd: protectedProject });
+    const namedRefusal = process.platform === "darwin"
+      ? { name: "SeatbeltShellRequestError", code: "cwd-ungranted", message: expect.stringContaining(refusal) }
+      : { message: expect.stringContaining(refusal) };
+    await expect(pending).rejects.toMatchObject(namedRefusal);
+
+    const result = await new BashTool().execute({ command }, {
+      cwd: protectedProject, extraAllowedDirectories: [], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      output: expect.stringContaining(refusal),
+      metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
+    });
+    expect(result.output).not.toContain("child-started");
+  });
+
+  it("denies reading protected user data from an ordinary working directory", async (test) => {
+    await requireSandboxCases(test);
+    const userData = join(root, "user-data");
+    const protectedFile = join(userData, "private.txt");
+    mkdirSync(userData);
+    writeFileSync(protectedFile, "private-user-data-fixture");
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });
+    const result = await runNativePosixShell({ command: "echo child-started; /bin/cat " + shellQuote(protectedFile), cwd });
+    expect(result.status, result.output).toBe(1);
+    expect(result.stdout).toContain("child-started");
+    expect(result.output).not.toContain("private-user-data-fixture");
   });
 
   it("preserves explicit workspace and private temporary writes after a broad root exhausts discovery", async (test) => {
@@ -127,17 +157,22 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     mkdirSync(entries);
     for (let index = 0; index < 16_385; index++) writeFileSync(join(entries, String(index)), "");
     useAppOwnedSandboxTempRoot();
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-    const compose = vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicy");
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
+    const compose = process.platform === "darwin"
+      ? vi.spyOn(sandboxWritePolicy, "buildSeatbeltSandboxWritePolicy")
+      : vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicy");
     const command = [
+      'test -n "$TMPDIR"',
       "printf workspace-written > workspace-result",
       'printf temporary-written > "$TMPDIR/private-result"',
-      '/bin/cat workspace-result "$TMPDIR/private-result"',
+      'cat workspace-result "$TMPDIR/private-result"',
       'printf "\\nprivate-temp:%s\\n" "$TMPDIR"',
-    ].join("; ");
-    const result = await spawnWithSandbox(command, cwd, [cwd, ...baseAllowedDirectories(), root], 15, prepareSandboxFixture(command, cwd));
+    ].join(" && ");
+    const result = await new BashTool().execute({ command }, {
+      cwd, extraAllowedDirectories: [...baseAllowedDirectories(), root], blockReadsOutsideWorkingDirectories: true, metadata: {},
+    });
     expect(result.isError, result.output).toBe(false);
-    expect(result.metadata.sandboxed).toBe(true);
+    expect(result.metadata?.sandboxed).toBe(true);
     expect(result.output).toContain("workspace-writtentemporary-written");
     expect(readFileSync(join(cwd, "workspace-result"), "utf8")).toBe("workspace-written");
     expect(compose).toHaveBeenCalledOnce();
@@ -168,11 +203,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     mkdirSync(join(sessions, ".ssh")); writeFileSync(nestedCredential, "nested-credential-fixture");
     const nestedEnvironment = join(sessions, ".env"); writeFileSync(nestedEnvironment, "nested-credential-fixture");
     const escape = join(sessions, "escape.jsonl"); symlinkSync(neighbors[0]!, escape);
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-    const run = (command: string, writes = [cwd]) => spawnWithSandbox(command, cwd, writes, 15, prepareSandboxFixture(command, cwd));
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
+    const run = (command: string, writes = [cwd]) => nativeShell(command, cwd, writes);
     const read = await run("/bin/cat " + shellQuote(transcript));
     expect(read.isError, read.output).toBe(false);
-    expect(read.metadata.sandboxed).toBe(true);
     expect(read.output).toContain(CONTENT.trim());
     // The Ave home is one read boundary: an ordinary file beside the re-allowed sessions child is denied like the named namespaces.
     for (const denied of [...neighbors, sibling, escape, nestedCredential, nestedEnvironment]) {
@@ -222,18 +256,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     }
     await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true }, async () => false);
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform: process.platform,
-      reason: "Native test sandbox initialized",
-      confines: { filesystem: true, process: true, network: true },
-    });
+    setActiveSandboxCapability(posixContainerOnlyCapability(process.platform === "linux" ? "linux" : "darwin"));
     if (process.platform === "darwin") {
-      // A supervisor bundled from this source, never a stale dist.
-      const supervisor = await buildNativeShellSupervisor();
-      test.onTestFinished(supervisor.dispose);
-      configureHostResources(supervisor.resources);
-      establishMxcRuntimeRoot();
-      const support = await detectHostMxcMacShellSupport(supervisor.resources);
+      const { support } = await detectNativePosixShellSupport();
       // The boot canary also measures raw IP; its verdict rides on the available state.
       expect(support).toMatchObject({ state: "available", rawIpProbe: { rawIp: expect.stringMatching(/^(?:blocked|unknown)$/u) } });
       setContainerShellSubstrate("darwin", support);
@@ -250,13 +275,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
 
   it("native sandbox grants builtin history reads without opening the same file to a confined child", async (test) => {
     await requireSandboxCases(test);
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const command = "/bin/cat " + shellQuote(transcript);
-    const builtin = await spawnWithSandbox(command, cwd, [cwd], 15, prepareSandboxFixture(command, cwd));
+    const builtin = await nativeShell(command, cwd, [cwd]);
     expect(builtin.isError, builtin.output).toBe(false);
     expect(builtin.output).toContain(CONTENT.trim());
     const ordinary = join(cwd, "ordinary.txt"); writeFileSync(ordinary, "ordinary-child-fixture");
     if (MAC_HOLDER_ROUTE || LINUX_HOLDER_ROUTE) {
+      // The shell and holder fixtures each own a relay. The shell read is settled before switching owners.
+      await resetAsrtSandbox();
       // macOS and Linux on their holder routes: the confined child is a holder, granted the same reads; the session floor still holds.
       const route = MAC_HOLDER_ROUTE ? provenMacHolderRoute() : await provenLinuxHolderRouteFixture();
       try {
@@ -316,40 +343,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
   it.for(["user-data", "custom-literal", "custom-glob"] as const)("native sandbox preserves %s protection over the configured session root", async (kind, test) => {
     await requireSandboxCases(test);
     const denyRead = kind === "custom-literal" ? [profile] : kind === "custom-glob" ? [`${root}/configured-*`] : [];
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, denyRead,
+    await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true, denyRead,
       ...(kind === "user-data" ? { userDataDir: profile } : {}),
     });
     expect(getBuiltinShellSessionReadPolicy().allowRead).toEqual([]);
     expect(getBuiltinShellSessionReadPolicy().denyRead).toEqual(expect.arrayContaining(denyRead));
     const command = "/bin/cat " + shellQuote(transcript);
-    const result = await spawnWithSandbox(command, cwd, [cwd], 15, prepareSandboxFixture(command, cwd));
+    const result = await nativeShell(command, cwd, [cwd]);
     expect(result.isError, result.output).toBe(true);
     expect(result.output).not.toContain(CONTENT.trim());
   });
 
-  // A registered worker socket turns on `allowAllUnixSockets` on Linux, which takes the seccomp helper out of the chain; ASRT 0.0.80 then asks bubblewrap 0.8+ for
-  // `--disable-userns` . Every shell wrap after a worker starts carries that wrap shape, so it must still run, and a command inside it must not get a user namespace of its own.
-  it("runs a sandboxed shell after a worker socket is registered", async (test) => {
-    await requireSandboxCases(test);
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-    const socketDir = join(root, "worker-sockets");
-    mkdirSync(socketDir);
-    const holder = {};
-    await registerWorkerUnixSocketDir(socketDir, holder);
-    try {
-      const run = (command: string) => spawnWithSandbox(command, cwd, [cwd], 15, prepareSandboxFixture(command, cwd));
-      const read = await run("/bin/cat " + shellQuote(transcript));
-      expect(read.isError, read.output).toBe(false);
-      expect(read.metadata.sandboxed).toBe(true);
-      expect(read.output).toContain(CONTENT.trim());
-      const bwrapHelp = process.platform === "linux" ? spawnSync("bwrap", ["--help"], { encoding: "utf8" }) : undefined;
-      const unshare = ["/usr/bin/unshare", "/bin/unshare"].find((path) => existsSync(path));
-      if (bwrapHelp !== undefined && `${bwrapHelp.stdout}${bwrapHelp.stderr}`.includes("--disable-userns") && unshare !== undefined) {
-        const nested = await run(`${unshare} -U /bin/true && echo nested-userns-created`);
-        expect(nested.output).not.toContain("nested-userns-created");
-      }
-    } finally {
-      await unregisterWorkerUnixSocketDir(socketDir, holder);
-    }
-  });
 });

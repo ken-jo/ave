@@ -97,6 +97,7 @@ let _activeCapability: SandboxCapability | undefined;
 let _sandboxGeneration = 0;
 let _shellSandboxRequestedAtBoot = false;
 let _pluginWorkerConfinementRequestedAtBoot = false;
+let _pluginWorkerConfinementForcedAtBoot = false;
 let _bootOutcome: SandboxBootOutcome | null = null;
 let _sandboxGatePendingAtBoot = false;
 let _windowsSubstrate: SandboxWindowsSubstrateInfo | null = null;
@@ -161,16 +162,21 @@ export function isShellSandboxRequestedAtBoot(): boolean {
 }
 
 // Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `isPluginWorkerConfinementActive` in asrt-sandbox.ts combines it with the live ASRT state. @internal — only the boot-time sandbox init path and tests should call this.
-export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean): void {
+export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean, forced = false): void {
   const changed = _pluginWorkerConfinementRequestedAtBoot !== requested;
   if (changed) _sandboxGeneration += 1;
   _pluginWorkerConfinementRequestedAtBoot = requested;
+  _pluginWorkerConfinementForcedAtBoot = forced;
   if (changed) notifySandboxStatusChanged();
 }
 
 // True only when plugin-worker confinement was requested for this process at boot.
 export function isPluginWorkerConfinementRequestedAtBoot(): boolean {
   return _pluginWorkerConfinementRequestedAtBoot;
+}
+
+export function isPosixExtensionConfinementForcedAtBoot(): boolean {
+  return (process.platform === "darwin" || process.platform === "linux") && _pluginWorkerConfinementForcedAtBoot;
 }
 
 // Record what the boot gate decided. Written once per boot, at the same points that emit the gate's audit event, so the two cannot describe different outcomes. @internal — only the boot-time sandbox init path and tests should call this.
@@ -366,9 +372,11 @@ export function getExtensionHolderReadiness(): SandboxMacExtensionPlan["readines
   const platform = process.platform;
   if ((platform !== "darwin" && platform !== "linux") || !isContainerHolderRouteEnabled(platform)) return undefined;
   if (!isPluginWorkerConfinementRequestedAtBoot()) return "off";
-  if (platform === "darwin") return _macExtensionPlan?.readiness ?? "unavailable";
-  if (_linuxHolderSupport?.state === "checking") return "checking";
-  return provenLinuxHolderRoute() === undefined ? "unavailable" : "ready";
+  if (platform === "darwin" ? _macHolderCapability?.state === "checking" : _linuxHolderSupport?.state === "checking") {
+    return "checking";
+  }
+  return _activeCapability?.platform === platform && isPosixRelayCapability(_activeCapability) && posixHolderRouteProven(platform)
+    ? "ready" : "unavailable";
 }
 
 const containerShellSubstrates: Partial<Record<"darwin" | "linux", SandboxContainerShellSupport>> = {};
@@ -382,6 +390,27 @@ const LINUX_CONTAINER_SHELL_CAPABILITY: SandboxCapability = Object.freeze({
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
+const MAC_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
+  kind: "asrt", platform: "darwin", confidence: "verified", reason: "macOS extension container verified",
+  confines: Object.freeze({ filesystem: true, process: true, network: true }),
+});
+const LINUX_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
+  kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux extension container verified",
+  confines: Object.freeze({ filesystem: true, process: true, network: true }),
+});
+
+function posixHolderRouteProven(platform: "darwin" | "linux"): boolean {
+  return platform === "darwin" ? _macHolderCapability?.state === "ready"
+    : _linuxHolderSupport?.state === "available" && provenLinuxHolderRoute() !== undefined;
+}
+
+export function clearPosixRelayCapability(): void {
+  if (_activeCapability === undefined || !isPosixRelayCapability(_activeCapability)) return;
+  _activeCapability = undefined;
+  _sandboxGeneration += 1;
+  notifySandboxStatusChanged();
+}
+
 export function setContainerShellSubstrate(platform: "darwin" | "linux", support: SandboxContainerShellSupport): void {
   containerShellSubstrates[platform] = Object.freeze({ ...support });
   _sandboxGeneration += 1;
@@ -393,6 +422,20 @@ export function getContainerShellSubstrate(platform: "darwin" | "linux"): Sandbo
 }
 
 // The capability of a Bash/PowerShell tool command launched in an MXC container, or undefined when that route is not live: MXC carries the shells this boot, the shell sandbox was requested, and the process-wide ASRT runtime (whose proxy the containers reach) is still published.
+export function posixContainerOnlyCapability(platform: "darwin" | "linux"): SandboxCapability {
+  return {
+    kind: "asrt", platform, confidence: "verified",
+    reason: "Containers confine individual launches. The host relay has no process-wide confinement.",
+    confines: { filesystem: false, process: false, network: false },
+  };
+}
+
+function isPosixRelayCapability(capability: SandboxCapability): boolean {
+  return (capability.platform === "darwin" || capability.platform === "linux")
+    && capability.kind === "asrt" && capability.confines?.filesystem === false
+    && !capability.confines.process && !capability.confines.network;
+}
+
 export function detectMxcShellCapability(): SandboxCapability | undefined {
   if (!_shellSandboxRequestedAtBoot || _activeCapability?.kind !== "asrt") return undefined;
   const platform = process.platform;
@@ -458,6 +501,7 @@ export function __resetSandboxRequestedAtBootForTest(): void {
   if (_shellSandboxRequestedAtBoot || _pluginWorkerConfinementRequestedAtBoot) _sandboxGeneration += 1;
   _shellSandboxRequestedAtBoot = false;
   _pluginWorkerConfinementRequestedAtBoot = false;
+  _pluginWorkerConfinementForcedAtBoot = false;
 }
 
 // Reset the active capability cache. Used by test teardown. @internal
@@ -481,7 +525,11 @@ export function detectSandboxCapability(): SandboxCapability {
 
 // The OS sandbox host shells (bash / powershell tools, the workspace terminal) get: the ASRT capability when the shell sandbox was requested at boot, and `none` otherwise — including when ASRT is active only because plugin-worker confinement is on, since no shell is wrapped then.
 export function detectShellSandboxCapability(): SandboxCapability {
-  if (_shellSandboxRequestedAtBoot) return detectSandboxCapability();
+  if (_shellSandboxRequestedAtBoot) {
+    const active = detectSandboxCapability();
+    if (!isPosixRelayCapability(active)) return active;
+    return { kind: "none", platform: active.platform, confidence: "verified", reason: "Shell containment requires a proven container launch route." };
+  }
   return {
     kind: "none",
     confidence: "verified",
@@ -489,8 +537,15 @@ export function detectShellSandboxCapability(): SandboxCapability {
     reason: "shell sandbox not requested at boot (features.osToolSandbox off)",
   };
 }
-// The OS sandbox extension processes (plugin workers, plugin children, plugin hooks, MCP stdio servers) get when wrapped: the ASRT capability when plugin-worker confinement was requested at boot, `none` otherwise — including when ASRT is active only for the shell sandbox. A per-process claim still needs that process's wrapped registry (resolveReviewerSandboxCapability); this is the scope-level view the settings surface reports.
+/** Scope-level extension isolation for Settings and home trust. Reviewer relaxation also requires process evidence. */
 export function detectPluginWorkerSandboxCapability(): SandboxCapability {
+  const platform = process.platform;
+  if ((platform === "darwin" || platform === "linux") && _pluginWorkerConfinementRequestedAtBoot) {
+    if (getExtensionHolderReadiness() === "ready") {
+      return platform === "darwin" ? MAC_CONTAINER_HOLDER_CAPABILITY : LINUX_CONTAINER_HOLDER_CAPABILITY;
+    }
+    return { kind: "none", platform, confidence: "verified", reason: "The extension container route is unavailable." };
+  }
   if (_pluginWorkerConfinementRequestedAtBoot && _windowsSubstrate?.extensions === "mxc") {
     return {
       kind: "none", confidence: "verified", platform: process.platform,
@@ -508,7 +563,9 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
         "extension confinement is unavailable for the selected runtime/request; no per-holder isolation is established",
     };
   }
-  if (_pluginWorkerConfinementRequestedAtBoot) return detectSandboxCapability();
+  if (_pluginWorkerConfinementRequestedAtBoot) {
+    return detectSandboxCapability();
+  }
   return {
     kind: "none",
     confidence: "verified",
@@ -530,8 +587,7 @@ export function getHostShellExecutionPlan(
   // its plan has no substrate (the no-confinement floor), never the wrap. Before the route is on, a hook stays on the
   // existing sandbox.
   const holderHook = posix && consumer === "hook" && isContainerHolderRouteEnabled(process.platform);
-  const holderReady = darwin ? _macHolderCapability?.state === "ready" : _linuxHolderSupport?.state === "available";
-  const selectsPosixContainer = posix && (consumer !== "hook" || holderHook) && isContainerShellRouteEnabled(process.platform);
+  const holderReady = posix && posixHolderRouteProven(darwin ? "darwin" : "linux");
   const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();
   const mxc = holderHook && !holderReady ? undefined : shellContainer;
   const privacyFailure = getAveHomePrivacyFailure();
@@ -548,8 +604,8 @@ export function getHostShellExecutionPlan(
   const plan = buildHostShellExecutionPlan({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
-    activeCapability: mxc ?? detectShellSandboxCapability(),
-    shellSubstrate: mxc !== undefined ? "mxc" : selectsPosixContainer ? "none" : "asrt",
+    activeCapability: mxc ?? (posix && isShellSandboxRequestedAtBoot() ? detectSandboxCapability() : detectShellSandboxCapability()),
+    shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt",
     measuredContainerEgress: process.platform === "win32" && _windowsSubstrate?.shells === "mxc"
       ? getWindowsMxcShellEgressMeasurement()?.coverage
       : posixContainerMeasuredEgress(containerRawIpProbe),
@@ -705,7 +761,7 @@ export const HOST_TERMINAL_SANDBOX_CAPABILITY: SandboxCapability = Object.freeze
 
 // Legacy wrap markers do not establish a native container spawn or transport handshake.
 function detectMarkedExtensionCapability(): SandboxCapability {
-  return _windowsSubstrate?.extensions === "mxc"
+  return (_windowsSubstrate?.extensions === "mxc" || isPosixRelayCapability(detectSandboxCapability()))
     ? detectPluginWorkerSandboxCapability()
     : detectSandboxCapability();
 }
@@ -737,7 +793,7 @@ export function resolveReviewerSandboxCapability(
     if (active.kind === "asrt") {
       return {
         ...active,
-        reason: `plugin worker '${pluginId}/${workerId}' ASRT-wrapped — ${active.reason}`,
+        reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "ASRT-wrapped"} — ${active.reason}`,
       };
     }
   }
@@ -745,7 +801,8 @@ export function resolveReviewerSandboxCapability(
   if (
     source === "plugin" &&
     pluginId !== undefined &&
-    isPluginChildConfined(pluginId)
+    isPluginChildConfined(pluginId) &&
+    !isPosixRelayCapability(detectSandboxCapability())
   ) {
     const active = detectMarkedExtensionCapability();
     if (active.kind === "asrt") {
@@ -761,7 +818,7 @@ export function resolveReviewerSandboxCapability(
     if (active.kind === "asrt") {
       return {
         ...active,
-        reason: `external MCP stdio worker '${mcpServerId}' ASRT-wrapped — ${active.reason}`,
+        reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "ASRT-wrapped"} — ${active.reason}`,
       };
     }
   }
@@ -899,7 +956,7 @@ export function formatSandboxCapabilityForPrompt(capability: SandboxCapability):
 export function isWeakSandbox(cap: SandboxCapability): boolean {
   if (cap.kind === "none") return true;
   if (cap.kind === "partial") return true;
-  if (cap.confidence === "assumed") return true;
+  if (cap.confidence === "assumed" || isPosixRelayCapability(cap)) return true;
   return false;
 }
 

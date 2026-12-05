@@ -1,9 +1,16 @@
 import http from "node:http";
 import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { reserveTailnetListenerPort, TAILNET_LOOPBACK_DESTINATION } from "../../shared/tailnet-listener-port.js";
 import * as asrtSandbox from "../asrt-sandbox.js";
+import * as relayService from "../egress-relay/relay.js";
+import { openMxcEgressLease } from "../egress-host-listener.js";
+import { openEgressInvocation } from "../egress-invocations.js";
+import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
+import { openShellEgressAdmission } from "../../tools/shell-egress-admission.js";
 
 import {
+  _setListenerQuarantineForTest,
   canonicalDestinationHost,
   InvocationProxySocketLimitError,
   MAX_RETAINABLE_PROXY_SOCKETS,
@@ -117,6 +124,102 @@ async function setup(identity: string): Promise<{ listener: InvocationProxyListe
   cleanups.push(listener.close);
   return { listener, upstream, refused };
 }
+
+it.each(["Windows extension holder", "POSIX shell"] as const)("attributes reserved ports through the %s proxy", async (route) => {
+  const upstream = await startRecordingUpstream();
+  cleanups.push(upstream.close);
+  const openRelay = relayService.openEgressRelay;
+  const localRefusal = vi.fn();
+  vi.spyOn(relayService, "openEgressRelay").mockImplementation(async (...args) => {
+    const relay = await openRelay(...args);
+    return { ...relay, recordRefusal: (...refusal) => {
+      localRefusal(...refusal);
+      relay.recordRefusal(...refusal);
+    } };
+  });
+  const ask = vi.fn(async () => true as const);
+  relayService.startEgressRelayService({ ask });
+  cleanups.push(relayService.stopEgressRelayService);
+  const invocation = openEgressInvocation(route === "Windows extension holder"
+    ? { kind: "worker", role: "hook", pluginId: "fixture" }
+    : { kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
+      context: { sessionId: undefined, workspaceRoot: process.cwd(), approvalSurface: "unavailable" } });
+  cleanups.push(async () => invocation.release());
+  let port: number;
+  if (route === "Windows extension holder") {
+    const listener = await openMxcEgressLease(invocation.token);
+    cleanups.push(listener.close);
+    port = listener.port;
+  } else {
+    const lifecycle = createContainedShellLifecycle();
+    cleanups.push(async () => { expect(await lifecycle.dispose()).toEqual([]); });
+    const shell = openShellEgressAdmission({
+      token: invocation.token, lifecycle, isRouteCurrent: () => true,
+      interceptReservedPorts: true,
+    });
+    ({ port } = await shell.openProxy());
+    shell.activate();
+  }
+  const release = reserveTailnetListenerPort(upstream.port);
+  try {
+    const host = "public.example.invalid";
+    const authority = `${host}:${upstream.port}`;
+    for (const request of [`GET http://${authority}/ HTTP/1.1`, `CONNECT ${authority} HTTP/1.1`]) {
+      const response = await rawRequest(port, `${request}\r\nHost: ${authority}\r\nConnection: close\r\n\r\n`);
+      expect(response).toMatch(/^HTTP\/1\.1 403 /u);
+      expect(response).toContain(TAILNET_LOOPBACK_DESTINATION);
+    }
+    expect(localRefusal.mock.calls).toEqual(route === "Windows extension holder" ? [] :
+      Array(2).fill([host, upstream.port, TAILNET_LOOPBACK_DESTINATION]));
+    expect(relayService.egressRelayViolationLines(invocation.token)).toEqual(
+      Array(2).fill(`deny network-outbound ${authority} (${TAILNET_LOOPBACK_DESTINATION})`));
+    expect(ask).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+});
+
+it("closes and attributes a Windows holder tunnel when its destination port becomes reserved", async () => {
+  const upstream = await startRecordingUpstream();
+  cleanups.push(upstream.close);
+  const host = "public.example.invalid";
+  const port = upstream.port;
+  const authority = `${host}:${port}`;
+  const ask = vi.fn(async () => true as const);
+  relayService.startEgressRelayService({
+    ask,
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+    router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port }] }),
+  });
+  cleanups.push(relayService.stopEgressRelayService);
+  const invocation = openEgressInvocation({ kind: "worker", role: "hook", pluginId: "fixture" });
+  cleanups.push(async () => invocation.release());
+  const listener = await openMxcEgressLease(invocation.token);
+  cleanups.push(listener.close);
+  const socket = net.connect(listener.port, "127.0.0.1");
+  cleanups.push(async () => { socket.destroy(); });
+  let data = "";
+  socket.on("data", (chunk) => { data += chunk.toString("latin1"); });
+  socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+  await expect.poll(() => data).toContain("\r\n\r\n");
+  expect(data).toMatch(/^HTTP\/1\.[01] 200 /u);
+  socket.write("holder-ping");
+  await expect.poll(() => data).toContain("echo:holder-ping");
+  expect(socket.destroyed).toBe(false);
+  expect(relayService.egressRelayViolationLines(invocation.token)).toEqual([]);
+  ask.mockClear();
+
+  const release = reserveTailnetListenerPort(port);
+  try {
+    await expect.poll(() => socket.destroyed).toBe(true);
+    expect(relayService.egressRelayViolationLines(invocation.token)).toEqual([
+      `deny network-outbound ${authority} (${TAILNET_LOOPBACK_DESTINATION})`,
+    ]);
+    expect(ask).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+});
 
 describe("refusedInvocationProxyDestination", () => {
   it.each([
@@ -400,4 +503,28 @@ describe("openInvocationProxyListener", () => {
       s.on("error", reject);
     })).rejects.toThrow();
   });
+});
+
+it("drops late clients and releases a quarantined port when its timer expires", async () => {
+  const proxy = await openInvocationProxyListener({ upstream: () => undefined, retainPort: () => "quarantine" });
+  vi.useFakeTimers();
+  _setListenerQuarantineForTest(25);
+  try {
+    await proxy.close();
+    const socket = net.connect(proxy.port, "127.0.0.1");
+    const closed = new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.once("close", () => resolve());
+    });
+    await closed;
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(new Promise<number | undefined>((resolve) => {
+      const next = net.connect(proxy.port, "127.0.0.1");
+      next.once("error", (error: NodeJS.ErrnoException) => resolve(error.code === "ECONNREFUSED" ? 0 : undefined));
+      next.once("connect", () => { next.destroy(); resolve(undefined); });
+    })).resolves.toBe(0);
+  } finally {
+    _setListenerQuarantineForTest(undefined);
+    vi.useRealTimers();
+  }
 });

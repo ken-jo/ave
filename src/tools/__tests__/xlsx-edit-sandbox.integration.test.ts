@@ -19,7 +19,7 @@ import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js"
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
-  getHostShellExecutionPlan, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+  getHostShellExecutionPlan, posixContainerOnlyCapability, setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { detectHostMxcMacShellSupport } from "../../permissions/mxc-macos.js";
@@ -124,8 +124,7 @@ describe("native governed XLSX command", () => {
       } else {
         // A container route takes its egress from the relay, which starts only with an ask callback; this command asks for none.
         await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
-        setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
-          reason: "Native startup workload succeeded", confines: { filesystem: true, process: true, network: true } });
+        setActiveSandboxCapability(posixContainerOnlyCapability(mac ? "darwin" : "linux"));
       }
       const readDacls = windowsPathFacts.readWindowsDacls;
       const powerShellHome = windows ? dirname(win32SystemBinary("WindowsPowerShell/v1.0/powershell.exe")) : undefined;

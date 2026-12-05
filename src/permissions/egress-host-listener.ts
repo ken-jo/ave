@@ -101,7 +101,7 @@ export async function openHostEgressListener(token: string, admission?: Invocati
   const relay = await openEgressRelay(token, admission);
   return {
     ...relay,
-    recordRefusal(destination: string, reason: string): void {
+    recordRefusal(destination: string, reason: string, destinationPort?: number): void {
       let host = destination;
       let port: number | undefined;
       try {
@@ -112,7 +112,7 @@ export async function openHostEgressListener(token: string, admission?: Invocati
       } catch {
         // Malformed destinations are still recorded, as with proxy denials.
       }
-      relay.recordRefusal(maskSensitiveData(host).masked, port, maskSensitiveData(reason).masked);
+      relay.recordRefusal(maskSensitiveData(host).masked, destinationPort ?? port, maskSensitiveData(reason).masked);
     },
   };
 }

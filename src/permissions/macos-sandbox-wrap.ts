@@ -7,7 +7,7 @@ import { tailnetListenerPorts } from "../shared/tailnet-listener-port.js";
 
 const MAX_SANDBOX_WRAPPER_BYTES = 196_608;
 
-export function assertMacSandboxWrapperSize(argv: readonly string[]): void {
+function assertMacSandboxWrapperSize(argv: readonly string[]): void {
   if (argv.reduce((bytes, word) => bytes + Buffer.byteLength(word) + 1, 0) > MAX_SANDBOX_WRAPPER_BYTES) {
     throw new Error(t("sandboxPolicy.tooLarge"));
   }

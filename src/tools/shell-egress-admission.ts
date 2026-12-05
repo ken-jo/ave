@@ -33,6 +33,7 @@ export function openShellEgressAdmission(input: {
   readonly assertBeforeBind?: () => void;
   /** Reserve socket budget and decide at disposal whether the shell may still reach this port. */
   readonly proxyPortRetention?: () => "quarantine" | "until-quit" | undefined;
+  readonly interceptReservedPorts?: true;
   /** Release the invocation when the lifecycle is revoked, for a launch whose caller does not. */
   readonly releaseOnRevoke?: true;
 }): ShellEgressAdmission {
@@ -79,6 +80,7 @@ export function openShellEgressAdmission(input: {
       const listener = await openInvocationProxyListener({
         admission,
         retainPort: proxyPortRetention,
+        ...(input.interceptReservedPorts ? { interceptReservedPorts: true } : {}),
         upstream: () => admission.acceptsConnections()
           ? { host: "127.0.0.1", port: relay.port, proxyAuthorization: relay.proxyAuthorization }
           : undefined,

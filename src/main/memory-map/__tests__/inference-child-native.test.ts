@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { initializeAveHomeFixture, protectAveHomeFixture } from '../../../__tests__/support/ave-home-privacy.js';
 import { _resetAveHomePrivacyForTest, aveHome } from '../../../shared/ave-home.js';
 import { configureHostResources } from '../../host-resources.js';
-import { initializeAsrtSandbox, isAsrtSandboxActive, isOfflineHolderConfinementActive, isOfflineProcessConfinementActive, registerWorkerUnixSocketDir, resetAsrtSandbox } from '../../../permissions/asrt-sandbox.js';
+import { initializeAsrtSandbox, isAsrtSandboxActive, isOfflineHolderConfinementActive, isOfflineProcessConfinementActive,resetAsrtSandbox } from '../../../permissions/asrt-sandbox.js';
 import { verifyHolderSweepHelper } from '../../../permissions/holder-label-sweep.js';
 import { sandboxProcessHomesInUse } from '../../../permissions/sandbox-process-home.js';
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from '../../../permissions/mxc-runtime-root.js';
@@ -47,7 +47,7 @@ beforeEach(async () => {
 });
 afterEach(_resetAveHomePrivacyForTest);
 
-const WRAP_PLATFORM = process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32';
+const SUPPORTED_PLATFORM = process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32';
 // macOS with its holder route on runs the child as an offline holder (the real chain and label helper), not the wrap.
 const MAC_HOLDER = process.platform === 'darwin' && isContainerHolderRouteEnabled('darwin');
 const LINUX_HOLDER = process.platform === 'linux';
@@ -139,9 +139,9 @@ function hostConnect(options: { host: string; port: number } | { path: string })
   });
 }
 
-describe.runIf(WRAP_PLATFORM)('memory map inference child (native)', () => {
+describe.runIf(SUPPORTED_PLATFORM)('memory map inference child (native)', () => {
   it('starts with the telemetry opt-out and reaches no listener the host reaches, directly or through the proxy', async context => {
-    if (!(await sandboxCasesRun())) context.skip('ASRT cannot initialize (sandbox dependencies missing)');
+    if (process.platform === 'win32' && !(await sandboxCasesRun())) context.skip('The Windows account backend is unavailable');
     // Control: the listener is reachable from this process in this run.
     const beforeControl = listenerConnections.length;
     await hostConnect({ host: '127.0.0.1', port: listenerPort });
@@ -178,7 +178,6 @@ describe.runIf(WRAP_PLATFORM)('memory map inference child (native)', () => {
     expect(MAC_HOLDER || LINUX_HOLDER ? isOfflineHolderConfinementActive() : isOfflineProcessConfinementActive()).toBe(true);
     if (unixRoot !== undefined && unixPath !== undefined) {
       await hostConnect({ path: unixPath });
-      await registerWorkerUnixSocketDir(unixRoot, {});
     }
 
     const [model] = MODEL_FILES;

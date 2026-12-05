@@ -1736,13 +1736,16 @@ describe("installer smoke and packaging discipline", () => {
 
   it("runs the native control boundaries in both platform regression jobs", () => {
     const jobs = workflowJobs(readRepoFile(".github/workflows/ci.yml"));
-    for (const job of ["macos-permission-tests", "linux-confinement-tests"]) {
+    for (const [job, sockets] of [
+      ["macos-permission-tests", "mxc-macos-boundary.native.test.ts"],
+      ["linux-confinement-tests", "mxc-linux-boundary.native.test.ts"],
+    ] as const) {
       const commands = jobRunCommands(jobs.get(job) as string);
       const tests = commands.find((command) => command.includes("bun run test --"));
       expect(tests, `${job} has no native regression invocation`).toBeDefined();
+      expect(commands.join("\n")).toContain(`src/permissions/__tests__/${sockets}`);
       for (const suite of [
         "sandbox-control-writes.integration.test.ts",
-        "sandbox-shell-sockets.integration.test.ts",
         "sandbox-git-controls.integration.test.ts",
       ]) {
         expect(tests, `${job} omits ${suite}`).toContain(`src/permissions/__tests__/${suite}`);

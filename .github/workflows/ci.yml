@@ -1813,7 +1813,6 @@ jobs:
           src/work-board/workflow/__tests__/stage-workspaces-open-race.test.ts
           src/work-board/workflow/__tests__/stage-workspaces-ownership.test.ts
           src/permissions/__tests__/sandbox-control-writes.integration.test.ts
-          src/permissions/__tests__/sandbox-shell-sockets.integration.test.ts
           src/permissions/__tests__/sandbox-git-controls.integration.test.ts
           src/permissions/__tests__/egress-deny-native.test.ts
           src/permissions/__tests__/egress-token-isolation-native.test.ts
@@ -2041,7 +2040,6 @@ jobs:
           src/permissions/__tests__/egress-token-isolation-native.test.ts
           src/main/memory-map/__tests__/inference-child-native.test.ts
           src/permissions/__tests__/sandbox-control-writes.integration.test.ts
-          src/permissions/__tests__/sandbox-shell-sockets.integration.test.ts
           src/permissions/__tests__/sandbox-git-controls.integration.test.ts
           src/main/__tests__/claude-code-authenticity-native.test.ts
       - &linux-office-fixture

@@ -23,11 +23,9 @@ import {
   windowsSubstrateWithoutAsrt,
   type WindowsSandboxPlanInputs,
 } from "./windows-sandbox-plan.js";
-import type { checkAsrtDependencies as checkSandboxDependencies } from "../../permissions/asrt-sandbox.js";
 import type { MxcSupport } from "../../permissions/mxc-windows.js";
-import type { EgressProtocolCoverage, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
+import type { EgressProtocolCoverage, SandboxContainerShellSupport, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
 import type { WindowsMxcShellEgressMeasurement } from "../../permissions/sandbox-capability.js";
-import { classifySandboxDependencyErrors } from "../../permissions/sandbox-start-failure.js";
 import { denyUnenforceableKind, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
@@ -40,6 +38,8 @@ import { isWindowsBackgroundFeatureReleaseEnabled } from "../../permissions/wind
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 const log = createLogger("ave");
+
+class PosixBootRefusalError extends Error {}
 
 // This start could not prove the container runtime root private: no container, and no sandbox HOME, until a restart.
 let runtimeRootFailure: string | undefined;
@@ -131,9 +131,6 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       appOwnedSandboxHomeRoot,
       ensureSandboxPrivateRoot,
       useAppOwnedSandboxTempRoot,
-      checkAsrtDependencies,
-      isAsrtLinuxRuntimeProbeError,
-      isAsrtMacRuntimeProbeError,
       closeAllEgressConnections,
     } = await import("../../permissions/asrt-sandbox.js");
     const {
@@ -144,11 +141,15 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       detectSandboxCapability,
       setWindowsSandboxSubstrate,
       getWindowsSandboxSubstrate,
+      posixContainerOnlyCapability,
+      getLinuxHolderSupport,
+      getExtensionHolderReadiness,
+      getMacHolderCapability,
     } = await import("../../permissions/sandbox-capability.js");
     const { sandboxConfinementForPlatform } = await import(
       "../../shared/sandbox-capability-info.js"
     );
-    const { decideSandboxGate, shouldWarnHostClassifyInterlock } = await import(
+    const { decidePosixContainerGate, decideSandboxGate, shouldWarnHostClassifyInterlock } = await import(
       "./sandbox-gate.js"
     );
 
@@ -167,7 +168,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
     const sandboxOptIn = shellRequested || workerRequested;
     // Freeze activation intent per scope at boot; mutable UI settings must not alter worker confinement or hide requested-but-degraded shell plans.
     setShellSandboxRequestedAtBoot(shellRequested);
-    setPluginWorkerConfinementRequestedAtBoot(workerRequested);
+    setPluginWorkerConfinementRequestedAtBoot(workerRequested, workerExplicitEnv);
     const explicitEnvNames = [
       ...(shellExplicitEnv ? ["AVE_SANDBOX_ENABLED"] : []),
       ...(workerExplicitEnv ? ["AVE_PLUGIN_WORKER_CONFINEMENT"] : []),
@@ -206,12 +207,16 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
 
     // Interlock warnings use actual activation so requested-but-degraded confinement cannot suppress them.
     let sandboxActive = false;
+    const warnHostClassifyInterlock = () => {
+      if (!shouldWarnHostClassifyInterlock({ sandboxActive: sandboxActive && workerRequested })) return;
+      log.warn(
+        "boot: plugin-worker confinement (pluginWorkerConfinement / AVE_PLUGIN_WORKER_CONFINEMENT) is NOT active — " +
+          "effect-boundary classification does NOT contain off-hostApi mutations (direct node:fs, bare fetch, " +
+          "detached async frames) without the OS sandbox. Install/enable plugin-worker confinement to contain them; " +
+          "unconfined tools retain the pre-exec permission gate.",
+      );
+    };
     if (sandboxOptIn) {
-      const deps: Awaited<ReturnType<typeof checkSandboxDependencies>> = process.platform === "win32"
-        ? { errors: [], warnings: [] } : await checkAsrtDependencies();
-      const dependencyCauses = deps.errors.length > 0
-        ? classifySandboxDependencyErrors(process.platform, deps.errors, deps.dependencyFailure)
-        : [];
       // Record every Windows substrate branch for Settings; available containers carry agent shells independently of the other runtime.
       const windowsInputs = process.platform === "win32"
         ? await detectWindowsBootInputs(shellRequested, workerRequested)
@@ -306,21 +311,17 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         recordWindows(started, false);
       };
       // Proxy-only startup can confine container shells while extensions remain unconfined.
-      const decision: { action: SandboxGateAction; reason: SandboxGateReason } =
+      const decision =
         windowsPlan?.start === "proxy-only"
-          ? { action: "activate", reason: "activate-windows-mxc-proxy-only" }
+          ? { reason: "activate-windows-mxc-proxy-only" as const }
           : decideSandboxGate({
               settingOn,
               explicitEnv,
               platform: process.platform,
-              depsOk: deps.errors.length === 0,
+              depsOk: true,
             });
 
       const privacyFailure = getAveHomePrivacyFailure();
-      // Extensions and hooks need the holder canary, which this step runs once their route is on, even with shells off.
-      const shouldProbeLinuxShell = process.platform === "linux"
-        && (shellRequested || (workerRequested && isContainerHolderRouteEnabled("linux")))
-        && privacyFailure === undefined && isContainerShellRouteEnabled("linux");
       // Every home pins its profile-child deny rows (the profile ~/.ave root is always one) through the same helper, so helper-unavailable also refuses proxy-only.
       if (privacyFailure !== undefined && (windowsStart !== "proxy-only" || !isAveHomePrivacyApprovable(privacyFailure.category))) {
         const path = privacyFailure.failedPath ?? privacyFailure.home;
@@ -330,77 +331,39 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             : "Extensions stay blocked until a restart; if it persists, reinstall Ave.");
         recordWindows("none", true);
         recordGate("degrade", "degrade-ave-home-privacy-failed", [privacyFailure.reason], ["ave-home-privacy-failed"]);
-      } else if (decision.action === "abort") {
-        // Explicit environment activation on macOS/Linux must abort if confinement is unavailable; never silently spawn unsandboxed.
-        // Settings activation degrades, and Windows never aborts for missing prerequisites.
-        const message =
-          `boot: OS tool sandbox is ON via ${explicitEnvLabel} but its dependencies are missing — refusing to start. ` +
-          `Install the sandbox dependencies (Linux: bwrap, socat, ripgrep) or unset ${explicitEnvNames.join(" and ")}. ` +
-          `Missing: ${deps.errors.join("; ")}`;
-        log.error(message);
-        recordGate("abort", decision.reason, deps.errors, dependencyCauses);
-        throw new Error(message);
-      } else if (decision.action === "degrade") {
-        // Failed settings activation warns and leaves isolation inactive; never publish a capability that did not initialize.
-        const detail = deps.errors.join("; ");
-        log.warn(
-          "boot: OS tool sandbox is ON by default but its dependencies are missing — " +
-          "tools run with NO OS isolation until the dependencies are installed. " +
-          "Install bwrap, socat and ripgrep on Linux, or turn off the sandbox in Settings → Permissions. " +
-          `Missing: ${detail}`,
-        );
-        recordWindows("none", false);
-        recordGate("degrade", decision.reason, deps.errors, dependencyCauses);
-        if (shouldProbeLinuxShell) {
-          // Settings still needs the shell support diagnostics after the dependency verdict is published.
-          const support = await recordLinuxShellSupport(startupSignal);
-          if (support.state === "unavailable") {
-            log.warn("boot: Linux container shell unavailable (%s)", support.reason);
-          }
-        }
       } else {
-        if (shouldProbeLinuxShell) {
-          const support = await recordLinuxShellSupport(startupSignal);
-          if (support.state === "unavailable") {
-            if (shellExplicitEnv) {
-              const message = `Linux container shell unavailable (${support.reason})`;
-              recordGate("abort", "abort-linux-runtime-probe-failed", [message], ["linux-runtime-probe-failed"]);
-              throw new Error(message);
-            }
-            log.warn("boot: Linux container shell unavailable (%s)", support.reason);
-          }
-        }
-        // Runtime initialization failures use the same explicit-versus-settings policy as missing prerequisites.
+        let unsubscribeDenyMonitor: (() => void) | undefined;
         try {
-          if (deps.warnings.length > 0) {
-            log.warn("boot: ASRT dependency warnings: %s", deps.warnings.join("; "));
-          }
-          // Keep the global domain allow-list empty; on macOS/Linux, per-wrap listeners bind identity and proxy usernames are not trusted.
-          // Workers get only their own extension domains and model endpoints; shells require grants or approval, terminals ask in their own banner with a 120-second limit, and unattributed or unanswered requests are denied.
-          const workerAllowlists = await buildWorkerEgressAllowlists();
-          const { setWorkerEgressAllowlists, createEgressAskRuntimeCallback } = await import(
-            "../../permissions/egress-runtime.js"
-          );
-          setWorkerEgressAllowlists(workerAllowlists);
-          const egressAskCallback = createEgressAskRuntimeCallback({
-            approvalGate: ctx.approvalGate,
-            permissionManager: ctx.permissionManager,
-            shellAskEnabled: () => settingsService.get("features")?.shellEgressAsk === true,
-          });
-          // Keep weakening flags unset; apply filesystem scope only at each wrap.
-          // Set the temp-root policy before the first wrap and sweep stale private homes before confined processes start, retaining this process's directories.
+          const prepareEgressAsk = async () => {
+            const workerAllowlists = await buildWorkerEgressAllowlists();
+            const { setWorkerEgressAllowlists, createEgressAskRuntimeCallback } = await import(
+              "../../permissions/egress-runtime.js"
+            );
+            setWorkerEgressAllowlists(workerAllowlists);
+            const egressAskCallback = createEgressAskRuntimeCallback({
+              approvalGate: ctx.approvalGate,
+              permissionManager: ctx.permissionManager,
+              shellAskEnabled: () => settingsService.get("features")?.shellEgressAsk === true,
+            });
+            return { workerAllowlists, egressAskCallback };
+          };
+          const windowsEgress = process.platform === "win32" ? await prepareEgressAsk() : undefined;
+          // Sweep old private homes before canaries or launches can acquire their own directories.
           await sweepSandboxPrivateRoots();
-          // Create both roots before any wrap; Linux may omit read denies for paths that do not yet exist.
+          // Establish the shared private HOME boundary before attempts to start any confined process.
           ensureSandboxPrivateRoot(appOwnedSandboxHomeRoot());
-          // The container runtime root is on the same read floor, and this is the only place that creates it: a wrap built while it was absent may carry no deny for it. The floor names its path either way, so a root that cannot be established leaves every shell sandboxed as before and refuses container starts for the rest of this process.
-          {
+          // Linux establishes and sweeps the runtime root immediately before its canaries.
+          if (process.platform !== "linux") {
             const { establishMxcRuntimeRoot } = await import("../../permissions/mxc-runtime-root.js");
             try {
               establishMxcRuntimeRoot();
             } catch (error) {
               log.warn("boot: container runtime root unavailable: %s", errorMessage(error));
             }
-            await establishLinuxSocketDirectory();
+          }
+          let shellSupport: SandboxContainerShellSupport | undefined;
+          if (process.platform === "linux" && (shellRequested || workerRequested)) {
+            shellSupport = await recordLinuxShellSupport(startupSignal);
           }
           if (process.platform === "darwin" && shellRequested && isContainerShellRouteEnabled("darwin")) {
             const [{ detectHostMxcMacShellSupport }, { setContainerShellSubstrate }, { getHostResources }] = await Promise.all([
@@ -408,12 +371,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               import("../../permissions/sandbox-capability.js"),
               import("../../main/host-resources.js"),
             ]);
-            const support = await detectHostMxcMacShellSupport(getHostResources(), startupSignal);
-            setContainerShellSubstrate("darwin", support);
-            if (support.state === "unavailable") {
-              if (shellExplicitEnv) throw new Error(`macOS container shell unavailable (${support.reason})`);
-              log.warn("boot: macOS container shell unavailable (%s)", support.reason);
-            }
+            shellSupport = await detectHostMxcMacShellSupport(getHostResources(), startupSignal);
+            setContainerShellSubstrate("darwin", shellSupport);
           }
           if (process.platform === "darwin") {
             const { setMacExtensionPlan, setMacHolderCapability } = await import("../../permissions/sandbox-capability.js");
@@ -450,6 +409,23 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               setMacExtensionPlan(off);
             }
           }
+          startupSignal?.throwIfAborted();
+          const posixGate = process.platform === "linux" || process.platform === "darwin"
+            ? decidePosixContainerGate({
+                platform: process.platform, shellRequested, workerRequested, shellExplicit: shellExplicitEnv,
+                shellProof: shellSupport,
+                holderProof: process.platform === "linux" ? getLinuxHolderSupport() : getMacHolderCapability(),
+              })
+            : undefined;
+          if (posixGate?.action === "degrade" || posixGate?.action === "abort") {
+            const message = posixGate.dependencyErrors.join("; ");
+            log.warn("boot: %s", message);
+            recordGate(posixGate.action, posixGate.reason, posixGate.dependencyErrors, posixGate.causes);
+            if (posixGate.action === "abort") throw new PosixBootRefusalError(message);
+            warnHostClassifyInterlock();
+            return;
+          }
+          const { workerAllowlists, egressAskCallback } = windowsEgress ?? await prepareEgressAsk();
           const sandboxTempRoot = useAppOwnedSandboxTempRoot();
           // Subscribe before starting the proxy so no deny precedes monitoring.
           {
@@ -457,7 +433,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               import("../../permissions/egress-deny-monitor.js"),
               import("../../permissions/egress-logging.js"),
             ]);
-            await startEgressDenyMonitor({
+            unsubscribeDenyMonitor = await startEgressDenyMonitor({
               subscribe: subscribeAsrtViolations,
               emit: emitSandboxAudit,
               capability: detectSandboxCapability,
@@ -489,23 +465,32 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             });
             return upstream.router;
           })();
-          await initializeAsrtSandbox({
+          const initialized = await initializeAsrtSandbox({
             allowedDomains: [],
             strictAllowlist: false,
             upstreamRouter,
             userDataDir: ctx.host.userDataPath,
             queryWindowsDocumentsPath: ctx.host.queryWindowsDocumentsPath,
-            ...(deps.linuxWrapperPrograms !== undefined ? { linuxWrapperPrograms: deps.linuxWrapperPrograms } : {}),
             ...(windowsStart === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
           }, egressAskCallback, false, startupSignal);
-          const asrtBackend = process.platform === "darwin" ? "Seatbelt" : "bwrap";
+          if (startupSignal?.aborted && (process.platform === "darwin" || process.platform === "linux")) {
+            const { releaseAsrtSandboxForExit } = await import("../../permissions/asrt-sandbox.js");
+            await releaseAsrtSandboxForExit();
+          }
+          startupSignal?.throwIfAborted();
+          if ((process.platform === "darwin" || process.platform === "linux") && !initialized.isCurrent()) {
+            throw new Error("Sandbox initialization was cancelled");
+          }
+          const posix = process.platform === "darwin" || process.platform === "linux";
           if (windowsStart === "proxy-only") setWindowsDenyUnenforceableAtBoot(undefined);
-          else {
+          else if (process.platform === "darwin" || process.platform === "linux") {
+            setActiveSandboxCapability(posixContainerOnlyCapability(process.platform));
+          } else {
             setActiveSandboxCapability({
               kind: "asrt",
               confidence: "verified",
               platform: process.platform,
-              reason: `ASRT (${asrtBackend}) active — fs+process+network contained`,
+              reason: "Windows wrap runtime initialized",
               confines: sandboxConfinementForPlatform(process.platform, "full"),
             });
           }
@@ -524,21 +509,23 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             );
           }
           log.info(
-            "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
+            posix
+              ? "boot: OS sandbox session initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)"
+              : "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
             process.platform,
-            process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : asrtBackend,
+            process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : posix ? "container relay" : "wrap runtime",
             workerAllowlists.modelEndpointHosts.length,
             sandboxTempRoot,
           );
-          sandboxActive = process.platform !== "win32" || getWindowsSandboxSubstrate()?.extensions === "mxc";
+          sandboxActive = posix ? getExtensionHolderReadiness() === "ready" : getWindowsSandboxSubstrate()?.extensions === "mxc";
           recordGate(
             "activate",
             windowsStart === "proxy-only" ? "activate-windows-mxc-proxy-only" : decision.reason,
-            deps.errors,
-            dependencyCauses,
           );
         } catch (initErr) {
+          unsubscribeDenyMonitor?.();
           startupSignal?.throwIfAborted();
+          if (initErr instanceof PosixBootRefusalError) throw initErr;
           const boundaryFailure = process.platform === "win32" ? aveHomeBoundaryFailure(initErr) : undefined;
           if (boundaryFailure !== undefined) {
             // Not the generic Windows degrade: publish it as an AVE_HOME privacy refusal, so confined extension starts refuse until the
@@ -557,29 +544,17 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             // Reapply the same boot decision on initialization failure; no active capability may publish until initialization succeeds.
             const failDecision = decideSandboxGate({
               settingOn,
-              explicitEnv,
+              explicitEnv: process.platform === "linux" || process.platform === "darwin" ? shellExplicitEnv : explicitEnv,
               platform: process.platform,
               depsOk: false,
             });
-            const macRuntimeProbeFailed = process.platform === "darwin" && isAsrtMacRuntimeProbeError(initErr);
-            const runtimeProbeFailed =
-              process.platform === "linux" && isAsrtLinuxRuntimeProbeError(initErr);
-            const failureReason: SandboxGateReason = macRuntimeProbeFailed
-              ? failDecision.action === "abort" ? "abort-macos-runtime-probe-failed" : "degrade-macos-runtime-probe-failed"
-              : runtimeProbeFailed
-              ? failDecision.action === "abort"
-                ? "abort-linux-runtime-probe-failed"
-                : "degrade-linux-runtime-probe-failed"
-              : process.platform === "win32"
-                // Dependency checks passed, so report a start failure rather than missing installation.
-                ? "degrade-windows-init-failed"
-                : failDecision.reason;
+            const failureReason = process.platform === "win32" ? "degrade-windows-init-failed" : failDecision.reason;
             const cause = errorMessage(initErr);
             // A deny the backend cannot enforce takes the forced sandbox-unavailable question for every shell command.
             const denyUnenforceable = process.platform === "win32" ? denyUnenforceableKind(initErr) : undefined;
             if (denyUnenforceable !== undefined) setWindowsDenyUnenforceableAtBoot(denyUnenforceable);
             const failureCauses: SandboxStartFailureCause[] = [
-              runtimeProbeFailed ? "linux-runtime-probe-failed" : denyUnenforceable === "network" ? "windows-deny-unenforceable" : denyUnenforceable === "path" ? "windows-deny-path-unenforceable" : "init-failed",
+              denyUnenforceable === "network" ? "windows-deny-unenforceable" : denyUnenforceable === "path" ? "windows-deny-path-unenforceable" : "init-failed",
             ];
             if (failDecision.action === "abort") {
               // Explicit activation must fail closed on initialization errors.
@@ -590,14 +565,17 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               recordGate("abort", failureReason, [cause], failureCauses);
               throw initErr;
             }
-            // Settings activation and Windows errors warn and continue without isolation.
-            log.warn(
-              "boot: OS tool sandbox is ON by default but ASRT initialization failed — " +
-                "tools run with NO OS isolation (unsandboxed, isolation=none) this session. " +
-                "(Set AVE_SANDBOX_ENABLED=1 for shells or AVE_PLUGIN_WORKER_CONFINEMENT=1 for extension processes " +
+            if (process.platform === "win32") {
+              log.warn(
+                "boot: OS tool sandbox is ON by default but initialization failed — " +
+                  "tools run with NO OS isolation (unsandboxed, isolation=none) this session. " +
+                  "(Set AVE_SANDBOX_ENABLED=1 for shells or AVE_PLUGIN_WORKER_CONFINEMENT=1 for extension processes " +
                   "to make this fail-closed instead.) " +
-                `Cause: ${cause}`,
-            );
+                  `Cause: ${cause}`,
+              );
+            } else {
+              log.warn("boot: OS isolation could not start this session. Cause: %s", cause);
+            }
             recordWindows(windowsStart ?? "none", true);
             recordGate("degrade", failureReason, [cause], failureCauses);
             // Probe failure must leave capability none for UI and reviewer.
@@ -618,20 +596,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       recordGate("skip", "gate-off");
     }
 
-    // Host risk classification always applies; warn when plugin code lacks active OS confinement.
-    if (
-      shouldWarnHostClassifyInterlock({
-        // Only worker confinement contains plugin code; shell-only runtime activation does not.
-        sandboxActive: sandboxActive && workerRequested,
-      })
-    ) {
-      log.warn(
-        "boot: plugin-worker confinement (pluginWorkerConfinement / AVE_PLUGIN_WORKER_CONFINEMENT) is NOT active — " +
-          "effect-boundary classification does NOT contain off-hostApi mutations (direct node:fs, bare fetch, " +
-          "detached async frames) without the OS sandbox. Install/enable plugin-worker confinement to contain them; " +
-          "unconfined tools retain the pre-exec permission gate.",
-      );
-    }
+    warnHostClassifyInterlock();
   }
 }
 

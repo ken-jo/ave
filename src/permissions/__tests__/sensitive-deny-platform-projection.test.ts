@@ -1,9 +1,16 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+vi.mock("../../main/host-script-runtime.js", async (original) => ({
+  ...await original<typeof import("../../main/host-script-runtime.js")>(),
+  hostScriptWriteDenyPaths: () => [],
+}));
 
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { rankPosixContainerRows } from "../mxc-posix.js";
+import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../shared/policy-home.js", async (importOriginal) => ({
@@ -14,6 +21,9 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => ({
 import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths, getVendoredSrtWinExePath } from "../asrt-sandbox.js";
 import { SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "../sensitive-paths.js";
 
+withSourceHostResources();
+
+const BROKER_DIRECTORY = "node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win";
 const FIXTURE_HOME = "/fixture-home/user";
 const FIXTURE_AVE_HOME = `${FIXTURE_HOME}/.ave`;
 const FIXTURE_USER_DATA = "/fixture-home/user-data/Ave";
@@ -233,7 +243,7 @@ const DARWIN_DROPPED = [
 function writeDenyFloor(platform: NodeJS.Platform, userDataDir?: string): string[] {
   Object.defineProperty(process, "platform", { value: platform, configurable: true });
   try {
-    const vendored = getVendoredSrtWinExePath().replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "");
+    const vendored = platform === "win32" ? getVendoredSrtWinExePath().replace(/[\\/][^\\/]+[\\/][^\\/]+$/, "") : resolve(BROKER_DIRECTORY);
     return getDefaultSensitiveWriteDenyPaths(userDataDir === undefined ? undefined : hostFixturePath(userDataDir))
       .map((path) => fixtureSpelling(path.split(vendored).join("<srt-win>")));
   } finally {
@@ -266,6 +276,29 @@ describe("the OS deny floor per platform", () => {
     const dataDeny = `${userData ?? `${FIXTURE_HOME}/AppData/Roaming/Ave`}/`;
     const expected = MAIN_FLOOR.flatMap((path) => path === USER_DATA ? [dataDeny, ...WINDOWS_PROFILE_WRITE_DENIES] : [path]);
     expect(writeDenyFloor("win32", userData)).toEqual(expected);
+  });
+
+  it.each([
+    ["darwin", "seatbelt"],
+    ["linux", "bubblewrap"],
+  ] as const)("keeps the broker read-only within a %s project write grant", (platform, backend) => {
+    const root = "/project";
+    const broker = `${root}/${BROKER_DIRECTORY}`;
+    const floors = writeDenyFloor(platform).filter(path => path === "<srt-win>")
+      .map(() => policyFloorRow(broker, "ro", "protected-name", backend === "bubblewrap"));
+    const model = buildPolicyModel({
+      floors,
+      launchGrants: [policyGrantRow(root, "rw", "launch-grant", true)],
+      userGrants: [],
+      extensionManifests: [],
+    });
+    const grants = rankPosixContainerRows(model, backend, {
+      home: FIXTURE_HOME, foldsCase: false, children: () => [],
+      exists: () => true, readable: () => true, canonical: path => path,
+      directoryIdentity: () => ({ device: 1n, inode: 2n }),
+    });
+    expect(grants.readwrite).toContain(root);
+    expect(grants.readonly).toContain(broker);
   });
 
   it.each([undefined, FIXTURE_USER_DATA])("linux keeps main's floor (userData %s)", (userData) => {

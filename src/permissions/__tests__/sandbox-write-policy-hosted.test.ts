@@ -107,8 +107,8 @@ vi.mock("../../shared/policy-home.js", async original => {
 
 vi.mock("node:os", async original => ({ ...(await original<typeof import("node:os")>()) }));
 
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js", async original => {
-  const actual = await original<typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js")>();
+vi.mock("../sandbox-path-spelling.js", async original => {
+  const actual = await original<typeof import("../sandbox-path-spelling.js")>();
   const paths = await vi.importActual<typeof import("node:path")>("node:path");
   return { ...actual, normalizePathForSandbox: (path: string, ...args: unknown[]) => driveFixture.enabled && /^[A-Za-z]:[\\/]/u.test(path)
     ? paths.win32.normalize(path) : Reflect.apply(actual.normalizePathForSandbox, undefined, [path, ...args]) };
@@ -170,6 +170,16 @@ describe("hosted write policy spellings", () => {
     vi.unstubAllEnvs();
     if (driveFixture.backing) rmSync(driveFixture.backing, { recursive: true, force: true });
     driveFixture.backing = "";
+  });
+
+  it.each(["darwin", "linux"] as const)("keeps native drive paths absolute while composing %s policy", async platform => {
+    driveFixture.backing = realpathSync(mkdtempSync(join(os.tmpdir(), "wp-drive-")));
+    driveFixture.enabled = hostPlatform !== "win32";
+    setProcessPlatform(platform);
+    const driveRoot = hostPlatform === "win32" ? driveFixture.backing : "D:\\";
+    const nativePath = join(driveRoot, "fixture", "settings.json");
+    const { normalizePathForSandbox } = await vi.importActual<typeof import("../sandbox-path-spelling.js")>("../sandbox-path-spelling.js");
+    expect(normalizePathForSandbox(nativePath, { literal: true })).toBe(nativePath);
   });
 
   it.each(["darwin", "win32"] as const)("keeps the browser staging write deny in the %s backend spelling", platform => {
@@ -298,12 +308,7 @@ describe("hosted write policy spellings", () => {
     if (platform === "darwin") {
       expect(writeDenies).toContain(join(root, ".ave", "diff-cache"));
       for (const path of nonCoveringDenies) expect(writeDenies).toContain(path);
-      // The host's own scripts and the vendored broker stay denied, each by its one native spelling.
-      if (hostPlatform !== "win32") {
-        for (const path of [String.raw`C:\ave\dist\skill-scripts`, String.raw`C:\ave\node_modules\@anthropic-ai\sandbox-runtime\vendor\srt-win`]) {
-          expect(writeDenies).toContain(path);
-        }
-      }
+      if (hostPlatform !== "win32") expect(writeDenies).toContain(String.raw`C:\ave\dist\skill-scripts`);
       // No row is a host path re-rooted under the fixture's cwd.
       for (const entry of writeDenies ?? []) expect((typeof entry === "string" ? entry : entry.path).split("hosted-checkout-").length).toBeLessThanOrEqual(2);
       // These are the rows the POSIX budget (sandbox-write-policy.ts) counts. A fit by a few bytes fails on a longer checkout or the next floor name,

@@ -1,4 +1,3 @@
-import { TEST_COMMAND_ID } from "../../__tests__/support/egress-fixture.js";
 // Native sandbox temp isolation is covered in confined-plugin-child.test.ts; this suite checks principal naming, creation and boot cleanup.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -27,13 +26,9 @@ import {
   ensureSandboxPrivateRoot,
   ensureSandboxTempPrincipalDir,
   getDefaultSensitiveReadDenyPaths,
-  getDefaultSensitiveWriteDenyPaths,
-  getBuiltinShellReadPolicy,
   getBuiltinShellSessionReadPolicy,
-  initializeAsrtSandbox,
   isAsrtSandboxActive,
   resetAsrtSandbox,
-  wrapWorkerCommand,
   sandboxTempPrincipalDirsInUse,
   sandboxTempEnvLaunch,
   sandboxTempPrincipalDirName,
@@ -43,7 +38,8 @@ import { mxcRuntimeRootFloorPath } from "../mxc-runtime-root.js";
 import { sweepSandboxPrivateRoot } from "../../boot/steps/sandbox-init.js";
 import { makeTestTreeWritable } from "../../plugins/__tests__/test-helpers.js";
 import { createSandboxProcessHome } from "../sandbox-process-home.js";
-import { asrtCanInitialize } from "./test-helpers.js";
+import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
+import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 import { configuredTestTmpRoot } from "../../__tests__/support/test-tmp-root.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
@@ -263,54 +259,40 @@ describe("the private roots in a sandbox read deny", () => {
     } finally { rmSync(alias, { recursive: true, force: true }); }
   });
 
-  it.runIf(process.platform === "darwin" || process.platform === "linux").each(
+  it.runIf(process.platform === "darwin" || process.platform === "linux").for(
     process.platform === "darwin" ? [[false, false], [true, false], [false, true], [true, true]] : [[false, false], [true, false]],
   )(
-    "keeps its own HOME readable under an ancestor grant with session access refused=%s and alias=%s",
-    async (sessionRefused, aliased) => {
+    "keeps its own HOME readable under an ancestor grant with session access and alias inputs %j",
+    { timeout: 60_000 },
+    async ([sessionRefused, aliased], context) => {
       if (aliased && process.platform === "darwin" && home.startsWith("/private/")) {
         process.env.AVE_HOME = join(home.slice("/private".length), ".ave");
       }
-      if (!(await asrtCanInitialize())) {
-        if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error("ASRT cannot initialize on this machine");
-        return;
-      }
+      await requireSandboxCases(context);
       const sessionRoot = getBuiltinShellSessionReadPolicy().allowRead[0]!;
       const protectedPath = join(home, "protected", "secret");
       mkdirSync(join(home, "protected"));
       writeFileSync(protectedPath, "protected");
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true,
+      await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true,
         denyRead: [protectedPath, ...(sessionRefused ? [sessionRoot] : [])] });
-      const own = createSandboxProcessHome();
       const other = createSandboxProcessHome();
       try {
-        writeFileSync(join(own.path, "own"), "own");
         writeFileSync(join(other.path, "other"), "other");
-        const journal = own.env.AVE_DOCUMENT_JOURNAL!;
-        writeFileSync(journal, "before");
-        const policy = getBuiltinShellReadPolicy([home, own.path, other.path], homedir(), own.path);
-        expect(policy.allowRead).toContain(own.path);
-        expect(policy.allowRead).not.toContain(other.path);
-        // `home` holds AVE_HOME, as a workspace at the user's HOME holds `~/.ave`: an ancestor of both private roots.
-        const { argv, env } = await wrapWorkerCommand(
-          `/bin/cat '${join(own.path, "own")}'; echo; printf '%s' '-after' >> '${journal}'; /bin/cat '${journal}'; echo; /bin/cat '${join(other.path, "other")}' 2>/dev/null || echo refused; /bin/cat '${protectedPath}' 2>/dev/null || echo protected-refused`,
-          { commandId: TEST_COMMAND_ID,
-            filesystem: {
-              ...policy,
-              allowWrite: [own.path],
-              denyWrite: getDefaultSensitiveWriteDenyPaths(),
-            },
-          },
-        );
-        const out = execFileSync(argv[0]!, argv.slice(1), { env: { ...env }, encoding: "utf-8" });
-        expect(out.trim().split("\n")).toEqual(["own", "before-after", "refused", "protected-refused"]);
-        expect(readFileSync(journal, "utf8")).toBe("before-after");
+        const out = await runNativePosixShell({
+          cwd: home, readRoots: [other.path],
+          command: [
+            'set -eu; printf own > "$HOME/own"; /bin/cat "$HOME/own"; echo',
+            'printf before > "$AVE_DOCUMENT_JOURNAL"; printf "%s" "-after" >> "$AVE_DOCUMENT_JOURNAL"; /bin/cat "$AVE_DOCUMENT_JOURNAL"; echo',
+            `/bin/cat '${join(other.path, "other")}' 2>/dev/null || echo refused`,
+            `/bin/cat '${protectedPath}' 2>/dev/null || echo protected-refused`,
+          ].join("\n"),
+        });
+        expect(out.status, out.stderr).toBe(0);
+        expect(out.stdout.trim().split("\n")).toEqual(["own", "before-after", "refused", "protected-refused"]);
       } finally {
-        own.cleanup();
         other.cleanup();
       }
     },
-    60_000,
   );
 });
 

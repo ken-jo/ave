@@ -102,8 +102,8 @@ const variantEntries: Plugin = {
   },
 };
 
-export async function buildNativeShellSupervisor() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "ss-")));
+export async function buildNativeShellSupervisor(scratchRoot = tmpdir()) {
+  const root = realpathSync(mkdtempSync(join(scratchRoot, "ss-")));
   const resources = { resourcePath: join(root, "resources"), isPackaged: false };
   const location = mxcShellSupervisorLocation(resources);
   const dispose = () => {

@@ -24,7 +24,7 @@ const h = vi.hoisted(() => ({
   isProbeError: vi.fn(),
   isMacProbeError: vi.fn(),
   // The Linux container route is proved by its own suites; these cases are about the ASRT outcome around it.
-  detectLinuxShell: vi.fn(async () => ({ state: "available" }) as const),
+  detectLinuxShell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   homeTrustPending: false,
   establishHomesParent: vi.fn<() => string>(),
@@ -68,7 +68,7 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {
 // without spawning anything, so these cases see only the shell and runtime probes they drive.
 vi.mock("../../permissions/mxc-linux.js", () => ({
   detectHostMxcLinuxShellSupport: h.detectLinuxShell,
-  detectHostMxcLinuxHolderSupport: vi.fn(async () => ({ support: { state: "unavailable", reason: "binary-missing" } })),
+  detectHostMxcLinuxHolderSupport: vi.fn(async () => ({ support: { state: "available" } })),
 }));
 
 vi.mock("../../permissions/asrt-sandbox.js", async () => {
@@ -126,9 +126,10 @@ beforeEach(() => {
   __resetSandboxHomesUnavailableForTest();
   __resetWindowsSandboxSubstrateForTest();
   h.establishHomesParent.mockReset().mockReturnValue(join(tmpdir(), SANDBOX_ROOT_NAME, "windows-homes"));
-  h.initialize.mockReset();
+  h.initialize.mockReset().mockResolvedValue({ isCurrent: () => true });
   h.subscribe.mockReset();
   h.subscribe.mockResolvedValue(() => {});
+  h.detectLinuxShell.mockReset().mockResolvedValue({ state: "available" });
   h.checkDeps.mockReset();
   h.isProbeError.mockReset();
   h.isMacProbeError.mockReset();
@@ -234,23 +235,19 @@ describe("boot sandbox outcome", () => {
   });
 
   it("classifies each missing Linux dependency so the permission card can name it", async () => {
-    h.checkDeps.mockResolvedValue({
-      errors: ["bubblewrap (bwrap) not installed", "socat not executable at /opt/bin/socat"],
-      warnings: [],
-    });
+    h.detectLinuxShell.mockResolvedValue({ state: "unavailable", reason: "tools-missing", detail: ["bwrap", "slirp4netns"] });
 
     await expect(initSandboxGate(harness.context(true))).resolves.toBeUndefined();
 
     expect(getSandboxBootOutcome()).toMatchObject({
       action: "degrade",
       reason: "degrade-default-cannot-activate",
-      causes: ["missing-bwrap", "missing-socat"],
+      causes: ["missing-bwrap"],
     });
   });
 
   it("names a Linux runtime-probe failure apart from a generic start failure", async () => {
-    h.initialize.mockRejectedValue(new Error("probe exited 1"));
-    h.isProbeError.mockReturnValue(true);
+    h.detectLinuxShell.mockResolvedValue({ state: "unavailable", reason: "shell-start-failed" });
 
     await expect(initSandboxGate(harness.context(true))).resolves.toBeUndefined();
 
@@ -262,16 +259,16 @@ describe("boot sandbox outcome", () => {
   });
 
   it("records the explicit-env abort before boot rejects", async () => {
-    h.checkDeps.mockResolvedValue({ errors: ["missing bwrap"], warnings: [] });
+    h.detectLinuxShell.mockResolvedValue({ state: "unavailable", reason: "tools-missing", detail: ["bwrap"] });
     vi.stubEnv("AVE_SANDBOX_ENABLED", "1");
 
-    await expect(initSandboxGate(harness.context(false))).rejects.toThrow(/dependencies are missing/);
+    await expect(initSandboxGate(harness.context(false))).rejects.toThrow(/container shell unavailable/);
 
     expect(getSandboxBootOutcome()).toMatchObject({
       action: "abort",
       onSignal: "explicit-env",
-      dependencyErrors: ["missing bwrap"],
-      causes: ["dependency-check-failed"],
+      dependencyErrors: ["Linux container shell unavailable (tools-missing): bwrap"],
+      causes: ["missing-bwrap"],
     });
   });
 
@@ -305,7 +302,7 @@ describe("boot sandbox outcome", () => {
     const order: string[] = [];
     const controller = new AbortController();
     h.subscribe.mockImplementation(async () => { order.push("subscribe"); return () => {}; });
-    h.initialize.mockImplementation(async () => { order.push("initialize"); });
+    h.initialize.mockImplementation(async () => { order.push("initialize"); return { isCurrent: () => true }; });
 
     await initSandboxGate(harness.context(true), controller.signal);
 

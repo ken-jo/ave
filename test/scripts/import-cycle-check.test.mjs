@@ -114,3 +114,62 @@ test("CLI rejects a cyclic source tree with a stable diagnostic", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("rejects package imports, re-exports, lazy access and retired terminal routes", async () => {
+  const { parseSourceTexts } = await import("../../scripts/lib/ts7-ast.mjs");
+  const { posixRuntimeBoundaryViolations } = await import("../../scripts/lib/posix-runtime-boundary.mjs");
+  const packageName = "@anthropic-ai/sandbox-runtime";
+  const fixtures = new Map([
+    ["boot.ts", `import "${packageName}/dist/sandbox/sandbox-manager.js";`],
+    ["permissions/proxy.ts", `export * from "${packageName}";`],
+    ["permissions/deferred.ts", `void import("${packageName}");`],
+    ["permissions/resolve.ts", `require.resolve("${packageName}/package.json");`],
+    ["permissions/windows-wrap-utils.ts", `export function lazy() { return import("${packageName}"); }`],
+    ["main/terminal/route.ts", 'const route = { lane: "agent", substrate: "asrt" };'],
+    ["shared/terminal-session.ts", 'interface Route { "lane": "agent" }'],
+    ["main/app-shutdown.ts", "loadSandboxManager();"],
+    ["permissions/types.ts", `import type { Type } from "${packageName}"; type Config = typeof import("${packageName}");`],
+    ["permissions/asrt-sandbox.ts", `async function loadSandboxManager() {
+      if (process.platform !== "win32") throw new Error("Windows required");
+      return await import("${packageName}");
+    }`],
+  ]);
+  const sources = parseSourceTexts(fixtures);
+  assert.equal(sources.size, fixtures.size);
+  for (const [file, source] of sources) {
+    const errors = posixRuntimeBoundaryViolations(file, source);
+    assert.equal(errors.length, file === "main/terminal/route.ts" ? 2
+      : file === "permissions/types.ts" || file === "permissions/asrt-sandbox.ts" ? 0 : 1, file);
+  }
+});
+
+test("requires literal specifiers and exact Windows package sites", async (t) => {
+  const { parseSourceTexts } = await import("../../scripts/lib/ts7-ast.mjs");
+  const { posixRuntimeBoundaryViolations } = await import("../../scripts/lib/posix-runtime-boundary.mjs");
+  const packageName = "@anthropic-ai/sandbox-runtime";
+  const aclImport = `import { admittedWindowsEntry, expandWindowsFsPaths, type AdmittedWindowsEntry } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
+  const cases = [
+    ["additional Windows-guarded loader", "permissions/asrt-sandbox.ts", `async function extraWindowsLoad() {
+      if (process.platform !== "win32") throw new Error("Windows required");
+      return await import("${packageName}");
+    }`, /outside an allowed site/u],
+    ["additional import in an ACL owner", "permissions/windows-stamp-targets.ts",
+      `${aclImport}\nimport "${packageName}";`, /outside an allowed site/u],
+    ["assembled import specifier", "permissions/assembled.ts",
+      'const scope = "@anthropic-ai"; void import(scope + "/sandbox-runtime");', /non-literal module specifier/u],
+    ["non-literal require alias", "permissions/assembled-require.ts",
+      'import { createRequire as bind } from "node:module"; const load = bind(import.meta.url); load(specifier);', /non-literal module specifier/u],
+    ["absolute package path", "permissions/absolute.ts",
+      `void import("/app/node_modules/${packageName}/dist/index.js");`, /outside an allowed site/u],
+    ["absolute path in a static import", "permissions/absolute-import.ts",
+      'import "file:///app/node_modules/example/index.js";', /absolute module specifier/u],
+  ];
+  for (const [title, file, code, error] of cases) {
+    await t.test(title, () => {
+      const source = parseSourceTexts(new Map([[file, code]])).get(file);
+      const violations = posixRuntimeBoundaryViolations(file, source);
+      assert.equal(violations.length, 1);
+      assert.match(violations[0], error);
+    });
+  }
+});

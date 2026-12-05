@@ -137,7 +137,12 @@ class StaleRoute extends Error {}
 let service: Service | undefined;
 const lanes = new Map<string, Lane & { close(): Promise<void> }>();
 const retiredKeys = new Set<string>();
-const liveConnections = new Map<string, Set<Duplex>>();
+const liveConnections = new Map<string, {
+  readonly lane: Lane;
+  readonly host: string;
+  readonly port: number;
+  readonly sockets: Set<Duplex>;
+}>();
 let violations: EgressRelayViolation[] = [];
 const violationListeners = new Set<(violations: readonly EgressRelayViolation[]) => void>();
 
@@ -205,6 +210,12 @@ export async function stopEgressRelayService(): Promise<void> {
 
 onTailnetListenerPortsChanged(() => {
   if (service) service.routerInstalls++;
+  for (const [key, { lane, host, port, sockets }] of liveConnections) {
+    if (!isTailnetListenerPort(port)) continue;
+    liveConnections.delete(key);
+    for (const socket of sockets) socket.destroy();
+    deny(lane, host, port, TAILNET_LOOPBACK_DESTINATION);
+  }
 });
 
 // Whether a relay of this service holds, or held, the invocation's key.
@@ -252,12 +263,12 @@ function connectionKey(key: string, host: string, port: number): string {
 
 function trackConnection(lane: Lane, host: string, port: number, socket: Duplex): void {
   const id = connectionKey(lane.key, host, port);
-  const set = liveConnections.get(id) ?? new Set<Duplex>();
-  liveConnections.set(id, set);
-  set.add(socket);
+  const connection = liveConnections.get(id) ?? { lane, host, port, sockets: new Set<Duplex>() };
+  liveConnections.set(id, connection);
+  connection.sockets.add(socket);
   socket.once("close", () => {
-    set.delete(socket);
-    if (set.size === 0 && liveConnections.get(id) === set) liveConnections.delete(id);
+    connection.sockets.delete(socket);
+    if (connection.sockets.size === 0 && liveConnections.get(id) === connection) liveConnections.delete(id);
   });
 }
 
@@ -267,7 +278,7 @@ export function closeEgressRelayConnections(tokens: readonly string[], host: str
   for (const token of tokens) {
     if (typeof token !== "string") continue;
     const id = connectionKey(token, host, port);
-    for (const socket of liveConnections.get(id) ?? []) {
+    for (const socket of liveConnections.get(id)?.sockets ?? []) {
       socket.destroy();
       closed++;
     }
@@ -279,7 +290,7 @@ export function closeEgressRelayConnections(tokens: readonly string[], host: str
 // Close every allowed connection of every invocation. Returns how many were closed.
 export function closeAllEgressRelayConnections(): number {
   let closed = 0;
-  for (const sockets of liveConnections.values()) {
+  for (const { sockets } of liveConnections.values()) {
     for (const socket of sockets) {
       socket.destroy();
       closed++;

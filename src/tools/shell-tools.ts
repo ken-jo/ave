@@ -95,6 +95,7 @@ import {
 } from "./shell-path-policy.js";
 import {
   wrapToolCommand,
+  PosixShellPlanRequiredError,
   annotateWithSandboxViolations,
   filesystemSandboxBlockForCommand,
   cleanupAsrtSandboxAfterCommand,
@@ -3586,11 +3587,16 @@ export async function spawnWithSandbox(
       binShell,
     }));
   } catch (err) {
+    const released = await runReleaseSteps([() => egress.release()]);
+    if (err instanceof PosixShellPlanRequiredError) {
+      logReleaseFailures("tool:bash:asrt", released);
+      throw err;
+    }
     return withReleaseFailures({
       output: `spawn failed: ${(err as Error).message}`,
       isError: true,
       metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
-    }, await runReleaseSteps([() => egress.release()]));
+    }, released);
   }
 
   const [cmd, ...args] = wrapped.argv;

@@ -275,7 +275,7 @@ const PROFILE_SHAPES = [
 ] as const;
 
 it.runIf(process.platform === "darwin").each(PROFILE_SHAPES)("fits the %s shell policy with room for future rows", (label, longHome, siblings, history, longWorkspace) => {
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "profile-measure-")));
+  const scratch = realpathSync(mkdtempSync(join("/private/tmp", "profile-measure-")));
   try {
     const fixture = join(scratch, label.replaceAll(" ", "-"));
     const home = join(fixture, `home${longHome ? "-".padEnd(74, "h") : ""}`);

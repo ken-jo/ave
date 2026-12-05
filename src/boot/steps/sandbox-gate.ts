@@ -56,3 +56,61 @@ export function shouldWarnHostClassifyInterlock(input: {
 }): boolean {
   return !input.sandboxActive;
 }
+
+type ScopeProof = { readonly state: "available" | "ready" | "checking" } | {
+  readonly state: "unavailable";
+  readonly reason: string;
+  readonly detail?: readonly string[];
+};
+
+interface PosixContainerGateInputs {
+  readonly platform: "linux" | "darwin";
+  readonly shellRequested: boolean;
+  readonly workerRequested: boolean;
+  readonly shellExplicit: boolean;
+  readonly shellProof: ScopeProof | undefined;
+  readonly holderProof: ScopeProof | undefined;
+}
+
+const POSIX_PREREQUISITE_FAILURES = new Set([
+  "unsupported-arch", "binary-missing", "launcher-mismatch", "runtime-root-unproved",
+  "tools-missing", "namespaces-unavailable", "capture-folder-untrusted", "integrity",
+]);
+
+export function decidePosixContainerGate(input: PosixContainerGateInputs): SandboxGateDecision & {
+  readonly dependencyErrors: readonly string[];
+  readonly causes: readonly import("../../shared/sandbox-capability-info.js").SandboxStartFailureCause[];
+} {
+  const shellProven = input.shellProof?.state === "available";
+  const holderProven = input.holderProof?.state === "available" || input.holderProof?.state === "ready";
+  // The forced shell scope can stop boot. The extension start boundary enforces the forced holder scope.
+  const explicitFailed = input.shellExplicit && !shellProven;
+  if (!explicitFailed && ((input.shellRequested && shellProven) || (input.workerRequested && holderProven))) {
+    return { action: "activate", reason: "deps-present", dependencyErrors: [], causes: [] };
+  }
+  const action = explicitFailed ? "abort" : "degrade";
+  const causes = new Set<import("../../shared/sandbox-capability-info.js").SandboxStartFailureCause>();
+  let canaryFailed = false;
+  const scopes = [
+    ...(input.shellRequested && !shellProven ? [{ scope: "shell", proof: input.shellProof }] : []),
+    ...(input.workerRequested && !holderProven && !explicitFailed ? [{ scope: "holder", proof: input.holderProof }] : []),
+  ];
+  const platformName = input.platform === "linux" ? "Linux" : "macOS";
+  const dependencyErrors = scopes.map(({ scope, proof }) => {
+    const failure = proof?.state === "unavailable" ? proof : undefined;
+    if (failure !== undefined && POSIX_PREREQUISITE_FAILURES.has(failure.reason)) {
+      causes.add(failure.reason === "tools-missing" && failure.detail?.includes("bwrap")
+        ? "missing-bwrap" : "dependency-check-failed");
+    } else {
+      canaryFailed = true;
+      causes.add(input.platform === "linux" ? "linux-runtime-probe-failed" : "init-failed");
+    }
+    const detail = failure?.detail?.length ? `: ${failure.detail.join(", ")}` : "";
+    return `${platformName} container ${scope} unavailable (${failure?.reason ?? "proof unavailable"})${detail}`;
+  });
+  if (causes.size === 0) throw new Error("POSIX boot gate requires a requested scope");
+  const reason: SandboxGateReason = canaryFailed && input.platform === "linux"
+    ? `${action}-linux-runtime-probe-failed`
+    : action === "abort" ? "abort-explicit-cannot-activate" : "degrade-default-cannot-activate";
+  return { action, reason, dependencyErrors, causes: [...causes] };
+}
