@@ -129,6 +129,11 @@ describe("macOS container shell request", () => {
     expect(() => buildSeatbeltShellRequest({ ...input, cwd, model })).toThrow(expect.objectContaining({ code: "pattern-undecidable" }));
   });
 
+  it("refuses a malformed lexical routing pin before walking its parents", () => {
+    expect(() => buildSeatbeltShellRequest({ ...input, routingPins: ["relative/entry"] }))
+      .toThrow(expect.objectContaining({ code: "relative-row" }));
+  });
+
   const documentedProcessDefaults = {
     // SDK docs/containment-policy/dev/policy.md:58 specifies false when omitted.
     inheritDefaultEnv: false,

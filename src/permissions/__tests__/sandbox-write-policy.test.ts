@@ -1,7 +1,8 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import * as filesystem from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -9,6 +10,9 @@ import { configureHostResources } from "../../main/host-resources.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, buildSeatbeltSandboxWritePolicy, compactSandboxWriteDenies, findNonRepositoryWriteRoots, isGrantPathWithin, isSandboxGitMetadataEntry, SANDBOX_GIT_SCAN_DEPTH, snapshotSandboxGitControls } from "../sandbox-write-policy.js";
+import { buildSeatbeltShellRequest } from "../mxc-macos.js";
+import { posixPolicyLookups } from "../mxc-posix.js";
+import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { PROTECTED_ROOT_ENTRIES } from "../sensitive-paths.js";
 import { buildPerCommandSandboxCustomConfig, buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
@@ -108,6 +112,45 @@ describe("mandatory sandbox control-file writes", () => {
     ]));
     expect(policy.literalRows.every(row => row.literal)).toBe(true);
     expect(policy.patternRows.every(row => !row.literal)).toBe(true);
+  });
+
+  it.runIf(process.platform === "darwin")("holds the protected routing name and its separate physical target", () => {
+    const project = join(root, "project");
+    const storage = join(project, "storage");
+    const target = join(storage, "config");
+    const entry = join(project, ".envrc");
+    const ordinary = join(project, "ordinary");
+    mkdirSync(storage, { recursive: true });
+    writeFileSync(target, "original");
+    symlinkSync(target, entry);
+    const mandatory = buildSeatbeltSandboxWritePolicy([project]);
+    expect(mandatory.routingPins).toContain(entry);
+    expect(mandatory.literalRows.some(row => row.path === target)).toBe(true);
+    const model = buildPolicyModel({ floors: [...mandatory.literalRows, ...mandatory.patternRows],
+      userGrants: [], extensionManifests: [],
+      launchGrants: mandatory.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true)),
+    });
+    const { request } = buildSeatbeltShellRequest({ cwd: project, commandLine: "true", model,
+      timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000", env: {}, routingPins: mandatory.routingPins,
+      lookups: posixPolicyLookups(root, true),
+    });
+    const profile = request.seatbelt.profileOverride;
+    expect(profile).toContain(`(literal "${entry}")`);
+    expect(profile).toContain(`(subpath "${target}")`);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const probe = [
+        'echo works > "$1" || exit 11',
+        'if /bin/mv "$2" "$2-moved"; then exit 12; fi',
+        'if /bin/rm "$2"; then exit 13; fi',
+        'if (echo changed > "$3"); then exit 14; fi',
+      ].join("\n");
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", probe,
+        "probe", ordinary, entry, target], { encoding: "utf8", timeout: 15_000 });
+      expect(native.status, native.stderr).toBe(0);
+      expect(readFileSync(ordinary, "utf8")).toBe("works\n");
+      expect(realpathSync(entry)).toBe(target);
+      expect(readFileSync(target, "utf8")).toBe("original");
+    }
   });
 
   const loaderEntries = [".bash_profile", ".githooks", ".pre-commit-config.yaml", "lefthook.yml", ".idea/workspace.xml", ".envrc", ".mise.toml", "mise.toml", ".tool-versions", ".npmrc", ".yarnrc.yml", "bunfig.toml", ".husky"];

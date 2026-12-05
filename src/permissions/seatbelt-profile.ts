@@ -305,6 +305,7 @@ interface SeatbeltProfileInput {
   readonly grants: PosixFilesystemGrants;
   readonly lookups: PosixPolicyLookups;
   readonly unixSocketRoots: readonly string[];
+  readonly routingPins?: readonly string[];
 }
 
 export function buildSeatbeltShellProfile(input: SeatbeltProfileInput & {
@@ -394,8 +395,13 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   addDeny(forms, READ_DENY, readDenies);
 
   forms.push(macWriteRootNameRules(readwrite, true), macWriteRootLinkedNameRules(readwrite, true), GIT_METADATA_RULES);
-  const pins = new Set<string>();
-  for (const path of [...strips.map(strip => strip.path), ...denied, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
+  // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
+  const routingPins = input.routingPins ?? [];
+  for (const path of routingPins) {
+    if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", "Container routing pin must be absolute");
+  }
+  const pins = new Set(routingPins);
+  for (const path of [...routingPins, ...strips.map(strip => strip.path), ...denied, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
     .map(row => canonicalPath(row.path, row.literal, lookups))]) {
     for (let parent = posix.dirname(path); parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
   }

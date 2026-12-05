@@ -115,7 +115,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
       ...input, env, grants: held.grants, lookups, helper: programs.helper, proxyUrl: listener.url,
     }) }
     : { ...buildSeatbeltShellRequest({ ...input, env, model, lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
-      allowLocalPorts: seatbeltLocalPortsEnabled() }), environment: undefined };
+      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins }), environment: undefined };
   const staging = await mkdtemp(join(runtimeRoot, "shell-"));
   let marked = false;
   lifecycle.defer(() => {

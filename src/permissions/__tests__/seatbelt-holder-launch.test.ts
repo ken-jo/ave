@@ -15,7 +15,7 @@ vi.mock("../asrt-sandbox.js", () => ({
 const writePolicy = vi.hoisted(() => ({ narrowed: [] as { root: string; reason: string }[] }));
 vi.mock("../sandbox-write-policy.js", async (actual) => ({
   ...await actual<typeof import("../sandbox-write-policy.js")>(),
-  buildSeatbeltSandboxWritePolicy: (roots: readonly string[]) => ({ allowWrite: [...roots], narrowedWriteRoots: writePolicy.narrowed, literalRows: [], patternRows: [] }),
+  buildSeatbeltSandboxWritePolicy: (roots: readonly string[]) => ({ allowWrite: [...roots], narrowedWriteRoots: writePolicy.narrowed, literalRows: [], patternRows: [], routingPins: [] }),
 }));
 
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
