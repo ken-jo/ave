@@ -12,7 +12,6 @@ import { inspectPhysicalFilesystemPath, physicalParentReading, resolvePhysicalFi
 import { editDepthCandidates } from "../rules/scoped-rule-matcher.js";
 import { captureReplayRootDigest } from "../reviewer/replay-root-binding.js";
 import { projectRootFor, projectRulesLocation } from "../rules/project-rule-files.js";
-import { getVendoredApplySeccompPath } from "../asrt-sandbox.js";
 import { inspectPowerShellPermissionPaths } from "../rules/powershell-exfiltration.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
@@ -525,7 +524,6 @@ describe("network operands before approval", () => {
     expect(captureReplayRootDigest(cwd)).toEqual(expect.any(String));
     expect(projectRootFor(cwd)).toBe(canonicalizePathForMatch(cwd));
     expect(projectRulesLocation(directory, cwd).filePath).toContain("project-rules");
-    if (process.platform === "win32") expect(getVendoredApplySeccompPath()).toBeUndefined();
     for (const site of ["replay-root-binding.ts", "project-rule-files.ts"]) {
       const calls = probes.calls.filter(call => call.stack.includes(site));
       expect(calls.length).toBeGreaterThan(0);

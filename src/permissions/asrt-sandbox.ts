@@ -44,7 +44,7 @@ import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { projectLocalWindowsFilesystemPath, relativeNativePath, resolvePhysicalFilesystemPath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs, matcherMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { admitObligations, consumeObligations, ObligationRefusedError, type ObligationRow, type ObligationSource, obligationWithin, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
-import { compileGlobMatcher, globMatch } from "../lib/glob-matcher.js";
+import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
@@ -58,7 +58,6 @@ import { prepareSandboxBareRepositoryCleanup } from "./sandbox-bare-repository-c
 import { createLogger } from "../lib/logger.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { errorMessage } from "../shared/error-message.js";
-import { findHostProgram, hostProgramSearchDirectories } from "../shared/host-program-path.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
@@ -77,6 +76,7 @@ import {
 } from "./egress-relay/relay.js";
 import { asrtInvocationListenersSupported, noteAsrtUnixSocketPolicy } from "./egress-identity.js";
 import {
+  clearPosixRelayCapability,
   getExtensionBackendPlan,
   getLinuxHolderSupport,
   getMacHolderCapability,
@@ -134,56 +134,6 @@ export function getVerifiedSrtWinExePath(): string {
     invalidateSrtWinIntegrity();
     throw error;
   }
-}
-
-// ASRT's vendored seccomp arch directories (`getVendorArchitecture`); ia32 and others have none.
-const SECCOMP_VENDOR_PINS: Readonly<Partial<Record<string, string>>> = {
-  arm64: "4fee55ac7f22dd023ba1674ff1c3fa1b502ef8121800a78ae1bc9c515091ab17",
-  x64: "7effeb0f2d94f7b8bbb8d25a9b21fe77416e5f5c7e408cefea5a07f7560ca24a",
-};
-
-// The seccomp helper must be executable and visible inside the namespace even under read denies. Canonicalize its unpacked disk path so execution and read grants agree; virtual archive existence is insufficient. Unsupported/missing helpers return undefined with a one-time warning, and capability requires a successful native probe.
-export function getVendoredApplySeccompPath(): string | undefined {
-  if (process.platform !== "linux") return undefined;
-  const arch = process.arch;
-  if (!Object.hasOwn(SECCOMP_VENDOR_PINS, arch)) return undefined;
-  const packageJson = createRequire(import.meta.url).resolve(
-    "@anthropic-ai/sandbox-runtime/package.json",
-  );
-  const root = rewriteAsarPathToUnpacked(dirname(packageJson));
-  const path = join(root, "vendor", "seccomp", arch, "apply-seccomp");
-  let real: string;
-  try {
-    real = realpathSync(path);
-  } catch (error) {
-    warnSeccompHelperUnavailable(`unreadable (${(error as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
-    return undefined;
-  }
-  if (!lstatSync(real).isFile()) {
-    warnSeccompHelperUnavailable(`not a file: ${real}`);
-    return undefined;
-  }
-  return real;
-}
-
-let seccompHelperWarned = false;
-
-// Report missing Unix socket filtering once before capability verification fails.
-function warnSeccompHelperUnavailable(detail: string): void {
-  if (seccompHelperWarned) return;
-  seccompHelperWarned = true;
-  log.warn(
-    `[sandbox-seccomp-unavailable] Vendored apply-seccomp helper is ${detail}; ` +
-      "Linux sandbox capability remains unavailable without Unix socket filtering",
-  );
-}
-
-// The seccomp helper file when one of a wrap's configured read denies would hide it, else `undefined` (always off Linux). The wrap then re-allows exactly that file, which ASRT emits as one `--ro-bind` of itself inside the deny's tmpfs — never its directory or the package.
-function seccompHelperHiddenBy(denyRead: readonly string[]): string | undefined {
-  const helper = getVendoredApplySeccompPath();
-  if (helper === undefined) return undefined;
-  const canonical = canonicalizePathForMatch(helper);
-  return denyRead.some((denied) => readDenyCoversPath(denied, canonical)) ? helper : undefined;
 }
 
 // Only trusted host/user settings may enable weakening flags; never source them from manifests, project config or servers. Keep allowedDomains empty with strict mode off so every connection reaches its attributed ask policy; global domains bypass asks for all processes. Weak network isolation can exfiltrate through trust services, and all-socket access removes socket scoping.
@@ -352,8 +302,12 @@ onTailnetListenerPortsChanged(() => refreshTailnetPortDenies(loadedSandboxManage
 // Configuration and identity of the live relay-only session.
 let containerOnlyConfig: SandboxRuntimeConfig | undefined;
 
+function wrapRuntimeAbsent(): boolean {
+  return process.platform !== "win32" || containerOnlyConfig !== undefined;
+}
+
 function assertWrapRuntime(caller: string): void {
-  if (process.platform !== "win32" || containerOnlyConfig !== undefined) {
+  if (wrapRuntimeAbsent()) {
     throw new Error(`${caller}: the wrap runtime is unavailable on this route`);
   }
 }
@@ -458,7 +412,6 @@ type WindowsDocumentsQuery = (signal?: AbortSignal) => Promise<string>;
 type WindowsAccountRuntime = Pick<typeof import("@anthropic-ai/sandbox-runtime"), "getWindowsSandboxUserStatus" | "getWindowsSandboxUserStatusAsync" | "resolveSrtWin" | "verifyWindowsWfpEgress">;
 
 interface AsrtSandboxSession {
-  readonly linuxWrapperPrograms?: LinuxWrapperPrograms;
   readonly windowsAccountRuntime?: WindowsAccountRuntime;
   readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
   sharedWindowsDocumentsPath?: () => string;
@@ -475,6 +428,19 @@ interface AsrtSandboxSession {
 interface WindowsLiveGrantSnapshot {
   readonly allowRead?: readonly FilesystemPathEntry[];
   readonly allowWrite?: readonly FilesystemPathEntry[];
+}
+
+function createSandboxSession(
+  windowsAccountRuntime?: WindowsAccountRuntime,
+  queryWindowsDocumentsPath?: WindowsDocumentsQuery,
+  sharedWindowsDocumentsPath?: () => string,
+): AsrtSandboxSession {
+  return {
+    windowsAccountRuntime, queryWindowsDocumentsPath, sharedWindowsDocumentsPath,
+    windowsLiveGrants: new Map(), windowsLiveGrantCount: 0, windowsLiveGrantRevision: 0,
+    windowsWrapDenyRead: new Set(), windowsWrapDenyWrite: new Map(),
+    windowsPendingWrapDenies: new Set(), windowsDenyRevision: 0,
+  };
 }
 
 let sandboxSession: AsrtSandboxSession | undefined;
@@ -1102,7 +1068,6 @@ export function buildPerCommandSandboxCustomConfig(
     const lists = () => toSrtConfig(buildPolicyModel({ floors, userGrants: [], extensionManifests: [], launchGrants }));
     const floor = getProtectedReadDenyPaths();
     // A per-command deny REPLACES the shared one, so the trusted custom denies are restated here once for every wrap rather than by each composer.
-    let hiddenSeccompHelper: string | undefined;
     // What the wrap may be granted on Windows: per-exec grants are refused there (see above), so the session's and the live worker grants.
     const requestedWindows = admittedWindowsPolicies.get(grants)?.requested;
     const requestedWriteSpellings = new Set(requestedWindows?.allowWrite.map(grant => grant.original));
@@ -1125,7 +1090,6 @@ export function buildPerCommandSandboxCustomConfig(
     if (filesystem.denyRead !== undefined) {
       const pluginRoots = filesystem.denyPluginsRoot === true ? ensurePluginOwnedReadRoots() : [];
       const denyRead = [...new Set([...grants.denyRead, ...pluginRoots])];
-      hiddenSeccompHelper = seccompHelperHiddenBy(denyRead);
       // Each row names the floor its path came from, judged on the spelling the caller gave: the protected read floor, the Ave
       // home boundary, or anything else the caller restated.
       const userRows = new Set(getUserReadDenies());
@@ -1201,11 +1165,11 @@ export function buildPerCommandSandboxCustomConfig(
         { user: _baseTrustedSettings?.denyWrite, product: [...requestedOwnDenies(filesystem.denyWrite), ...pinnedDenies] },
       );
     }
-    if (filesystem.allowRead !== undefined || hiddenSeccompHelper !== undefined) {
+    if (filesystem.allowRead !== undefined) {
       // A per-command allowRead REPLACES the shared one, so a wrap that only restates its denies keeps the shared grants alongside the seccomp helper. The helper joins before the floor filter: a protected deny still wins.
       const readGrants = grants.allowRead ?? [];
       launchGrants.push(...readGrantsOutsideReadDenies(
-        hiddenSeccompHelper === undefined || readGrants.includes(hiddenSeccompHelper) ? readGrants : [...readGrants, hiddenSeccompHelper],
+        readGrants,
         floor,
         // Restated shared grants keep the shared config's pierces (none, as in buildSandboxConfig); a wrap's own pierces cover only its own grants.
         filesystem.allowRead !== undefined ? (filesystem.floorPierces ?? []) : [],
@@ -2144,15 +2108,6 @@ function readDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPat
 }
 
 // Use the shared policy grammar; unrepresented runtime patterns keep the deny.
-function readDenyCoversPath(denied: string, canonicalPath: string, normalized = false): boolean {
-  // Native patterns additionally support character classes and, on Windows, environment references. Do not claim a safe carve-out from those forms.
-  if (/[\[\]]/.test(denied) || (process.platform === "win32" && denied.includes("%"))) return true;
-  const pattern = normalized ? denied : canonicalizePathForMatch(expandLeadingTilde(denied));
-  for (let candidate = canonicalPath; ; candidate = dirname(candidate)) {
-    if (globMatch(candidate, pattern) || globMatch(`${candidate}/`, pattern)) return true;
-    if (dirname(candidate) === candidate) return false;
-  }
-}
 
 function sensitiveDenyHomes(): string[] {
   return policyHomeAnchors();
@@ -2751,40 +2706,6 @@ function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocume
   return { entries: out, bounded: profiles?.bounded ?? true };
 }
 
-interface LinuxWrapperPrograms {
-  readonly bwrapPath: string;
-  readonly socatPath: string;
-  readonly ripgrep: { readonly command: string };
-}
-
-function discoverLinuxWrapperPrograms(): { programs: LinuxWrapperPrograms } | { errors: string[] } {
-  const bwrapPath = findHostProgram("bwrap");
-  const socatPath = findHostProgram("socat");
-  const rg = findHostProgram("rg");
-  if (bwrapPath && socatPath && rg) return { programs: { bwrapPath, socatPath, ripgrep: { command: rg } } };
-
-  const searched = hostProgramSearchDirectories().join(":") || "(no fully qualified entries)";
-  const errors: string[] = [];
-  if (rg === null) errors.push(`ripgrep (rg) not found on PATH. Searched ${searched}`);
-  if (bwrapPath === null) errors.push(`bubblewrap (bwrap) not installed on PATH. Searched ${searched}`);
-  if (socatPath === null) errors.push(`socat not installed on PATH. Searched ${searched}`);
-  return { errors };
-}
-
-function requireLinuxWrapperPrograms(): LinuxWrapperPrograms {
-  const result = discoverLinuxWrapperPrograms();
-  if ("errors" in result) throw new Error(result.errors.join("\n"));
-  return result.programs;
-}
-
-function configuredLinuxWrapperPrograms(): LinuxWrapperPrograms | undefined {
-  if (process.platform !== "linux") return undefined;
-  if (sandboxSession?.linuxWrapperPrograms !== undefined) return sandboxSession.linuxWrapperPrograms;
-  // Tests can compose a configuration outside a session. Initialization requires every program before installing it.
-  const result = discoverLinuxWrapperPrograms();
-  return "programs" in result ? result.programs : undefined;
-}
-
 interface SandboxWatchPublication {
   readonly path: string;
   readonly roots: readonly string[];
@@ -2947,7 +2868,6 @@ export function buildSandboxConfig(
       network,
       filesystem: finishFilesystemPolicy(filesystem, trustedSettings, trustedSettings.denyWrite ?? [], hasConfiguredDenies(trustedSettings)) as FilesystemConfig,
       ...(windows !== undefined ? { windows } : {}),
-      ...configuredLinuxWrapperPrograms(),
       // TRUSTED-ONLY weakening flags (see TrustedSandboxSettings trust-boundary note). Only set when explicitly supplied by trusted settings.
       ...(trustedSettings.weakening?.allowAppleEvents !== undefined
         ? { allowAppleEvents: trustedSettings.weakening.allowAppleEvents }
@@ -3052,40 +2972,6 @@ function publishRequiredWindowsWriteDenies(ledger: ProtectedRowLedger | undefine
     return watches;
   });
   for (const watch of publish) watch();
-}
-
-// Stable machine code for a Linux ASRT wrapper that cannot actually execute.
-export const ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE = "asrt-linux-runtime-probe-failed";
-
-// Typed boot-time degradation signal for a Linux ASRT wrapper runtime failure. Boot catches this separately from generic initialization failures so audit telemetry can distinguish a missing binary from a host policy that blocks the configured bwrap/user-namespace/seccomp path. The message is deliberately bounded and never includes child stdout/stderr or environment data.
-export class AsrtLinuxRuntimeProbeError extends Error {
-  readonly code = ASRT_LINUX_RUNTIME_PROBE_ERROR_CODE;
-
-  constructor(detail: string, options?: ErrorOptions) {
-    super(`ASRT Linux runtime probe failed: ${detail}`, options);
-    this.name = "AsrtLinuxRuntimeProbeError";
-  }
-}
-
-export function isAsrtLinuxRuntimeProbeError(
-  error: unknown,
-): error is AsrtLinuxRuntimeProbeError {
-  return error instanceof AsrtLinuxRuntimeProbeError;
-}
-
-// Stable failure code for a host that cannot execute its configured profile.
-export const ASRT_MAC_RUNTIME_PROBE_ERROR_CODE = "asrt-macos-runtime-probe-failed";
-
-export class AsrtMacRuntimeProbeError extends Error {
-  readonly code = ASRT_MAC_RUNTIME_PROBE_ERROR_CODE;
-  constructor(detail: string, options?: ErrorOptions) {
-    super(`ASRT macOS runtime probe failed: ${detail}`, options);
-    this.name = "AsrtMacRuntimeProbeError";
-  }
-}
-
-export function isAsrtMacRuntimeProbeError(error: unknown): error is AsrtMacRuntimeProbeError {
-  return error instanceof AsrtMacRuntimeProbeError;
 }
 
 // srt-win's crash recovery at initialize (carried patch part 13): what a previous session that never released its ACEs (a crash, a kill, a failed
@@ -3253,10 +3139,8 @@ export interface AsrtSandboxInitialization {
 }
 
 export async function initializeAsrtSandbox(
-  { queryWindowsDocumentsPath, linuxWrapperPrograms, ...settings }: TrustedSandboxSettings & {
+  { queryWindowsDocumentsPath, ...settings }: TrustedSandboxSettings & {
     readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
-    /** The helpers this boot attempt's dependency check resolved; absent, initialization resolves them once. */
-    readonly linuxWrapperPrograms?: LinuxWrapperPrograms;
   },
   askCb?: SandboxAskCallback,
   enableLogMonitor = false,
@@ -3275,24 +3159,23 @@ export async function initializeAsrtSandbox(
     if (process.platform === "darwin" || process.platform === "linux") {
       // Per-launch policies own filesystem and egress enforcement. The relay starts with no shared egress grants.
       assertAveHomePrivacyForConfinement();
-      if (askCb === undefined) throw new Error("The container egress relay requires an ask callback");
+      admitFilesystemPolicy(settings);
       useAppOwnedSandboxTempRoot();
       startupSignal?.throwIfAborted();
-      const config: SandboxRuntimeConfig = {
-        network: { allowedDomains: [], deniedDomains: [] },
-        filesystem: { allowWrite: [], denyWrite: [], denyRead: [] },
-      };
-      startEgressRelayService({ ask: askCb, ...(settings.upstreamRouter ? { router: settings.upstreamRouter } : {}) });
+      const session = createSandboxSession();
+      if (askCb !== undefined) {
+        startEgressRelayService({ ask: askCb, ...(settings.upstreamRouter ? { router: settings.upstreamRouter } : {}) });
+      }
       _baseTrustedSettings = settings;
-      containerOnlyConfig = config;
+      sandboxSession = session;
       holderConfinementIsExternal = true;
       active = true;
-      return { isCurrent: () => active && containerOnlyConfig === config };
+      return { isCurrent: () => active && sandboxSession === session };
     }
     const trustedSettings = process.platform === "win32" && queryWindowsDocumentsPath !== undefined
       ? { ...settings, resolveWindowsDocumentsPath: await resolveWindowsDocumentsPath(queryWindowsDocumentsPath, startupSignal) }
       : settings;
-    return await initializeSandboxRuntime(trustedSettings, askCb, enableLogMonitor, startupSignal, queryWindowsDocumentsPath, linuxWrapperPrograms);
+    return await initializeSandboxRuntime(trustedSettings, askCb, enableLogMonitor, startupSignal, queryWindowsDocumentsPath);
   } finally {
     sandboxInitializationPending = false;
   }
@@ -3304,7 +3187,6 @@ async function initializeSandboxRuntime(
   enableLogMonitor: boolean,
   startupSignal: AbortSignal | undefined,
   queryWindowsDocumentsPath: WindowsDocumentsQuery | undefined,
-  preflightLinuxPrograms: LinuxWrapperPrograms | undefined,
 ): Promise<AsrtSandboxInitialization> {
   assertWindowsPolicyBudget(trustedSettings, true);
   const configuredDenies = hasConfiguredDenies(trustedSettings);
@@ -3318,7 +3200,6 @@ async function initializeSandboxRuntime(
     : undefined;
   const SandboxManager = isWindows ? runtime?.SandboxManager : await loadSandboxManager();
   startupSignal?.throwIfAborted();
-  const linuxWrapperPrograms = process.platform === "linux" ? preflightLinuxPrograms ?? requireLinuxWrapperPrograms() : undefined;
   const backgroundInitialization = process.platform === "win32"
     && trustedSettings.windows?.backgroundInitialization === true
     && trustedSettings.windows.externalConfinement !== true;
@@ -3327,9 +3208,7 @@ async function initializeSandboxRuntime(
     : trustedSettings;
   // Remember the base settings so worker-UDS register/unregister can rebuild the SHARED config additively (see the WORKER UDS header). On a fresh init there are no registered worker sockets yet, so the effective config equals the base; withWorkerUnixSockets is a no-op until a worker registers.
   _baseTrustedSettings = initialSettings;
-  sandboxSession = { linuxWrapperPrograms, windowsAccountRuntime: process.platform === "win32" ? runtime : undefined,
-    queryWindowsDocumentsPath, sharedWindowsDocumentsPath: trustedSettings.resolveWindowsDocumentsPath,
-    windowsLiveGrants: new Map(), windowsLiveGrantCount: 0, windowsLiveGrantRevision: 0, windowsWrapDenyRead: new Set(), windowsWrapDenyWrite: new Map(), windowsPendingWrapDenies: new Set(), windowsDenyRevision: 0 };
+  sandboxSession = createSandboxSession(runtime, queryWindowsDocumentsPath, trustedSettings.resolveWindowsDocumentsPath);
   const session = sandboxSession;
   let fullConfig: SandboxRuntimeConfig;
   let protectedRows: ProtectedRowLedger | undefined;
@@ -3425,7 +3304,6 @@ export async function checkAsrtDependencies(): Promise<{
   dependencyFailure?: unknown;
   /** Affirmative Windows inventory evidence. Dependency and setup errors cannot supply it. */
   accountBackendAbsent?: true;
-  linuxWrapperPrograms?: LinuxWrapperPrograms;
 }> {
   if (process.platform === "win32") {
     const mod = await import("@anthropic-ai/sandbox-runtime");
@@ -3451,21 +3329,7 @@ export async function checkAsrtDependencies(): Promise<{
       return { errors: [errorMessage(error)], warnings: [], dependencyFailure: error };
     }
   }
-  const SandboxManager = await loadSandboxManager();
-  if (process.platform === "linux" && SandboxManager.isSupportedPlatform()) {
-    const result = discoverLinuxWrapperPrograms();
-    if ("errors" in result) return { errors: result.errors, warnings: [] };
-    const [{ checkLinuxDependencies }, { getApplySeccompBinaryPathAsync }] = await Promise.all([
-      import("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js"),
-      import("@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js"),
-    ]);
-    const { bwrapPath, socatPath } = result.programs;
-    const applyPath = getVendoredApplySeccompPath();
-    await getApplySeccompBinaryPathAsync(applyPath);
-    const checked = await checkLinuxDependencies({ bwrapPath, socatPath, seccompConfig: { applyPath } });
-    return { ...checked, linuxWrapperPrograms: result.programs };
-  }
-  return SandboxManager.checkDependenciesAsync();
+  throw new Error("The wrap runtime dependency check requires Windows");
 }
 
 // Every Linux wrap comes here before it opens anything. Another Ave process of this account may place a holder's proxy socket in the account's socket directory at any moment, and the Linux backend mounts nothing for a read deny whose target is absent, so a wrap is built only once the directory is there, this account's own and private; a name another entry holds refuses the launch by that reason. The wrap's generated mounts are then proved to mask it (applySandboxFilesystemPolicy). Boot goes on without it; each launch asks again.
@@ -3684,9 +3548,6 @@ async function wrapLongLivedCommand(
   // Self-enforcing gate — same rationale as wrapToolCommand.
   if (!isAsrtSandboxActive()) {
     throw new Error(`${caller}: ASRT sandbox is not active (initialize at boot first)`);
-  }
-  if (process.platform === "linux" && options.denyUnixSockets === true && getVendoredApplySeccompPath() === undefined) {
-    throw new Error(`${caller}: Unix socket filtering helper is unavailable`);
   }
   const linuxSocketDirectory = requireLinuxSocketDirectoryForWrap();
   assertWindowsDenyProtection();
@@ -4392,7 +4253,8 @@ async function resetSandboxRuntime(): Promise<void> {
   active = false;
   loadedSandboxManagerForRelease = undefined;
   holderConfinementIsExternal = false;
-  const containerOnly = containerOnlyConfig !== undefined;
+  const containerOnly = wrapRuntimeAbsent();
+  clearPosixRelayCapability();
   containerOnlyConfig = undefined;
   // Reset base settings and live socket holders so reinitialization cannot inherit stale allowances.
   _baseTrustedSettings = undefined;

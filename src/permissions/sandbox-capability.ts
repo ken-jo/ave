@@ -366,9 +366,11 @@ export function getExtensionHolderReadiness(): SandboxMacExtensionPlan["readines
   const platform = process.platform;
   if ((platform !== "darwin" && platform !== "linux") || !isContainerHolderRouteEnabled(platform)) return undefined;
   if (!isPluginWorkerConfinementRequestedAtBoot()) return "off";
-  if (platform === "darwin") return _macExtensionPlan?.readiness ?? "unavailable";
-  if (_linuxHolderSupport?.state === "checking") return "checking";
-  return provenLinuxHolderRoute() === undefined ? "unavailable" : "ready";
+  if (platform === "darwin" ? _macHolderCapability?.state === "checking" : _linuxHolderSupport?.state === "checking") {
+    return "checking";
+  }
+  return _activeCapability?.platform === platform && isPosixRelayCapability(_activeCapability) && posixHolderRouteProven(platform)
+    ? "ready" : "unavailable";
 }
 
 const containerShellSubstrates: Partial<Record<"darwin" | "linux", SandboxContainerShellSupport>> = {};
@@ -381,6 +383,27 @@ const LINUX_CONTAINER_SHELL_CAPABILITY: SandboxCapability = Object.freeze({
   kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux container shell verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
+
+const MAC_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
+  kind: "asrt", platform: "darwin", confidence: "verified", reason: "macOS extension container verified",
+  confines: Object.freeze({ filesystem: true, process: true, network: true }),
+});
+const LINUX_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
+  kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux extension container verified",
+  confines: Object.freeze({ filesystem: true, process: true, network: true }),
+});
+
+function posixHolderRouteProven(platform: "darwin" | "linux"): boolean {
+  return platform === "darwin" ? _macHolderCapability?.state === "ready"
+    : _linuxHolderSupport?.state === "available" && provenLinuxHolderRoute() !== undefined;
+}
+
+export function clearPosixRelayCapability(): void {
+  if (_activeCapability === undefined || !isPosixRelayCapability(_activeCapability)) return;
+  _activeCapability = undefined;
+  _sandboxGeneration += 1;
+  notifySandboxStatusChanged();
+}
 
 export function setContainerShellSubstrate(platform: "darwin" | "linux", support: SandboxContainerShellSupport): void {
   containerShellSubstrates[platform] = Object.freeze({ ...support });
@@ -529,7 +552,10 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
   if (_pluginWorkerConfinementRequestedAtBoot) {
     const active = detectSandboxCapability();
     if (!isPosixRelayCapability(active)) return active;
-    return { kind: "none", platform: active.platform, confidence: "verified", reason: "Extension confinement requires evidence from its holder." };
+    if ((active.platform === "darwin" || active.platform === "linux") && getExtensionHolderReadiness() === "ready") {
+      return active.platform === "darwin" ? MAC_CONTAINER_HOLDER_CAPABILITY : LINUX_CONTAINER_HOLDER_CAPABILITY;
+    }
+    return { kind: "none", platform: active.platform, confidence: "verified", reason: "The extension container route is unavailable." };
   }
   return {
     kind: "none",
@@ -552,7 +578,7 @@ export function getHostShellExecutionPlan(
   // its plan has no substrate (the no-confinement floor), never the wrap. Before the route is on, a hook stays on the
   // existing sandbox.
   const holderHook = posix && consumer === "hook" && isContainerHolderRouteEnabled(process.platform);
-  const holderReady = darwin ? _macHolderCapability?.state === "ready" : _linuxHolderSupport?.state === "available";
+  const holderReady = posix && posixHolderRouteProven(darwin ? "darwin" : "linux");
   const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();
   const mxc = holderHook && !holderReady ? undefined : shellContainer;
   const privacyFailure = getAveHomePrivacyFailure();
@@ -569,7 +595,7 @@ export function getHostShellExecutionPlan(
   const plan = buildHostShellExecutionPlan({
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
-    activeCapability: mxc ?? detectShellSandboxCapability(),
+    activeCapability: mxc ?? (posix && isShellSandboxRequestedAtBoot() ? detectSandboxCapability() : detectShellSandboxCapability()),
     shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt",
     measuredContainerEgress: process.platform === "win32" && _windowsSubstrate?.shells === "mxc"
       ? getWindowsMxcShellEgressMeasurement()?.coverage
@@ -758,7 +784,7 @@ export function resolveReviewerSandboxCapability(
     if (active.kind === "asrt") {
       return {
         ...active,
-        reason: `plugin worker '${pluginId}/${workerId}' ASRT-wrapped — ${active.reason}`,
+        reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "is wrapped"} — ${active.reason}`,
       };
     }
   }
@@ -766,7 +792,8 @@ export function resolveReviewerSandboxCapability(
   if (
     source === "plugin" &&
     pluginId !== undefined &&
-    isPluginChildConfined(pluginId)
+    isPluginChildConfined(pluginId) &&
+    !isPosixRelayCapability(detectSandboxCapability())
   ) {
     const active = detectMarkedExtensionCapability();
     if (active.kind === "asrt") {
@@ -782,7 +809,7 @@ export function resolveReviewerSandboxCapability(
     if (active.kind === "asrt") {
       return {
         ...active,
-        reason: `external MCP stdio worker '${mcpServerId}' ASRT-wrapped — ${active.reason}`,
+        reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "is wrapped"} — ${active.reason}`,
       };
     }
   }

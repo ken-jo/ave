@@ -115,6 +115,7 @@ beforeEach(() => {
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   setProcessPlatform("linux");
   h.holderRoute = true;
+  h.initialize.mockReset().mockResolvedValue({ isCurrent: () => true });
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
   h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
