@@ -29,9 +29,21 @@ export function provenMacHolderRoute(options: { readonly ask?: EgressRelayAsk; r
   const base = realpathSync.native(mkdtempSync(join("/private/tmp", "ave-holder-route-")));
   vi.stubEnv("AVE_TEST_SANDBOX_BASE", base);
   const cache = currentMxcRuntimeHost().cacheHome;
-  establishMxcRuntimeRoot();
-  startEgressRelayService({ ask: options.ask ?? (async () => false) });
-  __setProvenSeatbeltHolderRouteForTest({ helper: verifyHolderSweepHelper(resolve("resources")), launchers: measureSeatbeltHolderLaunchers() });
+  // The checks that can refuse come before the relay starts. A refused fixture leaves no relay, runtime root or base
+  // behind, or the next case's own start finds this one's relay still running.
+  let helper: ReturnType<typeof verifyHolderSweepHelper>;
+  let launchers: ReturnType<typeof measureSeatbeltHolderLaunchers>;
+  try {
+    establishMxcRuntimeRoot();
+    helper = verifyHolderSweepHelper(resolve("resources"));
+    launchers = measureSeatbeltHolderLaunchers();
+    startEgressRelayService({ ask: options.ask ?? (async () => false) });
+  } catch (error) {
+    _forgetMxcRuntimeRootForTest(cache);
+    rmSync(base, { recursive: true, force: true });
+    throw error;
+  }
+  __setProvenSeatbeltHolderRouteForTest({ helper, launchers });
   setMacHolderCapability({ state: "ready" });
   if (options.extensions !== false) {
     setMacExtensionPlan({ platform: "darwin", requestedBackend: "mxc", selectedBackend: "mxc", readiness: "ready", reason: "ready", egressIdentity: "shared" });

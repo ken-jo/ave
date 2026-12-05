@@ -34,26 +34,34 @@ export async function provenLinuxHolderRouteFixture(
   const base = realpathSync.native(mkdtempSync(join("/tmp", "ave-holder-route-")));
   vi.stubEnv("AVE_TEST_SANDBOX_BASE", base);
   const cache = currentMxcRuntimeHost().cacheHome;
-  establishMxcRuntimeRoot();
-  const programs = await requireMxcLinuxShellPrograms({ resourcePath: resolve("resources"), isPackaged: false });
-  const pin = seccompPins[process.arch === "arm64" ? "arm64" : "x64"];
-  startEgressRelayService({ ask: options.ask ?? (async () => false) });
-  setProvenLinuxHolderRoute({
-    programs, helperSha256: pin, captureFolder: establishLinuxCaptureFolder(requireMxcContainerStartRoot(), programs.helper, pin),
-    bwrap: linuxHolderBwrap("/usr/bin/bwrap"),
-  });
-  setLinuxHolderSupport({ state: "available" });
-  if (options.extensions !== false) setPluginWorkerConfinementRequestedAtBoot(true);
   let released: Promise<void> | undefined;
-  return {
-    release: () => released ??= (async () => {
-      await stopEgressRelayService();
-      setProvenLinuxHolderRoute(undefined);
-      setLinuxHolderSupport(undefined);
-      if (options.extensions !== false) setPluginWorkerConfinementRequestedAtBoot(false);
-      _forgetMxcRuntimeRootForTest(cache);
-      rmSync(base, { recursive: true, force: true });
-      releaseHolderTestWorkspace();
-    })(),
-  };
+  let relayStarted = false;
+  const release = () => released ??= (async () => {
+    // A relay this fixture did not start is not its to stop.
+    if (relayStarted) await stopEgressRelayService();
+    setProvenLinuxHolderRoute(undefined);
+    setLinuxHolderSupport(undefined);
+    if (options.extensions !== false) setPluginWorkerConfinementRequestedAtBoot(false);
+    _forgetMxcRuntimeRootForTest(cache);
+    rmSync(base, { recursive: true, force: true });
+    releaseHolderTestWorkspace();
+  })();
+  // A refused fixture is undone before it fails, or the next case's own start finds this one's relay still running.
+  try {
+    establishMxcRuntimeRoot();
+    const programs = await requireMxcLinuxShellPrograms({ resourcePath: resolve("resources"), isPackaged: false });
+    const pin = seccompPins[process.arch === "arm64" ? "arm64" : "x64"];
+    startEgressRelayService({ ask: options.ask ?? (async () => false) });
+    relayStarted = true;
+    setProvenLinuxHolderRoute({
+      programs, helperSha256: pin, captureFolder: establishLinuxCaptureFolder(requireMxcContainerStartRoot(), programs.helper, pin),
+      bwrap: linuxHolderBwrap("/usr/bin/bwrap"),
+    });
+    setLinuxHolderSupport({ state: "available" });
+    if (options.extensions !== false) setPluginWorkerConfinementRequestedAtBoot(true);
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  return { release };
 }
