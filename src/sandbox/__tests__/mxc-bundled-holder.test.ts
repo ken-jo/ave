@@ -3,6 +3,7 @@
 import { win32 as winPath } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIMULATED_MXC_RUNTIME_ROOT, SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
 import { assertSandboxWindowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
 
@@ -378,6 +379,8 @@ describe("bash-incompatible before admission", () => {
 });
 
 describe("executable rule", () => {
+  withSourceHostResources();
+
   it("resolves a PATH program to its canonical .exe and reads only its directory", async () => {
     await spawnMxcBundledHolder(input());
     const spec = lastSpec();
@@ -389,8 +392,6 @@ describe("executable rule", () => {
     ["a relative path", ".\\tool.exe", /is a relative path/u],
     ["a script shim", "npx.cmd", /is not a Windows executable \(\.exe\)/u],
     ["a missing program", "absent", /was not found as a Windows executable/u],
-    // The profile-rooted session case is named so the user can see why an npm global program is refused.
-    ["a workspace executable", "D:\\work\\tool.exe", /open project folder.*%APPDATA%\\npm/u],
     ["an executable in its own writable root", "C:\\ave\\mcp\\fs\\sandbox\\tool.exe", /a folder a contained process can write/u],
   ])("refuses %s with a named admission error", async (_case, command, detail) => {
     const previous = getLocale();
@@ -401,6 +402,19 @@ describe("executable rule", () => {
     expect((refusal as Error).message).toMatch(detail);
     expect((refusal as Error).message.endsWith("(executable-not-admissible)")).toBe(true);
     expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["en", "ko"] as const)("explains the Windows user-folder case in %s", async (locale) => {
+    const previous = getLocale();
+    try {
+      setLocale(locale);
+      await expect(spawnMxcBundledHolder(input({ command: "D:\\work\\tool.exe" }))).rejects.toMatchObject({
+        code: "executable-not-admissible", message: expect.stringContaining(String.raw`%APPDATA%\npm`),
+      });
+      expect(state.spawn).not.toHaveBeenCalled();
+    } finally {
+      setLocale(previous);
+    }
   });
 
   it("refuses an executable inside a live holder's writable root", async () => {

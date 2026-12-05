@@ -619,7 +619,11 @@ function assertExecutableAdmissible(executable: string, ownWriteRoots: readonly 
     ...liveMxcHolderWritableRoots(),
   ];
   const hit = forbidden.find((root) => atOrUnderOnHost(executable, root));
-  if (hit !== undefined) throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableInsideWorkspace", { path: executable }));
+  if (hit !== undefined) {
+    throw new MxcExecutableNotAdmissibleError(windowsHost()
+      ? t("be_wrapBundledCommand.executableInsideWindowsWorkspace", { path: executable })
+      : t("be_wrapBundledCommand.executableInsideWorkspace", { path: executable }));
+  }
 }
 
 /** Two holders writing one workspace cannot both be live. Refuse only that concurrency, never queue it. */
