@@ -50,6 +50,7 @@ export async function runNativePosixShell(input: {
   readonly cwd: string;
   readonly command: string;
   readonly toolUseId?: string;
+  readonly readRoots?: readonly string[];
   readonly writeRoots?: readonly string[];
   readonly environment?: Readonly<Record<string, string>>;
   readonly beforeStart?: () => void;
@@ -72,7 +73,7 @@ export async function runNativePosixShell(input: {
     const home = createSandboxProcessHome();
     lifecycle.defer(home.cleanup);
     const allowWrite = [...(input.writeRoots ?? [input.cwd]), home.path];
-    const reads = getBuiltinShellReadPolicy([input.cwd, ...allowWrite], getPolicyHome(), home.path);
+    const reads = getBuiltinShellReadPolicy([input.cwd, ...allowWrite, ...(input.readRoots ?? [])], getPolicyHome(), home.path, undefined, "mxc");
     const launch = await prepareMxcPosixShellLaunch({
       cwd: input.cwd, commandLine: input.command, egressToken: invocation.token,
       allowWrite, allowRead: reads.allowRead, denyRead: reads.denyRead, floorPierces: reads.floorPierces,

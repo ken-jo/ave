@@ -3,11 +3,10 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
+import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { annotateWithSandboxViolations, cleanupAsrtSandboxAfterCommand, isAsrtSandboxActive, resetAsrtSandbox, wrapToolCommand } from "../asrt-sandbox.js";
-import { openEgressInvocation } from "../egress-invocations.js";
+import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
@@ -46,37 +45,17 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
   }
 
   async function execute(command: string, cwd = root, writeRoots = [root], onPrepared?: () => void): Promise<{ status: number | null; output: string }> {
-    const invocation = openEgressInvocation({ kind: "shell", toolName: "bash", toolUseId: undefined,
-      context: { sessionId: undefined, workspaceRoot: cwd, approvalSurface: "unavailable" } });
-    try {
-      const wrapped = await wrapToolCommand(command, {
-        commandId: invocation.token, denyUnixSockets: true,
-        filesystem: { allowWrite: writeRoots, denyWrite: [] },
-      });
-      onPrepared?.();
-      const result = spawnSync(wrapped.argv[0]!, wrapped.argv.slice(1), {
-        cwd, env: { ...gitEnv, ...wrapped.env }, encoding: "utf8", timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs,
-      });
-      if (result.error) throw result.error;
-      expect(result.status, result.stderr).not.toBeNull();
-      expect(result.status, result.stderr).not.toBe(71);
-      invocation.release();
-      const outcome = await wrapped.cleanupCompleted;
-      expect(outcome?.failure, outcome?.failure).toBeUndefined();
-      const output = await annotateWithSandboxViolations(invocation.token, `${result.stdout}\n${result.stderr}`, command,
-        [...(wrapped.notices ?? []), ...(outcome?.notice ? [outcome.notice] : [])]);
-      return { status: result.status, output };
-    } finally {
-      invocation.release();
-      await cleanupAsrtSandboxAfterCommand();
-    }
+    return await runNativePosixShell({
+      cwd, command, writeRoots, beforeStart: onPrepared,
+      environment: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
   }
 
   beforeEach(async () => {
     previousLocale = getLocale();
     setLocale("en");
     root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-git-operations-")));
-    await initializeRequiredSandbox({ allowedDomains: [] });
+    await initializeRequiredPosixShell({ allowedDomains: [] });
   });
   afterEach(async () => {
     if (isAsrtSandboxActive()) await resetAsrtSandbox();

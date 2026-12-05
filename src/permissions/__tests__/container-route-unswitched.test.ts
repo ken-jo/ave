@@ -169,7 +169,7 @@ describe("container route call sites", () => {
     expect(route).toMatch(/if \(result\.cleanupUnverified[^\n]*\) \{\s*child\.kill\("SIGKILL"\);/u);
   });
 
-  it("limits the route selector to relay startup and holder selection", () => {
+  it("limits the route selector to startup, holder selection and filter proof", () => {
     const definition = "src/shared/container-platform.ts";
     expect(callers(/\bisContainerRouteEnabled\b/u, definition)).toEqual([]);
     expect(callers(/\bisContainerShellRouteEnabled\s*\(/u, definition)).toEqual([
@@ -180,6 +180,7 @@ describe("container route call sites", () => {
       // Row 2 admits a macOS user hook on the proven holder route; the hook plan puts it there only on that route.
       // A `process` plugin launch is refused wherever the holder route runs plugins (owner card 2026-11-28).
       .toEqual(["src/boot/steps/sandbox-init.ts", "src/permissions/asrt-sandbox.ts", "src/permissions/confined-child.ts",
-        "src/permissions/sandbox-capability.ts", "src/plugins/isolation/out-of-process-plugin.ts", "src/sandbox/wrap-bundled-command.ts"]);
+        "src/permissions/mxc-linux.ts", "src/permissions/sandbox-capability.ts",
+        "src/plugins/isolation/out-of-process-plugin.ts", "src/sandbox/wrap-bundled-command.ts"]);
   });
 });
