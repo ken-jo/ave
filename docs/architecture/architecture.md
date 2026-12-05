@@ -3830,10 +3830,26 @@ proxy socket, a Unix socket file Ave main holds. The proxy variables name that
 port. The helper makes itself non-dumpable before it forwards, so a holder
 cannot reach the unfiltered bridge even at `ptrace_scope` 0, and the holder's
 own process gets the Unix-socket filter. The socket lives in a private per-run
-directory under a short system temporary path, independent of the account's
-cache path. The sandbox masks the parent and each holder mounts only its own
-socket. The canary also mounts its Unix-socket probe from a short path. Failure
-to establish or bind a canary socket reports `holder-socket-unavailable`.
+directory inside the account's socket directory: one fixed name under the
+verified system temporary directory, independent of the account's cache path.
+The name is a function of that directory and the account alone, so every Ave
+process of the account names the same path on its read floor. Each Linux
+container start establishes the directory before its rows are ranked, and the
+rendered request is refused unless it masks the directory wherever the container
+can see the temporary directory. Each holder mounts only its own socket file.
+There is no second name: when another entry holds the name, container starts and
+socket placement refuse. The directory is never removed. A process that finds it
+replaced places no further socket there, because containers it started earlier
+mask the original. The canary also mounts its Unix-socket probe from this
+directory. Failure to establish it or bind a canary socket reports
+`shell-socket-unavailable` or `holder-socket-unavailable`.
+
+**Known limit.** A mask belongs to the directory that existed when the
+container started. If root or the account itself removes the socket directory
+while containers run, and another Ave process then creates it again and places a
+socket there, those earlier containers are not masked from the new directory.
+The Unix-socket filter still applies to them. Ave refreshes the directory's
+times at each container start so that an age-based cleaner treats it as in use.
 
 **Verified.** The ready byte arrives after the filters are in place; the
 resident set is read then: outer bwrap, inner bwrap, the launcher's `sh -c` where

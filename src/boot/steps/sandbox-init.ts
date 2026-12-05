@@ -422,6 +422,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             } catch (error) {
               log.warn("boot: container runtime root unavailable: %s", errorMessage(error));
             }
+            await establishLinuxSocketDirectory();
           }
           if (process.platform === "darwin" && shellRequested && isContainerShellRouteEnabled("darwin")) {
             const [{ detectHostMxcMacShellSupport }, { setContainerShellSubstrate }, { getHostResources }] = await Promise.all([
@@ -721,6 +722,21 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   }
 }
 
+/**
+ * Linux only: the directory every Unix socket of this account lives under is on the read floor, and a wrap built while
+ * it was absent carries no deny for it, so boot establishes it before the first wrap and before either canary. A name
+ * that cannot be established refuses container starts and socket placement by name; boot goes on.
+ */
+async function establishLinuxSocketDirectory(): Promise<void> {
+  if (process.platform !== "linux") return;
+  const { requireLinuxSocketNamespace } = await import("../../permissions/mxc-runtime-root.js");
+  try {
+    requireLinuxSocketNamespace();
+  } catch (error) {
+    log.warn("boot: socket directory unavailable: %s", errorMessage(error));
+  }
+}
+
 async function recordLinuxShellSupport(startupSignal?: AbortSignal) {
   const [
     { detectHostMxcLinuxShellSupport },
@@ -745,6 +761,7 @@ async function recordLinuxShellSupport(startupSignal?: AbortSignal) {
   } catch (error) {
     log.warn("boot: container runtime root unavailable: %s", errorMessage(error));
   }
+  await establishLinuxSocketDirectory();
   // Each failure under its own name (review #758 P3-3): a sweep or orphan stop that failed is not a missing root.
   if (runtimeRoot) {
     try {

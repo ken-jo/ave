@@ -44,6 +44,7 @@ import {
   buildPerCommandSandboxCustomConfig, buildSandboxConfig, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
   resetAsrtSandbox,
 } from "../asrt-sandbox.js";
+import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 
 const HOST = process.platform;
 /** Host platforms with a recorded file. A host outside this list has nothing to compare with yet. */
@@ -90,6 +91,8 @@ function hostRoots(): [string, string][] {
     [realpathSync(join(process.cwd(), "node_modules")), "<REPO>/node_modules"],
     // The per-worker directory the test setup hands out; the container runtime cache hangs off it under test.
     ...(process.env.AVE_TEST_SANDBOX_BASE ? [[process.env.AVE_TEST_SANDBOX_BASE, "<TEST_SANDBOX>"] as [string, string]] : []),
+    // The account's socket directory on the Linux floor: its name carries the user id and the system temp directory.
+    ...linuxPrivateSocketRoots().map((path): [string, string] => [path, "<SOCKET_DIRECTORY>"]),
     [tmpdir(), "<TMP>"],
     [homedir(), "<HOST_HOME>"],
   ];

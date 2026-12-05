@@ -32,7 +32,9 @@ import { startMxcLinuxShell } from "../../sandbox/linux-container-shell.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
 import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
-import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot } from "../mxc-runtime-root.js";
+import {
+  _forgetMxcRuntimeRootForTest, createLinuxPrivateSockets, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot,
+} from "../mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
   setActiveSandboxCapability, setContainerShellSubstrate, setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
@@ -415,6 +417,32 @@ print('socket-controls')
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toBe("socket-controls\n");
     expect(connections).toBe(0);
+  });
+
+  it("SN-N1 hides the account's socket directory, another holder's files included, from a shell that reads the temporary directory", async () => {
+    // Another holder's per-run directory, with a benign file beside its sockets to measure visibility.
+    const other = createLinuxPrivateSockets();
+    const sibling = join(dirname(other.proxyPath), "sibling");
+    const socketDirectory = dirname(dirname(other.proxyPath));
+    // Control: a file in the same temporary directory, outside the socket directory, is read by the same shell.
+    const control = join(root, "temp-control");
+    writeFileSync(sibling, "socket-directory-content");
+    writeFileSync(control, "temp-control\n");
+    try {
+      const { launch } = await prepare([
+        "set -e",
+        `/bin/cat ${quote(control)}`,
+        `if /bin/cat ${quote(sibling)} 2>/dev/null; then exit 21; fi`,
+        `if [ -n "$(/bin/ls -A ${quote(socketDirectory)} 2>/dev/null)" ]; then exit 22; fi`,
+        `if [ -e ${quote(other.proxyPath)} ] || [ -e ${quote(dirname(other.proxyPath))} ]; then exit 23; fi`,
+      ].join("\n"));
+      const result = await run(launch);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe("temp-control\n");
+    } finally {
+      rmSync(sibling, { force: true });
+      other.remove();
+    }
   });
 
   it("refuses raw IP that an unconfined process delivers to the host's own addresses, over TCP, UDP and IPv6", async () => {

@@ -40,7 +40,10 @@ import {
 } from "./mxc-linux-raw-ip.js";
 import filterPins from "./mxc-linux-seccomp-pins.json" with { type: "json" };
 import { atOrUnder, canonicalPath, posixPolicyLookups, rankPosixContainerRows, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
-import { canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
+import {
+  canonicalWhereItExists, createLinuxPrivateSockets, LinuxPrivateSocketError, linuxPrivateSocketRoots, requireLinuxSocketNamespace,
+  requireMxcContainerStartRoot,
+} from "./mxc-runtime-root.js";
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
 import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
@@ -294,6 +297,25 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
  * deny, the filter helper's folder as a read-only row that no deny covers, the 400-row cap, and the environment
  * without proxy variables.
  */
+/**
+ * Every Linux container request is rendered through here, so this is where the account's socket namespace is proved
+ * masked in the rows the launcher will mount: a container that can see the folder holding the namespace carries a deny
+ * for the namespace itself, and no row opens anything inside it. A deny for an absent path is never rendered, and a
+ * holder ranks rows captured earlier, so the check reads the ranked rows, not the model. The one path a request adds
+ * inside the namespace is its own socket file, which the request builders add after this check.
+ */
+function assertSocketNamespaceMasked(grants: PosixFilesystemGrants): void {
+  for (const namespace of linuxPrivateSocketRoots()) {
+    const rows = [...grants.readwrite, ...grants.readonly];
+    const inside = rows.find(row => row !== namespace && atOrUnder(row, namespace, false));
+    if (inside !== undefined) throw new LinuxPrivateSocketError(`A container row opens the account's socket directory: ${inside}`);
+    const reaching = Math.max(-1, ...rows.filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
+    if (reaching < 0) continue;
+    const masking = Math.max(-1, ...grants.denied.filter(row => atOrUnder(namespace, row, false)).map(row => row.length));
+    if (masking <= reaching) throw new LinuxPrivateSocketError("A container that can see the account's socket directory does not mask it");
+  }
+}
+
 function bubblewrapRequestCore(input: {
   readonly grants: PosixFilesystemGrants;
   readonly lookups: PosixPolicyLookups;
@@ -315,6 +337,7 @@ function bubblewrapRequestCore(input: {
     throw new Error("Container filter helper is covered by a filesystem deny");
   }
   const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...input.extraReadonly ?? []])];
+  assertSocketNamespaceMasked(grants);
   if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400) {
     throw new Error("Container grant limit exceeded by the filter helper");
   }
@@ -391,13 +414,17 @@ export function buildBubblewrapHolderRequest(input: {
   readonly env: Readonly<Record<string, string>>;
   readonly proxySocket: string | "offline";
   readonly helper: string;
+  /** The canary's own probe socket: a file this request mounts beside its ranked rows. */
+  readonly extraReadonly?: readonly string[];
 }) {
   if (input.argv.length === 0) throw new Error("Linux holder needs a program to run");
   // An environment that selects startup files, imports functions or steers the loader refuses by name.
   assertContainedHolderEnvironment(input.env);
   const online = input.proxySocket !== "offline";
   if (online && !posix.isAbsolute(input.proxySocket)) throw new Error("Linux holder proxy socket must be an absolute path");
-  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({ ...input, ...(online ? { extraReadonly: [input.proxySocket] } : {}) });
+  const { cwd, helper, readonlyPaths, env } = bubblewrapRequestCore({
+    ...input, extraReadonly: [...(online ? [input.proxySocket] : []), ...input.extraReadonly ?? []],
+  });
   const proxyUrl = `http://127.0.0.1:${LINUX_HOLDER_BRIDGE_PORT}`;
   const proxyWords = online ? [
     "--proxy-bridge", String(LINUX_HOLDER_BRIDGE_PORT), input.proxySocket,
@@ -453,6 +480,10 @@ export function linuxContainerPolicyModel(input: {
   const userDenyRead = input.userDenyRead;
   const protectedFloor = getProtectedReadDenyFloor().filter(path => !userDenyRead.includes(path));
   const runtimeRoot = requireMxcContainerStartRoot();
+  // Established before the rows are ranked: the mask is rendered only for a directory that exists, and a name held by
+  // another entry refuses the start. On the protected floor, where no nested grant re-opens it.
+  const socketNamespace = requireLinuxSocketNamespace();
+  if (!protectedFloor.includes(socketNamespace) && !userDenyRead.includes(socketNamespace)) protectedFloor.push(socketNamespace);
   const denyRead = input.denyRead.includes(runtimeRoot) ? input.denyRead : [...input.denyRead, runtimeRoot];
   return buildPolicyModel({
     floors: [
@@ -918,8 +949,8 @@ async function runLinuxHolderCanary(
       const env = { HOME: working, TMPDIR: working, PATH: "/usr/sbin:/usr/bin:/sbin:/bin" };
       const launch = async (argv: readonly [string, ...string[]], proxySocket: string, leg: "online" | "offline") => {
         const request = buildBubblewrapHolderRequest({
-          grants: { ...hold.grants, readonly: [...hold.grants.readonly, endpoints.probePath] },
-          lookups, argv, cwd: working, env, proxySocket, helper: route.programs.helper,
+          grants: hold.grants, lookups, argv, cwd: working, env, proxySocket, helper: route.programs.helper,
+          extraReadonly: [endpoints.probePath],
         });
         const requestPath = posix.join(scratch, `${leg}-request.json`);
         const bytes = Buffer.from(JSON.stringify(request));

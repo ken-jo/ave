@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
-  type BigIntStats, type Stats,
+  chmodSync, closeSync, constants as fsConstants, fstatSync, futimesSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
+  rmdirSync, unlinkSync, writeFileSync, type BigIntStats, type Stats,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { posix as posixPath, win32 as winPath } from "node:path";
@@ -677,23 +677,101 @@ const SOCKET_PATH_MAX_BYTES: Partial<Record<NodeJS.Platform, number>> = { darwin
 
 export class LinuxPrivateSocketError extends Error {}
 
-let linuxPrivateSocketParent: string | undefined;
+const socketNamespaceName = (uid: number): string => `ave-holder-sockets-${uid}`;
 
-function isHeldSocketParent(path: string, uid: number): boolean {
-  const entry = lstatSync(path, { throwIfNoEntry: false });
-  return entry !== undefined && privateTo(entry, uid);
+/**
+ * The account's socket namespace as the Linux read floor names it: one fixed directory name under the system temporary
+ * directory, a function of that directory and the effective user alone. It holds no process state, so every Ave process
+ * of the account names the same path at any time, whether or not the directory exists. Never throws.
+ */
+export function linuxPrivateSocketRoots(): string[] {
+  const uid = process.geteuid?.();
+  if (uid === undefined) return [];
+  let base = "/tmp";
+  try { base = realpathSync.native(base); } catch { /* As spelled: a deny on a path nothing can be created under costs nothing. */ }
+  return [posixPath.join(base, socketNamespaceName(uid))];
 }
 
-/** The Linux sandbox read floor masks the verified parent, including when its name was randomized. */
-export function linuxPrivateSocketRoots(): string[] {
-  const parent = linuxPrivateSocketParent;
-  const uid = process.geteuid?.();
-  if (parent === undefined || uid === undefined) return [];
-  try {
-    return isHeldSocketParent(parent, uid) ? [parent] : [];
-  } catch {
-    return [];
+/** The namespace this process established first, held open: an open directory's inode is never handed to another
+ * entry, so the device and inode tell a replaced directory from the original for as long as this process runs. */
+let socketNamespace: { readonly path: string; readonly fd: number } | undefined;
+
+const SOCKET_NAMESPACE_CLAIM_ATTEMPTS = 3;
+
+/** Create the directory, or inspect the entry holding its name. An entry that disappears between the two is claimed again. */
+function claimSocketNamespace(path: string): Stats {
+  for (let attempt = 0; attempt < SOCKET_NAMESPACE_CLAIM_ATTEMPTS; attempt += 1) {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new Error("The account's socket directory could not be created", { cause: error });
+    }
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry !== undefined) return entry;
   }
+  throw new Error("The account's socket directory name kept disappearing while it was claimed");
+}
+
+const sameDirectory = (fd: number, path: string): boolean => {
+  const held = fstatSync(fd, { bigint: true });
+  const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return named?.isDirectory() === true && named.dev === held.dev && named.ino === held.ino;
+};
+
+/**
+ * The account's socket namespace as it stands now. `held` is false once the name no longer holds the directory this
+ * process established first: containers it started earlier mask that one, not its replacement.
+ */
+function establishLinuxSocketNamespace(): { readonly path: string; readonly held: boolean } {
+  try {
+    const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
+    let base: string;
+    try {
+      base = realpathSync.native("/tmp");
+      assertAncestorsHeld(base, 0);
+    } catch (cause) {
+      throw new LinuxPrivateSocketError("The system temporary directory could not be verified", { cause });
+    }
+    const path = posixPath.join(base, socketNamespaceName(uid));
+    if (!privateTo(claimSocketNamespace(path), uid)) {
+      throw new LinuxPrivateSocketError("The account's socket directory name is held by an entry that is not this account's private directory");
+    }
+    if (socketNamespace === undefined) {
+      const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+      try {
+        if (!privateTo(fstatSync(fd), uid) || !sameDirectory(fd, path)) {
+          throw new LinuxPrivateSocketError("The account's socket directory changed while it was claimed");
+        }
+      } catch (error) {
+        closeSync(fd);
+        throw error;
+      }
+      socketNamespace = { path, fd };
+    }
+    const held = socketNamespace.path === path && sameDirectory(socketNamespace.fd, path);
+    if (held) {
+      // An age-based temp cleaner reads these times: a directory in use is not an idle one. Best effort: the directory
+      // is established either way.
+      const now = new Date();
+      try { futimesSync(socketNamespace.fd, now, now); } catch (error) {
+        log.warn("The account's socket directory times could not be refreshed: %s", String(error));
+      }
+    }
+    return { path, held };
+  } catch (cause) {
+    if (cause instanceof LinuxPrivateSocketError) throw cause;
+    throw new LinuxPrivateSocketError("The account's socket directory could not be established", { cause });
+  }
+}
+
+/**
+ * Establish the account's socket namespace and return its path: the one directory every Unix socket of this account
+ * lives under, and the one every Linux container masks. Every container start comes here before its rows are ranked,
+ * so no container starts while the name is absent or held by another entry. There is no second name: an entry of
+ * another account, a file or a link there refuses by name. The directory is never removed.
+ */
+export function requireLinuxSocketNamespace(): string {
+  return establishLinuxSocketNamespace().path;
 }
 
 function removeSocketDirectory(path: string): void {
@@ -702,70 +780,50 @@ function removeSocketDirectory(path: string): void {
   }
 }
 
-function makePrivateSocketDirectory(prefix: string, uid: number): { path: string; entry: Stats } {
+function makePrivateSocketDirectory(prefix: string, uid: number): string {
   const path = mkdtempSync(prefix);
   try {
     const entry = lstatSync(path);
     if (!privateTo(entry, uid) || (entry.mode & 0o777) !== 0o700) {
       throw new Error("A new socket directory is not a private 0700 directory of this account");
     }
-    return { path, entry };
+    return path;
   } catch (error) {
     removeSocketDirectory(path);
     throw error;
   }
 }
 
-function selectLinuxSocketParent(base: string, uid: number): string {
-  const current = linuxPrivateSocketParent;
-  if (current !== undefined && posixPath.dirname(current) === base && isHeldSocketParent(current, uid)) return current;
-
-  const preferred = posixPath.join(base, `ave-holder-sockets-${uid}`);
-  const entry = inspectOrCreatePrivateDirectory(preferred, "Socket parent");
-  if (privateTo(entry, uid)) return preferred;
-  if (entry.isDirectory() && !entry.isSymbolicLink() && entry.uid === uid) {
-    throw new Error("The account's socket parent is open to other accounts");
-  }
-
-  // Keep one verified parent for this process so later runs share the same sandbox read floor.
-  const alternate = makePrivateSocketDirectory(`${preferred}-`, uid);
-  process.once("exit", () => {
-    try {
-      const current = lstatSync(alternate.path, { throwIfNoEntry: false });
-      if (current?.dev === alternate.entry.dev && current.ino === alternate.entry.ino) removeSocketDirectory(alternate.path);
-    } catch (error) {
-      log.warn("The alternate socket parent could not be removed: %s", String(error));
-    }
-  });
-  return alternate.path;
-}
-
-/** A private per-run directory for pathname sockets. The fixed system temp base keeps addresses independent of
- * cache paths and TMPDIR. Requests and other staged files belong in the container runtime root. */
+/** A private per-run directory for pathname sockets inside the account's socket namespace. The fixed system temp base
+ * keeps addresses independent of cache paths and TMPDIR. Requests and other staged files belong in the container
+ * runtime root. `remove` takes the per-run directory alone: the namespace stays for the containers that mask it. */
 export function createLinuxPrivateSockets() {
   try {
     const uid = posixUid({ platform: process.platform, uid: process.geteuid?.() });
-    let temporary: string;
-    try {
-      temporary = realpathSync.native("/tmp");
-      assertAncestorsHeld(temporary, 0);
-    } catch (cause) {
-      throw new LinuxPrivateSocketError("The system temporary directory could not be verified", { cause });
-    }
-    const parent = selectLinuxSocketParent(temporary, uid);
-    linuxPrivateSocketParent = parent;
-    const { path: directory } = makePrivateSocketDirectory(posixPath.join(parent, "h-"), uid);
-    const proxyPath = posixPath.join(directory, "proxy.sock");
-    const probePath = posixPath.join(directory, "probe.sock");
-    const limit = SOCKET_PATH_MAX_BYTES[process.platform];
-    if (limit === undefined || Buffer.byteLength(proxyPath) > limit || Buffer.byteLength(probePath) > limit) {
-      removeSocketDirectory(directory);
-      throw new Error(`Private socket paths exceed the ${limit}-byte address limit`);
-    }
-    return {
-      proxyPath, probePath,
-      remove: () => removeSocketDirectory(directory),
+    // A replaced namespace takes no socket from this process again: containers it started earlier mask the original.
+    const requireHeld = (): string => {
+      const { path, held } = establishLinuxSocketNamespace();
+      if (!held) throw new LinuxPrivateSocketError("The account's socket directory was replaced after this process first used it");
+      return path;
     };
+    const directory = makePrivateSocketDirectory(posixPath.join(requireHeld(), "h-"), uid);
+    try {
+      // The per-run directory was made by name: the name must still be the directory this process holds.
+      requireHeld();
+      const proxyPath = posixPath.join(directory, "proxy.sock");
+      const probePath = posixPath.join(directory, "probe.sock");
+      const limit = SOCKET_PATH_MAX_BYTES[process.platform];
+      if (limit === undefined || Buffer.byteLength(proxyPath) > limit || Buffer.byteLength(probePath) > limit) {
+        throw new Error(`Private socket paths exceed the ${limit}-byte address limit`);
+      }
+      return {
+        proxyPath, probePath,
+        remove: () => removeSocketDirectory(directory),
+      };
+    } catch (error) {
+      try { removeSocketDirectory(directory); } catch { /* Under a replaced namespace the directory is no longer this process's to find. */ }
+      throw error;
+    }
   } catch (cause) {
     if (cause instanceof LinuxPrivateSocketError) throw cause;
     throw new LinuxPrivateSocketError("The private socket directory could not be established", { cause });

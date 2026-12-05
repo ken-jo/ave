@@ -74,7 +74,7 @@ describe("Linux container shell boot proof", () => {
 it("keeps the Linux request bytes stable and requires the nearest cwd row to allow it", () => {
   const lookups = { ...posixPolicyLookups("/home/example", false), exists: () => true, canonical: (path: string) => path };
   const input = {
-    grants: { readwrite: ["/work", "/work/.ave"], readonly: ["/usr", "/tmp"], denied: ["/work/.ave/hooks"],
+    grants: { readwrite: ["/work", "/work/.ave"], readonly: ["/usr", "/opt"], denied: ["/work/.ave/hooks"],
       chainFolders: [], ungrantedDenies: [] },
     lookups, cwd: "/work", commandLine: "printf '%s' control", timeoutMs: 3000,
     env: { HOME: "/work/sandbox-home", TMPDIR: "/work/sandbox-home/temp", PATH: "/usr/bin", HTTPS_PROXY: "discard", NO_PROXY: "discard" },

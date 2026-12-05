@@ -29,7 +29,9 @@ import { isHostGitWorkspaceAvailable, spawnHostGitIfWorkspaceFree } from "../../
 import { setWatchedPlaceholderOccupant, sweepWatchedRows } from "../windows-watched-rows.js";
 import { provenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
-import { currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
+import {
+  createLinuxPrivateSockets, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest,
+} from "../mxc-runtime-root.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../sandbox-home-registry.js";
 import { spawnMxcBundledHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
@@ -1152,8 +1154,14 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
 
     // Design 10.4 N8, the allowed half (review #764 P2-4), twin of seatbelt-holder-boundary's N8/N9: after the flip all
     // Linux extension egress is holder -> its bridge -> proxy socket -> relay, so an allowed host must work end to end.
+    // SN-N2 rides on it: the holder's own socket file is mounted inside the masked socket directory, so the bridge
+    // working proves that mount, while another holder's per-run directory beside it stays out of sight.
     it("N8: a holder reaches an allowed host through its bridge and the relay's ask, and the upstream sees the request", async () => {
       const { createServer: createHttpServer } = await import("node:http");
+      const other = createLinuxPrivateSockets();
+      const otherRun = posix.dirname(other.proxyPath);
+      const sibling = join(otherRun, "sibling");
+      writeFileSync(sibling, "socket-directory-content");
       const hits: string[] = [];
       const upstream = createHttpServer((req, res) => { hits.push(req.url ?? ""); res.end("n8-upstream"); });
       const upstreamPort = await new Promise<number>(done => upstream.listen(0, "127.0.0.1", () => done((upstream.address() as { port: number }).port)));
@@ -1168,7 +1176,8 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstreamPort, resolvesNames: true }] }),
       });
       try {
-        const get = `port=\${HTTP_PROXY##*:}; exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 9
+        const get = `if [ -e '${otherRun}' ] || /bin/cat '${sibling}' 2>/dev/null; then echo socket-directory-visible; exit 21; fi
+          port=\${HTTP_PROXY##*:}; exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 9
           printf 'GET http://allowed-n8.example:${upstreamPort + 1}/ok HTTP/1.1\\r\\nHost: allowed-n8.example:${upstreamPort + 1}\\r\\nConnection: close\\r\\n\\r\\n' >&3
           /bin/cat <&3`;
         const holder = await bundledHolder("", { command: "/bin/bash", args: ["-c", get],
@@ -1181,6 +1190,8 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         expect(asked.map(entry => `${entry.host}:${entry.phase}`)).toEqual(["allowed-n8.example:name", "allowed-n8.example:resolved"]);
         for (const entry of asked) expect(JSON.parse(entry.owner)).toMatchObject({ role: "mcp-server", instanceId: "n8-allowed" });
       } finally {
+        rmSync(sibling, { force: true });
+        other.remove();
         upstream.close();
         await stopEgressRelayService();
         startEgressRelayService({ ask: async () => false });
