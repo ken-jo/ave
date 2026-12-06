@@ -10,7 +10,7 @@ import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catal
 import { readJudgeSettings, readJudgeStoredModels, setJudgeSettingsPersist, type JudgeSettingsWriteReceipt } from "../../permissions/permission-settings-store.js";
 import { systemSubagentModelOptions } from "../../engine/system-subagent-route.js";
 import { sameSystemSubagentModel } from "../../shared/system-subagent-model.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import type { AppSettings } from "../../data/settings-store.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
@@ -76,17 +76,11 @@ function activeChatModelLabel(llm: AppSettings["llm"] | undefined): string | nul
 export function registerPermissionJudgeHandlers(deps: IpcDeps): void {
   const saveJudgeSettings = createSerialQueue();
   ipcMain.handle(PERMISSIONS.judgeGet, async (event): Promise<PermissionJudgeReadResult> => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(PERMISSIONS.judgeGet);
-      return { ...UNAUTHORIZED_FRAME, ok: false };
-    }
+    if (!admitHostRendererSender(event, PERMISSIONS.judgeGet)) return { ...UNAUTHORIZED_FRAME, ok: false };
     return { ok: true, ...(await snapshot(deps)) };
   });
   ipcMain.handle(PERMISSIONS.judgeSet, async (event, payload: unknown): Promise<PermissionJudgeWriteResult> => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(PERMISSIONS.judgeSet);
-      return { ...UNAUTHORIZED_FRAME, ok: false };
-    }
+    if (!admitHostRendererSender(event, PERMISSIONS.judgeSet)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     return saveJudgeSettings(async (): Promise<PermissionJudgeWriteResult> => {
       const rewireReviewerAgent = deps.rewireReviewerAgent;

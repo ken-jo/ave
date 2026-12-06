@@ -1,7 +1,7 @@
 // Browser bindings require a host renderer and a guest attached to that sender's own main window.
 import { ipcMain, webContents, type WebContents } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { validateHostRendererSender, auditUnauthorized } from "../gated.js";
+import { validateHostRendererSender, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { sendToWindow } from "../safe-send.js";
 import { createLogger } from "../../lib/logger.js";
 import { getMainWindows, getPrimaryMainWindow, mainWindowForContents } from "../../main/app-state.js";
@@ -113,10 +113,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.nativeSurface, (event, payload: unknown): Promise<BrowserNativeSurfaceResult> | BrowserNativeSurfaceResult => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.browser.nativeSurface);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(event, CHANNELS.browser.nativeSurface)) return { ok: false, error: "unauthorized-frame" };
     const owner = mainWindowForContents(event.sender);
     const request = parseBrowserNativeSurfaceRequest(payload);
     if (!owner || !request) return { ok: false, error: "bad-request" };
@@ -159,10 +156,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.bindTab, (e, payload: unknown): BrowserTabBindResult | Promise<BrowserTabBindResult> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.bindTab);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.bindTab)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     const record = (payload ?? {}) as { tabId?: unknown; webContentsId?: unknown; requestId?: unknown; parked?: unknown };
     const tabId = asTabId(record.tabId);
@@ -187,10 +181,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.completeFocus, (e, payload: unknown): { ok: boolean } => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.completeFocus);
-      return { ok: false };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.completeFocus)) return { ok: false };
     const win = mainWindowForContents(e.sender);
     const record = payload as { requestId?: unknown; restored?: unknown } | null;
     if (!win || typeof record?.requestId !== "string" || typeof record.restored !== "boolean") return { ok: false };
@@ -198,10 +189,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.refuseTabOp, (e, payload: unknown): { ok: boolean } => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.refuseTabOp);
-      return { ok: false };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.refuseTabOp)) return { ok: false };
     const win = mainWindowForContents(e.sender);
     const requestId = (payload as { requestId?: unknown } | null)?.requestId;
     if (!win || typeof requestId !== "string" || requestId.length === 0) return { ok: false };
@@ -209,10 +197,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.stop, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.stop);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.stop)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     const tabId = asTabId((payload as { [K in keyof BrowserTabStopRequest]?: unknown } | null)?.tabId);
     if (!win || tabId === null) return { ok: false, error: "bad-request" };
@@ -220,10 +205,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.pause, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.pause);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.pause)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     const tabId = asTabId((payload as { tabId?: unknown } | null)?.tabId);
     if (!win || tabId === null) return { ok: false, error: "bad-request" };
@@ -231,10 +213,7 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.resume, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.resume);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.resume)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     const tabId = asTabId((payload as { tabId?: unknown } | null)?.tabId);
     if (!win || tabId === null) return { ok: false, error: "bad-request" };
@@ -242,30 +221,21 @@ export function registerBrowserHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.browser.getState, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.getState);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.getState)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     if (!win || payload !== undefined) return { ok: false, error: "bad-request" };
     return browserTabRegistry.controlState(win.id);
   });
 
   ipcMain.handle(CHANNELS.browser.getSessionBindings, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.browser.getSessionBindings);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.browser.getSessionBindings)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     if (!win || payload !== undefined) return { ok: false, error: "bad-request" };
     return browserTabRegistry.sessionBindingsState(win.id);
   });
 
   ipcMain.handle(CHANNELS.surface.setActive, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.surface.setActive);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.surface.setActive)) return { ok: false, error: "unauthorized-frame" };
     const win = mainWindowForContents(e.sender);
     const surface = parseActiveSurface(payload);
     if (!win || surface === undefined) return { ok: false, error: "bad-request" };

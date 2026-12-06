@@ -1,6 +1,6 @@
 // Require a session id; task reads and clears must not choose among a window's conversations.
 import { ipcMain } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { fanOutToAllWindows } from "../window-fanout.js";
@@ -17,10 +17,7 @@ export function registerSessionTasksHandlers(deps: IpcDeps): void {
   const { sessionTasksStore, getMainWindow } = deps;
 
   ipcMain.handle(CHANNELS.sessionTasks.list, (e, sessionId: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.sessionTasks.list);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.sessionTasks.list)) return UNAUTHORIZED_FRAME;
     const sid = namedSession(sessionId);
     if (sid === null) {
       log.warn("session-tasks list without a session id");
@@ -30,10 +27,7 @@ export function registerSessionTasksHandlers(deps: IpcDeps): void {
     return sessionTasksStore.list(sid);
   });
   ipcMain.handle(CHANNELS.sessionTasks.clear, async (e, sessionId: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.sessionTasks.clear);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.sessionTasks.clear)) return UNAUTHORIZED_FRAME;
     const sid = namedSession(sessionId);
     if (sid === null) {
       log.warn("session-tasks clear without a session id");

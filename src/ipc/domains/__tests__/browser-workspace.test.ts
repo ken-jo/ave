@@ -10,7 +10,7 @@ const { handlers, authorize, mainWindow, send, changed } = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({ ipcMain: { handle: (channel: string, callback: (event: unknown, payload?: unknown) => Promise<unknown>) => handlers.set(channel, callback) } }));
 vi.mock("../../../contract/app-contract.js", () => ({ CHANNELS: { browserWorkspace: Object.fromEntries(["getState", "setBookmark", "clearHistory", "setSitePermission", "find", "stopFind", "zoom", "preview", "capture", "retryLoad", "stopLoad", "load", "answerPrompt", "userNavigation", "showDownload", "cancelDownload", "clearData", "clearSiteData", "deleteHistory", "agentSiteGrant", "revokeAgentSiteGrant", "setPageShortcuts", "changed", "openTab", "findResult", "pageShortcut"].map((key) => [key, `workspace:${key}`])) } }));
-vi.mock("../../gated.js", () => ({ validateHostRendererSender: authorize, auditUnauthorized: vi.fn() }));
+vi.mock("../../gated.js", () => ({ validateHostRendererSender: authorize, admitHostRendererSender: () => authorize(), auditUnauthorized: vi.fn() }));
 vi.mock("../../../main/app-state.js", () => ({ mainWindowForContents: mainWindow, getMainWindows: () => [{ id: 1 }, { id: 2 }] }));
 vi.mock("../../safe-send.js", () => ({ sendToWindow: send }));
 import { registerBrowserWorkspaceHandlers } from "../browser-workspace.js";

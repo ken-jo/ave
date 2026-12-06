@@ -45,11 +45,19 @@ vi.mock("electron", () => {
   return { ...electron, default: electron };
 });
 
-vi.mock("../../gated.js", () => ({
-  validateHostRendererSender: vi.fn(() => true),
-  UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" },
-  auditUnauthorized: vi.fn(),
-}));
+vi.mock("../../gated.js", () => {
+  const gated = {
+    validateHostRendererSender: vi.fn((_event?: unknown) => true),
+    UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" },
+    auditUnauthorized: vi.fn(),
+    admitHostRendererSender: (event: unknown, channel: string) => {
+      if (gated.validateHostRendererSender(event)) return true;
+      gated.auditUnauthorized(channel);
+      return false;
+    },
+  };
+  return gated;
+});
 
 const GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
 const RUN = "0b0f5a9e-3a52-4c8e-9d0b-6f2f1c1f7a11";

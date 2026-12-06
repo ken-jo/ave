@@ -28,7 +28,7 @@ import {
   type NotificationContextRef,
   type NotificationKind,
 } from "../../main/notification-service.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { sendToWindow } from "../safe-send.js";
@@ -287,15 +287,12 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   const { uninstall: uninstallPlugin } = pluginLifecycleServices(deps);
   // Retain bootstrap status for windows that miss events while the splash document is loaded.
   ipcMain.handle(CHANNELS.bootstrap.statusGet, (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.bootstrap.statusGet);
-      return null;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.bootstrap.statusGet)) return null;
     return latestBootstrapStatus();
   });
 
   ipcMain.handle(CHANNELS.plugins.uninstall, async (e, pluginId: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.plugins.uninstall); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.uninstall)) return UNAUTHORIZED_FRAME;
     const broadcastUninstallResult = (payload: { slug: string; success: boolean; error?: string }) => {
       broadcastPluginLifecycleEvent(CHANNELS.plugins.uninstallResult, payload);
     };
@@ -315,10 +312,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   ipcMain.handle(
     CHANNELS.plugins.setEnabled,
     async (e, pluginId: unknown, enabled: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.plugins.setEnabled);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.plugins.setEnabled)) return UNAUTHORIZED_FRAME;
       if (typeof pluginId !== "string" || pluginId.length === 0) {
         return pluginConfigError("invalid-plugin-id", "pluginId must be a non-empty string");
       }
@@ -351,10 +345,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   ipcMain.handle(CHANNELS.plugins.cards, () => handlePluginCards(deps));
 
   ipcMain.handle(CHANNELS.plugins.contributionTrustList, (e, pluginId?: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.contributionTrustList);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.contributionTrustList)) return UNAUTHORIZED_FRAME;
     if (pluginId !== undefined && (typeof pluginId !== "string" || pluginId.length === 0)) {
       return { ok: false, error: "invalid-plugin-id" };
     }
@@ -367,10 +358,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.contributionTrustSet, async (e, input: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.contributionTrustSet);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.contributionTrustSet)) return UNAUTHORIZED_FRAME;
     const value = asPlainRecord(input);
     const pluginId = value.pluginId;
     const localId = value.localId;
@@ -420,10 +408,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.backgroundEffectsGet, async (e, pluginId: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.backgroundEffectsGet);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsGet)) return UNAUTHORIZED_FRAME;
     if (typeof pluginId !== "string" || pluginId.length === 0) return { ok: false, error: "invalid-plugin-id" };
     const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
     if (!manifest) return { ok: false, error: "no-such-plugin" };
@@ -441,10 +426,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // The renderer names the review it showed; approval binds only if the running plugin's source and scope still match it.
   ipcMain.handle(CHANNELS.plugins.backgroundEffectsApprove, async (e, input: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.backgroundEffectsApprove);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsApprove)) return UNAUTHORIZED_FRAME;
     const { pluginId, reviewSha256 } = asPlainRecord(input);
     if (typeof pluginId !== "string" || !pluginId || typeof reviewSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(reviewSha256)) {
       return { ok: false, error: "invalid-background-effects-request" };
@@ -467,10 +449,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   // The first window that lists the card holds it until that window goes away, so a second window shows no copy.
   let upgradeHolder: WebContents | undefined;
   ipcMain.handle(CHANNELS.plugins.backgroundEffectsUpgradeGet, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.backgroundEffectsUpgradeGet);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsUpgradeGet)) return UNAUTHORIZED_FRAME;
     const store = deps.pluginBackgroundEffects;
     if (!store) return { ok: false, error: "background-effects-unavailable" };
     if (!store.upgradeReviewOwed()) return { ok: true, reviews: [] };
@@ -500,10 +479,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.backgroundEffectsUpgradeDone, (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.backgroundEffectsUpgradeDone);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsUpgradeDone)) return UNAUTHORIZED_FRAME;
     const store = deps.pluginBackgroundEffects;
     if (!store) return { ok: false, error: "background-effects-unavailable" };
     store.finishUpgradeReview();
@@ -511,7 +487,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.runtime.counts, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.runtime.counts); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.runtime.counts)) return UNAUTHORIZED_FRAME;
     return {
       // Count model-visible tools; registry size also includes app-only and auth tools.
       tools: deps.toolRegistry.getModelVisibleTools().length,
@@ -521,10 +497,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.agents.list, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.agents.list);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.agents.list)) return UNAUTHORIZED_FRAME;
     const agents = (await deps.agentProfileStore?.list(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? []).map((agent) => ({
       name: agent.name,
       description: agent.description,
@@ -537,10 +510,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.skills.list, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.skills.list);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.skills.list)) return UNAUTHORIZED_FRAME;
     const skills = deps.skillStore?.listCatalogSync(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? [];
     return { skills };
   });
@@ -560,10 +530,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   const resolveConfigPluginId = (pluginId: string) => pluginRuntime.resolvePluginId(sanitizePluginConfigPluginId(pluginId));
 
   ipcMain.handle(CHANNELS.plugins.configGet, (e, pluginId: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.configGet);
-      return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.configGet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     try {
       const { manifest, slot, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       return {
@@ -578,10 +545,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.configSet, async (e, pluginId: string, sourceToken: unknown, config: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.configSet);
-      return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.configSet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     try {
       const canonicalId = resolveConfigPluginId(pluginId);
       const persisted = await withPluginInstallLock(canonicalId, async () => {
@@ -649,10 +613,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.configSchemaGet, (e, pluginId: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.configSchemaGet);
-      return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.configSchemaGet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     try {
       const { manifest, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       return { ok: true as const, schema: manifest?.configSchema ?? null, sourceToken };
@@ -662,10 +623,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.configSecretSet, async (e, pluginId: string, sourceToken: unknown, key: string, value: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.configSecretSet);
-      return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.configSecretSet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     try {
       const safePluginId = pluginId.trim();
       if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(safePluginId)) {
@@ -743,10 +701,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.configSecretListKeys, async (e, pluginId: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.plugins.configSecretListKeys);
-      return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
-    }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.configSecretListKeys)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     try {
       const { manifest, slot, local, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       const schema = manifest?.configSchema;
@@ -769,7 +724,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.plugins.perfStats, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.plugins.perfStats); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.perfStats)) return UNAUTHORIZED_FRAME;
     return pluginRuntime.getPerfStats();
   });
 
@@ -779,7 +734,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     payload?: unknown,
     options?: { userAction?: boolean; operationGrantToken?: string },
   ) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.plugins.call); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.plugins.call)) return UNAUTHORIZED_FRAME;
     return pluginRuntime.callFromUi(method, payload, {
       userAction: options?.userAction === true,
       // Renderer cannot choose the authority-bearing session identity.
@@ -798,10 +753,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       skillLocalId: unknown,
       hookProbeToolName: unknown,
     ) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.plugins.e2eBundleSnapshot);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.plugins.e2eBundleSnapshot)) return UNAUTHORIZED_FRAME;
       if (!isE2eTestRuntime()) {
         return { ok: false as const, error: "production-disabled" };
       }
@@ -866,15 +818,15 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   };
 
   ipcMain.handle(CHANNELS.mcp.servers, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.servers); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.servers)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.listServers();
   });
   ipcMain.handle(CHANNELS.mcp.kill, (e, serverId: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.kill); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.kill)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.killSwitch(serverId);
   });
   ipcMain.handle(CHANNELS.mcp.authenticate, async (e, serverId: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.authenticate); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.authenticate)) return UNAUTHORIZED_FRAME;
     if (!isUsableMcpServerId(serverId) && !isBundledMcpConfigId(serverId)) {
       return { connected: false, errorCode: "mcp-auth-failed" };
     }
@@ -888,15 +840,15 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
   ipcMain.handle(CHANNELS.mcp.configGet, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.configGet); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.configGet)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.getConfigs();
   });
   ipcMain.handle(CHANNELS.mcp.configPath, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.configPath); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.configPath)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.getConfigPath();
   });
   ipcMain.handle(CHANNELS.mcp.managementState, (event) => {
-    if (!validateHostRendererSender(event)) { auditUnauthorized(CHANNELS.mcp.managementState); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(event, CHANNELS.mcp.managementState)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.getManagementState();
   });
   ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown) => {
@@ -937,11 +889,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     else await deps.mcpManager.clearApiKey(serverId);
   });
   ipcMain.handle(CHANNELS.mcp.configAdd, async (e, config: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.configAdd); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.configAdd)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.addConfig(config as import("../../mcp/types.js").McpServerConfig);
   });
   ipcMain.handle(CHANNELS.mcp.configSetApiKey, async (e, serverId: string, apiKey: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.configSetApiKey); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.configSetApiKey)) return UNAUTHORIZED_FRAME;
     if (!checkSetApiKeyRateLimit(String(serverId))) {
       throw new Error("Rate limit exceeded: ave:mcp:config:set-api-key (5/min per server)");
     }
@@ -951,13 +903,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       : deps.mcpManager.setApiKey(serverId, apiKey);
   });
   ipcMain.handle(CHANNELS.mcp.configRemove, async (e, serverId: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.configRemove); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.configRemove)) return UNAUTHORIZED_FRAME;
     return deps.mcpManager.removeConfig(serverId);
   });
   // Rendering has no user-action rate bucket; legitimate card mounts must not starve prompt or attachment requests.
   // Proxy-session capacity and dispose-on-unmount own reclamation.
   ipcMain.handle(CHANNELS.mcp.uiResource, async (e, serverId: string, uri: string, generationId?: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.uiResource); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.uiResource)) return UNAUTHORIZED_FRAME;
     // Install the server's deny-by-default network gate before reading its resource.
     installMcpAppPartitionPolicy(serverId);
 
@@ -973,10 +925,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   // Require host-renderer identity and server-owned tools; backend visibility checks precede normal risk and consent gates.
   // Use mcp-app provenance without userAction so iframe claims cannot bypass governance.
   ipcMain.handle(CHANNELS.mcp.callTool, async (e, serverId: unknown, name: unknown, args: unknown, generationId?: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.callTool);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.callTool)) return UNAUTHORIZED_FRAME;
     if (typeof serverId !== "string" || !serverId.trim()) {
       return { ok: false, error: "invalid-server-id", message: "serverId must be a non-empty string" } satisfies McpUiToolCallOutcome;
     }
@@ -1035,10 +984,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   // App text retains untrusted provenance; active turns queue guidance atomically and idle turns require user confirmation.
   // Notifications share the existing focus, cooldown, and sanitization policy.
   ipcMain.handle(CHANNELS.mcp.uiMessage, async (e, serverId: unknown, cardSessionId: unknown, params: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.uiMessage);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.uiMessage)) return UNAUTHORIZED_FRAME;
     if (typeof serverId !== "string" || !isAppMessageOrigin(appMessageSource(serverId))) {
       return { ok: false, error: "invalid-server-id", message: "serverId must be a valid MCP server id" } satisfies McpUiMessageOutcome;
     }
@@ -1125,10 +1071,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // Return a provenance envelope without starting a turn; ordinary send revalidates it under prompt-emitted origin.
   ipcMain.handle(CHANNELS.mcp.getPrompt, async (e, serverId: unknown, name: unknown, args: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.getPrompt);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.getPrompt)) return UNAUTHORIZED_FRAME;
     // Bound prompt names using the shared discovery predicate.
     if (typeof serverId !== "string" || !isUsablePromptName(name, MCP_PROMPT_NAME_MAX_CHARS)) {
       return { ok: false, error: "invalid-request" };
@@ -1184,18 +1127,12 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   // The host builds untrusted resource fences; attachments remain data under the user's turn origin.
   // Catalog reads use local declared-resource state and consume no server round-trip budget.
   ipcMain.handle(CHANNELS.mcp.listResources, (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.listResources);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.listResources)) return UNAUTHORIZED_FRAME;
     return { ok: true as const, servers: deps.mcpManager.listDeclaredResources() };
   });
 
   ipcMain.handle(CHANNELS.mcp.attachResource, async (e, serverId: unknown, uri: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.attachResource);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.attachResource)) return UNAUTHORIZED_FRAME;
     if (typeof serverId !== "string" || !isUsableResourceUri(uri)) {
       return { ok: false, error: "invalid-request" };
     }
@@ -1233,10 +1170,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // Template listing reads host-held state without a server request or rate charge.
   ipcMain.handle(CHANNELS.mcp.listResourceTemplates, (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.listResourceTemplates);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.listResourceTemplates)) return UNAUTHORIZED_FRAME;
     return { ok: true as const, servers: deps.mcpManager.listDeclaredResourceTemplates() };
   });
 
@@ -1244,10 +1178,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   ipcMain.handle(
     CHANNELS.mcp.attachResourceTemplate,
     async (e, serverId: unknown, uriTemplate: unknown, values: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.mcp.attachResourceTemplate);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.mcp.attachResourceTemplate)) return UNAUTHORIZED_FRAME;
       // Validate template syntax before rate limiting; legal braces differ from URI syntax.
       if (typeof serverId !== "string" || !isUsableResourceUriTemplate(uriTemplate)) {
         return { ok: false, error: "invalid-request" };
@@ -1308,10 +1239,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   // Save only validated inline bytes with bounded names and sizes; never fetch app-supplied resource links.
   // The user's save dialog authorizes each write; cancellation stops the remaining files without error.
   ipcMain.handle(CHANNELS.mcp.uiDownloadFile, async (e, serverId: unknown, params: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.uiDownloadFile);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.uiDownloadFile)) return UNAUTHORIZED_FRAME;
     if (typeof serverId !== "string" || !serverId.trim()) {
       return { ok: false, error: "invalid-server-id", message: "serverId must be a non-empty string" } satisfies McpUiDownloadOutcome;
     }
@@ -1349,10 +1277,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   ipcMain.handle(
     CHANNELS.mcp.uiModelContext,
     (e, serverId: unknown, cardSessionId: unknown, cardId: unknown, params: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.mcp.uiModelContext);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.mcp.uiModelContext)) return UNAUTHORIZED_FRAME;
       if (typeof serverId !== "string" || typeof cardId !== "string") {
         return { ok: false, error: "invalid-binding", message: "serverId and cardId must be strings" } satisfies McpUiModelContextOutcome;
       }
@@ -1380,16 +1305,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // Dispose proxy tokens on unmount so reclaimed cards cannot evict still-mounted sessions.
   ipcMain.handle(CHANNELS.mcp.disposeUiSession, (e, token: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.mcp.disposeUiSession); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.disposeUiSession)) return UNAUTHORIZED_FRAME;
     if (typeof token === "string" && token.length > 0) disposeMcpAppProxySession(token);
     return { ok: true as const };
   });
 
   ipcMain.handle(CHANNELS.mcp.importClaudeDesktopPreview, async (e, raw: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.mcp.importClaudeDesktopPreview);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.mcp.importClaudeDesktopPreview)) return UNAUTHORIZED_FRAME;
     if (typeof raw === "string" && raw.length > 1_000_000) {
       return {
         entries: [],
@@ -1406,10 +1328,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       e,
       payload: { raw: string; conflictPolicy?: "skip" | "overwrite" },
     ) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.mcp.importClaudeDesktopApply);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.mcp.importClaudeDesktopApply)) return UNAUTHORIZED_FRAME;
       const { importFailureKind, parseClaudeDesktopConfig } = await import("../../mcp/claude-desktop-import.js");
       const policy = payload?.conflictPolicy ?? "skip";
       const parsed = parseClaudeDesktopConfig(typeof payload?.raw === "string" ? payload.raw : "");
@@ -1476,10 +1395,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // Fan out theme updates to registered webviews and publish the same host event.
   ipcMain.handle(CHANNELS.host.pluginThemeNotify, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.host.pluginThemeNotify);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.host.pluginThemeNotify)) return UNAUTHORIZED_FRAME;
     const validated = recordValidatedTheme(payload);
     if (!validated.ok) return validated;
     const { safe } = validated;
@@ -1503,10 +1419,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   ipcMain.handle(CHANNELS.notification.clicked, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.notification.clicked);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.notification.clicked)) return UNAUTHORIZED_FRAME;
     const kind = (payload as { kind?: unknown } | null | undefined)?.kind;
     if (typeof kind !== "string" || !NOTIFICATION_KINDS.has(kind as never)) {
       logPermissionEvent("notification_clear_refused", { sessionId: permissionLogId("ipc-bridge") }, "warn");

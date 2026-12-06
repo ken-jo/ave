@@ -11,7 +11,7 @@ import {
   parseTailnetSharingCreatedInvitation,
   parseTailnetSharingSnapshot,
 } from "../../shared/tailnet-sharing.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { sendToWindow } from "../safe-send.js";
 import type { IpcDeps } from "../types.js";
 
@@ -41,10 +41,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   }
 
   ipcMain.handle(CHANNELS.tailnetSharing.snapshot, async (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetSharing.snapshot);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.snapshot)) return UNAUTHORIZED_FRAME;
     if (!owner) return DISABLED;
     try {
       const snapshot = parseTailnetSharingSnapshot(await owner.snapshot());
@@ -56,10 +53,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.tailnetSharing.createInvitation, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetSharing.createInvitation);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.createInvitation)) return UNAUTHORIZED_FRAME;
     if (!owner) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTailnetSharingCreateInvitationInput(payload)) return INPUT_INVALID;
@@ -76,10 +70,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.tailnetSharing.activatePairing, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetSharing.activatePairing);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.activatePairing)) return UNAUTHORIZED_FRAME;
     if (!owner) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTailnetSharingActivatePairingInput(payload)) return INPUT_INVALID;
@@ -94,10 +85,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.tailnetSharing.createCurrentConversationShare, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetSharing.createCurrentConversationShare);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.createCurrentConversationShare)) return UNAUTHORIZED_FRAME;
     if (!owner) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTailnetSharingCreateCurrentConversationShareInput(payload)) return INPUT_INVALID;
@@ -116,10 +104,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.tailnetSharing.revokeShare, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetSharing.revokeShare);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.revokeShare)) return UNAUTHORIZED_FRAME;
     if (!owner) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTailnetSharingRevokeInput(payload)) return INPUT_INVALID;
@@ -134,10 +119,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.tailnetSharing.revokePairing, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetSharing.revokePairing);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetSharing.revokePairing)) return UNAUTHORIZED_FRAME;
     if (!owner) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTailnetSharingRevokeInput(payload)) return INPUT_INVALID;

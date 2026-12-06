@@ -31,3 +31,10 @@ export function auditUnauthorized(
 ): void {
   logPermissionEvent("ipc_sender_refused", { channel }, "warn");
 }
+
+// Host-renderer sender check that audits the channel once on refusal.
+export function admitHostRendererSender(event: IpcMainInvokeEvent | null | undefined, channel: string): boolean {
+  if (validateHostRendererSender(event)) return true;
+  auditUnauthorized(channel);
+  return false;
+}

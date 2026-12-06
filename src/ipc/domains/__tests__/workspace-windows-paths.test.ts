@@ -48,7 +48,7 @@ vi.mock("electron", () => ({
   dialog: {},
   shell: {},
 }));
-vi.mock("../../gated.js", () => ({ validateHostRendererSender: () => true, auditUnauthorized: vi.fn() }));
+vi.mock("../../gated.js", () => ({ validateHostRendererSender: () => true, admitHostRendererSender: () => true, auditUnauthorized: vi.fn() }));
 vi.mock("../../../main/default-workspace-root.js", () => ({ getDefaultWorkspaceRoot: () => fixture.cwd }));
 vi.mock("../../../permissions/permission-settings-store.js", () => ({
   readPermissionSettings: () => ({ permissions: { additionalDirectories: fixture.additionalDirectories, pendingWorkspaceRootRemovals: fixture.pendingRemovals } }),

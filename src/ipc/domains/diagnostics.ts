@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import {
   buildDiagnosticsBundle,
   listCrashDumps,
@@ -106,10 +106,7 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.diagnostics.export,
     async (e, opts?: { dateFrom?: string; dateTo?: string; includeCrashDumps?: boolean }) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.diagnostics.export);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.diagnostics.export)) return UNAUTHORIZED_FRAME;
       // Validate day keys before bundle construction.
       const dateFrom = parseIsoDate(opts?.dateFrom, "dateFrom");
       const dateTo = parseIsoDate(opts?.dateTo, "dateTo");
@@ -153,10 +150,7 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
   );
 
   ipcMain.handle(CHANNELS.diagnostics.crashList, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.diagnostics.crashList);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.diagnostics.crashList)) return UNAUTHORIZED_FRAME;
     try {
       const dumps: CrashDumpMeta[] = listCrashDumps(await crashDumpsDir());
       return { ok: true as const, dumps };
@@ -169,10 +163,7 @@ export function registerDiagnosticsHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.logs.tail,
     async (e, args?: { lines?: number; level?: string }) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.logs.tail);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.logs.tail)) return UNAUTHORIZED_FRAME;
       try {
         const rawLines = typeof args?.lines === "number" ? args.lines : DEFAULT_TAIL_LINES;
         const lines = Math.min(MAX_TAIL_LINES, Math.max(1, Math.floor(rawLines)));

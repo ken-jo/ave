@@ -4,7 +4,7 @@
 
 import { ipcMain, type WebContents } from "electron";
 import { broadcastToAppWindows } from "../window-fanout.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
 import {
@@ -105,8 +105,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       | { ok: true; pending: PendingOnboardingProposal[] }
       | { ok: false; error: string; message: string }
     > => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.onboarding.listPending);
+      if (!admitHostRendererSender(e, CHANNELS.onboarding.listPending)) {
         return {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
@@ -136,8 +135,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       | { ok: true; pending: PendingOnboardingProposal[] }
       | { ok: false; error: string; message: string }
     > => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.onboarding.answer);
+      if (!admitHostRendererSender(e, CHANNELS.onboarding.answer)) {
         return {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
@@ -188,8 +186,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       | { ok: true; state: TourState }
       | { ok: false; error: string; message: string }
     > => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.tour.getState);
+      if (!admitHostRendererSender(e, CHANNELS.tour.getState)) {
         return {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,
@@ -223,8 +220,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
         | { ok: true; state: TourState }
         | { ok: false; error: string; message: string }
       > => {
-        if (!validateHostRendererSender(e)) {
-          auditUnauthorized(channel);
+        if (!admitHostRendererSender(e, channel)) {
           return {
             ok: false,
             error: UNAUTHORIZED_FRAME.error,
@@ -265,8 +261,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
       | { ok: true; scenarioId: string }
       | { ok: false; error: string; message: string }
     > => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.tour.start);
+      if (!admitHostRendererSender(e, CHANNELS.tour.start)) {
         return {
           ok: false,
           error: UNAUTHORIZED_FRAME.error,

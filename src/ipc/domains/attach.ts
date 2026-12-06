@@ -6,7 +6,7 @@ import { promises as fs } from "node:fs";
 import * as nodeFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { validateHostRendererSender, auditUnauthorized } from "../gated.js";
+import { auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { validateAppWindowMainFrameSender } from "../app-window-sender.js";
 import { previewFileReadAuthorizes } from "../../main/preview-file-access.js";
 import { openVerifiedExternalFile, resolveExternalOpenTarget } from "../../main/external-open-target.js";
@@ -470,10 +470,7 @@ export function registerAttachHandlers(deps: IpcDeps): void {
   );
 
   ipcMain.handle(CHANNELS.attach.openFile, async (e): Promise<OpenFileResult> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.attach.openFile);
-      return { canceled: true, files: [], rejected: [] };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.attach.openFile)) return { canceled: true, files: [], rejected: [] };
     const win = getMainWindow();
     if (!win) return { canceled: true, files: [], rejected: [] };
 
@@ -517,10 +514,7 @@ export function registerAttachHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.attach.registerDrop,
     async (e, rawPaths: unknown): Promise<RegisterDropResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.attach.registerDrop);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.attach.registerDrop)) return { ok: false, error: "unauthorized" };
       const senderId = senderIdOf(e);
       if (senderId === null) return { ok: false, error: "unauthorized" };
       if (
@@ -553,10 +547,7 @@ export function registerAttachHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.attach.redeemDrop,
     async (e, rawToken: unknown): Promise<RedeemDropResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.attach.redeemDrop);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.attach.redeemDrop)) return { ok: false, error: "unauthorized" };
       if (typeof rawToken !== "string" || rawToken.length === 0) {
         return { ok: false, error: "drop-token-invalid" };
       }
@@ -577,10 +568,7 @@ export function registerAttachHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.attach.readImage,
     async (e, filePath: string): Promise<ReadImageResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.attach.readImage);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.attach.readImage)) return { ok: false, error: "unauthorized" };
       try {
         // Renderer path strings grant no read authority; require prior user authorization.
         if (!ATTACH_PATH_ALLOWLIST.has(filePath)) {
@@ -654,10 +642,7 @@ export function registerAttachHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.attach.saveClipboardImage,
     async (e, input: SaveClipboardImageInput): Promise<SaveClipboardImageResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.attach.saveClipboardImage);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.attach.saveClipboardImage)) return { ok: false, error: "unauthorized" };
       try {
         // Cap encoded input before decoding to bound temp writes and native decoder exposure.
         if (typeof input?.base64 !== "string") {
@@ -722,10 +707,7 @@ export function registerAttachHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.attach.release,
     async (e, rawPaths: unknown): Promise<ReleaseAttachmentsResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.attach.release);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.attach.release)) return { ok: false, error: "unauthorized" };
       if (
         !Array.isArray(rawPaths)
         || rawPaths.length > ATTACH_RELEASE_MAX

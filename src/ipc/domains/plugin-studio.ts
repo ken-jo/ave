@@ -32,7 +32,7 @@ import { PluginStudioStore } from "../../studio/store.js";
 import { assertNoStoredCredentials, readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
 import { listStudioParts, resolveStudioReferences } from "../../studio/references.js";
 import { previewStudioConnector } from "../../studio/connector.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import type { InstalledContentRuntime } from "./marketplace-content.js";
 
@@ -130,10 +130,7 @@ export function registerPluginStudioHandlers(
     personaPromptStore: deps.personaPromptStore, routinesStore: deps.routinesStore, mcpManager: deps.mcpManager };
   const handle = <T>(channel: string, run: (...args: unknown[]) => Promise<T>): void => {
     ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-      if (!validateHostRendererSender(event)) {
-        auditUnauthorized(channel);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED_FRAME;
       return result(() => run(...args));
     });
   };

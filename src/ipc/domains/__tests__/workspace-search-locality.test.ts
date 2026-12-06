@@ -24,7 +24,7 @@ vi.mock("electron", () => ({
   dialog: {},
   shell: {},
 }));
-vi.mock("../../gated.js", () => ({ validateHostRendererSender: () => true, auditUnauthorized: vi.fn() }));
+vi.mock("../../gated.js", () => ({ validateHostRendererSender: () => true, admitHostRendererSender: () => true, auditUnauthorized: vi.fn() }));
 vi.mock("../../../main/default-workspace-root.js", async (original) => {
   const actual = await original<typeof import("../../../main/default-workspace-root.js")>();
   return {

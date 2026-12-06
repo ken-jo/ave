@@ -1,6 +1,6 @@
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { ipcMain } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { handleUsageSummary, handleUsageRange, handleUsageDailySummary, type UsageDailySummaryInput } from "../handlers/usage.js";
@@ -12,23 +12,23 @@ export function registerUsageHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.usage.summary, async (_e, days?: number) => handleUsageSummary(deps.memoryManager.sessions, days));
 
   ipcMain.handle(CHANNELS.usage.range, async (e, opts: { dateFrom: string; dateTo: string }) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.usage.range); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.usage.range)) return UNAUTHORIZED_FRAME;
     return handleUsageRange(deps.memoryManager.sessions, opts);
   });
 
   // Resolve shared pricing corrections in main, where environment overrides are authoritative.
   ipcMain.handle(CHANNELS.usage.pricingOverrides, (e): readonly PricingOverride[] | typeof UNAUTHORIZED_FRAME => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.usage.pricingOverrides); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.usage.pricingOverrides)) return UNAUTHORIZED_FRAME;
     return resolvePricingOverrides(pricingOverrides());
   });
 
   ipcMain.handle(CHANNELS.usage.dailySummary, async (e, input: UsageDailySummaryInput) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.usage.dailySummary); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.usage.dailySummary)) return UNAUTHORIZED_FRAME;
     return handleUsageDailySummary(deps.conversationLoop, input);
   });
 
   ipcMain.handle(CHANNELS.usage.exportCsv, async (e, rows: Array<Record<string, string | number>>) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.usage.exportCsv); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.usage.exportCsv)) return UNAUTHORIZED_FRAME;
     const { BaseWindow } = await import("electron");
     const win = BaseWindow.getFocusedWindow() ?? undefined;
     const result = win

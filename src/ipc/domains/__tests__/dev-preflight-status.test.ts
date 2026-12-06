@@ -11,7 +11,7 @@ vi.mock("../../../boot/dev-flags.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../boot/dev-flags.js")>(),
   getIsPackaged: () => false,
 }));
-vi.mock("../../gated.js", () => ({ validateHostRendererSender: () => true, auditUnauthorized: vi.fn(), UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" } }));
+vi.mock("../../gated.js", () => ({ validateHostRendererSender: () => true, admitHostRendererSender: () => true, auditUnauthorized: vi.fn(), UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" } }));
 
 beforeEach(() => {
   state.handlers.clear();

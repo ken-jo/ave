@@ -9,7 +9,7 @@ import {
   RENDER_HTML_PARTITION,
   type OpenHtmlPreviewWindowResult,
 } from "../../shared/render-html-preview.js";
-import { validateHostRendererSender, auditUnauthorized, UNAUTHORIZED_FRAME } from "../gated.js";
+import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { isWindowControlOwned } from "../window-control-registry.js";
@@ -42,10 +42,7 @@ export function registerWindowHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.window.openHtmlPreview, async (e, payload): Promise<OpenHtmlPreviewWindowResult> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.window.openHtmlPreview);
-      return { ok: false, error: UNAUTHORIZED_FRAME.error };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.window.openHtmlPreview)) return { ok: false, error: UNAUTHORIZED_FRAME.error };
 
     const normalized = normalizeOpenHtmlPreviewWindowPayload(payload);
     if ((normalized as { ok?: false }).ok === false) {

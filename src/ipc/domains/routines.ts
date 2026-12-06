@@ -1,7 +1,7 @@
 import { isAttendedSkillMemoryOwner } from "./skill-memory.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { ipcMain } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import type {
   AddRoutineInput,
@@ -67,10 +67,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   };
 
   ipcMain.handle(ROUTINES.list, (e, filter?: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.list);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.list)) return UNAUTHORIZED_FRAME;
     if (!routinesStore) return { routines: [], invalid: [] } satisfies RoutineListResult;
     const projectRoot = projectRootFilter(filter);
     const query = filter as { targetSessionId?: unknown; includeCompletedConnected?: unknown } | undefined;
@@ -100,10 +97,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(ROUTINES.listChatRecords, (e, sessionId: unknown): ScheduleChatRecordsResult | typeof UNAUTHORIZED_FRAME => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.listChatRecords);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.listChatRecords)) return UNAUTHORIZED_FRAME;
     if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
     const records = memoryManager.sessions.listScheduleRunRecords(sessionId);
     const recordedIds = new Set(records.map(({ run }) => run.routineId));
@@ -114,10 +108,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(ROUTINES.remove, async (e, id: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.remove);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.remove)) return UNAUTHORIZED_FRAME;
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (typeof id !== "string") return { ok: false, error: "invalid-input" };
     try {
@@ -140,10 +131,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(ROUTINES.triggerNow, async (e, id: unknown, expectedChatId?: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.triggerNow);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.triggerNow)) return UNAUTHORIZED_FRAME;
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (!routinesScheduler) return { ok: false, error: "no-scheduler" };
     if (typeof id !== "string" || (expectedChatId !== undefined && !isValidSessionId(expectedChatId))) return { ok: false, error: "invalid-input" };
@@ -157,10 +145,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(ROUTINES.pendingResults, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.pendingResults);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.pendingResults)) return UNAUTHORIZED_FRAME;
     if (!routinesStore) return [];
     const pending = routinesStore
       .list()
@@ -194,10 +179,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(ROUTINES.acknowledgeResult, async (e, routineId: string, firedAt: string) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.acknowledgeResult);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.acknowledgeResult)) return UNAUTHORIZED_FRAME;
     if (!routinesStore) return { ok: false, error: "no-store" };
     const updated = await routinesStore.acknowledgeResult(routineId, firedAt);
     if (!updated) return { ok: false, error: "routine-not-found" };
@@ -205,10 +187,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(ROUTINES.acknowledgeFailure, async (e, routineId: unknown, failureFiredAt: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.acknowledgeFailure);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.acknowledgeFailure)) return UNAUTHORIZED_FRAME;
     if (typeof routineId !== "string" || typeof failureFiredAt !== "string") return { ok: false, error: "invalid-input" };
     if (!routinesStore) return { ok: false, error: "no-store" };
     const outcome = await routinesStore.acknowledgeFailure(routineId, failureFiredAt);
@@ -225,10 +204,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
       input: Omit<AddRoutineInput, "createdBy">,
       ownerTyped?: unknown,
     ) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(ROUTINES.add);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, ROUTINES.add)) return UNAUTHORIZED_FRAME;
       if (!routinesStore) return { ok: false, error: "no-store" };
       if (!input || typeof input !== "object" || Array.isArray(input)) return { ok: false, error: "invalid-input" };
       // Every new item belongs to a project; the panel passes the active one.
@@ -254,10 +230,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   );
 
   ipcMain.handle(ROUTINES.update, async (e, id: unknown, patch: unknown, ownerTyped: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.update);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.update)) return UNAUTHORIZED_FRAME;
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (typeof id !== "string" || !patch || typeof patch !== "object" || Array.isArray(patch)
       || !hasValidFieldTypes(patch as Record<string, unknown>, true)) return { ok: false, error: "invalid-input" };
@@ -287,10 +260,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     [ROUTINES.resume, (id: string) => routinesStore?.resume(id)],
   ] as const) {
     ipcMain.handle(channel, async (e, id: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(channel);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, channel)) return UNAUTHORIZED_FRAME;
       if (!routinesStore) return { ok: false, error: "no-store" };
       if (typeof id !== "string") return { ok: false, error: "invalid-input" };
       const routine = await apply(id);
@@ -299,10 +269,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   }
 
   ipcMain.handle(ROUTINES.listOccurrences, async (e, query: unknown): Promise<RoutineOccurrencesResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ROUTINES.listOccurrences);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ROUTINES.listOccurrences)) return UNAUTHORIZED_FRAME;
     const q = (query && typeof query === "object" ? query : {}) as Record<string, unknown>;
     const from = typeof q.from === "string" ? Date.parse(q.from) : Number.NaN;
     const to = typeof q.to === "string" ? Date.parse(q.to) : Number.NaN;

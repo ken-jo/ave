@@ -28,6 +28,7 @@ vi.mock("../gated.js", () => ({
   auditUnauthorized: vi.fn(),
   UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized" },
   validateHostRendererSender: () => true,
+  admitHostRendererSender: () => true,
 }));
 
 import { CHANNELS } from "../../contract/app-contract.js";

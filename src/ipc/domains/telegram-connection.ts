@@ -12,7 +12,7 @@ import {
   parseTelegramConnectionSnapshotResult,
   parseTelegramCreatePairingCodeResult,
 } from "../../shared/telegram-connection.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { sendToWindow } from "../safe-send.js";
 import type { IpcDeps } from "../types.js";
 
@@ -51,10 +51,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   }
 
   ipcMain.handle(CHANNELS.telegramConnection.snapshot, async (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.snapshot);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.snapshot)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     try {
       return parseTelegramConnectionSnapshotResult(await service.snapshot()) ?? UNAVAILABLE;
@@ -64,10 +61,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.connect, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.connect);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.connect)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramConnectInput(payload)) return INPUT_INVALID;
@@ -80,10 +74,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.setOwnerUserId, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.setOwnerUserId);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.setOwnerUserId)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramSetOwnerUserIdInput(payload)) return INPUT_INVALID;
@@ -95,10 +86,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.disconnect, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.disconnect);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.disconnect)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
@@ -110,10 +98,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.pause, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.pause);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.pause)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
@@ -125,10 +110,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.resume, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.resume);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.resume)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
@@ -140,10 +122,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.createPairingCode, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.createPairingCode);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.createPairingCode)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
@@ -156,10 +135,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.telegramConnection.revokePairing, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.revokePairing);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.revokePairing)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramRevokeInput(payload)) return INPUT_INVALID;
@@ -174,12 +150,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     CHANNELS.telegramConnection.approveCurrentConversation,
     async (event, payload: unknown) => {
-      if (!validateHostRendererSender(event)) {
-        auditUnauthorized(
-          CHANNELS.telegramConnection.approveCurrentConversation,
-        );
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(event, CHANNELS.telegramConnection.approveCurrentConversation,)) return UNAUTHORIZED_FRAME;
       if (!service) return DISABLED;
       if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
       if (!isTelegramApproveCurrentConversationInput(payload)) return INPUT_INVALID;
@@ -194,10 +165,7 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   );
 
   ipcMain.handle(CHANNELS.telegramConnection.revokeApproval, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.telegramConnection.revokeApproval);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.revokeApproval)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isTelegramRevokeInput(payload)) return INPUT_INVALID;

@@ -29,7 +29,17 @@ function handler(channel: string): Handler {
   const listener = h.get(channel); if (!listener) throw new Error("Missing handler"); return listener;
 }
 vi.mock("electron", () => ({ ipcMain: { handle: (key: string, fn: Handler) => h.set(key, fn) } }));
-vi.mock("../../gated.js", () => ({ validateHostRendererSender: vi.fn(() => true), auditUnauthorized: vi.fn(), UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" } }));
+vi.mock("../../gated.js", () => {
+  const gated = {
+    validateHostRendererSender: vi.fn((_event?: unknown) => true), auditUnauthorized: vi.fn(), UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" },
+    admitHostRendererSender: (event: unknown, channel: string) => {
+      if (gated.validateHostRendererSender(event)) return true;
+      gated.auditUnauthorized(channel);
+      return false;
+    },
+  };
+  return gated;
+});
 vi.mock("../../../main/project-root-authorization.js", () => ({ resolveAuthorizedWorkspaceProject: vi.fn(() => ({ authorized: false, project: null })) }));
 vi.mock("../../window-fanout.js", () => ({ broadcastToAppWindows: vi.fn() }));
 import { broadcastToAppWindows } from "../../window-fanout.js";

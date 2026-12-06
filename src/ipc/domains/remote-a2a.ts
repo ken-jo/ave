@@ -2,7 +2,7 @@ import { ipcMain } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { isValidRemoteA2ATargetAgentId, isValidRemoteA2ATaskHandle } from "../../shared/a2a-remote-input.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { snapshotA2ARemoteGates } from "../../main/a2a-remote-gates.js";
 import { activeRemoteA2AReceiverPort } from "../../main/a2a-remote-receiver-server.js";
@@ -39,10 +39,7 @@ function isValidUserIntent(value: unknown): value is string {
 
 export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.remoteA2a.targets, (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.remoteA2a.targets);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.targets)) return UNAUTHORIZED_FRAME;
     const controller = deps.remoteA2AActionController;
     if (!controller) return unavailable(deps);
     try {
@@ -53,10 +50,7 @@ export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.remoteA2a.status, (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.remoteA2a.status);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.status)) return UNAUTHORIZED_FRAME;
     const controller = deps.remoteA2AActionController;
     // Tunnel the launch-specific receiver port; null means no receiver is running.
     const runtimeFields = { ...restartPendingField(deps), receiverPort: activeRemoteA2AReceiverPort() };
@@ -69,10 +63,7 @@ export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.remoteA2a.tasks, (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.remoteA2a.tasks);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.tasks)) return UNAUTHORIZED_FRAME;
     const controller = deps.remoteA2AActionController;
     if (!controller) return unavailable(deps);
     try {
@@ -83,10 +74,7 @@ export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.remoteA2a.send, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.remoteA2a.send);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.send)) return UNAUTHORIZED_FRAME;
     const controller = deps.remoteA2AActionController;
     if (!controller) return unavailable(deps);
     const value = payload && typeof payload === "object" && !Array.isArray(payload)
@@ -110,10 +98,7 @@ export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.remoteA2a.task, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.remoteA2a.task);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.task)) return UNAUTHORIZED_FRAME;
     const controller = deps.remoteA2AActionController;
     if (!controller) return unavailable(deps);
     const value = payload && typeof payload === "object" && !Array.isArray(payload)
@@ -131,10 +116,7 @@ export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.remoteA2a.action, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.remoteA2a.action);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.remoteA2a.action)) return UNAUTHORIZED_FRAME;
     const controller = deps.remoteA2AActionController;
     if (!controller) return unavailable(deps);
     const value = payload && typeof payload === "object" && !Array.isArray(payload)

@@ -1,5 +1,5 @@
 import { ipcMain } from "electron";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
@@ -34,10 +34,7 @@ export function registerPromptHandlers(deps: IpcDeps): void {
   const workspace = () => deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined;
 
   ipcMain.handle(CHANNELS.prompts.list, async (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.prompts.list);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.prompts.list)) return UNAUTHORIZED_FRAME;
     const prompts = (await personaPromptStore?.list(workspace()) ?? []).map((prompt) => ({
       id: prompt.id,
       name: prompt.name,
@@ -48,10 +45,7 @@ export function registerPromptHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.prompts.listSummaries, async (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.prompts.listSummaries);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.prompts.listSummaries)) return UNAUTHORIZED_FRAME;
     const prompts = (await personaPromptStore?.list(workspace()) ?? []).map((prompt) => ({
       id: prompt.id,
       name: prompt.name,
@@ -60,10 +54,7 @@ export function registerPromptHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.prompts.save, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.prompts.save);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.prompts.save)) return UNAUTHORIZED_FRAME;
     const prompt = normalizePromptPatch(payload);
     if (!prompt || !personaPromptStore) {
       return { ok: false, error: "invalid-persona-prompt" } as const;
@@ -85,10 +76,7 @@ export function registerPromptHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.prompts.delete, async (event, id: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.prompts.delete);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.prompts.delete)) return UNAUTHORIZED_FRAME;
     if (typeof id !== "string" || !personaPromptStore) {
       return { ok: false, error: "invalid-persona-prompt-id" } as const;
     }

@@ -67,7 +67,7 @@ import {
 } from "../../shared/git-marketplace.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { packageUpdateSkipKey, putSkippedPluginUpdate, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { legacyContentSettings, type InstalledContentRuntime } from "./marketplace-content.js";
@@ -715,10 +715,7 @@ export function registerGitMarketplaceHandlers(
 
   const handle = <T>(channel: string, run: (service: GitMarketplacePort, args: unknown[]) => T | Promise<T>) => {
     ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<GitMarketplaceResult<T>> => {
-      if (!validateHostRendererSender(event)) {
-        auditUnauthorized(channel);
-        return UNAUTHORIZED;
-      }
+      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED;
       try {
         const { service } = await loaded();
         // Scrub all answer strings, including paths, addresses, labels, and names.
@@ -786,10 +783,7 @@ export function registerGitMarketplaceHandlers(
 
   const handleHeld = <T>(channel: string, run: () => T) => {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent): GitMarketplaceResult<T> => {
-      if (!validateHostRendererSender(event)) {
-        auditUnauthorized(channel);
-        return UNAUTHORIZED;
-      }
+      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED;
       return { ok: true, value: scrubMarketplaceStrings(run()) };
     });
   };
@@ -797,10 +791,7 @@ export function registerGitMarketplaceHandlers(
 
   // Keep native folder picks in main; the renderer receives only scrubbed labels and opaque picks.
   ipcMain.handle(channels.sourcesPickFolder, async (event: IpcMainInvokeEvent): Promise<GitMarketplaceResult<FolderPickView | null>> => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(channels.sourcesPickFolder);
-      return UNAUTHORIZED;
-    }
+    if (!admitHostRendererSender(event, channels.sourcesPickFolder)) return UNAUTHORIZED;
     try {
       const options = { title: t("mainDialog.marketplacePickFolderTitle"), properties: ["openDirectory" as const, "dontAddToRecent" as const] };
       const parent = (mainWindowForContents(event.sender) ?? BrowserWindow.fromWebContents(event.sender));
@@ -821,10 +812,7 @@ export function registerGitMarketplaceHandlers(
 
   const handleScheduler = <T>(channel: string, run: (scheduler: MarketplaceBackground, args: unknown[]) => Promise<T>) => {
     ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]): Promise<GitMarketplaceResult<T>> => {
-      if (!validateHostRendererSender(event)) {
-        auditUnauthorized(channel);
-        return UNAUTHORIZED;
-      }
+      if (!admitHostRendererSender(event, channel)) return UNAUTHORIZED;
       if (!background) return { ok: false, code: "unavailable", message: "update checks have not started" };
       try {
         return { ok: true, value: scrubMarketplaceStrings(await run(background, args)) };
@@ -840,10 +828,7 @@ export function registerGitMarketplaceHandlers(
     scheduler.approveComponents(packageKey(key), text(installId, "installId", 64), reviewedConsents(consents)));
 
   ipcMain.handle(CHANNELS.bootstrap.retry, async (event: IpcMainInvokeEvent) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.bootstrap.retry);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.bootstrap.retry)) return UNAUTHORIZED_FRAME;
     if (!background) return { ok: false, error: "the marketplace boot pass has not started" } as const;
     try {
       await background.retryBootInstalls();
