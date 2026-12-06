@@ -37,6 +37,20 @@ describe("unified workspace tree", () => {
     expect(result.outsideNodes.map((node) => node.name)).toEqual(["file.png", "image.png"]);
     expect(normalizeWorkspaceTreePath("src\\source.ts", "C:\\work")).toBe("C:/work/src/source.ts");
   });
+  it("keeps a Windows project's files inside it whatever case the host gives its drive letter", () => {
+    const windowsFiles: WorkspaceFileItem[] = [
+      { ...files[0], id: "lower", path: "d:/proj/src/a.ts" },
+      { ...files[2], id: "session", path: "D:\\Proj\\notes.md" },
+    ];
+    const { nodes, outsideNodes } = buildWorkspaceTree({
+      root: "D:\\proj", roots: ["D:\\proj"], filter: "all", query: "", changes: [], files: windowsFiles,
+      childrenByPath: { "d:/proj": [{ name: "src", path: "d:/proj/src", type: "directory" }, { name: "README.md", path: "d:/proj/README.md", type: "file" }] },
+    });
+    expect(outsideNodes).toEqual([]);
+    expect(nodes.map((node) => node.name)).toEqual(["src", "notes.md", "README.md"]);
+    expect(nodes.find((node) => node.name === "src")?.children.map((node) => node.path)).toEqual(["D:/proj/src/a.ts"]);
+    expect(normalizeWorkspaceTreePath("d:\\proj\\x.ts", null)).toBe("D:/proj/x.ts");
+  });
   it("marks only explicit nonchange artifacts as session members while allowing an attachment/change overlap", () => {
     const changedOnly = buildWorkspaceTree({ ...input, filter: "all" }).nodes.find((node) => node.name === "src")!.children[0]!.children[0]!;
     expect(changedOnly.session).toBe(false);
