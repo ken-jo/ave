@@ -27,12 +27,17 @@ test.describe("importing a real git repository", () => {
     await add.click();
 
     await expect(page.getByTestId("sidebar-project-header")).toContainText(project.name, { timeout: 15_000 });
+    // The add opens the project home; a new chat there brings the composer and its project selector.
+    await page.getByTestId("sidebar-new-chat").click();
     await expectProjectListed(page, project);
   });
 
   test("a repository dropped on the side panel names its folder, then is listed in the sidebar and the composer at once", async () => {
     fixture = await launchImportFixture("Side panel drop");
     const { page, project } = fixture;
+    // The composer offers its project selector in an empty chat; open it before the add, so only the add refreshes the lists.
+    await page.getByTestId("sidebar-new-chat").click();
+    await expect(page.getByTestId("composer-project-selector-trigger").first()).toBeVisible();
     await page.getByTestId(TEST_IDS.panePanelToggle).click();
     await page.getByTestId(chatSidePanelLauncherTestId("file-browser")).click();
     const zone = page.getByTestId("chat-side-panel-project-roots");

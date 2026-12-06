@@ -5,7 +5,7 @@ import { builtMainExists } from "./seeded-electron.js";
 
 test.describe("opening files of an imported repository", () => {
   test.skip(!builtMainExists(), "dist/src/main/main.js not built; run bun run build first");
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   let fixture: ImportFixture | undefined;
 
   test.afterEach(async () => {

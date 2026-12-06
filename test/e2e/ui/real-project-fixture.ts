@@ -103,9 +103,7 @@ export async function expectProjectListed(page: Page, project: RealProject): Pro
   await expect(page.locator('[data-testid^="project-menu-project-"]').filter({ hasText: project.name })).toBeVisible({ timeout: 10_000 });
   await page.keyboard.press("Escape");
 
-  // The composer offers its project selector while a conversation is empty.
-  await page.getByTestId("sidebar-new-chat").click();
-  await page.getByTestId("composer-project-selector-trigger").first().click();
+  await page.locator("[data-testid=\"composer-project-selector-trigger\"]:visible").click();
   const item = page.getByTestId("composer-project-selector-item").filter({ hasText: project.name });
   await expect(item).toBeVisible({ timeout: 10_000 });
   const listed = await item.getAttribute("data-project-root");
