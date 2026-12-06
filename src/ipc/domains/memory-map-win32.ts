@@ -2,16 +2,16 @@ import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { isDeepStrictEqual } from 'node:util';
 import { CHANNELS } from '../../contract/app-contract.js';
-import { validateHostRendererSender, auditUnauthorized, UNAUTHORIZED_FRAME } from '../gated.js';
+import { admitHostRendererSender, UNAUTHORIZED_FRAME } from '../gated.js';
 import type { IpcDeps } from '../types.js';
-import type { MemoryMapScope, MemoryMapError } from '../../shared/memory-map.js';
+import type { MemoryMapError } from '../../shared/memory-map.js';
 import { MemoryMapScopeSchema, MemoryRetrievalSchema, WindowsMemoryEmbeddingSettingsSchema } from '../../shared/memory-map-validation.js';
 import type { NoteEntry, ProjectScopedMemoryOptions } from '../../memory/memory-manager.js';
 import type { MemoryMapRuntime } from './memory-map-runtime-win32.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 import { MemoryMapHostError } from '../../shared/memory-map-errors.js';
+import { lazyMemoryMapRuntime, parseMemoryMapRequest, type MemoryMapScopeResolver } from './memory-map-entry.js';
 
-export type MemoryMapScopeResolver = (raw: unknown) => { ok: true; options: ProjectScopedMemoryOptions } | { ok: false; error: string };
 interface RequestAdmission { options?: ProjectScopedMemoryOptions; assert(): void }
 
 const MemoryBuildIdSchema = z.uuidv4();
@@ -19,33 +19,18 @@ const MemoryBuildRequestSchema = z.strictObject({ scope: MemoryMapScopeSchema.op
 
 // Registers the channels at startup; the host, model manager and provider load behind a dynamic import on the first request.
 export function registerWindowsMemoryMapHandlers(deps: IpcDeps, resolveScope: MemoryMapScopeResolver) {
-  let runtime: MemoryMapRuntime | undefined;
-  let loading: Promise<MemoryMapRuntime> | undefined;
-  const loadRuntime = (): Promise<MemoryMapRuntime> => {
-    if (runtime) return Promise.resolve(runtime);
-    loading ??= import('./memory-map-runtime-win32.js').then(
-      module => { runtime = module.createMemoryMapRuntime(deps, resolveScope); return runtime; },
-      error => { loading = undefined; throw error; },
-    );
-    return loading;
-  };
+  const runtime = lazyMemoryMapRuntime(() => import('./memory-map-runtime-win32.js'), module => module.createMemoryMapRuntime(deps, resolveScope));
   function handle<T>(channel: string, schema: z.ZodType<T>, action: (current: MemoryMapRuntime, value: T, event: IpcMainInvokeEvent,
-    onAdmission: (assertLive: () => void) => void, admission: RequestAdmission) => unknown) {
+    onAdmission: (assertLive: () => void) => void, admission: RequestAdmission) => unknown, scopeOf?: (value: T) => unknown) {
     ipcMain.handle(channel, async (event, raw: unknown, ...extra: unknown[]) => {
-      if (!validateHostRendererSender(event)) { auditUnauthorized(channel); return UNAUTHORIZED_FRAME; }
-      const parsed = schema.safeParse(raw);
-      if (!parsed.success || extra.length) return { ok: false, error: 'invalid-input' };
-      const scope = channel === CHANNELS.memoryMap.retrieve || channel === CHANNELS.memoryMap.build
-        ? (parsed.data as { scope?: MemoryMapScope }).scope : parsed.data;
-      const scoped = [CHANNELS.memoryMap.get, CHANNELS.memoryMap.build, CHANNELS.memoryMap.buildView, CHANNELS.memoryMap.facets, CHANNELS.memoryMap.retrieve].includes(channel as never);
-      const original = scoped ? resolveScope(scope) : undefined;
+      const request = parseMemoryMapRequest(event, channel, schema, raw, extra);
+      if ('reply' in request) return request.reply;
+      const scope = scopeOf?.(request.data);
+      const original = scopeOf ? resolveScope(scope) : undefined;
       const projectDenied = { ok: false, error: 'project-not-allowed' } as const;
       if (original?.ok === false) return projectDenied;
       const assertSender = () => {
-        if (!validateHostRendererSender(event)) {
-          auditUnauthorized(channel);
-          throw new MemoryMapHostError('unauthorized-frame');
-        }
+        if (!admitHostRendererSender(event, channel)) throw new MemoryMapHostError('unauthorized-frame');
       };
       const assertRequestAdmitted = () => {
         assertSender();
@@ -56,10 +41,10 @@ export function registerWindowsMemoryMapHandlers(deps: IpcDeps, resolveScope: Me
       };
       let current: MemoryMapRuntime | undefined;
       try {
-        current = await loadRuntime();
+        current = await runtime.load();
         assertRequestAdmitted();
         let assertReply: (() => void) | undefined;
-        const value = await action(current, parsed.data, event, assertLive => { assertReply = assertLive; },
+        const value = await action(current, request.data, event, assertLive => { assertReply = assertLive; },
           { options: original?.options, assert: assertRequestAdmitted });
         // A successful Build action has already committed under the captured scope.
         const assertDelivery = channel === CHANNELS.memoryMap.build ? assertSender : () => {
@@ -77,15 +62,15 @@ export function registerWindowsMemoryMapHandlers(deps: IpcDeps, resolveScope: Me
       }
     });
   }
-  handle(CHANNELS.memoryMap.get, MemoryMapScopeSchema.optional(), (current, scope) => current.get(scope));
-  handle(CHANNELS.memoryMap.buildView, MemoryMapScopeSchema.optional(), (current, scope) => current.buildView(scope));
+  handle(CHANNELS.memoryMap.get, MemoryMapScopeSchema.optional(), (current, scope) => current.get(scope), scope => scope);
+  handle(CHANNELS.memoryMap.buildView, MemoryMapScopeSchema.optional(), (current, scope) => current.buildView(scope), scope => scope);
   handle(CHANNELS.memoryMap.build, MemoryBuildRequestSchema, (current, { scope, buildId }, event, _onAdmission, { options, assert }) => {
     if (!options) throw new MemoryMapHostError('project-not-allowed');
     return current.build(scope, buildId, event, options, assert);
-  });
+  }, request => request.scope);
   handle(CHANNELS.memoryMap.cancel, MemoryBuildIdSchema, (current, buildId) => current.cancel(buildId));
-  handle(CHANNELS.memoryMap.facets, MemoryMapScopeSchema.optional(), (current, scope) => current.facets(scope));
-  handle(CHANNELS.memoryMap.retrieve, MemoryRetrievalSchema, (current, request, _event, onAdmission) => current.retrieve(request, onAdmission));
+  handle(CHANNELS.memoryMap.facets, MemoryMapScopeSchema.optional(), (current, scope) => current.facets(scope), scope => scope);
+  handle(CHANNELS.memoryMap.retrieve, MemoryRetrievalSchema, (current, request, _event, onAdmission) => current.retrieve(request, onAdmission), request => request.scope);
   handle(CHANNELS.memoryMap.modelStatus, z.undefined(), (current, _value, _event, onAdmission) => current.modelStatus(onAdmission));
   handle(CHANNELS.memoryMap.modelDownload, z.undefined(), (current, _value, event, onAdmission) => current.modelDownload(event, onAdmission));
   handle(CHANNELS.memoryMap.modelCancel, z.undefined(), current => current.modelCancel());
@@ -94,5 +79,5 @@ export function registerWindowsMemoryMapHandlers(deps: IpcDeps, resolveScope: Me
   handle(CHANNELS.memoryMap.settingsSet, WindowsMemoryEmbeddingSettingsSchema, (current, input) => current.settingsSet(input));
   // Before the first request no catalog has been read, so there is no source to locate.
   return (id: string, rawScope: unknown, contentRevision: string): NoteEntry | undefined =>
-    runtime?.readSource(id, rawScope, contentRevision);
+    runtime.current()?.readSource(id, rawScope, contentRevision);
 }

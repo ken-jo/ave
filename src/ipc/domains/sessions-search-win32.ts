@@ -5,7 +5,7 @@ import type { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
 import { commitUnderAdmission } from "../../shared/admission-commit.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
-import type { MemoryMapScopeResolver } from "./memory-map.js";
+import type { MemoryMapScopeResolver } from "./memory-map-entry.js";
 
 export function createWindowsSessionsSearchHandler(sessions: SessionRepository, parseMemoryProjectOptions: MemoryMapScopeResolver) {
   return async (e: IpcMainInvokeEvent, query: string, opts?: unknown) => {

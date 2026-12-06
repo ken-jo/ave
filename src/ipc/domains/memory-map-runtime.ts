@@ -20,7 +20,7 @@ import { getLlmVendorSettings, LLM_VENDORS } from '../../shared/llm-vendor-defau
 import { defaultWorkspaceProject } from '../../main/project-root-authorization.js';
 import { sendToWebContents } from '../safe-send.js';
 import type { NoteEntry } from '../../memory/memory-manager.js';
-import type { MemoryMapScopeResolver } from './memory-map.js';
+import type { MemoryMapScopeResolver } from './memory-map-entry.js';
 
 // Loaded on the first memory-map request so the host, model manager and provider stay out of the main entry.
 const MEMORY_EMBEDDING_ALLOWED_DOMAINS = [
