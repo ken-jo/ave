@@ -1017,6 +1017,7 @@ export const en = {
   "be_executor.answerQuestionChanged": "The question changed after you answered; run it again to see the new question.",
   "be_executor.approvalGateError": "[Approval error] Tool '{name}' — approval gate internal error: {error}",
   "be_executor.approvalDeniedByUser": "[Approval denied] Tool '{name}' — user denied execution.",
+  "be_executor.approvalDeniedEarlierInTurn": "[Approval denied] The user denied this exact {name} call earlier in this turn. Do not retry it; ask the user or take another approach.",
   "be_executor.approvalRejectedByHost": "[Approval blocked by host] Tool '{name}' did not run: {reason}",
   "be_executor.approvalHostRejectedReason": "The host could not validate or deliver this approval request. No user denial was received.",
   "be_executor.approvalExpired": "[Approval expired] Tool '{name}' did not run because the approval wait time elapsed without a decision. Execution still requires approval.",

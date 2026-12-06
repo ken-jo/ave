@@ -3,6 +3,7 @@ import { routeInput } from "../../core/route-input.js";
 import { markCodeCheckpointUnavailable, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 import { runWithHostTerminalTurn } from "../../tools/host-terminal-turn.js";
+import { runWithTurnDenials } from "../../tools/pipeline/turn-denials.js";
 import { randomUUID } from "node:crypto";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
@@ -681,7 +682,7 @@ async function runTurnInSpan(
     const hostTerminalTurn = (userKeyboardVerified || isRemoteControllerTurn) && isUntaintedToolTrustOrigin(toolTrustOrigin) && memoryCaptureTaint.size === 0
       && options?.unattendedAuthority === undefined && self.sessionKind !== "subagent"
       ? { sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId } : undefined;
-    const runQueryWithContext = () => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
+    const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
         systemPrompt,
@@ -713,7 +714,7 @@ async function runTurnInSpan(
           ...(onStopHook ? { onStopHook } : {}),
         },
       ),
-    )));
+    ))));
     if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
     result = self.deps.disableSessionPersistence || self.sessionKind === "subagent"

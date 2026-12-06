@@ -48,6 +48,7 @@ import { t } from "../i18n/index.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn } from "./pipeline/turn-denials.js";
 import { toolInvocationShutdownStarted } from "./invocation-ledger.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -920,6 +921,15 @@ export async function authorizeToolInvocation(
       } else if (invocationPermissionContext.approvalSurface === "unavailable") {
         return returnAuthorizationRequired(permissionResult);
       } else if (services.approvalGate) {
+        // The user already denied this exact call in this turn: refuse it without asking again.
+        const deniedCall = deniedCallKey({
+          source, toolName: toolUse.name, input: finalInput, pathFields: tool.pathFields ?? [],
+          canonicalPaths: canonicalTargets.map(({ canonicalPath }) => canonicalPath),
+        });
+        if (deniedEarlierInTurn(deniedCall)) {
+          return finishAuthorizationRefusal(t("be_executor.approvalDeniedEarlierInTurn", { name: toolUse.name }),
+            refusal("user denied this call earlier in the turn", HOST_PROVENANCE));
+        }
         const hostTerminalFacts = hostTerminalApprovalFacts(tool, invocationPermissionContext.approvalMemory, finalInput.command);
         const classifyCurrentRule = () => classifyApprovalRuleVerdict({
             toolName: toolUse.name,
@@ -1228,6 +1238,9 @@ export async function authorizeToolInvocation(
             : refusal(permissionResult.reason, surfaceResolution.provenance));
           // The accepted deny is this attempt's outcome from here; a host row written during the save below keeps it.
           services.invocationTerminal?.select(deniedPermission);
+          if (hostFailure === null && !cancelled && !isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") {
+            noteDeniedInTurn(deniedCall);
+          }
           // deny-always: 영구 거부 규칙 추가
           if (
             decision.choice === "deny-always" &&
