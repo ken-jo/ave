@@ -60,15 +60,6 @@ unsafe extern "system" {
         domain_len: *mut u32,
         kind: *mut i32,
     ) -> i32;
-    fn LookupAccountNameW(
-        system: *const u16,
-        name: *const u16,
-        sid: Raw,
-        sid_len: *mut u32,
-        domain: *mut u16,
-        domain_len: *mut u32,
-        kind: *mut i32,
-    ) -> i32;
     fn OpenProcessToken(process: Raw, access: u32, token: *mut Raw) -> i32;
     fn GetTokenInformation(token: Raw, class: i32, out: Raw, len: u32, returned: *mut u32) -> i32;
 }
@@ -345,7 +336,6 @@ pub fn private_descriptor(rights: &str) -> Result<Local, u32> {
 pub struct TokenContext {
     pub user: Vec<u16>,
     pub elevated: bool,
-    pub principals: Vec<(Vec<u16>, &'static str)>,
 }
 
 pub fn context() -> Option<TokenContext> {
@@ -363,54 +353,9 @@ pub fn context() -> Option<TokenContext> {
         )
     })
     .ok()?;
-    let mut machine = [0; 16];
-    let mut size = machine.len() as u32;
-    check(unsafe { GetComputerNameW(machine.as_mut_ptr(), &mut size) }).ok()?;
-    let mut principals = vec![];
-    for name in ["srt-sandbox", "sandbox-runtime-users"] {
-        let qualified = [
-            machine[..size as usize].to_vec(),
-            vec![92],
-            ascii(name),
-            vec![0],
-        ]
-        .concat();
-        let (mut sid_len, mut domain_len, mut kind) = (0, 0, 0);
-        unsafe {
-            LookupAccountNameW(
-                null(),
-                qualified.as_ptr(),
-                null_mut(),
-                &mut sid_len,
-                null_mut(),
-                &mut domain_len,
-                &mut kind,
-            );
-        }
-        if last_error() == 1332 {
-            continue;
-        }
-        let mut sid = vec![0_u32; (sid_len as usize).div_ceil(4)];
-        let mut domain = vec![0; domain_len as usize];
-        let ptr = sid.as_mut_ptr().cast();
-        check(unsafe {
-            LookupAccountNameW(
-                null(),
-                qualified.as_ptr(),
-                ptr,
-                &mut sid_len,
-                domain.as_mut_ptr(),
-                &mut domain_len,
-                &mut kind,
-            )
-        })
-        .ok()?;
-        principals.push((sid_text(ptr).ok()?, name));
-    }
     Some(TokenContext {
         user,
         elevated: elevated != 0,
-        principals,
     })
 }
 

@@ -274,8 +274,7 @@ and tag. Only `exists:true` carries observed metadata. Policy belongs to
 `ave-path-kind.exe --dacl [--parent] [--content] [--access] <absolute-path>...` adds
 descriptor fields directly to each row (or `identity:null` for an
 unopened/missing target), token context
-`currentUserSid`, `elevated`, and a SID-keyed `principals` table for the two
-local sandbox identities when installed. A descriptor contains
+`currentUserSid` and `elevated`. A descriptor contains
 `{identity:{volumeSerial,fileId}, owner, group, protected, nullDacl,
 aces:[{type,flags,mask,sid,account?}]}`. Resolved account labels are optional
 display metadata. ACE order, flags and unsigned raw masks are

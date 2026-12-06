@@ -4285,8 +4285,6 @@ export const en = {
   "permissionsTab.ownerAwayAutoSkipLabel": "Owner-away auto-skip (minutes)",
   "permissionsTab.ownerAwayAutoSkipHint": "Enter a whole number from 0 to {max} minutes (7 days). 0 waits without a limit. After the configured wait, deny the request and tell the model not to retry.",
   "permissionsTab.ownerAwaySaveFailed": "Could not save owner-away auto-skip.",
-  "permissionsTab.osSandboxWindowsProfileReadDenyReadable": "{path} is readable by {principals} and cannot be protected by the sandbox",
-  "permissionsTab.osSandboxWindowsProfileReadDenyUnverified": "{path} has unverified read protection and cannot be protected by the sandbox",
   "permissionsTab.invalidAdminPolicy": "Administrative policy could not be trusted or parsed. Approval is required and policy edits are locked. {reason}",
   "permissionsTab.sandboxRestartBusy": "Ave is already restarting. Please wait.",
   "permissionsTab.sandboxRestartTitle": "Restart Ave to apply the sandbox change?",

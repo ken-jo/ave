@@ -69,7 +69,6 @@ export interface WindowsDacl {
 export interface WindowsDaclFacts extends WindowsPathFacts {
   readonly currentUserSid: string;
   readonly elevated: boolean;
-  readonly principals: Readonly<Record<string, string>>;
   readonly dacl: WindowsDacl | null;
   readonly parent?: WindowsDacl | null;
   readonly contentHex?: string | null;
@@ -254,9 +253,7 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
   for (const row of rows as WindowsDaclFacts[]) {
     if (!isComponent(row) || !Array.isArray(row.ancestors) || !row.ancestors.every(isComponent)) throw new Error("Invalid Windows path pin");
     if (mode !== "--dacl") continue;
-    if (typeof row.currentUserSid !== "string" || !SID_PATTERN.test(row.currentUserSid) || typeof row.elevated !== "boolean"
-      || row.principals === null || typeof row.principals !== "object" || Array.isArray(row.principals)
-      || Object.entries(row.principals).some(([sid, name]) => !SID_PATTERN.test(sid) || !["srt-sandbox", "sandbox-runtime-users"].includes(name))) {
+    if (typeof row.currentUserSid !== "string" || !SID_PATTERN.test(row.currentUserSid) || typeof row.elevated !== "boolean") {
       throw new Error("Invalid Windows DACL identity");
     }
     if (row.exists === true ? !isDescriptor(row.dacl) : row.dacl !== null) throw new Error("Invalid Windows DACL descriptor");
@@ -724,29 +721,6 @@ export function mapWindowsGenericRights(mask: number): number {
   let mapped = mask & 0x0fffffff;
   for (const [generic, rights] of WINDOWS_FILE_GENERIC_MAPPING) if ((mask & generic) !== 0) mapped |= rights;
   return mapped >>> 0;
-}
-
-export type WindowsReadDenyPrincipal = "Everyone" | "Users" | "Authenticated Users" | "INTERACTIVE" | "srt-sandbox" | "sandbox-runtime-users";
-
-export function evaluateWindowsReadDacl(facts: WindowsDaclFacts): {
-  status: "private" | "readable";
-  principals?: WindowsReadDenyPrincipal[];
-  reason?: string;
-} {
-  if (!facts.dacl) throw new Error("DACL descriptor is missing");
-  if (facts.dacl.nullDacl) return { status: "readable", principals: ["Everyone"], reason: "Unrestricted DACL" };
-  const principals: Readonly<Record<string, string>> = {
-    "S-1-1-0": "Everyone", "S-1-5-32-545": "Users", "S-1-5-11": "Authenticated Users", "S-1-5-4": "INTERACTIVE", ...facts.principals,
-  };
-  const matched = new Set<WindowsReadDenyPrincipal>();
-  for (const ace of facts.dacl.aces) {
-    if ((ace.flags & 8) !== 0) continue;
-    if (![0, 1].includes(ace.type) || ace.sid === null) throw new Error("Unsupported DACL entry");
-    if (ace.type === 1) continue;
-    const principal = principals[ace.sid];
-    if ((mapWindowsGenericRights(ace.mask) & 1) !== 0 && principal !== undefined) matched.add(principal as WindowsReadDenyPrincipal);
-  }
-  return matched.size === 0 ? { status: "private" } : { status: "readable", principals: [...matched] };
 }
 
 export function leadingWindowsDenies(dacl: WindowsDacl | null, sid: string): { mask: number; inheritable: number } {

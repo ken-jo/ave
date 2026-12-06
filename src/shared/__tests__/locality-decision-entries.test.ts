@@ -12,7 +12,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/plugins/isolation/host-api-dispatcher.ts": ["assertGrantsWithinEnvelope(call, \"allowReadPaths\"", "assertGrantsWithinEnvelope(call, \"allowWritePaths\""],
   "src/permissions/os-sandbox.ts": [
     "isGrantPathWithin(root, path)",
-    "readDenyEvidence(trustedSettings)", "admitFilesystemPolicy(trustedSettings)",
+    "admitFilesystemPolicy(trustedSettings)",
     "inAveHomeBoundarySnapshot(undefined, () => admitMxcExtensionFilesystemInSnapshot(...args))",
     "assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot)",
   ],
@@ -57,7 +57,6 @@ const entries: Readonly<Record<string, readonly string[]>> = {
     "projectLocalWindowsFilesystemPath(pathResolve(path), MAX_WALK_UP)",
   ],
   "src/permissions/shell-working-directory-identity.ts": ["captureShellWorkingDirectoryIdentity(cwd, batch)", "admitWindowsLookupPaths([...paths], \"shell-cwd\")"],
-  "src/shared/windows-read-deny-evidence.ts": ["routeLocality(path)"],
   "src/shared/shell-execution.ts": ["inspectShellExecutionInDecision(command, cwd"],
   "src/shared/shell-filesystem-path.ts": ["physicalParentPath(absolute", "resolveFilesystemPath(path, cwd, maxMissingAncestors)"],
   "src/main/external-open-target.ts": ["resolveWindowsExternalOpenTarget(requested,", "windowsLinkChainVerdict(requested)", "authorize(target.real, pass)"],

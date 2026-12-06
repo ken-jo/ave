@@ -30,7 +30,6 @@ import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
 import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
-import { getWindowsProfileReadDenyWarnings } from "../../permissions/os-sandbox.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -400,7 +399,6 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       potentialReason,
       runtime,
       workerRuntime,
-      ...(platform === "win32" ? { profileReadDenyWarnings: getWindowsProfileReadDenyWarnings() } : {}),
       workerRestartPending: boot !== null && resolveEnvBackedBoolean(
         "features.pluginWorkerConfinement",
         deps.settingsService.get("features")?.pluginWorkerConfinement ?? false,

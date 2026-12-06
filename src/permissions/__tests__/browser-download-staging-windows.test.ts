@@ -290,7 +290,7 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => {
         const row = rows[index];
         const parent = parents[index];
         if (row === undefined || options?.parent && parent === undefined) throw new Error("The drive fixture returned an incomplete pin");
-        return { ...row, currentUserSid: owner, elevated: false, principals: {}, dacl: descriptor(path, row),
+        return { ...row, currentUserSid: owner, elevated: false, dacl: descriptor(path, row),
           ...(parent === undefined ? {} : { parent: descriptor(win32.dirname(path), parent) }) };
       });
     },

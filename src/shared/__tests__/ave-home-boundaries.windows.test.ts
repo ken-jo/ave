@@ -910,7 +910,7 @@ public static class NativeShortPath {
   });
   it("keeps a home protected under a sandbox account's deny entries and never strips or names them", () => {
     // A sandbox's file deny stamp: (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the parent of each denied path (the home
-    // root) and (D;OICI;<write>) on the denied path (config/). Guests stands in for the srt-sandbox account.
+    // root) and (D;OICI;<write>) on the denied path (config/). Guests stands in for a confined principal.
     const dir = fixture();
     const workspace = join(dir, "workspace");
     if (!existsSync(workspace)) { mkdirSync(workspace); setFixtureOwner(workspace); }

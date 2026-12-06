@@ -107,7 +107,6 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
     isLinuxSandboxRuntimeProbeError: () => false,
     isMacSandboxRuntimeProbeError: () => false,
     closeAllEgressConnections: () => 0,
-    getWindowsProfileReadDenyWarnings: () => [],
   };
 });
 

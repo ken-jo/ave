@@ -69,7 +69,7 @@ const OWNED = { identity: { volumeSerial: "0x0000000000000001", fileId: "0x00000
 function fakeRead(options: { reparseAt?: string; afterRead?: () => void; dacls?: Record<string, WindowsDacl> } = {}) {
   return (path: string, folder = false): WindowsDaclFacts => {
     const daclOf = (at: string) => options.dacls?.[at] ?? OWNED;
-    const identity = { currentUserSid: USER, elevated: false, principals: {}, parent: daclOf(dirname(path)) };
+    const identity = { currentUserSid: USER, elevated: false, parent: daclOf(dirname(path)) };
     if (!existsSync(path)) {
       return { exists: false, canonical: null, volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null, changeTime: null,
         attributes: 0, reparseTag: 0, directory: false, reparseTarget: null, ancestors: [], ...identity, dacl: null, contentHex: null };

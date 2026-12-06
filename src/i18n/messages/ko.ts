@@ -4287,8 +4287,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.ownerAwayAutoSkipLabel": "부재 중 자동 스킵 (분)",
   "permissionsTab.ownerAwayAutoSkipHint": "0~{max}분(7일) 범위의 정수를 입력하세요. 0은 무제한 대기입니다. 설정한 시간이 지나면 요청을 거부하고 모델에 재시도하지 않도록 알립니다.",
   "permissionsTab.ownerAwaySaveFailed": "부재 중 자동 스킵 설정을 저장하지 못했습니다.",
-  "permissionsTab.osSandboxWindowsProfileReadDenyReadable": "{path} 경로는 {principals} 주체가 읽을 수 있으며 샌드박스로 보호할 수 없습니다",
-  "permissionsTab.osSandboxWindowsProfileReadDenyUnverified": "{path} 경로의 읽기 보호가 검증되지 않았으며 샌드박스로 보호할 수 없습니다",
   "permissionsTab.invalidAdminPolicy": "관리자 정책을 신뢰하거나 읽을 수 없습니다. 승인이 필수이며 정책을 수정할 수 없습니다. {reason}",
   "permissionsTab.sandboxRestartBusy": "Ave를 다시 시작하고 있습니다. 잠시 기다려 주세요.",
   "permissionsTab.sandboxRestartTitle": "샌드박스 변경 사항을 적용하려면 Ave를 다시 시작할까요?",
