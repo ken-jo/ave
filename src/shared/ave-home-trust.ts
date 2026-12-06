@@ -362,19 +362,6 @@ export async function readAveHomeInput(path: string): Promise<AveHomeInput> {
   return readAveHomeInputSync(path);
 }
 
-/** The trusted bytes of a covered file, or undefined when it is absent or untrusted: untrusted content reads as absent. */
-export function readTrustedAveHomeInputSync(path: string): Buffer | undefined {
-  const input = readAveHomeInputSync(path);
-  return input.status === "trusted" ? input.bytes : undefined;
-}
-
-/** Recheck trust for bytes already read from the same regular-file revision, with no new content read. */
-export function isCachedAveHomeFileTrusted(path: string, digest: string, uid: number): boolean {
-  if (isInRefusedAveHome(path)) return false;
-  const gate = gateFor(path);
-  return gate === undefined || (gate.kind === "file" && verdict(gate.trust, gate.key, digest, [uid]).trusted);
-}
-
 function readRefusedInput(path: string): AveHomeInput {
   try {
     const entry = lstatSync(path);
@@ -429,11 +416,6 @@ export function readAveHomeEntrySync(path: string): AveHomeEntry {
     if (error instanceof AmbiguousInputError) return { status: "untrusted", kind: "tree", files: new Map(), reason: "unreadable" };
     throw error;
   }
-}
-
-/** Whether a first-level skills/, agents/ or commands/ item may be listed and loaded. */
-export function isAveHomeEntryTrusted(path: string): boolean {
-  return readAveHomeEntrySync(path).status === "trusted";
 }
 
 function persist(trust: ActiveTrust): void {

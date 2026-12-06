@@ -147,15 +147,13 @@ export function createAppBeforeQuitHandler(options: {
   };
 }
 
-// Reset the OS sandbox runtime after every confined child is down and before the host closes: on Windows its reset spawns the private srt-win copy
-// to revoke the session's ACEs, and that copy's exit handler removes it only once the reset has finished.
+// Release sandbox state after confined children exit.
 async function releaseOsSandboxForExit(): Promise<void> {
   const { releaseAsrtSandboxForExit } = await import("../permissions/asrt-sandbox.js");
   await releaseAsrtSandboxForExit();
 }
 
-// The same release on a shutdown that failed or timed out before reaching it. Its failure is reported, never turned into success; the copy is then
-// kept for the next boot's sweep and ACL recovery.
+// Report release failures so startup can recover leftover state.
 async function releaseOsSandboxAfterIncompleteShutdown(reason: string): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<"timed-out">((resolve) => {
