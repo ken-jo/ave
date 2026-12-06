@@ -1080,7 +1080,7 @@ function createRevalidatingCanonicalizer(): () => (path: string) => string {
  * whole file); a partial read cannot clear a key-extension name.
  */
 export function isSensitiveContent(absPath: string, bytes: Buffer, size = bytes.length): string | null {
-  return absPath ? createPathSensitivityMatcher("read", undefined, canonicalizePathForMatch, false, "agent", bytes, size)(absPath) : null;
+  return absPath ? createPathSensitivityMatcher("read", undefined, createPathCanonicalizer(), false, "agent", bytes, size)(absPath) : null;
 }
 
 // Reuse policy roots and compiled globs within the platform's matcher memo lifetime.
