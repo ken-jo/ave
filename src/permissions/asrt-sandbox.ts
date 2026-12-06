@@ -2359,7 +2359,7 @@ function assertWindowsGrantBoundaries(read: readonly string[], write: readonly s
   withLocalityDecision(() => {
     assertWindowsMachineRootWriteGrants(write);
     for (const path of read) {
-      if (windowsMachineRoots().some(root => win32.resolve(path).toLowerCase() === win32.resolve(root).toLowerCase())) {
+      if (windowsMachineRoots().some(root => foldPath(win32.resolve(path)) === foldPath(win32.resolve(root)))) {
         throw new Error(`Windows filesystem grant refuses a machine root: ${path}`);
       }
       if ([...listAuthorizedWorkspaceRoots(), aveHome()]
