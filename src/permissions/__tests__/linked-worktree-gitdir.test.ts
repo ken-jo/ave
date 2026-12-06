@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { join, relative, isAbsolute } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { getBuiltinShellReadPolicy, initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { linkedWorktreeGitReads, validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
 
 let base: string;
@@ -42,7 +44,19 @@ beforeEach(() => {
   gitdir = realpathSync(join(common, "worktrees", "linked"));
 });
 
-afterEach(() => cleanupTmpDir(base));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  return cleanupTmpDir(base);
+});
+
+// A complete worktree chain whose common dir is `dir`, which the linked worktree's gitfile then names.
+function forgeChainUnder(dir: string): void {
+  const forged = join(dir, "worktrees", "linked");
+  mkdirSync(forged, { recursive: true });
+  writeFileSync(join(forged, "gitdir"), `${join(worktree, ".git")}\n`);
+  writeFileSync(join(forged, "commondir"), "../..\n");
+  forgeGitfile(`gitdir: ${forged}\n`);
+}
 
 describe("realhome-linked-gitdir", () => {
   it("grants exactly the worktree's gitdir and the common dir for a validated linked worktree", () => {
@@ -86,6 +100,48 @@ describe("realhome-linked-gitdir", () => {
     forgeGitfile(`gitdir: ${join(link, "worktrees", "linked")}\n`);
     expect(validateLinkedWorktreeGitdir(worktree)).toEqual({ ok: false, reason: "link-in-chain" });
     expect(linkedWorktreeGitReads([worktree])).toEqual([]);
+  });
+
+  it("grants nothing for a plain repository, whose .git is a directory", () => {
+    expect(validateLinkedWorktreeGitdir(main)).toEqual({ ok: false, reason: "no-gitfile" });
+    expect(linkedWorktreeGitReads([main])).toEqual([]);
+  });
+
+  it("denies a common dir that is not a git directory", () => {
+    forgeChainUnder(join(base, "not-git"));
+    expect(validateLinkedWorktreeGitdir(worktree)).toEqual({ ok: false, reason: "common-not-git" });
+    expect(linkedWorktreeGitReads([worktree])).toEqual([]);
+  });
+
+  it("denies the account's profile as the common dir, even shaped like a git directory", () => {
+    const profile = join(base, "profile");
+    forgeChainUnder(profile);
+    writeFileSync(join(profile, "HEAD"), "ref: refs/heads/main\n");
+    for (const name of ["objects", "refs"]) mkdirSync(join(profile, name));
+    vi.stubEnv("USERPROFILE", profile);
+    vi.stubEnv("HOME", profile);
+    expect(validateLinkedWorktreeGitdir(worktree)).toEqual({ ok: false, reason: "common-too-broad" });
+    expect(linkedWorktreeGitReads([worktree])).toEqual([]);
+  });
+
+  it("leaves a user's read deny over the common dir standing against the linked grant", async () => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    vi.stubEnv("AVE_HOME", join(base, "ave-home"));
+    await initializeAsrtSandbox({ allowedDomains: [], denyRead: [common], windows: { externalConfinement: true } }, async () => false);
+    try {
+      const reads = linkedWorktreeGitReads([worktree]);
+      expect(reads.map(key)).toEqual([gitdir, common].map(key));
+      const within = (path: string, root: string): boolean => {
+        const rest = relative(key(root), key(path));
+        return rest === "" || (!rest.startsWith("..") && !isAbsolute(rest));
+      };
+      const reaches = (grant: string): boolean => within(grant, common) || within(common, grant);
+      const { allowRead } = getBuiltinShellReadPolicy([worktree, ...reads], undefined);
+      expect(allowRead.map(key)).toContain(key(worktree));
+      expect(allowRead.filter(reaches)).toEqual([]);
+    } finally {
+      await resetAsrtSandbox();
+    }
   });
 
   it.runIf(process.platform === "win32")("denies a gitfile that names a UNC share", () => {

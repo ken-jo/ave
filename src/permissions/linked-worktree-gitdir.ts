@@ -2,13 +2,15 @@
 // `<common>/worktrees/<name>`. A container that grants only the project root cannot read either, so git refuses the worktree.
 // An approved root whose gitfile, backlink and commondir agree gets read-only grants for those two directories, derived per launch.
 import { closeSync, constants, fstatSync, readSync } from "node:fs";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, normalize, parse, resolve } from "node:path";
 import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
 
 type LinkedGitdirRefusal =
-  | "no-gitfile" | "gitfile-unreadable" | "device-path" | "link-in-chain" | "not-worktree-gitdir" | "backlink-mismatch" | "commondir-mismatch";
+  | "no-gitfile" | "gitfile-unreadable" | "device-path" | "link-in-chain" | "not-worktree-gitdir" | "backlink-mismatch" | "commondir-mismatch"
+  | "common-not-git" | "common-too-broad";
 
 export type LinkedGitdirVerdict =
   | { readonly ok: true; readonly gitdir: string; readonly common: string }
@@ -46,6 +48,19 @@ function canonicalWithoutLinks(path: string, missing: LinkedGitdirRefusal): stri
   catch { throw new Refused(missing); }
   if (pathKey(real) !== pathKey(path)) throw new Refused("link-in-chain");
   return real;
+}
+
+/** A drive root, the account's profile or anything above it is never granted as a common dir. */
+function tooBroadForCommon(common: string): boolean {
+  if (pathKey(common) === pathKey(parse(common).root)) return true;
+  const home = homedir();
+  return [home, tryNativeRealpath(home) ?? home].some((profile) => atOrUnder(profile, common));
+}
+
+/** A git directory has a HEAD file and objects and refs directories, none of them links. */
+function hasGitDirShape(common: string): boolean {
+  const kind = (name: string) => localFs.lstat(admitLocalPath(join(common, name)));
+  return kind("HEAD")?.isFile() === true && kind("objects")?.isDirectory() === true && kind("refs")?.isDirectory() === true;
 }
 
 /** The one path line of a small regular file, resolved against `base`. */
@@ -99,6 +114,8 @@ export function validateLinkedWorktreeGitdir(root: string): LinkedGitdirVerdict 
       if (pathKey(commondir) !== pathKey(common) || localFs.lstat(admitLocalPath(commondir))?.isDirectory() !== true) {
         throw new Refused("commondir-mismatch");
       }
+      if (tooBroadForCommon(commondir)) throw new Refused("common-too-broad");
+      if (!hasGitDirShape(commondir)) throw new Refused("common-not-git");
       return { ok: true as const, gitdir, common: commondir };
     });
   } catch (error) {
