@@ -51,7 +51,32 @@ function readableColor(color: string, surfaces: readonly string[], minimum: numb
   return result;
 }
 
+/** Every terminal role a scheme must supply; the derivation reads each one, so none may be missing or invented. */
+const TERMINAL_ROLES = [
+  "background", "foreground", "cursor", "selectionBackground",
+  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+  "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+] as const satisfies readonly (keyof ColorScheme["terminal"])[];
+
+/** Report every missing, unknown or malformed role at once instead of failing on the first, or filling in a default. */
+function assertRoleSet(label: string, expected: readonly string[], actual: Record<string, unknown>, valid?: (value: unknown) => boolean): void {
+  const have = Object.keys(actual);
+  const missing = expected.filter((name) => !have.includes(name));
+  const unknown = have.filter((name) => !expected.includes(name));
+  const malformed = valid ? have.filter((name) => expected.includes(name) && !valid(actual[name])) : [];
+  if (missing.length + unknown.length + malformed.length === 0) return;
+  throw new Error([
+    `Invalid ${label}:`,
+    missing.length ? `missing ${missing.join(", ")}` : "",
+    unknown.length ? `unknown ${unknown.join(", ")}` : "",
+    malformed.length ? `not #rrggbb ${malformed.join(", ")}` : "",
+  ].filter(Boolean).join(" "));
+}
+
+const isHex = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
+  assertRoleSet(`terminal palette for ${scheme.id}`, TERMINAL_ROLES, scheme.terminal as unknown as Record<string, unknown>, isHex);
   const dark = scheme.shell === "dark";
   const palette = scheme.terminal;
   const bg = hexToOklch(palette.background), fg = hexToOklch(palette.foreground);
@@ -114,8 +139,12 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
     "scrollbar-thumb": strong, "scrollbar-track": palette.background,
     "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
-    "chart-1": palette.blue, "chart-2": palette.green, "chart-3": palette.magenta, "chart-4": palette.yellow, "chart-5": palette.red,
-    "action-view": palette.magenta, "action-branch": palette.yellow, "action-compact": palette.blue,
+    // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
+    // their palette hue and move only in lightness, like the status colours.
+    ...Object.fromEntries(([["chart-1", palette.blue], ["chart-2", palette.green], ["chart-3", palette.magenta], ["chart-4", palette.yellow],
+      ["chart-5", palette.red]] as const).map(([key, hue]) => [key, readableColor(hue, surfaces, 3, dark, `${scheme.id}/${key}`)])),
+    ...Object.fromEntries(([["action-view", palette.magenta], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
+      .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
   };
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
@@ -143,6 +172,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
       if (contrastRatio(foreground, washed) < 4.5) throw new Error(`Unreadable diff text: ${scheme.id}/${state}`);
     }
   }
+  assertRoleSet(`derived tokens for ${scheme.id}`, [...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES], colors, isHex);
   return {
     id: scheme.id, shell: scheme.shell, terminal: palette,
     tokens: Object.fromEntries(THEME_TOKEN_NAMES.map((name) => [name, hexToTriple(colors[name]!)])) as ThemeTokens,

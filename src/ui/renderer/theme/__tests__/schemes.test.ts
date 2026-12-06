@@ -5,6 +5,7 @@ import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
 import { schemeToHostTokens } from "../host-theme-tokens.js";
 import { DARK_SCHEME_IDS, LIGHT_SCHEME_IDS, DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT } from "../../../../shared/appearance-settings.js";
 import { FONT_SIZE_SCALE_DEFAULT } from "../../../../shared/appearance-font.js";
+import { THEME_SURFACE_NAMES, THEME_TOKEN_NAMES } from "../../../../shared/theme-tokens.js";
 import { readRepoFile } from "../../../../__tests__/test-helpers.js";
 
 function rgbHex(triple: string): string {
@@ -15,6 +16,55 @@ function rgbHex(triple: string): string {
     return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0");
   };
   return `#${channel(0)}${channel(8)}${channel(4)}`;
+}
+
+type RoleName = (typeof THEME_TOKEN_NAMES)[number] | (typeof THEME_SURFACE_NAMES)[number];
+/**
+ * Every derived role, classified once. A new token without a row fails the matrix test below, so it cannot ship
+ * without a declared contrast floor.
+ * - ground: a surface something is drawn on.
+ * - text: body-size text on every text ground, 4.5:1.
+ * - graphic: non-text marks a user must see (focus rings, control lines, chart marks), 3:1 on every text ground.
+ * - ink: text drawn on one specific fill, 4.5:1 on that fill.
+ * - decorative: hairlines and fills that only need to differ from their ground.
+ */
+const ROLE_CLASS = {
+  background: "ground", card: "ground", popover: "ground", muted: "ground", secondary: "ground", accent: "ground",
+  "message-user-bg": "ground", "input-bar-bg": "ground", "code-bg": "ground",
+  "surface-sunken": "ground", surface: "ground", "surface-raised": "ground", "surface-overlay": "ground",
+  foreground: "text", "card-foreground": "text", "popover-foreground": "text", "muted-foreground": "text",
+  "message-user-fg": "text", "code-fg": "text", "link-fg": "text", "secondary-foreground": "text", "accent-foreground": "text",
+  destructive: "text", warning: "text", success: "text", info: "text", emphasis: "text",
+  "action-view": "text", "action-branch": "text", "action-compact": "text",
+  "file-add-fg": "text", "file-delete-fg": "text", "file-modify-fg": "text", "file-session-fg": "text", "file-reference-fg": "text",
+  "ui-line": "graphic", ring: "graphic", "focus-ring": "graphic",
+  "chart-1": "graphic", "chart-2": "graphic", "chart-3": "graphic", "chart-4": "graphic", "chart-5": "graphic",
+  primary: "ink", "primary-foreground": "ink", "destructive-foreground": "ink", "warning-foreground": "ink",
+  "success-foreground": "ink", "info-foreground": "ink", "selection-bg": "ink", "selection-fg": "ink",
+  "kbd-bg": "ink", "file-add-bg": "ink", "file-delete-bg": "ink", "file-modify-bg": "ink", "file-session-bg": "ink",
+  "file-reference-bg": "ink", "file-selection-bg": "ink",
+  border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative",
+  "border-subtle": "decorative", "border-strong": "decorative", "scrollbar-thumb": "decorative", "scrollbar-track": "decorative",
+  overlay: "decorative",
+} as const satisfies Record<RoleName, "ground" | "text" | "graphic" | "ink" | "decorative">;
+const ROLE_FLOOR = { text: 4.5, graphic: 3 } as const;
+/** Text on one specific fill: [ink, fill]. */
+const INK_PAIRS = [
+  ["primary-foreground", "primary"], ["destructive-foreground", "destructive"], ["warning-foreground", "warning"],
+  ["success-foreground", "success"], ["info-foreground", "info"], ["selection-fg", "selection-bg"],
+  ["foreground", "kbd-bg"], ["muted-foreground", "kbd-bg"], ["foreground", "file-selection-bg"],
+  ["file-add-fg", "file-add-bg"], ["file-delete-fg", "file-delete-bg"], ["file-modify-fg", "file-modify-bg"],
+  ["file-session-fg", "file-session-bg"], ["file-reference-fg", "file-reference-bg"],
+] as const satisfies readonly (readonly [RoleName, RoleName])[];
+/** Decorative pairs that must still be told apart from their ground. */
+const DECORATIVE_PAIRS = [
+  ["border", "background"], ["input", "background"], ["kbd-border", "kbd-bg"], ["code-border", "code-bg"],
+  ["border-subtle", "background"], ["border-strong", "background"], ["scrollbar-thumb", "scrollbar-track"],
+] as const satisfies readonly (readonly [RoleName, RoleName])[];
+/** Paint `top` at `alpha` over `under`, as a CSS opacity does. */
+function over(top: string, under: string, alpha: number): string {
+  return `#${[1, 3, 5].map((offset) => Math.round(Number.parseInt(top.slice(offset, offset + 2), 16) * alpha
+    + Number.parseInt(under.slice(offset, offset + 2), 16) * (1 - alpha)).toString(16).padStart(2, "0")).join("")}`;
 }
 
 describe("curated color schemes", () => {
@@ -40,6 +90,19 @@ describe("curated color schemes", () => {
     expect(px("--type-size-dense")).toBeCloseTo(11, 4);
     expect(px("--type-leading-dense")).toBeCloseTo(16.5, 4);
   });
+  it("paints the default light scheme before the saved appearance is read", () => {
+    // The stylesheet's first-paint block must be exactly what the runtime writes for the default light scheme, or the
+    // window flashes one colour and then another. Regenerate it from resolveTheme when a derivation changes.
+    const css = readRepoFile("src/styles.css");
+    const start = css.indexOf("/* A neutral light surface before the synchronous saved appearance read. */");
+    expect(start).toBeGreaterThan(-1);
+    const block = css.slice(start, css.indexOf("}", start));
+    const declared = Object.fromEntries([...block.matchAll(/--([a-z0-9-]+): ([^;]+);/g)]
+      .map(([, name = "", value = ""]) => [name, value]).filter(([name]) => !name.startsWith("shadow-e")));
+    const theme = resolveTheme(requireScheme(DEFAULT_APPEARANCE.lightScheme));
+    expect(declared).toEqual({ ...theme.tokens, ...theme.surfaces });
+    expect(Object.keys(declared).sort()).toEqual([...new Set([...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES])].sort());
+  });
   it("hands plugins the same letter-spacing the host's own type steps render", () => {
     const css = readRepoFile("src/styles.css");
     const host = schemeToHostTokens(resolveTheme(requireScheme(DEFAULT_APPEARANCE.lightScheme)));
@@ -48,6 +111,12 @@ describe("curated color schemes", () => {
       const source = new RegExp(`--text-${step}--letter-spacing: var\\((--[a-z0-9-]+)\\);`).exec(css)?.[1] ?? "--type-tracking-normal";
       expect(host[`--ave-tracking-${step}`], step).toBe(STATIC_DESIGN_TOKENS[source as keyof typeof STATIC_DESIGN_TOKENS]);
     }
+  });
+  it("rejects a scheme whose palette misses, invents or malforms roles, naming all of them at once", () => {
+    const scheme = requireScheme("github-dark");
+    const { cyan: _cyan, magenta: _magenta, ...rest } = scheme.terminal;
+    const broken = { ...scheme, terminal: { ...rest, teal: "#008080", red: "red" } as unknown as typeof scheme.terminal };
+    expect(() => resolveTheme(broken)).toThrow("Invalid terminal palette for github-dark: missing magenta, cyan unknown teal not #rrggbb red");
   });
   it("matches the persisted catalog with six schemes per mode", () => {
     expect(SCHEMES.filter((s) => s.shell === "dark").map((s) => s.id)).toEqual([...DARK_SCHEME_IDS]);
@@ -142,6 +211,45 @@ describe("curated color schemes", () => {
           + Number.parseInt(bg.slice(offset, offset + 2), 16) * 0.85).toString(16).padStart(2, "0")).join("");
         expect(contrastRatio(rgbHex(tokens.foreground), wash), `${state} wash on ${bg}`).toBeGreaterThanOrEqual(4.5);
       }
+    });
+  }
+  it("classifies every derived role with a contrast floor", () => {
+    const names = [...new Set([...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES])].sort();
+    expect(Object.keys(ROLE_CLASS).sort()).toEqual(names);
+  });
+  for (const scheme of SCHEMES) {
+    it(`${scheme.id} meets each role's floor on every ground it is drawn on`, () => {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const grounds = (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground");
+      for (const role of Object.keys(ROLE_CLASS) as RoleName[]) {
+        const kind = ROLE_CLASS[role];
+        if (kind !== "text" && kind !== "graphic") continue;
+        for (const ground of grounds) {
+          expect(contrastRatio(rgbHex(all[role]), rgbHex(all[ground])), `${role} (${kind}) on ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR[kind]);
+        }
+      }
+      for (const [ink, fill] of INK_PAIRS) {
+        expect(contrastRatio(rgbHex(all[ink]), rgbHex(all[fill])), `${ink} on ${fill}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+      }
+      for (const [line, ground] of DECORATIVE_PAIRS) {
+        expect(contrastRatio(rgbHex(all[line]), rgbHex(all[ground])), `${line} apart from ${ground}`).toBeGreaterThanOrEqual(1.1);
+      }
+    });
+    it(`${scheme.id} keeps button labels at their floor on hover`, () => {
+      // Hover fills move toward the foreground (accent) or fade the fill (opacity-90), so hover contrast is lower than
+      // rest by construction; the rule is that it never drops below the label's floor on any ground the button sits on.
+      const { tokens, surfaces } = resolveTheme(scheme);
+      const all: Record<RoleName, string> = { ...tokens, ...surfaces };
+      const grounds = (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground");
+      for (const ground of grounds.map((name) => rgbHex(all[name]))) {
+        for (const [label, fill] of [["primary-foreground", "primary"], ["destructive-foreground", "destructive"], ["secondary-foreground", "secondary"]] as const) {
+          const hover = contrastRatio(over(rgbHex(all[label]), ground, 0.9), over(rgbHex(all[fill]), ground, 0.9));
+          expect(hover, `${label} on ${fill} at hover opacity over ${ground}`).toBeGreaterThanOrEqual(ROLE_FLOOR.text);
+        }
+      }
+      // Outline and ghost buttons fill with accent on hover.
+      expect(contrastRatio(rgbHex(all["accent-foreground"]), rgbHex(all.accent)), "accent-foreground on accent").toBeGreaterThanOrEqual(ROLE_FLOOR.text);
     });
   }
   it("uses independently saved choices in system mode", () => {
