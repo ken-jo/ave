@@ -4,6 +4,7 @@ import type { TileSession } from "../components/chat-group-session-registry.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { AveApi } from "../types.js";
 import { historyToEntries } from "../utils/history.js";
+import { isRefusedChatHistory, type LiveChatHistory, type LiveChatHistoryReply } from "../../../shared/chat-history.js";
 import { projectRootEquals } from "../../../shared/project-identity.js";
 import {
   SESSION_FAMILIES,
@@ -194,15 +195,16 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   }, []);
 
   /** Resolves to the session id it applied, or null when it applied none. */
-  const refreshSessionId = useCallback(async (applyHistory?: (history: Awaited<ReturnType<AveApi["chatGetHistory"]>>) => void): Promise<string | null> => {
+  const refreshSessionId = useCallback(async (applyHistory?: (history: LiveChatHistory) => void): Promise<string | null> => {
     const token = ++sessionReadTokenRef.current;
-    let h: Awaited<ReturnType<AveApi["chatGetHistory"]>>;
+    let h: LiveChatHistoryReply;
     try {
       h = await api.chatGetHistory();
     } catch {
       return null;
     }
-    if (token !== sessionReadTokenRef.current || !h?.sessionId || !Array.isArray(h.messages)) return null;
+    // A refused read is not a history: apply nothing.
+    if (token !== sessionReadTokenRef.current || !h || isRefusedChatHistory(h) || !h.sessionId || !Array.isArray(h.messages)) return null;
     applyHistory?.(h);
     applySessionId(h.sessionId);
     setCurrentSessionKind(h.sessionKind ?? "main");
@@ -225,7 +227,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   const hydrateInitialSession = useCallback(async () => {
     const token = ++sessionReadTokenRef.current;
     const applyFreshMain = async (
-      current: Awaited<ReturnType<AveApi["chatGetHistory"]>>,
+      current: LiveChatHistory,
       project?: { projectRoot?: string; projectName?: string },
     ) => {
       // A loop already on an empty main session is the fresh state — unless the conversation has to be created under a project,
@@ -251,7 +253,8 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         return;
       }
       const fresh = await api.chatGetHistory();
-      if (token !== sessionReadTokenRef.current) return;
+      // A refused read names no session; leave the tile as it is rather than apply a missing one.
+      if (token !== sessionReadTokenRef.current || isRefusedChatHistory(fresh)) return;
       applySessionId(fresh.sessionId);
       setCurrentSessionKind("main");
       setCurrentSessionTitle(undefined);
@@ -265,7 +268,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       if (token !== sessionReadTokenRef.current) return;
       // Hydration is also the window's first chance to fill its list.
       await onSessionsChanged?.();
-      if (token !== sessionReadTokenRef.current) return;
+      if (token !== sessionReadTokenRef.current || isRefusedChatHistory(h)) return;
       // A loop that already holds a conversation is the authority for what its
       // tile shows. This is a mount, not a reset: a tile folded away by chat
       // mode and brought back, or a holder brought forward for the conversation

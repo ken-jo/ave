@@ -33,7 +33,7 @@ import type { McpAuthErrorCode, McpAuthenticationResult, McpConfigMutationResult
 import type { McpUiMessageOutcome } from "../../mcp/mcp-ui-message.js";
 import type { McpUiDownloadOutcome } from "../../mcp/mcp-app-download.js";
 import type { McpUiModelContextOutcome } from "../../mcp/mcp-app-model-context.js";
-import type { LiveChatHistory, SavedChatHistory, SerializedHistoryMessage } from "../../shared/chat-history.js";
+import type { LiveChatHistoryReply, SavedChatHistory, SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
@@ -705,7 +705,8 @@ export type AvePreloadApi = {
    */
   chatGroupRelease: () => Promise<{ ok: boolean; released?: boolean; error?: string }>;
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
-  chatGetHistory: () => Promise<LiveChatHistory>;
+  /** Resolves to the refusal reply, never a history, when main refuses the sender. */
+  chatGetHistory: () => Promise<LiveChatHistoryReply>;
   chatMainActiveState: () => Promise<{ mainActiveSessionId: string | null; mainActiveMode: "resume" | "fresh"; updatedAt: string } | null>;
   chatSessionHistory: (sessionId: string) => Promise<SavedChatHistory>;
   /**

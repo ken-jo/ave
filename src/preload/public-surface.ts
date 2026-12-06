@@ -15,7 +15,7 @@ import type {
   ContinueAuthority,
   UserKeyboardIntentSnapshot,
 } from "../shared/chat-origin.js";
-import type { LiveChatHistory, SavedChatHistory } from "../shared/chat-history.js";
+import type { LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
@@ -82,7 +82,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
   chatGetHistory: async () =>
-    ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistory>,
+    ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistoryReply>,
   chatMainActiveState: async () =>
     ipcRenderer.invoke(CHANNELS.chat.mainActiveState) as Promise<{
       mainActiveSessionId: string | null;

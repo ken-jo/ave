@@ -81,7 +81,7 @@ export interface RestoredSubAgentRow {
   toolUseId?: string;
 }
 
-/** The active loop's history. A refused sender gets `[]` instead (compatibility reply). */
+/** The active loop's history. A refused sender gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
   sessionId: string;
   sessionTitle?: string;
@@ -96,8 +96,18 @@ export interface LiveChatHistory {
   messages: SerializedHistoryMessage[];
 }
 
-/** What the getHistory channel returns: the live history, or `[]` for a refused sender. */
-export type LiveChatHistoryReply = LiveChatHistory | [];
+/** The getHistory refusal: the standard unauthorized-frame reply, carrying no history. */
+export interface RefusedChatHistory {
+  ok: false;
+  error: "unauthorized-frame";
+}
+
+/** What the getHistory channel returns: the live history, or the refusal for a refused sender. */
+export type LiveChatHistoryReply = LiveChatHistory | RefusedChatHistory;
+
+export function isRefusedChatHistory(reply: LiveChatHistoryReply): reply is RefusedChatHistory {
+  return "ok" in reply && reply.ok === false;
+}
 
 /** A saved session's history; refusals and unreadable sessions keep `ok: false` with no messages. */
 export interface SavedChatHistory {

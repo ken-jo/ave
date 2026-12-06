@@ -1313,8 +1313,8 @@ export function registerChatHandlers(deps: IpcDeps): void {
     };
   });
   ipcMain.handle(CHANNELS.chat.getHistory, (e, chatGroupId?: unknown): LiveChatHistoryReply => {
-    if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return [];
-    if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return []; }
+    if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return { ...UNAUTHORIZED_FRAME, ok: false };
+    if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return { ...UNAUTHORIZED_FRAME, ok: false }; }
     return handleChatGetHistory(groupOf(e, chatGroupId, CHANNELS.chat.getHistory).deps);
   });
 
