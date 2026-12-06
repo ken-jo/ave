@@ -1095,7 +1095,7 @@ function SuggestedRepliesGhost({ text, visible }: SuggestedRepliesGhostProps): R
     <div
       data-testid="suggested-replies-ghost"
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 flex items-start px-4 py-2 text-body-sm text-input-bar-placeholder transition-opacity duration-(--motion-fast) ease-enter motion-safe:animate-in motion-safe:fade-in motion-reduce:transition-none"
+      className="pointer-events-none absolute inset-0 flex items-start px-4 py-2 text-body-sm text-input-bar-placeholder ave-anim-fade-in"
     >
       <span className="truncate">{text}</span>
       <span className="ml-auto whitespace-nowrap pl-2 text-micro tracking-(--type-tracking-wide) opacity-70">

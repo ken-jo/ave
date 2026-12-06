@@ -570,20 +570,53 @@
   z-index: 52;
 }
 
-/* Radix Dialog state-driven entry/exit — DialogContent fades + zoom-in on
-   open, fades + zoom-out on close. The DialogOverlay (theme backdrop) fades
-   independently so the backdrop blur appears before the card content lands. */
-[data-radix-dialog-overlay][data-state="open"] {
-  animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) both;
+/* Radix floating content and dialogs (Motion rows 5 and 6). Radix Presence
+   keeps closing content mounted only while a CSS *animation* runs, and only
+   when the closed state names a different animation from the open one, so
+   every exit here is its own `@keyframes`, never a transition and never a
+   reversed enter. Enters wait for the motion gate and are off under reduced
+   motion; exits always run (1ms under reduced motion) so Presence always gets
+   its animationend. Closing content takes no pointer, so an exit never
+   blocks input. Floating content grows from its anchor
+   (`transform-origin` is the component's Radix origin variable) and travels
+   4px from the side it opens on. */
+@keyframes ave-float-in {
+  from { opacity: 0; transform: translate(var(--float-dx, 0), var(--float-dy, 0)) scale(0.96); }
 }
-[data-radix-dialog-overlay][data-state="closed"] {
-  animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) reverse both;
+@keyframes ave-float-out {
+  to { opacity: 0; transform: translate(calc(var(--float-dx, 0px) / 2), calc(var(--float-dy, 0px) / 2)) scale(0.98); }
 }
-[data-radix-dialog-content][data-state="open"] {
-  animation: ave-zoom-in var(--motion-base) var(--motion-ease-out) both;
-}
-[data-radix-dialog-content][data-state="closed"] {
-  animation: ave-zoom-in var(--motion-fast) var(--motion-ease-out) reverse both;
+@layer components {
+  .ave-float[data-side="top"]    { --float-dx: 0px; --float-dy: 4px; }
+  .ave-float[data-side="bottom"] { --float-dx: 0px; --float-dy: -4px; }
+  .ave-float[data-side="left"]   { --float-dx: 4px; --float-dy: 0px; }
+  .ave-float[data-side="right"]  { --float-dx: -4px; --float-dy: 0px; }
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-motion="ready"] .ave-float:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]) {
+      animation: ave-float-in var(--motion-base) var(--motion-ease-out) backwards;
+    }
+    :root[data-motion="ready"] .ave-float-quick:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]) {
+      animation-duration: var(--motion-fast);
+    }
+    :root[data-motion="ready"] .ave-dialog-overlay[data-state="open"] {
+      animation: ave-fade-in var(--motion-base) var(--motion-ease-out) backwards;
+    }
+    :root[data-motion="ready"] .ave-dialog-content[data-state="open"] {
+      animation: ave-enter-float var(--motion-base) var(--motion-ease-out) backwards;
+    }
+  }
+  .ave-float[data-state="closed"] {
+    animation: ave-float-out var(--motion-fast) var(--motion-ease-in) both;
+    pointer-events: none;
+  }
+  .ave-dialog-overlay[data-state="closed"] {
+    animation: ave-fade-out var(--motion-fast) var(--motion-ease-in) both;
+    pointer-events: none;
+  }
+  .ave-dialog-content[data-state="closed"] {
+    animation: ave-exit-float var(--motion-fast) var(--motion-ease-in) both;
+    pointer-events: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -610,14 +643,6 @@
      static truncated variant in this case, so this is belt-and-suspenders. */
   .ave-marquee-track {
     animation: none;
-  }
-  [data-radix-dialog-overlay][data-state="open"],
-  [data-radix-dialog-content][data-state="open"] {
-    animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) both;
-  }
-  [data-radix-dialog-overlay][data-state="closed"],
-  [data-radix-dialog-content][data-state="closed"] {
-    animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) reverse both;
   }
 }
 

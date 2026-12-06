@@ -23,11 +23,6 @@
       "name": "caniuse-lite"
     },
     {
-      "type": "devDependencies",
-      "file": "package.json",
-      "name": "tw-animate-css"
-    },
-    {
       "type": "duplicates",
       "file": "src/api/a2a-remote-contracts.ts",
       "name": "A2A_EXACT_SEND_REPLAY_ERROR_NAMESPACE,A2A_EXACT_SEND_REPLAY_URI"

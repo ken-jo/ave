@@ -140,7 +140,7 @@ export function ComposerProjectSelector({
         align="start"
         sideOffset={6}
         forceMount
-        className="w-64 origin-bottom transition-[opacity,transform] duration-(--motion-base) ease-enter motion-reduce:transition-none data-[state=closed]:pointer-events-none data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=open]:opacity-100 data-[state=open]:scale-100"
+        className="w-64 origin-bottom"
         data-testid="composer-project-selector-menu"
       >
         {namedProjects.length > 0 ? (

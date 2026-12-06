@@ -679,17 +679,16 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
     expect(screen.getByTestId("suggested-replies-ghost")).toBeTruthy();
   });
 
-  it("ghost text element carries fade-in transition class (PR-D animation)", () => {
+  it("ghost text element fades in on mount (PR-D animation)", () => {
     render(
       <Harness
         suggestedReplies={{ text: "네", isDismissed: false }}
       />,
     );
     const ghost = screen.getByTestId("suggested-replies-ghost");
-    // Tailwind's `transition-opacity` + `motion-safe:animate-in` baked into the component. Asserting the class names is a
-    // regression guard so future styling refactors don't silently drop the animation.
-    expect(ghost.className).toContain("transition-opacity");
-    expect(ghost.className).toContain("animate-in");
+    // The shared mount fade (styles.css, gated on the motion-ready root and off under reduced motion). The earlier
+    // `animate-in` came from a stylesheet that was never loaded, so it never played; this guards the class that does.
+    expect(ghost.className).toContain("ave-anim-fade-in");
   });
 
   it("Enter (send) releases the dismiss latch (PR-D dismiss memory)", async () => {

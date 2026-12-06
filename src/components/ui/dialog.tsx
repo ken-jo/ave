@@ -44,7 +44,7 @@ const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      "fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)] backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out",
+      "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)] backdrop-blur-sm",
       className,
     )}
     {...props}
@@ -57,7 +57,7 @@ const dialogContentVariants = cva(
     "fixed left-[50%] top-[50%] z-50 grid translate-x-[-50%] translate-y-[-50%] gap-4",
     "w-[calc(100vw-32px)] max-h-[90dvh] overflow-y-auto",
     "border border-action-view/30 bg-card text-card-foreground shadow-e3 rounded-lg",
-    "p-6 duration-(--motion-base)",
+    "ave-dialog-content p-6",
   ].join(" "),
   {
     variants: {
