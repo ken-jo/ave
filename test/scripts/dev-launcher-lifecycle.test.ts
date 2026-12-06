@@ -12,7 +12,7 @@ describe("devRunnerExitCode", () => {
 });
 
 describe("staleDevLaunchers", () => {
-  const SCRIPT = "D:\work\ave\scripts\run-electron-dev.mjs";
+  const SCRIPT = String.raw`D:\work\ave\scripts\run-electron-dev.mjs`;
   const row = (pid: number, ppid: number, name: string, commandLine: string | null) => ({ pid, ppid, name, commandLine });
 
   it("stops another launcher of this checkout but never this launcher or the wrapper chain that started it", () => {
@@ -22,7 +22,7 @@ describe("staleDevLaunchers", () => {
       row(11, 10, "node.exe", `node "${SCRIPT}"`),
       row(12, 11, "node.exe", `"C:\node\node.exe" ${SCRIPT}`),
       row(20, 1, "node.exe", `node ${SCRIPT.toLowerCase()}`),
-      row(30, 1, "node.exe", "node D:\other\ave\scripts\run-electron-dev.mjs"),
+      row(30, 1, "node.exe", String.raw`node D:\other\ave\scripts\run-electron-dev.mjs`),
       row(40, 1, "electron.exe", `electron ${SCRIPT}`),
       row(50, 1, "node.exe", null),
     ];
