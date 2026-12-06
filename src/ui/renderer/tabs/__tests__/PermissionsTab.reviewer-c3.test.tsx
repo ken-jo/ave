@@ -36,6 +36,7 @@ function installApi() {
       recentlyDeniedList: vi.fn(async () => ({ ok: true as const, entries: [], total: 0 })),
       recentlyDeniedRerun: vi.fn(async () => ({ ok: true })),
       onRecentlyDeniedChanged: vi.fn(() => () => undefined),
+      onHomeTrustReviewChanged: vi.fn(() => () => undefined),
       hookTrustList: vi.fn(async () => ({
         ok: true as const,
         active: [],

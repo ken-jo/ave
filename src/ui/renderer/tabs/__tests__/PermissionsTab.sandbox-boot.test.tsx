@@ -39,6 +39,7 @@ function installApi(boot: unknown, sandboxOn = true, shell: unknown = undefined)
       removeScopedRule: vi.fn(async () => ({ ok: true })),
       recentlyDeniedList: vi.fn(async () => ({ ok: true as const, entries: [], total: 0 })),
       onRecentlyDeniedChanged: vi.fn(() => () => undefined),
+      onHomeTrustReviewChanged: vi.fn(() => () => undefined),
       hookTrustList: vi.fn(async () => ({
         ok: true as const,
         active: [],
