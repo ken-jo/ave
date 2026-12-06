@@ -899,13 +899,6 @@ export function duplicatedSourceId(failure: GitMarketplaceFailure): string | nul
   return parseMarketplaceErrorDetail(failure.code, failure.detail)?.existingId ?? null;
 }
 
-/** The file manager *Reveal* opens on this computer, by the platform the renderer runs on. */
-export function revealLabel(t: Translate, userAgent: string = globalThis.navigator?.userAgent ?? ""): string {
-  if (/Macintosh|Mac OS X|darwin/iu.test(userAgent)) return t("gitMarketplace.sources.revealFinder");
-  if (/Windows|win32/iu.test(userAgent)) return t("gitMarketplace.sources.revealExplorer");
-  return t("gitMarketplace.sources.revealFileManager");
-}
-
 /** A long path cut in the middle, keeping its start (the volume or share) and its end (the folder's own name):
  * `/Users/example/…/team/market`. The full path belongs in the tooltip beside it. */
 export function middleTruncate(text: string, max: number = 48): string {

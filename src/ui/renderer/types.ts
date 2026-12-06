@@ -1,3 +1,5 @@
+import type { SaveClipboardImageResult } from "../../shared/attachment-contract.js";
+import type { TourApi } from "../../shared/tour-contract.js";
 import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
 import type { OpenJoinIpcResult } from "../../shared/work-board-types.js";
 import type { MemoryMapApi } from '../../shared/memory-map.js';
@@ -130,7 +132,7 @@ export type { AppSettings };
 import type { ApprovalChoice, ApprovalDecision, ApprovalRequest } from "../../permissions/approval-gate.js";
 import type { PermissionRule } from "../../permissions/permission-manager.js";
 import type { ApprovalRuleSaveResult } from "../../permissions/approval-rule-save.js";
-import type { PermissionSettingsFault, ReviewerSettingsBlock, ReviewerMode, ReviewerFallbackOnError } from "../../permissions/permission-settings-store.js";
+import type { PermissionSettingsFault, ReviewerSettingsBlock, ReviewerMode } from "../../permissions/permission-settings-store.js";
 import type { PreviewReadDocumentResult } from "../../shared/preview-document.js";
 export type { ApprovalChoice, ApprovalDecision, ApprovalRequest, PermissionRule };
 
@@ -250,17 +252,6 @@ export type PluginAuthSummary = {
 export type PluginAuthStatusResult = {
   authenticated: boolean;
   account?: string;
-};
-
-export type LLMVendorSettingsRenderer = {
-  model: string;
-  baseUrl?: string;
-  vertexProject?: string;
-  vertexLocation?: string;
-  /** Mirrors `LLMVendorSettings.presetModels` — read via `llmRouteModel`. */
-  presetModels?: Record<string, string>;
-  enableThinking: boolean;
-  thinkingBudgetTokens: number;
 };
 
 export type IpcErrorResult = { ok: false; error: string; message?: string };
@@ -584,52 +575,7 @@ export type AvePreloadApi = {
     onStream: (handler: (event: ChatStreamEvent) => void) => () => void;
     onFallback: (handler: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   };
-  /**
-   * Tutorial-C — SpotlightTour state + broadcast bridge. The host persists
-   * the tour state under `~/.ave/onboarding/tour-state.json` (Storage
-   * Namespace per Feature). `tour.start` fans out to every open window
-   * so any renderer surface can launch the tour without owning tour state.
-   */
-  tour: {
-    getState: () => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    markComplete: (scenarioId: string) => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    dismiss: (scenarioId: string) => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    start: (scenarioId: string) => Promise<
-      | { ok: true; scenarioId: string }
-      | { ok: false; error: string; message: string }
-    >;
-    onStart: (handler: (payload: { scenarioId: string }) => void) => () => void;
-  };
+  tour: TourApi;
   /**
    * Plugin onboarding proposals — the host asks each declared proposal once and
    * remembers the answer under `~/.ave/onboarding/proposals.json`. Both calls
@@ -1448,7 +1394,6 @@ export type RemoveRuleResult =
 export type { RecentlyDeniedEntry } from "../../shared/recently-denied.js";
 
 export type PermissionReviewerMode = ReviewerMode;
-export type PermissionReviewerFallbackOnError = ReviewerFallbackOnError;
 export type PermissionReviewerSettings = ReviewerSettingsBlock;
 
 export type PermissionReviewerDispatchResult =
@@ -1837,16 +1782,7 @@ export interface AveAttachApi {
     bytes?: number;
     error?: string;
   }>;
-  saveClipboardImage: (base64: string) => Promise<{
-    ok: boolean;
-    path?: string;
-    width?: number;
-    height?: number;
-    bytes?: number;
-    mimeType?: string;
-    dataUrl?: string;
-    error?: string;
-  }>;
+  saveClipboardImage: (base64: string) => Promise<SaveClipboardImageResult>;
   /** Give back the authorization each of `paths` holds in main: one per attachment that left the composer, because it was
    * removed, sent or refused. A clipboard image this app wrote is deleted with it. Paths main does not hold are ignored. */
   release: (paths: readonly string[]) => Promise<{ ok: boolean; error?: string }>;

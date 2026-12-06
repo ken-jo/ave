@@ -4,7 +4,7 @@ import { Columns3, FileSymlink, FolderOpen, Link2, MessageSquarePlus, Route, Squ
 import type { LucideIcon } from "lucide-react";
 import type { AttachTextResult } from "../../preview/composer-targets.js";
 import { relativeToRoot } from "../folder-view/folder-columns.js";
-import { revealKey } from "../folder-view/FolderColumn.js";
+import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { openInEditor } from "./open-in-editor.js";
 
 type FileRowActionId = "open" | "open-in-editor" | "show-in-folder-view" | "reveal" | "copy-path" | "copy-relative-path" | "add-to-chat" | "open-terminal";
@@ -62,7 +62,7 @@ export function fileRowActions(target: FileRowTarget, host: FileRowActionHost): 
   }
   // A link that leaves the project is not handed to the file manager, which would open where it points.
   if (!(target.type === "link" && target.outside)) {
-    actions.push({ id: "reveal", labelKey: revealKey(), icon: FolderOpen, run: act(() => {
+    actions.push({ id: "reveal", labelKey: fileManagerRevealKey(), icon: FolderOpen, run: act(() => {
       void window.ave.workspace.reveal(target.path).then(
         (result) => { if (!result.ok) host.report("folderView.revealFailed"); },
         () => host.report("folderView.revealFailed"),

@@ -1,3 +1,4 @@
+import { settingValuesEqual } from "../settings-modified.js";
 import { PERMISSION_JUDGE_CACHE_KEY, useAppSettingsControls, useSettingsControls, useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { requirePersistedResult, useSettingsPersistence } from "../hooks/use-settings-persistence.js";
 import { EmptyState } from "../../../components/ui/empty-state.js";
@@ -212,31 +213,6 @@ export function forgetModelListLaunchRefreshes(): void {
  * and the launch marker would hold the row on its old failure until the window reloaded. A credential save IS a change to that row's inputs, so it earns the row its one request again. */
 function forgetModelListLaunchRefresh(key: string): void {
   modelListRefreshedThisLaunch.delete(key);
-}
-
-/** Whether two vendor-block maps say the same thing about every row. Structural, not serialized: a block reaches this from two different writers (the store's normalizer and a broadcast
- * payload), and key ORDER between them is not a promise anyone made; comparing serialized text would report a reordered but identical block as news, which is exactly the churn this exists to stop. */
-function sameSavedVendorBlocks(
-  a: Readonly<Record<string, unknown>>,
-  b: Readonly<Record<string, unknown>>,
-): boolean {
-  return sameSettingsValue(a, b);
-}
-
-function sameSettingsValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => sameSettingsValue(item, b[index]));
-  }
-  const left = a as Record<string, unknown>;
-  const right = b as Record<string, unknown>;
-  const keys = Object.keys(left);
-  if (keys.length !== Object.keys(right).length) return false;
-  return keys.every((key) =>
-    Object.prototype.hasOwnProperty.call(right, key)
-    && sameSettingsValue(left[key], right[key]));
 }
 
 /** The credential form's element id. One form is open at a time, so the button that reveals it can name it in `aria-controls`. */
@@ -1756,7 +1732,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       appliedSettingsRef.current = settings;
       setSavedVendorBlocks((current) => {
         const next = settings.llm?.vendors ?? {};
-        return sameSavedVendorBlocks(current, next) ? current : next;
+        return settingValuesEqual(current, next) ? current : next;
       });
       setSavedFallbackChain(settings.llm.fallbackChain);
       setSettingsRevision((current) => current + 1);
@@ -1768,7 +1744,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         setCompactionUnavailableSelection(compactSelection.unavailableLabel);
       }
       const cache = settings.llm?.modelListCache ?? {};
-      setSavedModelListCache((current) => sameSettingsValue(current, cache) ? current : cache);
+      setSavedModelListCache((current) => settingValuesEqual(current, cache) ? current : cache);
       const cachedStates = modelListStatesFromCache(cache, marketplaceProviderPresets);
       setModelLists((current) => {
         const next = reconcileModelListStatesWithCache(current, cachedStates);

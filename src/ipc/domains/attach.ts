@@ -1,3 +1,4 @@
+import type { SaveClipboardImageResult } from "../../shared/attachment-contract.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { app, ipcMain, nativeImage } from "electron";
@@ -435,17 +436,6 @@ export interface ReadImageResult {
 export interface SaveClipboardImageInput {
   // Raw base64 has no data prefix; determine the image format from magic bytes.
   base64: string;
-}
-
-export interface SaveClipboardImageResult {
-  ok: boolean;
-  path?: string;
-  width?: number;
-  height?: number;
-  bytes?: number;
-  mimeType?: string;
-  dataUrl?: string;
-  error?: string;
 }
 
 export type ReleaseAttachmentsResult =

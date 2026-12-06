@@ -1,3 +1,4 @@
+import type { TourApi, TourStartResult, TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
 import { memoryMapApiSurface } from './memory-map-api-surface.js';
@@ -328,51 +329,15 @@ export function buildInternalApiSurface() {
       return () => ipcRenderer.removeListener(CHANNELS.sidechat.fallback, listener);
     },
   },
-  // Tutorial-C; SpotlightTour state bridge. Host stores tour completion under `~/.ave/onboarding/tour-state.json`; `tour.start` broadcasts a `ave:tour:start`
-  // event through the host's trusted renderer target set. `getState` returns `ok: false` when the state cannot be read, so callers never replay a completed tour.
   tour: {
-    getState: async () =>
-      ipcRenderer.invoke(CHANNELS.tour.getState) as Promise<
-        | {
-            ok: true;
-            state: {
-              lastSeenScenario: string | null;
-              completedScenarios: string[];
-              dismissedAt: string | null;
-            };
-          }
-        | { ok: false; error: string; message: string }
-      >,
+    getState: async () => ipcRenderer.invoke(CHANNELS.tour.getState) as Promise<TourStateResult>,
     markComplete: async (scenarioId: string) =>
-      ipcRenderer.invoke(CHANNELS.tour.markComplete, { scenarioId }) as Promise<
-        | {
-            ok: true;
-            state: {
-              lastSeenScenario: string | null;
-              completedScenarios: string[];
-              dismissedAt: string | null;
-            };
-          }
-        | { ok: false; error: string; message: string }
-      >,
+      ipcRenderer.invoke(CHANNELS.tour.markComplete, { scenarioId }) as Promise<TourStateResult>,
     dismiss: async (scenarioId: string) =>
-      ipcRenderer.invoke(CHANNELS.tour.dismiss, { scenarioId }) as Promise<
-        | {
-            ok: true;
-            state: {
-              lastSeenScenario: string | null;
-              completedScenarios: string[];
-              dismissedAt: string | null;
-            };
-          }
-        | { ok: false; error: string; message: string }
-      >,
+      ipcRenderer.invoke(CHANNELS.tour.dismiss, { scenarioId }) as Promise<TourStateResult>,
     start: async (scenarioId: string) =>
-      ipcRenderer.invoke(CHANNELS.tour.start, { scenarioId }) as Promise<
-        | { ok: true; scenarioId: string }
-        | { ok: false; error: string; message: string }
-      >,
-    onStart: (handler: (payload: { scenarioId: string }) => void) => {
+      ipcRenderer.invoke(CHANNELS.tour.start, { scenarioId }) as Promise<TourStartResult>,
+    onStart: (handler) => {
       const listener = (
         _event: unknown,
         payload: { scenarioId?: unknown },
@@ -385,7 +350,7 @@ export function buildInternalApiSurface() {
       ipcRenderer.on(CHANNELS.tour.start, listener);
       return () => ipcRenderer.removeListener(CHANNELS.tour.start, listener);
     },
-  },
+  } satisfies TourApi,
   // Plugin onboarding proposals. `listPending` is what the renderer calls once the tour gate opens; the host answers with the ordered pending list AND stages
   // the head of it as an overlay card, so which proposal is asked next is never decided here. `answer` records the user's word and stages whatever follows it.
   onboarding: {

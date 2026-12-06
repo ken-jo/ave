@@ -1,3 +1,4 @@
+import type { TourApi } from "../../../shared/tour-contract.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import {
@@ -16,28 +17,11 @@ import {
 } from "../../../components/ui/popover.js";
 import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
 
-/** Narrow API surface this component needs. Declared structurally so the tests can hand-roll a minimal mock without faking
- * the entire `window.aveApi`. Mirrors `AveApi.tour` in `renderer/types.ts`. */
+/** markComplete/dismiss results stay opaque: test fixtures supply none. */
 export interface SpotlightTourApi {
-  tour: {
-    getState: () => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    markComplete: (
-      scenarioId: string,
-    ) => Promise<unknown>;
-    dismiss: (
-      scenarioId: string,
-    ) => Promise<unknown>;
-    onStart: (handler: (payload: { scenarioId: string }) => void) => () => void;
+  tour: Pick<TourApi, "getState" | "onStart"> & {
+    markComplete: (...args: Parameters<TourApi["markComplete"]>) => Promise<unknown>;
+    dismiss: (...args: Parameters<TourApi["dismiss"]>) => Promise<unknown>;
   };
 }
 

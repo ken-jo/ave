@@ -22,7 +22,6 @@ import { isIpcErrorResult } from "../types.js";
 import { modelCardChoices, type ModelCardChoice } from "../hooks/use-settings.js";
 import type { AppSettings } from "../types.js";
 import type { RolePreset } from "../../../data/role-presets.js";
-import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { AgentPluginTemplatePrompt } from "../../../shared/agent-plugin-prompt.js";
 import type { CustomCommandEntry } from "../../../shared/custom-command.js";
@@ -665,7 +664,7 @@ function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => vo
     setBusy(true);
     setSaveFailed(false);
     try {
-      const res = await getApi().updateSettings({ features: { osToolSandbox: !status.setting } });
+      const res = await window.ave.permission.updateSecuritySettings({ features: { osToolSandbox: !status.setting } });
       if (isIpcErrorResult(res)) {
         console.warn("[ave] sandbox toggle was refused: %s", res.error);
         setSaveFailed(true);
@@ -996,22 +995,6 @@ function stripVendorPrefix(vendorModel: string): string {
   const idx = vendorModel.indexOf(marker);
   if (idx < 0) return vendorModel;
   return vendorModel.slice(idx + marker.length);
-}
-
-/** Helper to capture user keyboard intent snapshot from window.aveApi. The bar itself does not know the intent → the caller wraps the send. */
-export function makeBottomActionSendHandler(
-  baseSend: (intent: UserKeyboardIntentSnapshot) => void,
-): () => void {
-  return () => {
-    const api = (globalThis as typeof globalThis & {
-      window?: { aveApi?: { captureUserKeyboardIntent?: () => UserKeyboardIntentSnapshot } };
-    }).window?.aveApi;
-    const intent = api?.captureUserKeyboardIntent?.() ?? {
-      inputOrigin: "user-keyboard",
-      token: "",
-    };
-    baseSend(intent);
-  };
 }
 
 /** The fixed-size help trigger shares its label with the tooltip. */

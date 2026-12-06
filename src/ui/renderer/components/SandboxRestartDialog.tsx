@@ -1,10 +1,9 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { APP_RESTART_ERROR_KEYS, type AppRelaunchError } from "../../../shared/app-relaunch.js";
-import { getApi } from "../api-client.js";
-
+import { APP_RESTART_ERROR_KEYS } from "../../../shared/app-relaunch.js";
+import { useRelaunchApp } from "../hooks/use-relaunch-app.js";
 
 export function SandboxRestartDialog({ open, onOpenChange }: {
   open: boolean;
@@ -12,27 +11,12 @@ export function SandboxRestartDialog({ open, onOpenChange }: {
 }) {
   const { t } = useTranslation();
   const laterButton = useRef<HTMLButtonElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<AppRelaunchError | null>(null);
-
-  const handleRestart = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await getApi().relaunchApp();
-      if (!result.ok) setError(result.error);
-    } catch {
-      setError("relaunch-failed");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { busy, error, clearError, relaunch } = useRelaunchApp();
 
   return <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
     <DialogContent size="sm" onOpenAutoFocus={(event) => {
       event.preventDefault();
-      setError(null);
+      clearError();
       laterButton.current?.focus();
     }}>
       <DialogHeader>
@@ -42,7 +26,7 @@ export function SandboxRestartDialog({ open, onOpenChange }: {
       {error && <p role="alert" className="text-sm text-destructive">{t(APP_RESTART_ERROR_KEYS[error])}</p>}
       <DialogFooter>
         <Button ref={laterButton} variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>{t("permissionsTab.sandboxRestartLater")}</Button>
-        <Button disabled={busy} onClick={() => void handleRestart()}>{t("permissionsTab.sandboxRestartNow")}</Button>
+        <Button disabled={busy} onClick={() => void relaunch()}>{t("permissionsTab.sandboxRestartNow")}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

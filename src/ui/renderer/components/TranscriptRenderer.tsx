@@ -811,7 +811,7 @@ export function TranscriptRenderer({
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
           <TurnActionBar
-            timestamp={entry.kind === "assistant" ? entry.createdAt : undefined}
+            timestamp={entry.createdAt}
             turnSummary={showTokenCostBadge || hasSubscriptionUsage ? summary : undefined}
             vendor={hasSubscriptionUsage ? undefined : summaryVendor ?? activeVendor}
             isStarred={!!isEntryStarred(idx)}
