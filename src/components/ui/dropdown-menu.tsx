@@ -10,7 +10,7 @@ const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
 >(({ className, sideOffset = 4, onInteractOutside, onEscapeKeyDown, ...props }, ref) => {
-  const guard = useClosingLayerGuard(ref, { onInteractOutside, onEscapeKeyDown });
+  const guard = useClosingLayerGuard(ref);
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
@@ -18,8 +18,8 @@ const DropdownMenuContent = React.forwardRef<
         sideOffset={sideOffset}
         className={cn("ave-float z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-e3", className)}
         {...props}
-        onInteractOutside={guard.onInteractOutside}
-        onEscapeKeyDown={guard.onEscapeKeyDown}
+        onInteractOutside={guard.outside(onInteractOutside)}
+        onEscapeKeyDown={guard.escapeKey(onEscapeKeyDown)}
       />
     </DropdownMenuPrimitive.Portal>
   );
