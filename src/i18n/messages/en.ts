@@ -6709,6 +6709,8 @@ export const en = {
   "toolApprovalDialog.gitBashAllowExact": "Always allow this exact command",
   "toolApprovalDialog.gitBashAllowPrefix": "Always allow commands starting with this prefix",
   "toolApprovalDialog.shellExactRuleUnavailable": "This command cannot be saved as an exact rule. Allow it once or deny it.",
+  "toolApprovalDialog.shellExactRuleRuntimeEvaluation": "Ave cannot check ahead of time everything this command will do (its program has no argument grammar Ave verifies, and it may read settings that change its behavior), so it cannot be saved as a rule. Allow it once or deny it.",
+  "toolApprovalDialog.gitBashExecutableUnverified": "Ave could not verify the program this command starts, so it cannot be saved as a rule. Rules are saved only for an executable on an NTFS volume with a checked file identity, outside the project and writable folders. Allow it once or deny it.",
   "toolApprovalDialog.sessionAllowNeedsConversation": "This request is not part of a conversation, so it cannot be allowed for the session. Allow it once instead.",
   "toolApprovalDialog.ruleDecisionSaveFailed": "Could not save this decision. Review the rule and try again; the request is still pending.",
   "toolApprovalDialog.homeFolderRefusedOnce": "Allowed once only. Ave could not verify that only your account can change its folder, so it does not remember approvals. Fix the folder permissions in Settings > Permissions, then restart Ave.",

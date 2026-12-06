@@ -6711,6 +6711,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.gitBashAllowExact": "이 명령을 정확히 일치할 때 항상 허용",
   "toolApprovalDialog.gitBashAllowPrefix": "이 접두사로 시작하는 명령을 항상 허용",
   "toolApprovalDialog.shellExactRuleUnavailable": "이 명령은 정확한 규칙으로 저장할 수 없습니다. 이번만 허용하거나 거부하세요.",
+  "toolApprovalDialog.shellExactRuleRuntimeEvaluation": "Ave가 이 명령이 할 일을 미리 모두 확인할 수 없어 규칙으로 저장할 수 없습니다. 이 프로그램은 Ave가 검사하는 인자 문법이 없고 동작을 바꾸는 설정을 읽을 수 있습니다. 이번만 허용하거나 거부하세요.",
+  "toolApprovalDialog.gitBashExecutableUnverified": "Ave가 이 명령이 시작하는 프로그램 파일을 확인하지 못해 규칙으로 저장할 수 없습니다. 규칙은 프로젝트와 쓰기 가능한 폴더 밖, NTFS 볼륨에 있고 파일 식별 정보가 확인된 실행 파일에만 저장됩니다. 이번만 허용하거나 거부하세요.",
   "toolApprovalDialog.sessionAllowNeedsConversation": "이 요청은 대화에 속하지 않아 세션 동안 허용할 수 없습니다. 한 번만 허용하세요.",
   "toolApprovalDialog.ruleDecisionSaveFailed": "결정을 저장하지 못했습니다. 규칙을 확인하고 다시 시도하세요. 요청은 아직 대기 중입니다.",
   "toolApprovalDialog.homeFolderRefusedOnce": "이번 한 번만 허용했습니다. 내 계정만 Ave 폴더를 바꿀 수 있는지 확인하지 못해 승인을 기억하지 않습니다. 설정 > 권한에서 폴더 권한을 수정한 뒤 Ave를 다시 시작하세요.",

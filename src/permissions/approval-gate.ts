@@ -1856,7 +1856,8 @@ export class ApprovalGate {
       const shellRule: ShellRuleApproval | undefined = floorRuleContext !== undefined && floorSessionGrant !== undefined
         ? { ...floorRuleContext, exactRule: null, sessionAllowed: true, persistentAllowed: false, floorSessionOnly: true }
         : gitBashHost && builtShellRule !== undefined && gitBashExecutable === undefined
-          ? { ...builtShellRule, exactRule: null, gitBashPrefixRule: null, persistentAllowed: false }
+          ? { ...builtShellRule, exactRule: null, gitBashPrefixRule: null, persistentAllowed: false,
+            ...(builtShellRule.exactRule !== null ? { exactRuleUnavailable: "executable-unverified" as const } : {}) }
           : builtShellRule;
       const projectRootBinding = shellRule?.persistentAllowed ? captureProjectRuleRootBinding(shellRule.projectCwd) : undefined;
       const shellRuleProjectRoot = projectRootBinding?.path === shellRule?.projectRoot ? projectRootBinding : undefined;

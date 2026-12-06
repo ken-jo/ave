@@ -4,7 +4,7 @@ import type { HostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { verifiedShellParsed, type VerifiedShellCommand } from "../verified-shell-command.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { maskSensitiveData } from "../../audit/dlp-filter.js";
-import type { ShellRuleApproval, ShellRuleDialect } from "../../shared/permissions-events.js";
+import type { ShellExactRuleUnavailable, ShellRuleApproval, ShellRuleDialect } from "../../shared/permissions-events.js";
 import { analyzeShellForRules, evaluateShellRules, proveLiteralShell } from "./shell-rule-matcher.js";
 import { canonicalRuleSpecifier, formatRuleSpecifier, parseRuleSpecifier } from "./rule-specifier.js";
 import { inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, proveLiteralPowerShell, type ParsedPowerShellCommand } from "./powershell-exfiltration.js";
@@ -41,7 +41,8 @@ export function buildShellRuleApproval(
     const bound = verifiedShellParsed(verifiedCommand, { command, dialect, cwd: projectCwd });
     const syntax: CommandSyntax = bound === undefined ? commandSyntax(dialect, command)
       : "syntax" in bound ? { powershell: bound } : { bash: bound };
-    const exact = saves.allow ? exactRuleOf(dialect, command, projectCwd, syntax, plan) : null;
+    const outcome: ExactRuleOutcome = saves.allow ? exactRuleOf(dialect, command, projectCwd, syntax, plan) : { rule: null, unavailable: "one-shot" };
+    const exact = outcome.rule;
     const gitBashHost = dialect === "bash" && isGitBashHostPlan(plan);
     const spec = gitBashHost && exact !== null ? parseRuleSpecifier(exact) : undefined;
     const exactRule = spec?.kind === "bash" ? formatRuleSpecifier({ ...spec, gitBash: "exact" }) : exact;
@@ -53,6 +54,7 @@ export function buildShellRuleApproval(
     return {
       dialect,
       exactRule,
+      ...(exactRule === null && outcome.unavailable !== undefined ? { exactRuleUnavailable: outcome.unavailable } : {}),
       ...(gitBashHost ? { gitBashPrefixRule: prefixRule } : {}),
       denyRule,
       denyAllowed: saves.deny,
@@ -65,20 +67,21 @@ export function buildShellRuleApproval(
   });
 }
 
-function exactRuleOf(dialect: ShellRuleDialect, command: string, cwd: string, syntax: CommandSyntax, plan?: HostShellExecutionPlan): string | null {
-  const candidate = command.length <= MAX_LITERAL_COMMAND_LENGTH
-    ? dialect === "bash" ? exactBashRule(syntax.bash!, cwd) : exactPowerShellRule(syntax.powershell!, cwd, plan)
-    : null;
+type ExactRuleOutcome = { readonly rule: string; readonly unavailable?: undefined } | { readonly rule: null; readonly unavailable?: ShellExactRuleUnavailable };
+
+function exactRuleOf(dialect: ShellRuleDialect, command: string, cwd: string, syntax: CommandSyntax, plan?: HostShellExecutionPlan): ExactRuleOutcome {
+  if (command.length > MAX_LITERAL_COMMAND_LENGTH) return { rule: null };
+  const candidate = dialect === "bash" ? exactBashRule(syntax.bash!, cwd) : { rule: exactPowerShellRule(syntax.powershell!, cwd, plan) };
   // The rule must cover this whole invocation and disclose no secret.
-  return candidate !== null && maskSensitiveData(candidate).masked === candidate && suggestionCovers(dialect, candidate, "allow", command, cwd, syntax, plan)
-    ? candidate : null;
+  return candidate.rule === null || maskSensitiveData(candidate.rule).masked === candidate.rule && suggestionCovers(dialect, candidate.rule, "allow", command, cwd, syntax, plan)
+    ? candidate : { rule: null };
 }
 
 // The one exact allow rule that is this whole command (the rule its card would save), or null: a compound, unproven or secret-bearing command has none.
 export function exactShellRuleFor(dialect: ShellRuleDialect, command: string, cwd: string, verifiedCommand?: VerifiedShellCommand, plan?: HostShellExecutionPlan): string | null {
   return withLocalityDecision(() => {
     const syntax = commandSyntax(dialect, command, cwd, verifiedCommand);
-    return syntax.bash === undefined && syntax.powershell === undefined ? null : exactRuleOf(dialect, command, cwd, syntax, plan);
+    return syntax.bash === undefined && syntax.powershell === undefined ? null : exactRuleOf(dialect, command, cwd, syntax, plan).rule;
   });
 }
 
@@ -97,22 +100,24 @@ export interface HostTerminalApprovalBinding {
   readonly afterExternalContent?: true;
 }
 
-function exactBashRule(parsed: ParsedShellCommand, projectCwd: string): string | null {
+function exactBashRule(parsed: ParsedShellCommand, projectCwd: string): ExactRuleOutcome {
   const command = parsed.command;
   const shape = analyzeShellForRules(parsed, projectCwd);
   const signals = inspectShellCommand(parsed, projectCwd);
   const proof = proveLiteralShell(parsed, projectCwd);
   if (!parsed.analysis.ok || parsed.analysis.program.kind !== "sequence" || parsed.analysis.program.statements.length !== 1
-    || parsed.analysis.program.statements[0]?.kind !== "command") return null;
+    || parsed.analysis.program.statements[0]?.kind !== "command") return { rule: null };
   const floor = (signals.exactLiteralEvaluation !== true && isDestructiveShellText(command))
     || (shape.ok && shape.commands.some((cmd) => isDestructiveShellArgv(cmd.argv) || noReusableRuleReason(cmd.argv) !== null))
-    || signals.sensitive !== null || signals.analysisLimited
-    || (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true);
-  if (floor || !proof.proven || proof.commands.length !== 1 || !proof.commands[0]) return null;
+    || signals.sensitive !== null || signals.analysisLimited;
+  if (floor) return { rule: null };
+  // Past every floor, a command Ave cannot prove statically (no argument grammar for its program) needs runtime evaluation.
+  if (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true) return { rule: null, unavailable: "runtime-evaluation" };
+  if (!proof.proven || proof.commands.length !== 1 || !proof.commands[0]) return { rule: null };
   const tokens = literalTokens(proof.commands[0].rawWords);
   try {
-    return tokens ? canonicalRuleSpecifier(formatRuleSpecifier({ kind: "bash", tokens, wildcard: false })) : null;
-  } catch { return null; }
+    return tokens ? { rule: canonicalRuleSpecifier(formatRuleSpecifier({ kind: "bash", tokens, wildcard: false })) } : { rule: null };
+  } catch { return { rule: null }; }
 }
 
 function exactPowerShellRule(parsed: ParsedPowerShellCommand, projectCwd: string, plan?: HostShellExecutionPlan): string | null {
