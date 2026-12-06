@@ -81,6 +81,7 @@ function renderSidebar(
     ok: true;
     roots?: { path: string; isDefault: boolean }[];
     added?: string;
+    alreadyListed?: boolean;
     requiresAcknowledgement?: boolean;
     pendingPath?: string;
     ackToken?: string;
@@ -850,23 +851,27 @@ describe("Sidebar project section add-project context menu", () => {
     }
   });
 
-  // The shell's list gains the added folder before the add resolves, as `refreshProjectLists` guarantees.
-  it.each([
-    ["a new folder", false],
-    ["a folder already in the projects", true],
-  ])("tells the switch whether %s was already open", async (_label, listed) => {
+  // "Already open" is main's answer when it persists the pick. The projects before the dialog are what the sidebar saw when
+  // it opened; the shell's list gains the added folder before the add resolves, as `refreshProjectLists` guarantees.
+  const gamma = { projectRoot: "C:\\Users\\example\\workspace\\ave-project\\gamma", projectName: "gamma" };
+  it.each<[string, Parameters<typeof Sidebar>[0]["projects"], boolean]>([
+    ["a new folder", projects, false],
+    ["a folder already in the projects", [...projects, gamma], true],
+    ["a listed folder while the projects are still undefined", undefined, true],
+    ["a folder dropped in while the dialog is open", projects, true],
+    ["a folder removed while the dialog is open, then picked", [...projects, gamma], false],
+  ])("tells the switch whether %s was already open", async (_label, before, alreadyListed) => {
     const onProjectAdded = vi.fn();
-    const added = { projectRoot: "C:\\Users\\example\\workspace\\ave-project\\gamma", projectName: "gamma" };
-    const before = listed ? [...projects, added] : projects;
-    const { getByTestId, emitNativeContextCommand, rerenderSidebar, restore } = renderSidebar({
+    const { getByTestId, emitNativeContextCommand, rerenderSidebar, pickRoot, restore } = renderSidebar({
       sessions: [], projects: before, onProjectAdded,
-      onRefreshProjects: () => rerenderSidebar({ projects: [...projects, added] }),
+      onRefreshProjects: () => rerenderSidebar({ projects: [...projects, gamma] }),
     });
     try {
+      pickRoot.mockResolvedValueOnce({ ok: true, roots: [{ path: gamma.projectRoot, isDefault: false }], added: gamma.projectRoot, alreadyListed });
       fireEvent.contextMenu(await waitFor(() => getByTestId("sidebar-sections")));
       emitNativeContextCommand("project.add");
       await waitFor(() => expect(onProjectAdded).toHaveBeenCalledTimes(1));
-      expect(onProjectAdded).toHaveBeenCalledWith(added.projectRoot, listed);
+      expect(onProjectAdded).toHaveBeenCalledWith(gamma.projectRoot, alreadyListed);
     } finally {
       restore();
     }

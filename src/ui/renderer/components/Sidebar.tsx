@@ -45,7 +45,6 @@ import type { PluginCardSummary, PluginUiExtension } from "../types.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
 import type { SessionListQuery } from "../../../shared/session-lookup.js";
 import type { ProjectIdentity, ProjectSelection } from "../../../shared/project-identity.js";
-import { projectRootEquals } from "../../../shared/project-identity.js";
 import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
@@ -889,11 +888,7 @@ export function Sidebar({
   // adjacency warning answered in the list, then a switch to the project. A refused add is reported, because the dialog
   // closing looks the same whether the folder was added or refused; a cancel is the user's own decision and says nothing.
   const { pendingWarning, addFolder, confirmPendingFolder, cancelPendingFolder } = useAddProjectFolder();
-  const projectsRef = useRef(allProjectList);
-  projectsRef.current = allProjectList;
   const applyAddOutcome = useCallback(async (add: () => Promise<AddProjectFolderOutcome>): Promise<void> => {
-    // The add refreshes the list before it resolves, so "already open" is read from the list as it was before the pick.
-    const before = projectsRef.current;
     const outcome = await add();
     if (outcome.status === "failed") {
       onProjectError?.("add", outcome.error);
@@ -905,9 +900,8 @@ export function Sidebar({
       return;
     }
     if (outcome.status !== "added") return;
-    const root = outcome.added;
-    const alreadyOpen = before.some((project) => projectRootEquals(project.projectRoot, root));
-    onProjectAdded(root, alreadyOpen);
+    // Main judges "already open" when it persists the pick; the list here can change while the dialog is open.
+    onProjectAdded(outcome.added, outcome.alreadyListed);
   }, [collapsed, onToggleCollapse, onProjectAdded, onProjectError]);
   const addFlow = useMemo<SidebarAddFlow>(() => ({
     pendingWarning,

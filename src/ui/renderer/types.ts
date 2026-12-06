@@ -1853,6 +1853,8 @@ export interface AveWorkspaceApi {
     ok: boolean;
     canceled?: boolean;
     added?: string;
+    /** Whether `added` was already listed when main persisted the pick. */
+    alreadyListed?: boolean;
     roots?: Array<{ path: string; isDefault: boolean }>;
     warnings?: string[];
     /** Adjacency warnings present + not persisted — renderer must confirm. */

@@ -130,6 +130,8 @@ export interface WorkspacePickRootResult {
   ok: boolean;
   canceled?: boolean;
   added?: string;
+  // Whether `added` was already listed (registered, or the default root) when this pick persisted it.
+  alreadyListed?: boolean;
   roots?: WorkspaceRoot[];
   warnings?: string[];
   // Warned picks remain unpersisted until the renderer returns the acknowledgment token.
@@ -750,7 +752,7 @@ export function registerWorkspaceHandlers(
     root: string,
     source: string,
     authority?: ApprovalPersistenceGuard,
-  ): Promise<string[]> {
+  ): Promise<{ persisted: string[]; alreadyRegistered: boolean }> {
     const runtimeRoot = canonicalizePathForMatch(resolvePath(root));
     return withWorkspaceRootLifecycleLock(runtimeRoot, async () => {
       assertApprovalPersistenceCurrent(authority);
@@ -768,7 +770,7 @@ export function registerWorkspaceHandlers(
       const alreadyRegistered = withLocalityDecision(() => current.some(
         (candidate) => caseFoldForMatch(canonicalizePathForMatch(candidate)) === runtimeKey,
       ));
-      if (alreadyRegistered) return current;
+      if (alreadyRegistered) return { persisted: current, alreadyRegistered };
       const admitWorkspaceAuthority = bindAveHomeAuthority();
       admitWorkspaceAuthority();
       const preserveRoots = retainedDescendantWorkspaceRoots(runtimeRoot, current);
@@ -791,7 +793,7 @@ export function registerWorkspaceHandlers(
         : await addAllowedDirectoryPersist(runtimeRoot);
       admitWorkspaceAuthority();
       allowWorkspaceRoot(runtimeRoot, source);
-      return persisted;
+      return { persisted, alreadyRegistered };
     });
   }
 
@@ -847,8 +849,8 @@ export function registerWorkspaceHandlers(
   }
 
   const permissionDirectoryLifecycle = {
-    allowDirectory: (root: string, source: "permission-slash", authority?: ApprovalPersistenceGuard) =>
-      allowPersistedWorkspaceRoot(root, source, authority),
+    allowDirectory: async (root: string, source: "permission-slash", authority?: ApprovalPersistenceGuard) =>
+      (await allowPersistedWorkspaceRoot(root, source, authority)).persisted,
     denyDirectory: async (root: string, source: "permission-slash") =>
       (await removePersistedWorkspaceRoot(root, source))?.persisted ??
         readPermissionSettings().permissions.additionalDirectories,
@@ -882,8 +884,9 @@ export function registerWorkspaceHandlers(
       );
       return { ok: false, error: "not-found", warnings: verdict.adjacencyWarnings };
     }
+    let alreadyRegistered: boolean;
     try {
-      await allowPersistedWorkspaceRoot(canonicalPicked, CHANNELS.workspace.pickRoot);
+      ({ alreadyRegistered } = await allowPersistedWorkspaceRoot(canonicalPicked, CHANNELS.workspace.pickRoot));
     } catch (error: unknown) {
       if (isWindowsHomePermissionsRefusal(error)) {
         log.warn({ gesture }, "workspace root persist refused: ave-home-permissions-unverified");
@@ -904,6 +907,8 @@ export function registerWorkspaceHandlers(
     return {
       ok: true,
       added: canonicalPicked,
+      // The default root is listed without being registered.
+      alreadyListed: alreadyRegistered || registeredRoot(canonicalPicked)?.isDefault === true,
       roots: computeRoots(),
       warnings: verdict.adjacencyWarnings,
     };
