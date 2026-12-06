@@ -13,8 +13,9 @@ import {
 const EXPECTED_RAIL_BAND_START = { darwin: 80, linux: 136, win32: 72 } as const;
 
 async function measureShell(page: Page, testInfo: TestInfo, name: string) {
+  // Geometry is measured at rest: no transition and no one-shot motion (a tile rising in, 8e70e9a03) still moving a card.
   await expect.poll(() => page.evaluate(() => document.getAnimations().every(
-    (animation) => !(animation instanceof CSSTransition) || animation.playState !== "running",
+    (animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity,
   ))).toBe(true);
   const geometry = await page.evaluate(() => {
     const nativeInset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--native-window-inset")) || 0;
