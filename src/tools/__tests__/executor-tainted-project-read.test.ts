@@ -138,7 +138,7 @@ describe("tainted project read", () => {
     // stage-run-engine passes a tainted stage input as the child's input origin.
     ["workflow host input", () => initialToolTrustOrigin("file-content", "stage output")],
     ["an outside-project read result", () => nextToolTrustOrigin("llm-tool-arg",
-      [{ id: "r", name: "read_file", input: { path: join(root, "outside.txt") } }], [{ tool_use_id: "r", content: "outside" }])],
+      [{ id: "r", name: "read_file", input: { path: join(root, "outside.txt") } }], [{ tool_use_id: "r", content: "outside", durationMs: 0 }])],
   ])("after %s, reads the project without a card and keeps the floor on secrets, writes, shell and network", async (_source, origin) => {
     const trustOrigin = origin();
     expect(trustOrigin).toBe("file-content");
