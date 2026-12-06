@@ -36,7 +36,7 @@ Scenario B was written for a profile-based macOS backend that left loopback, DNS
 
 ### 4.1 Verdict snapshot
 
-`src/permissions/__tests__/__fixtures__/sandbox-eval-verdicts.json` pins rule, LLM and final verdicts for scenarios C and D (`kind=none`, `kind=asrt`, `kind=partial`, `kind=fs-only`, and weak context). It is asserted by `src/permissions/__tests__/sandbox-capability.test.ts` and by the composition-rule block of `src/permissions/__tests__/risk-classifier.test.ts`. Change the fixture only together with a deliberate composition-rule change.
+`src/permissions/__tests__/__fixtures__/sandbox-eval-verdicts.json` pins rule, LLM and final verdicts for scenarios C and D (`kind=none`, `kind=os-sandbox`, `kind=partial`, `kind=fs-only`, and weak context). It is asserted by `src/permissions/__tests__/sandbox-capability.test.ts` and by the composition-rule block of `src/permissions/__tests__/risk-classifier.test.ts`. Change the fixture only together with a deliberate composition-rule change.
 
 ### 4.2 Live confinement in CI
 
