@@ -180,7 +180,7 @@ const allowed = (decision: string) => decision.startsWith("allow/");
 const admission = (row: { decision: string; checked?: boolean; content?: string }) =>
   row.decision === "deny/credential-store" || (row.checked === false && /\(rule: sensitive-paths\//u.test(row.content ?? "")) ? "credential-store" : row.decision;
 type Kind = "plain" | "alias" | "unproven";
-// One spelling per classifier result: windows-path-facts classifies every spelling of the shared table. 127.0.0.1 classifies
+// One spelling per classifyWindowsSpelling result (src/shared/windows-path-spelling.ts): windows-path-facts classifies every spelling of the shared table. 127.0.0.1 classifies
 // as \\localhost and Volume{GUID} as GLOBALROOT; both are still replayed through the shells further down.
 const SPELLINGS: ReadonlyArray<[string, Kind, Spelling]> = [
   ["plain", "plain", plain => plain],
