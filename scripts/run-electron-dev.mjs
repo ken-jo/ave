@@ -50,12 +50,12 @@ function listWindowsProcesses(name) {
 function stopDevProcesses(name, reported, targets) {
   if (targets.length === 0) return;
   for (const target of targets) spawnSync("taskkill", ["/PID", String(target.pid), "/T", "/F"], { stdio: "ignore" });
-  const describe = (entries) => entries.map((entry) => `${entry.name}:${entry.pid}`).join(",");
+  const pidList = (entries) => entries.map((entry) => `${entry.name}:${entry.pid}`).join(",");
   const after = listWindowsProcesses(name);
   const survivors = after === undefined ? [] : survivingProcesses(targets, after);
   const stopped = targets.filter((target) => !survivors.includes(target));
-  if (stopped.length > 0) log("electron", `${reported} (pids=${describe(stopped)})`);
-  if (survivors.length > 0) log("electron", `${name}: still running after taskkill (pids=${describe(survivors)})`);
+  if (stopped.length > 0) log("electron", `${reported} (pids=${pidList(stopped)})`);
+  if (survivors.length > 0) log("electron", `${name}: still running after taskkill (pids=${pidList(survivors)})`);
 }
 
 // Launchers of this checkout (matched by absolute script path; checkout basenames can collide) other than this one and its

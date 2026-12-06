@@ -69,7 +69,8 @@ describe("staleDevProcesses", () => {
   });
 
   it("reports a stop as failed only when the target itself is still running", () => {
-    const targets = [processes[0]!, processes[4]!];
-    expect(survivingProcesses(targets, [processes[4]!, row(100, 1, "notepad.exe", null)])).toEqual([processes[4]]);
+    const [stopped, , , , running] = processes;
+    if (!stopped || !running) throw new Error("fixture rows missing");
+    expect(survivingProcesses([stopped, running], [running, row(100, 1, "notepad.exe", null)])).toEqual([running]);
   });
 });
