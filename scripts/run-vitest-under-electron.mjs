@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -7,72 +7,18 @@ import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EMPTY_TEST_ONLY_NOTICE, readTestOnlyFiles, testOnlyVitestArgs } from "./lib/ci-test-only-selection.mjs";
 import { guardedNodeOptions } from "./lib/document-consumer-node-options.mjs";
+import { ensureGeneratedAssets } from "./lib/generated-assets.mjs";
+
+export { ensureGeneratedAssets, missingGeneratedAssets } from "./lib/generated-assets.mjs";
 
 const require = createRequire(import.meta.url);
 const FORWARDED_SIGNALS = Object.freeze(["SIGINT", "SIGTERM"]);
 const DEFAULT_NORMALIZER_PATH = fileURLToPath(
   new URL("./normalize-electron-node-runtime.mjs", import.meta.url),
 );
-const DEFAULT_GENERATOR_PATH = fileURLToPath(
-  new URL("./generate-ave-icons.cjs", import.meta.url),
-);
-// The generator writes the manifest last, marking completed output.
-const GENERATED_ASSETS_MANIFEST = join("build", "generated-assets.json");
 
 function errorText(error) {
   return error instanceof Error ? error.message : String(error);
-}
-
-// Fresh worktrees lack ignored branding assets required by tests; use the generator manifest as inventory.
-export function missingGeneratedAssets({
-  cwd = process.cwd(),
-  manifestPath = GENERATED_ASSETS_MANIFEST,
-} = {}) {
-  const manifest = join(cwd, manifestPath);
-  if (!existsSync(manifest)) return [manifestPath];
-  let listed;
-  try {
-    listed = JSON.parse(readFileSync(manifest, "utf8"));
-  } catch {
-    return [manifestPath];
-  }
-  if (!Array.isArray(listed) || listed.some((entry) => typeof entry !== "string")) {
-    return [manifestPath];
-  }
-  return listed.filter((entry) => !existsSync(join(cwd, entry)));
-}
-
-// Generate only missing assets; build preparation and drift checks own regeneration.
-export function ensureGeneratedAssets({
-  cwd = process.cwd(),
-  manifestPath = GENERATED_ASSETS_MANIFEST,
-  generatorPath = DEFAULT_GENERATOR_PATH,
-  nodeExecPath = process.execPath,
-  runSync = spawnSync,
-  log = (line) => console.error(line),
-} = {}) {
-  const missing = missingGeneratedAssets({ cwd, manifestPath });
-  if (missing.length === 0) return { generated: false, missing };
-  log(`[electron-vitest-assets] generating branding assets; missing: ${missing.join(", ")}`);
-  const result = runSync(nodeExecPath, [generatorPath], {
-    cwd,
-    shell: false,
-    stdio: "inherit",
-    windowsHide: true,
-  });
-  if (result.error || result.status !== 0) {
-    const reason = result.error ? errorText(result.error) : `generator exited ${result.status}`;
-    throw new Error(`[electron-vitest-assets-unavailable] ${reason}`, {
-      cause: result.error,
-    });
-  }
-  const stillMissing = missingGeneratedAssets({ cwd, manifestPath });
-  if (stillMissing.length > 0) {
-    throw new Error(
-      `[electron-vitest-assets-unavailable] generator left assets missing: ${stillMissing.join(", ")}`,
-    );
-  }
-  return { generated: true, missing };
 }
 
 export function electronNodeNormalizerArgument(normalizerPath = DEFAULT_NORMALIZER_PATH) {

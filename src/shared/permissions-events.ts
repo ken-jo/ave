@@ -136,12 +136,16 @@ export interface ApprovalRuleSave {
   readonly pattern?: string;
 }
 
+export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "executable-unverified";
+
 /** A shell card's rule context (bash and PowerShell, Plan B and explicit host included). Each save stores `exactRule` (allow) or `denyRule` (Always deny) unless the person edits it; the host derives both from the live command and never takes them from the renderer. */
 export interface ShellRuleApproval {
   /** Which rule language the card saves in. */
   dialect: ShellRuleDialect;
   /** The exact `Bash(<command>)` / `PowerShell(<command>)` rule the allow saves store, or null when this command cannot be saved as one (compound, irreversible, a floor, or it would disclose a secret). */
   exactRule: string | null;
+  /** Why `exactRule` is null, when the host can name it: the allow is limited to one-shot, the command needs runtime evaluation (Ave cannot prove its program, arguments or expansions statically), or the Git Bash program's identity is unverified. */
+  exactRuleUnavailable?: ShellExactRuleUnavailable;
   /** Suggested project token prefix on the Git Bash host card. */
   gitBashPrefixRule?: string | null;
   /** The exact rule "Always deny" stores unless edited: this command's literal argv, also for a floor or irreversible command (a deny only narrows). Null when the input is not one literal simple command; the person can still write one with Edit rule. */

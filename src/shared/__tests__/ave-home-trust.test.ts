@@ -43,8 +43,10 @@ import {
   readAveHomeInputSync,
   recordAveHomeInputWriteSync,
   removeAveHomeTrustItem,
+  repairAveHomeTrustItemAccess,
   summarizeAveHomeInput,
 } from "../ave-home-trust.js";
+import * as aveHome from "../ave-home.js";
 import { readApprovals, recordApproval } from "../../permissions/user-approval-store.js";
 import { readPluginRegistry, updatePluginRegistry } from "../../plugins/registry.js";
 import { readPermissionsFile } from "../../permissions/permissions-store.js";
@@ -666,12 +668,90 @@ describe("item digests and listing", () => {
 describe("Windows owner and ACL overlay", () => {
   const user = "S-1-5-21-1-2-3-1001";
   const other = "S-1-5-21-1-2-3-1002";
-  function row(owner: string, aces: Array<{ sid: string; allow: boolean }>): WindowsDaclFacts {
+  function row(owner: string, aces: Array<{ sid: string; allow: boolean; mask?: number }>): WindowsDaclFacts {
     return {
       exists: true, directory: false, currentUserSid: user, elevated: false,
-      dacl: { owner, protected: true, nullDacl: false, aces: aces.map(({ sid, allow }) => ({ sid, type: allow ? 0 : 1, mask: 0x1f01ff, flags: 0 })) },
+      dacl: { owner, protected: true, nullDacl: false, aces: aces.map(({ sid, allow, mask }) => ({ sid, type: allow ? 0 : 1, mask: mask ?? 0x1f01ff, flags: 0 })) },
     } as unknown as WindowsDaclFacts;
   }
+  const READ = 0x1200a9;
+
+  it("withdraws trust for a foreign read-only entry too, and names it as read access", () => {
+    const result = classifyWindowsHomeEvidence([row(user, [{ sid: user, allow: true }, { sid: other, allow: true, mask: READ }])], ["memories/MEMORY.md"]);
+    expect(result.withdrawn.get("memories/MEMORY.md")).toBe("foreign-read");
+    expect(result.clean).toBe(false);
+    // Generic read is read too; any right beyond read and execute is a write.
+    expect(classifyWindowsHomeEvidence([row(user, [{ sid: other, allow: true, mask: -0x80000000 }])], ["a"]).withdrawn.get("a")).toBe("foreign-read");
+    expect(classifyWindowsHomeEvidence([row(user, [{ sid: other, allow: true, mask: READ | 0x2 }])], ["a"]).withdrawn.get("a")).toBe("foreign-access");
+  });
+
+  it("lets a write on any path of the key win over a read, and another owner win over both", () => {
+    const readThenWrite = classifyWindowsHomeEvidence(
+      [row(user, [{ sid: other, allow: true, mask: READ }]), row(user, [{ sid: other, allow: true }])], ["skills/notes", "skills/notes"]);
+    expect(readThenWrite.withdrawn.get("skills/notes")).toBe("foreign-access");
+    const writeThenRead = classifyWindowsHomeEvidence(
+      [row(user, [{ sid: other, allow: true }]), row(user, [{ sid: other, allow: true, mask: READ }])], ["skills/notes", "skills/notes"]);
+    expect(writeThenRead.withdrawn.get("skills/notes")).toBe("foreign-access");
+    const ownerThenRead = classifyWindowsHomeEvidence(
+      [row(other, [{ sid: user, allow: true }]), row(user, [{ sid: other, allow: true, mask: READ }])], ["skills/notes", "skills/notes"]);
+    expect(ownerThenRead.withdrawn.get("skills/notes")).toBe("foreign-owner");
+  });
+
+  it("offers a permission repair, never removal or approval, for a read-only foreign entry, and keeps it withdrawn after", () => {
+    const dir = home();
+    put(dir, "agents.custom.md", "# custom");
+    boot(dir);
+    const memory = put(dir, "memories/MEMORY.md", "user notes");
+    dacls.override = (paths) => paths.map((path) => path === memory
+      ? row(user, [{ sid: user, allow: true }, { sid: other, allow: true, mask: READ }]) : row(user, [{ sid: user, allow: true }]));
+    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockImplementation(() => {
+      dacls.override = (paths) => paths.map(() => row(user, [{ sid: user, allow: true }]));
+      return { rewritten: 2, left: 0, unfinished: false };
+    });
+    const platform = process.platform;
+    try {
+      setProcessPlatform("win32");
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
+      expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-read", approvable: false });
+      expect(() => approveAveHomeTrustItems(review.snapshotId, ["memories/MEMORY.md"]))
+        .toThrowError(expect.objectContaining({ code: "not-approvable", message: expect.stringContaining("repair its permissions") }));
+      expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "agents.custom.md")).toThrowError(expect.objectContaining({ code: "not-repairable" }));
+      repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md");
+      expect(repair).toHaveBeenCalledWith(dir, ["memories", "MEMORY.md"]);
+      expect(readFileSync(memory, "utf8")).toBe("user notes");
+      // R1: the clean evidence read now does not restore trust this run; the row says so until the next boot.
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md"))
+        .toMatchObject({ reason: "foreign-read", approvable: false, accessRepaired: true });
+    } finally {
+      setProcessPlatform(platform);
+      dacls.override = undefined;
+      repair.mockRestore();
+    }
+  });
+
+  it("reports a repair that left another account's access in place", () => {
+    const dir = home();
+    put(dir, "agents.custom.md", "# custom");
+    boot(dir);
+    const memory = put(dir, "memories/MEMORY.md", "user notes");
+    dacls.override = (paths) => paths.map((path) => path === memory
+      ? row(user, [{ sid: user, allow: true }, { sid: other, allow: true }]) : row(user, [{ sid: user, allow: true }]));
+    const repair = vi.spyOn(aveHome, "repairWindowsItemAccess").mockReturnValue({ rewritten: 1, left: 0, unfinished: false });
+    const platform = process.platform;
+    try {
+      setProcessPlatform("win32");
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
+      expect(review.rows.find((entry) => entry.key === "memories/MEMORY.md")).toMatchObject({ reason: "foreign-access" });
+      expect(() => repairAveHomeTrustItemAccess(review.snapshotId, "memories/MEMORY.md")).toThrowError(expect.objectContaining({ code: "repair-incomplete" }));
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === "memories/MEMORY.md")).not.toHaveProperty("accessRepaired");
+    } finally {
+      setProcessPlatform(platform);
+      dacls.override = undefined;
+      repair.mockRestore();
+    }
+  });
 
   it("withdraws trust from an item another account owns", () => {
     const result = classifyWindowsHomeEvidence([row(other, [{ sid: user, allow: true }])], ["AGENTS.md"]);

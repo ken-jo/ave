@@ -89,12 +89,22 @@ export function offersFloorSessionWaiver(rule: ShellRuleApproval | undefined): b
 }
 
 /** A bash or PowerShell card: every remembering choice saves a `Bash(...)` / `PowerShell(...)` rule, editable in the card. Always deny saves the command's literal argv, or a rule the person writes when there is none. */
+// The reason a shell card with no exact rule names on its allow saves.
+function exactRuleUnavailableKey(rule: ShellRuleApproval): string {
+  switch (rule.exactRuleUnavailable) {
+    case "runtime-evaluation": return "toolApprovalDialog.shellExactRuleRuntimeEvaluation";
+    case "executable-unverified": return "toolApprovalDialog.gitBashExecutableUnverified";
+    case "one-shot": return "toolApprovalDialog.persistentUnavailableOneShot";
+    default: return "toolApprovalDialog.shellExactRuleUnavailable";
+  }
+}
+
 export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): ApprovalDecisionModel {
   if (rule.gitBashPrefixRule !== undefined) {
     const unavailable = (choice: RememberingChoice) => refused("toolApprovalDialog.persistentUnavailableOneShot", label(choice));
     const choice = (pattern: string | null, editing: RuleEditing, labelKey: string) => pattern !== null && rule.persistentAllowed
       ? offered(pattern, editing, labelKey)
-      : refused("toolApprovalDialog.shellExactRuleUnavailable", labelKey);
+      : refused(rule.exactRule === null ? exactRuleUnavailableKey(rule) : "toolApprovalDialog.shellExactRuleUnavailable", labelKey);
     return {
       variant: "git-bash",
       options: {
@@ -128,7 +138,7 @@ export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): A
   const exact = rule.exactRule;
   const allow = (choice: RememberingChoice, allowed: boolean): DecisionOption =>
     exact === null
-      ? refused("toolApprovalDialog.shellExactRuleUnavailable", label(choice))
+      ? refused(exactRuleUnavailableKey(rule), label(choice))
       : allowed
         ? offered(exact, "inline", label(choice))
         : refused("toolApprovalDialog.persistentUnavailableOneShot", label(choice));
@@ -260,10 +270,10 @@ export function allowMenuChoices(model: ApprovalDecisionModel): readonly Remembe
   return model.allowChoices ?? ALLOW_MENU_CHOICES;
 }
 
-/** Why the middle button cannot allow anything, or null when it can: a folder card's reason is its folder's; every other card's is its session allow's. */
+/** Why the middle button cannot allow anything, or null when it can: a folder card's reason is its folder's; every other card's is its first listed allow's. */
 export function allowRefusalKey(model: ApprovalDecisionModel): string | null {
   if (defaultAllowChoice(model) !== null) return null;
-  return model.options[allowMenuChoices(model)[0] === "allow-everywhere" || model.variant === "path-grant" ? "allow-everywhere" : "allow-session"].reasonKey;
+  return model.options[model.variant === "path-grant" ? "allow-everywhere" : allowMenuChoices(model)[0] ?? "allow-session"].reasonKey;
 }
 
 /** True for a rule text whose matching scope needs a warning before saving: a shell rule ending in the ` *` wildcard (`Bash(git *)`, `PowerShell(Get-Item *)`) or a host rule naming subdomains (`Network(*.example.com)`). */

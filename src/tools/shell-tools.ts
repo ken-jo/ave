@@ -143,6 +143,7 @@ import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdent
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
+import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
 import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
@@ -4404,6 +4405,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (command === null) return { output: "PowerShell command blocked: host script runtime has no parser extent", isError: true };
       if (isWindowsContainerShell(hostShellPlan)) {
         if (mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
+        // Rule realhome-linked-gitdir: a validated linked worktree's gitdir and common dir, read-only, for this launch only.
+        const linkedGitReads = linkedWorktreeGitReads(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories));
         const checked = await checkedShellResult(() => spawnPowerShellInMxc(
           command,
           resolvedCwd,
@@ -4412,7 +4415,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-          undefined, runtimeReads, verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
+          undefined, [...runtimeReads, ...linkedGitReads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);

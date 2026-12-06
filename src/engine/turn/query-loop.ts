@@ -50,6 +50,7 @@ import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
+import { clearTurnDenials } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
 import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
@@ -567,6 +568,7 @@ export async function queryLoop(
           toolTrustOrigin = stagedGuidance.kind.inputOrigin;
         }
         const { kept, dropped, joined } = truncateGuidanceBatch(self.guidanceQueue);
+        clearTurnDenials();
         activeApprovalReasonPrefix = mergeGuidanceApprovalReasonPrefixes(
           activeApprovalReasonPrefix,
           kept.map((entry) => entry.approvalReasonPrefix),

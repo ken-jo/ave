@@ -243,14 +243,14 @@ describe("shell approval card: the shared decision row", () => {
     }
   });
 
-  it.each(["git status --short", "make build"])("offers no lasting allow for the unproven tool %s", (command) => {
+  it.each(["git status --short", "make build"])("offers no lasting allow for the unproven tool %s and says it needs runtime evaluation", (command) => {
     renderApproval(shellRequest({ args: { command }, persistentAllowAllowed: false }, {
-      denyRule: `Bash(${command})`, exactRule: null, sessionAllowed: false, persistentAllowed: false,
+      denyRule: `Bash(${command})`, exactRule: null, sessionAllowed: false, persistentAllowed: false, exactRuleUnavailable: "runtime-evaluation",
     }), vi.fn());
     expect(screen.getByTestId(TEST_IDS.allowSessionButton)).toBeDisabled();
     expect(screen.getByTestId(TEST_IDS.approveButton)).toBeEnabled();
     expect(screen.getByTestId(TEST_IDS.denyButton)).toBeEnabled();
-    expect(screen.getByTestId("allow-always-unavailable-reason")).toHaveTextContent(t("toolApprovalDialog.shellExactRuleUnavailable"));
+    expect(screen.getByTestId("allow-always-unavailable-reason")).toHaveTextContent(t("toolApprovalDialog.shellExactRuleRuntimeEvaluation"));
   });
 
   it("answers Allow once and Deny without saving anything", () => {

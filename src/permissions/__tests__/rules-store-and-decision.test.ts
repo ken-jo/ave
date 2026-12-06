@@ -679,7 +679,7 @@ describe("host shell-rule suggestions", () => {
 
   it("does not derive a session grant without a conversation or widen a sealed one-shot", () => {
     expect(buildShellRuleApproval("bash", "ls", project, { allow: true, deny: true }).sessionAllowed).toBe(false);
-    expect(buildShellRuleApproval("bash", "ls", project, { allow: false, deny: true }, "conversation-a")).toMatchObject({ exactRule: null, persistentAllowed: false, sessionAllowed: false });
+    expect(buildShellRuleApproval("bash", "ls", project, { allow: false, deny: true }, "conversation-a")).toMatchObject({ exactRule: null, persistentAllowed: false, sessionAllowed: false, exactRuleUnavailable: "one-shot" });
   });
 });
 

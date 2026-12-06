@@ -26,6 +26,7 @@ import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.
 import { t } from "../../../../i18n/runtime.js";
 import { ApprovalSurfaceProvider, type ApprovalSurfaceContextValue } from "../../hooks/use-approval.js";
 import { HOME_FOLDER_REFUSED } from "../../../../shared/permissions-events.js";
+import { handleSettingsSectionRequests, MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, type SettingsSectionRequest } from "../../utils/app-shell-requests.js";
 
 const mockPreset: RolePreset = { id: "default", name: "기본", systemPromptAdd: "", isDefault: true };
 const codingPreset: RolePreset = { id: "coding", name: "코딩", systemPromptAdd: "Code carefully." };
@@ -599,6 +600,20 @@ describe("status row with no connected provider", () => {
     expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
   });
 
+  it("opens the providers section of Model settings when the shell can route it", () => {
+    const requests: SettingsSectionRequest[] = [];
+    const unregister = handleSettingsSectionRequests((request) => { requests.push(request); });
+    try {
+      const onOpenModelSettings = vi.fn();
+      const { getByTestId } = renderBar({ statusRow: noProvider, onOpenModelSettings });
+      fireEvent.click(getByTestId("iab-status-model-setup"));
+      expect(requests).toEqual([{ tab: "llm", section: MODEL_PROVIDERS_SECTION }]);
+      expect(onOpenModelSettings).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
   it("keeps the picker for a retired provider, where picking resolves the notice", () => {
     const { getByTestId, queryByTestId } = renderBar({
       statusRow: {
@@ -1115,6 +1130,22 @@ describe("model card (status-row model cell)", () => {
     expect(card.querySelector("[data-testid='model-quick-picker-reasoning'] [data-testid='reasoning-range']")).toBeTruthy();
     fireEvent.click(card.querySelector("[data-testid='model-quick-picker-more']")!);
     expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the Model settings chooser from 모델 더보기 when the shell can route it", async () => {
+    const requests: SettingsSectionRequest[] = [];
+    const unregister = handleSettingsSectionRequests((request) => { requests.push(request); });
+    try {
+      const onOpenModelSettings = vi.fn();
+      const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings });
+      fireEvent.click(getByTestId("iab-status-model"));
+      await findByTestId("model-quick-picker");
+      fireEvent.click(getByTestId("model-quick-picker-more"));
+      expect(requests).toEqual([{ tab: "llm", section: MODEL_CHOOSER_SECTION }]);
+      expect(onOpenModelSettings).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 
   it("still lists the current model when nothing is pinned, and says where to pin", async () => {

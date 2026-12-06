@@ -28,6 +28,7 @@ import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js"
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
+import { areProjectReadTargetsClear, isTaintedProjectReadExempt } from "./tainted-project-read.js";
 import type { ConversationShellRouteSelection } from "../permissions/conversation-shell-route-store.js";
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
@@ -3001,9 +3002,21 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
+      toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
+      approvalReasonPrefix, overlayTriggerOrigin, remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined,
+      floorCode: invocationPermissionContext.floor?.code,
+      targetsClear: () => {
+        const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
+        const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
+        return areProjectReadTargetsClear(canonicalTargets, lexicalProjectRoots, sanitizeAllowedDirectories(rawProjectRoots), declaredPaths);
+      },
+    });
+
     assertIssuedConversationShellRoute(hostShellExecutionPlan);
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
+      ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       directoryAuthorization,
       paths: invocationPermissionContext.paths,

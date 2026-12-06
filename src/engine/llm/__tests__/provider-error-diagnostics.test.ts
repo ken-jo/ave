@@ -72,4 +72,17 @@ describe("provider error diagnostics", () => {
     expect(diagnostics.providerType).toBeUndefined();
     expect(diagnostics.providerCode).toBeUndefined();
   });
+
+  it("redacts short key shapes from the provider reason it shows", () => {
+    const raw = "Upstream 429: key sk-or-v1-abc rejected (Authorization: Bearer tok.123), retry with api_key=k1 or key=k2 for the monkey=ok task-sk-free";
+    const diagnostics = extractProviderErrorDiagnostics({
+      statusCode: 429,
+      responseBody: JSON.stringify({ error: { message: "Provider returned error", metadata: { raw } } }),
+    });
+    const shown = diagnostics.providerReason?.message ?? "";
+    for (const secret of ["sk-or-v1-abc", "tok.123", "k1", "k2"]) expect(shown).not.toContain(secret);
+    expect(shown).toContain("Upstream 429: key");
+    expect(shown).toContain("monkey=ok task-sk-free");
+    expect(diagnostics.providerReason?.statusCode).toBe(429);
+  });
 });

@@ -251,6 +251,10 @@ export interface PermissionCheckContext {
   manualRerun?: boolean;
   secretRead?: boolean;
   floor?: PermissionDecisionRequest["floor"];
+  // Rule "Tainted project read" (permission-decision-tree.md): a built-in read whose targets the host proved inside approved
+  // project roots, in a turn whose only extra principal is file content. Its other-principal floor lifts when no target is
+  // a secret, protected, escaping or refused path.
+  taintedProjectRead?: true;
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
@@ -2048,6 +2052,16 @@ export class PermissionManager {
       inspectHostFiles: !activeBrokerGuest,
       keyMaterialByName: unattended !== undefined && source === "builtin" && toolName === "grep_files",
     });
+    // Rule "Tainted project read": only an attended read lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
+    if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
+      !headless && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      context.paths.every((path) => {
+        const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
+        return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&
+          ![path.lexical, path.canonical, path.runtimePath ?? path.canonical].some((spelling) => protectedControlEntryFor(spelling) !== undefined);
+      })) {
+      floor = undefined;
+    }
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };
