@@ -1,8 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { runWindowsNative } from "./windows-native-host.js";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { checkResolvedAveHome } from "./ave-home-test-guard.js";
 import { windowsPowerShellEnv } from "./windows-powershell-env.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-launcher.js";
@@ -542,8 +544,8 @@ export const AGENTS_MERGED_DOC_NAME = "AGENTS.md.merged";
 export type AveHomePrivacy =
   | { enforcement: "posix-mode"; home: string }
   | { enforcement: "win32-dacl"; home: string; sid: string; rootIdentity?: string; removedRootAces?: number; repairs?: string[]; diagnostics?: string[];
-    /** Entries below the home that keep another account's inherited access the root no longer passes down. */
-    staleInheritance?: StaleHomeInheritance }
+    /** The boot scan for entries below the home that keep another account's inherited access the root no longer passes down. */
+    staleScan?: StaleHomeScan }
   | {
     enforcement: "none";
     home: string;
@@ -704,7 +706,7 @@ function readFailureCategory(error: unknown): "helper-unavailable" | "read-back-
 
 /** How long a root repair's re-inheritance walk may run inside the protection request's budget; the review repairs the rest. */
 const WINDOWS_HOME_INHERITANCE_BUDGET_MS = 8_000;
-/** How long the per-boot read-only scan for stale inherited access may run; the workspace is scanned last. */
+/** How long the per-boot read-only scan for stale inherited access may run; a scan stopped here finishes after boot. */
 const WINDOWS_HOME_STALE_SCAN_BUDGET_MS = 2_000;
 
 export interface StaleHomeInheritance {
@@ -714,13 +716,22 @@ export interface StaleHomeInheritance {
   readonly paths: readonly string[];
 }
 
-/** Parse the boundary's StaleHome result: entries to repair, and whether the scan ran to the end. */
-export function parseStaleHomeInheritance(result: string | undefined): { stale?: StaleHomeInheritance; finished: boolean } {
-  if (result === undefined) return { finished: false };
+/** A stale-inheritance scan: what it found, and why it stopped early (its deadline, or an entry it could not read). */
+export interface StaleHomeScan {
+  readonly stale?: StaleHomeInheritance;
+  readonly stop?: "budget" | "error";
+}
+
+/** Parse the boundary's StaleHome result; a missing result is a scan that could not run. */
+export function parseStaleHomeInheritance(result: string | undefined): StaleHomeScan {
+  if (result === undefined) return { stop: "error" };
   const [counts = "", ...paths] = result.trim().split("|");
-  const [count = Number.NaN, unfinished = Number.NaN, writes = Number.NaN] = counts.split(" ").map(Number);
-  if (![count, unfinished, writes].every((value) => Number.isInteger(value))) throw new Error("Stale inheritance scan returned an invalid result");
-  return { ...(count > 0 ? { stale: { reason: writes === 1 ? "foreign-access" : "foreign-read", count, paths } } : {}), finished: unfinished === 0 };
+  const [count = Number.NaN, stop = Number.NaN, writes = Number.NaN] = counts.split(" ").map(Number);
+  if (![count, stop, writes].every((value) => Number.isInteger(value))) throw new Error("Stale inheritance scan returned an invalid result");
+  return {
+    ...(count > 0 ? { stale: { reason: writes === 1 ? "foreign-access" : "foreign-read", count, paths } } : {}),
+    ...(stop === 1 ? { stop: "budget" as const } : stop !== 0 ? { stop: "error" as const } : {}),
+  };
 }
 
 /** The boot diagnostics for a root repair's re-inheritance result ("rewritten left unfinished"). */
@@ -768,7 +779,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
             $handle = $homeHandle;
             if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }
             if (-not $refused -and $repaired -ge 0) { $inheritance = [HomeDirectoryDacl]::ReinheritHome($handle, $identity.User, $request.inheritanceBudgetMs) }
-            if (-not $refused) { $staleInheritance = [HomeDirectoryDacl]::StaleHome($handle, $identity.User, $request.staleScanBudgetMs) }
+            if (-not $refused) { $staleInheritance = [HomeDirectoryDacl]::StaleHome($handle, $identity.User, $request.staleScanBudgetMs, $request.staleScanStart) }
           } else {
             if (-not [HomeDirectoryDacl]::ParentMatches($homeHandle, $path, $identity.User)) { throw 'Directory is outside the pinned home' }
             $leaf = [System.IO.Path]::GetFileName($path);
@@ -813,7 +824,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
   // A one-shot process cannot separate cold startup from its directory operation.
   ], options: { input: script, encoding: "utf-8" as const, windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs, env: windowsPowerShellEnv({ ...process.env,
     AVE_DACL_REQUEST: JSON.stringify({ paths, claimableRuntimeRoot, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS, repairRoot,
-    inheritanceBudgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS, staleScanBudgetMs: WINDOWS_HOME_STALE_SCAN_BUDGET_MS }) }) } };
+    inheritanceBudgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS, staleScanBudgetMs: WINDOWS_HOME_STALE_SCAN_BUDGET_MS, staleScanStart: randomInt(0, 0x40000000) }) }) } };
 }
 
 function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false): WindowsDirectoryDacl[] {
@@ -882,9 +893,18 @@ export function repairWindowsHomeInheritance(home: string): { rewritten: number;
   return { ...repairCounts(repaired), after: parseStaleHomeInheritance(after) };
 }
 
-function runWindowsAccessRepair(call: string, request: { anchor: string; segments?: readonly string[] }): string {
-  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
-  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
+/** The whole-home scan after a boot scan stopped at its time limit: read-only, off the main thread's critical path, no deadline. */
+export async function scanWindowsHomeInheritance(home: string): Promise<StaleHomeScan> {
+  const run = promisify(execFile);
+  const pending = runWindowsNative(() => run(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
+    encoding: "utf-8", windowsHide: true, maxBuffer: 1024 * 1024, env: boundaryEnv({ anchor: home }),
+  }));
+  pending.child.stdin?.end(boundaryScript("[HomeDirectoryDacl]::ScanHome($request.anchor,$identity.User)"));
+  return parseStaleHomeInheritance(String((await pending).stdout));
+}
+
+function boundaryScript(call: string): string {
+  return `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
     $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
     Add-Type -TypeDefinition @'
 ${WINDOWS_HOME_BOUNDARY_SOURCE}
@@ -892,10 +912,20 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
     $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
     ${call};`;
-  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
-    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
-    input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS }) }),
+}
+
+function boundaryArguments(): string[] {
+  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")];
+}
+
+function boundaryEnv(request: { anchor: string; segments?: readonly string[] }): NodeJS.ProcessEnv {
+  return windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ ...request, budgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS }) });
+}
+
+function runWindowsAccessRepair(call: string, request: { anchor: string; segments?: readonly string[] }): string {
+  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
+  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), boundaryArguments(), {
+    input: boundaryScript(call), encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: boundaryEnv(request),
   }));
   return String(output);
 }
@@ -1220,8 +1250,9 @@ export function ensureAveHomePrivate(
     if (homeEntry?.workspaceState === "rewritten") diagnostics.push('Directory "workspace" re-inherited from the protected root');
     if (homeEntry?.workspaceState === "unavailable") diagnostics.push('Directory "workspace" could not be opened to check its inheritance');
     diagnostics.push(...homeInheritanceDiagnostics(homeEntry?.inheritance));
-    const staleScan = homeEntry?.staleInheritance === undefined ? { finished: true } as ReturnType<typeof parseStaleHomeInheritance> : parseStaleHomeInheritance(homeEntry.staleInheritance);
-    if (!staleScan.finished) diagnostics.push("Checking the Ave folder for stale inherited access stopped before its end");
+    const staleScan = homeEntry?.staleInheritance === undefined ? undefined : parseStaleHomeInheritance(homeEntry.staleInheritance);
+    if (staleScan?.stop === "budget") diagnostics.push("Checking the Ave folder for stale inherited access reached its boot time limit; it finishes after boot");
+    if (staleScan?.stop === "error") diagnostics.push("Checking the Ave folder for stale inherited access could not read every entry");
     if (homeEntry?.workspaceLink) diagnostics.push('Directory "workspace" is a link or junction; its entries were not checked');
     const workspaceRules = homeEntry?.workspaceRules ?? [];
     const workspaceWriters = workspaceRules.filter((rule) => isWindowsWorkspaceForeignWriter(rule, sid));
@@ -1235,7 +1266,7 @@ export function ensureAveHomePrivate(
     if (workspaceReaders.length > 0) diagnostics.push(`Directory "workspace" has foreign read-only access: ${[...new Set(workspaceReaders.map((rule) => rule.sid))].join(", ")}`);
     return { enforcement: "win32-dacl", home, sid, ...(homeEntry?.rootIdentity ? { rootIdentity: homeEntry.rootIdentity } : {}),
       ...(homeEntry?.removedRootAces === undefined ? {} : { removedRootAces: homeEntry.removedRootAces }),
-      ...(staleScan.stale ? { staleInheritance: staleScan.stale } : {}),
+      ...(staleScan !== undefined ? { staleScan } : {}),
       ...(repairs.length ? { repairs } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
   } catch (err) {
     return { enforcement: "none", home, failedPath: path, category: category === "read-back-failed" ? readFailureCategory(err) : category, reason: (err as Error).message,

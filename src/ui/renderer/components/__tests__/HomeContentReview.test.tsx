@@ -112,6 +112,16 @@ describe("HomeContentReview", () => {
     expect(screen.queryByTestId("home-trust-remove")).toBeNull();
   });
 
+  it("offers a repair for a whole-folder row whose scan could not read every entry", async () => {
+    const folder = { key: ".", path: "/home/u/.ave", kind: "entry", reason: "inheritance-unchecked", approvable: false, scope: "home" } as const;
+    install(review({ rows: [folder] }));
+    render(<HomeContentReview />);
+    const row = await screen.findByTestId("home-trust-row");
+    expect(row.textContent).toContain(t("permissionsTab.homeTrustReasonInheritanceUnchecked"));
+    expect(screen.getByTestId("home-trust-repair-access")).toBeTruthy();
+    expect(screen.queryByTestId("home-trust-remove")).toBeNull();
+  });
+
   it("says why nothing can be reviewed while config/ requires recovery", async () => {
     install(review({ rows: [], approveAllOffered: false, unavailable: "recovery", state: undefined, configurationFolder: "/home/u/.ave/config" }));
     render(<HomeContentReview />);

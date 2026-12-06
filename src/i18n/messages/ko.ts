@@ -4496,6 +4496,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.homeTrustReasonForeignOwner": "다른 계정 소유: 제거하세요",
   "permissionsTab.homeTrustReasonForeignAccess": "다른 계정이 바꿀 수 있음: 권한을 고치세요",
   "permissionsTab.homeTrustReasonForeignRead": "다른 계정이 읽을 수 있음: 권한을 고치세요",
+  "permissionsTab.homeTrustReasonInheritanceUnchecked": "일부 항목에 다른 계정의 접근이 있는지 확인하지 못함: 권한을 고쳐 다시 확인하세요",
   "permissionsTab.homeTrustRepairAccess": "권한 고치기",
   "permissionsTab.homeTrustWholeFolder": "Ave 폴더: 다른 계정에 아직 열린 항목",
   "permissionsTab.homeTrustAccessRepaired": "권한을 고쳤습니다. Ave를 다시 시작하면 이 항목을 다시 확인합니다.",

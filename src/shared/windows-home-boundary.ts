@@ -840,30 +840,44 @@ public static class HomeDirectoryDacl {
     } catch (Exception) { counts[1]++; }
     return counts[0] + " " + counts[1] + " " + counts[2];
   }
-  // Read-only, every boot: the topmost unprotected entries below the home that keep another account's inherited allow their parent
-  // no longer passes down, which ReinheritHome drops. Links and protected directories are not entered, the workspace goes last and
-  // the deadline stops the walk. "count unfinished writes" then up to 12 home-relative paths, each after a "|" (never in a name).
-  public static string StaleHome(SafeFileHandle home, SecurityIdentifier user, int budgetMs) {
+  // Read-only: the unprotected entries below the home that keep another account's inherited allow their parent no longer passes
+  // down, which ReinheritHome drops. Links and protected directories are not entered. The walk starts at top-level entry start
+  // (modulo their count), so budgeted boots do not all spend the budget on the same prefix. "count stop writes" then up to 12
+  // home-relative paths, each after a "|" (never in a name); stop is 0 for a whole walk, 1 for the deadline, 2 for a read error.
+  public static string StaleHome(SafeFileHandle home, SecurityIdentifier user, int budgetMs, int start) {
     var found = new System.Collections.Generic.List<string>();
     var state = new int[3];
     try {
       using (var listing = Reopen(home, 0x00120081u)) {
         var acl = new RawSecurityDescriptor(ReadDescriptor(listing), 0).DiscretionaryAcl;
-        if (acl == null) state[1] = 1;
-        else StaleBelow(listing, "", acl, user, DateTime.UtcNow.AddMilliseconds(budgetMs), state, found);
+        if (acl == null) state[1] = 2;
+        else StaleBelow(listing, "", acl, user, DateTime.UtcNow.AddMilliseconds(budgetMs), start, state, found);
       }
-    } catch (Exception) { state[1] = 1; }
+    } catch (Exception) { state[1] = 2; }
     var text = state[0] + " " + state[1] + " " + state[2];
     foreach (var path in found) text += "|" + path;
     return text;
   }
-  private static void StaleBelow(SafeFileHandle directory, string prefix, RawAcl acl, SecurityIdentifier user, DateTime deadline, int[] state, System.Collections.Generic.List<string> found) {
+  // The whole-home scan the review runs after a boot scan stopped at its deadline: read-only, no deadline of its own.
+  public static string ScanHome(string path, SecurityIdentifier user) {
+    using (var home = OpenHome(path, user, false, true)) {
+      if (home == null) throw new InvalidOperationException("Ave folder could not be opened");
+      return StaleHome(home, user, Int32.MaxValue, 0);
+    }
+  }
+  private static void StaleBelow(SafeFileHandle directory, string prefix, RawAcl acl, SecurityIdentifier user, DateTime deadline, int start, int[] state, System.Collections.Generic.List<string> found) {
     string[] names;
     try { names = RepairEntries(directory); }
-    catch (Exception) { state[1] = 1; return; }
-    Array.Sort(names, (left, right) => (Named(left, "workspace") ? 1 : 0) - (Named(right, "workspace") ? 1 : 0));
+    catch (Exception) { state[1] = 2; return; }
+    Array.Sort(names, StringComparer.OrdinalIgnoreCase);
+    if (names.Length > 0 && start != 0) {
+      int offset = (int)((uint)start % (uint)names.Length);
+      var rotated = new string[names.Length];
+      for (int index = 0; index < names.Length; index++) rotated[index] = names[(index + offset) % names.Length];
+      names = rotated;
+    }
     foreach (string name in names) {
-      if (DateTime.UtcNow > deadline) { state[1] = 1; return; }
+      if (DateTime.UtcNow > deadline) { state[1] = Math.Max(state[1], 1); return; }
       try {
         using (var child = OpenRelative(directory, name, user, 1u, false, false, false, false, 7u, 0x00120081u)) {
           if (child == null) continue;
@@ -879,9 +893,9 @@ public static class HomeDirectoryDacl {
             if (stale == 2) state[2] = 1;
             if (found.Count < 12) found.Add(path);
           }
-          if (isDirectory) StaleBelow(child, path, raw.DiscretionaryAcl, user, deadline, state, found);
+          if (isDirectory) StaleBelow(child, path, raw.DiscretionaryAcl, user, deadline, 0, state, found);
         }
-      } catch (Exception) { state[1] = 1; }
+      } catch (Exception) { state[1] = 2; }
     }
   }
   // 2 when another account keeps an inherited allow beyond read rights that the parent no longer passes down, 1 for read only.
@@ -902,7 +916,7 @@ public static class HomeDirectoryDacl {
     using (var home = OpenHome(path, user, false)) {
       if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Repair home protection is unverified");
       var repaired = ReinheritHome(home, user, budgetMs);
-      return repaired + "\\n" + StaleHome(home, user, budgetMs);
+      return repaired + "\\n" + StaleHome(home, user, budgetMs, 0);
     }
   }
   // The content review's "repair permissions": below a RootSafe home, each directory on the way to the item, the item and (for a

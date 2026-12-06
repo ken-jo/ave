@@ -40,6 +40,7 @@ import {
   readAveHomeTreeDigestSync,
   removeNoFollow,
   evaluateAveHomeTrustAtBoot,
+  finishAveHomeInheritanceScan,
   getAveHomeTrustReview,
   isAveHomeTrustPendingAtBoot,
   readAveHomeEntrySync,
@@ -98,7 +99,15 @@ function boot(dir: string): ReturnType<typeof evaluateAveHomeTrustAtBoot> {
   _resetAveHomePrivacyForTest();
   const privacy = ensureAveHomePrivate(dir);
   migrateAveHomeConfiguration(dir, privacy);
-  return evaluateAveHomeTrustAtBoot(dir, privacy.enforcement === "win32-dacl" ? privacy.staleInheritance : undefined);
+  return evaluateAveHomeTrustAtBoot(dir, privacy.enforcement === "win32-dacl" ? privacy.staleScan : undefined);
+}
+
+/** One boot whose stale-inheritance scan reported `scan` instead of what the real scan found. */
+function bootWithScan(dir: string, scan: Parameters<typeof evaluateAveHomeTrustAtBoot>[1]): ReturnType<typeof evaluateAveHomeTrustAtBoot> {
+  _resetAveHomeTrustForTest();
+  _resetAveHomePrivacyForTest();
+  migrateAveHomeConfiguration(dir, ensureAveHomePrivate(dir));
+  return evaluateAveHomeTrustAtBoot(dir, scan);
 }
 
 /** The manifest keys a name the way the platform compares names: case-folded on Windows, as written elsewhere. */
@@ -1094,11 +1103,68 @@ describe("stale inherited access across the home", () => {
   const users = "S-1-5-32-545";
 
   it("reads the boundary's scan result", () => {
-    expect(parseStaleHomeInheritance("0 0 0")).toEqual({ finished: true });
+    expect(parseStaleHomeInheritance("0 0 0")).toEqual({});
     expect(parseStaleHomeInheritance("14 1 1|sessions|audit")).toEqual({
-      stale: { reason: "foreign-access", count: 14, paths: ["sessions", "audit"] }, finished: false });
-    expect(parseStaleHomeInheritance("1 0 0|logs/day")).toEqual({ stale: { reason: "foreign-read", count: 1, paths: ["logs/day"] }, finished: true });
+      stale: { reason: "foreign-access", count: 14, paths: ["sessions", "audit"] }, stop: "budget" });
+    expect(parseStaleHomeInheritance("1 0 0|logs/day")).toEqual({ stale: { reason: "foreign-read", count: 1, paths: ["logs/day"] } });
+    expect(parseStaleHomeInheritance("0 2 0")).toEqual({ stop: "error" });
     expect(() => parseStaleHomeInheritance("x")).toThrow();
+  });
+
+  /** A legacy home with clean evidence: the one-click approval is offered unless the inheritance scan says otherwise. */
+  function legacyHome(): string {
+    const dir = home();
+    put(dir, "mcp/servers.json", SERVERS);
+    put(dir, "AGENTS.md", "# instructions");
+    return dir;
+  }
+
+  it("keeps extensions confined and shows the whole-folder row when the scan could not read every entry", () => {
+    const dir = legacyHome();
+    expect(bootWithScan(dir, {}).pending).toBe(true);
+    expect(getAveHomeTrustReview()?.approveAllOffered).toBe(true);
+
+    expect(bootWithScan(dir, { stop: "error" }).pending).toBe(true);
+    const review = getAveHomeTrustReview();
+    expect(review?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ scope: "home", reason: "inheritance-unchecked", approvable: false });
+    expect(review?.approveAllOffered).toBe(false);
+
+    const fresh = home();
+    expect(bootWithScan(fresh, { stop: "error" })).toMatchObject({ pending: true });
+    expect(isAveHomeTrustPendingAtBoot()).toBe(true);
+  });
+
+  it("finishes a scan stopped at its boot time limit after boot and adds what it finds to the review", async () => {
+    const dir = legacyHome();
+    expect(bootWithScan(dir, { stop: "budget" }).pending).toBe(true);
+    expect(getAveHomeTrustReview()?.approveAllOffered).toBe(false);
+    const scanned: string[] = [];
+    await finishAveHomeInheritanceScan(async (target) => {
+      scanned.push(target);
+      return { stale: { reason: "foreign-read", count: 3, paths: ["sessions", "workspace/a"] } };
+    });
+    expect(scanned).toEqual([resolve(dir)]);
+    const review = getAveHomeTrustReview();
+    expect(review?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "foreign-read", summary: "sessions, workspace/a, +1" });
+    expect(review?.approveAllOffered).toBe(false);
+
+    bootWithScan(dir, { stop: "budget" });
+    await finishAveHomeInheritanceScan(async () => { throw new Error("scan failed"); });
+    expect(getAveHomeTrustReview()?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "inheritance-unchecked" });
+
+    bootWithScan(dir, { stop: "budget" });
+    await finishAveHomeInheritanceScan(async () => ({}));
+    const clean = getAveHomeTrustReview();
+    expect(clean?.rows.some((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    expect(clean?.approveAllOffered).toBe(true);
+  });
+
+  it("does not repeat the whole-home scan when the boot scan finished", async () => {
+    const dir = legacyHome();
+    bootWithScan(dir, {});
+    const scan = vi.fn(async () => ({}));
+    await finishAveHomeInheritanceScan(scan);
+    expect(scan).not.toHaveBeenCalled();
   });
 
   it.runIf(process.platform === "win32")("detects a stale inherited allow on an unlisted subtree and clears it with one repair", () => {
@@ -1142,5 +1208,19 @@ describe("stale inherited access across the home", () => {
     expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
     boot(dir);
     expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("finds stale inherited access with the whole-home scan after a boot scan stopped at its time limit", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const staging = join(dirname(root), "staging");
+    put(staging, "notes/day/one.md", "x");
+    execFileSync(win32SystemBinary("icacls"), [staging, "/grant", `*${users}:(OI)(CI)(RX)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    renameSync(join(staging, "notes"), join(root, "notes"));
+    expect(bootWithScan(dir, { stop: "budget" }).pending).toBe(false);
+    expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    await finishAveHomeInheritanceScan();
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ scope: "home", summary: "notes" });
   }, 120_000);
 });

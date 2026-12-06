@@ -4494,6 +4494,7 @@ export const en = {
   "permissionsTab.homeTrustReasonForeignOwner": "Owned by another account: remove it",
   "permissionsTab.homeTrustReasonForeignAccess": "Another account can change it: repair its permissions",
   "permissionsTab.homeTrustReasonForeignRead": "Another account can read it: repair its permissions",
+  "permissionsTab.homeTrustReasonInheritanceUnchecked": "Some entries could not be checked for another account's access: repair permissions to check them again",
   "permissionsTab.homeTrustRepairAccess": "Repair permissions",
   "permissionsTab.homeTrustWholeFolder": "Ave folder: entries still open to another account",
   "permissionsTab.homeTrustAccessRepaired": "Permissions repaired. Ave checks this item again after a restart.",

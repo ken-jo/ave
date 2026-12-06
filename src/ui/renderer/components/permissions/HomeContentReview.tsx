@@ -16,6 +16,7 @@ const REASON_KEYS: Record<AveHomeTrustReason, string> = {
   "foreign-read": "permissionsTab.homeTrustReasonForeignRead",
   "home-refused": "permissionsTab.homeTrustReasonHomeRefused",
   "home-recovery": "permissionsTab.homeTrustReasonHomeRecovery",
+  "inheritance-unchecked": "permissionsTab.homeTrustReasonInheritanceUnchecked",
 };
 
 /** Another account's access is the only problem: the file is the user's own, so the row offers a permission repair. */
@@ -104,7 +105,7 @@ export function HomeContentReview() {
                     </Button>
                   )}
                   {/* An ACL-only row is the user's own file with another account's access on it: repair, never delete. */}
-                  {isAccessReason(row.reason) ? (row.accessRepaired ? (
+                  {isAccessReason(row.reason) || row.scope === "home" ? (row.accessRepaired ? (
                     <p data-testid="home-trust-access-repaired" className="text-micro">{t("permissionsTab.homeTrustAccessRepaired")}</p>
                   ) : (
                     <Button size="sm" variant="outline" data-testid="home-trust-repair-access" disabled={busy}
