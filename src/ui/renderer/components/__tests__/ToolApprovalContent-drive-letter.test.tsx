@@ -48,4 +48,14 @@ describe("approval card drive letters", () => {
     expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent(`${UPPER}에 대한`);
     expect(screen.getByTestId("allow-always-exact-scope")).toHaveTextContent("다음 작업 경로에서 기억합니다: D:/work");
   });
+
+  it("spells a folder-access card's path and parent with a capital drive letter", () => {
+    renderApproval({
+      id: "drive-folder", category: "tool", kind: "out-of-allowed-dir", toolName: "read_file", toolCategory: "read",
+      args: { path: LOWER }, reason: "outside allowed directories", source: "builtin", createdAt: 0, requireExplicit: false,
+      outOfAllowedDir: { candidatePath: LOWER, suggestedParent: LOWER.slice(0, LOWER.lastIndexOf("\\")), currentAllowed: [], adjacencyWarnings: [] },
+    } as ApprovalRequest, vi.fn());
+    expect(screen.getByTestId("approval-path-grant-candidate")).toHaveTextContent(UPPER);
+    expect(screen.getByTestId("approval-path-grant-parent")).toHaveTextContent(UPPER.slice(0, UPPER.lastIndexOf("\\")));
+  });
 });

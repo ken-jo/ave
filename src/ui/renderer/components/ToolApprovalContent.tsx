@@ -1005,10 +1005,10 @@ export function ToolApprovalContent({
   const argsTruncated = canToggleArgs && !expanded;
   // JSON escapes C0 controls only; bidi overrides and other invisibles would still reorder the shown input.
   const argsDisplay = outputCard?.argsText ?? revealHiddenCharacters(argsTruncated ? argsStr.slice(0, 500) + "\n…" : argsStr, { lineBreaks: false });
-  const shownCandidatePath = revealHiddenCharacters(outOfDirCandidatePath, { lineBreaks: true });
-  const shownSuggestedParent = outOfDirSuggestedParent === null ? null : revealHiddenCharacters(outOfDirSuggestedParent, { lineBreaks: true });
+  const shownCandidatePath = revealHiddenCharacters(displayHostPath(outOfDirCandidatePath), { lineBreaks: true });
+  const shownSuggestedParent = outOfDirSuggestedParent === null ? null : revealHiddenCharacters(displayHostPath(outOfDirSuggestedParent), { lineBreaks: true });
   const requestArgs = isRecord(request.args) ? request.args : {};
-  const shownRealTarget = request.target?.canonicalPath ? revealHiddenCharacters(request.target.canonicalPath, { lineBreaks: true }) : null;
+  const shownRealTarget = request.target?.canonicalPath ? revealHiddenCharacters(displayHostPath(request.target.canonicalPath), { lineBreaks: true }) : null;
   const pathHasHiddenCharacters = [
     request.target?.filePath, request.target?.canonicalPath, outOfDirCandidatePath, outOfDirSuggestedParent, selectedFolderScope?.path, requestArgs.path, requestArgs.filePath,
   ].some(path => typeof path === "string" && hasHiddenCharacters(path));
@@ -1147,7 +1147,7 @@ export function ToolApprovalContent({
                         ? tHook("dockedApprovalCard.ifDenied")
                         : decisionIndex === 1 && selectedFolderScope
                           ? tHook("dockedApprovalCard.ifFolderAllowed", {
-                              path: revealHiddenCharacters(selectedFolderScope.path ?? "", { lineBreaks: true }),
+                              path: revealHiddenCharacters(displayHostPath(selectedFolderScope.path ?? ""), { lineBreaks: true }),
                             })
                           : tHook("dockedApprovalCard.ifAllowedOnce", { path: shownCandidatePath })}
                     </p>
