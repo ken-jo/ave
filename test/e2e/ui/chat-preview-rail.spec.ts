@@ -358,8 +358,6 @@ test.describe("chat preview rail", () => {
       const actionBarBox = await ctx.page.getByTestId("input-action-bar").boundingBox();
       const railBox = await panel.boundingBox();
       const finalSplitterBox = await ctx.page.getByTestId("chat-side-panel-width-splitter").boundingBox();
-      // Work-card padding and separation share the inter-card gap.
-      const cardGap = await ctx.page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shell-card-gap")));
       expect(chatBox).not.toBeNull();
       expect(paneBox).not.toBeNull();
       expect(finalHeaderBox).not.toBeNull();
@@ -367,17 +365,19 @@ test.describe("chat preview rail", () => {
       expect(actionBarBox).not.toBeNull();
       expect(railBox).not.toBeNull();
       expect(finalSplitterBox).not.toBeNull();
-      expect(cardGap).toBeGreaterThan(0);
       expect(railBox!.width).toBeGreaterThanOrEqual(300);
-      expect(Math.abs(railBox!.x - (mainColumnBox!.x + mainColumnBox!.width) - cardGap)).toBeLessThanOrEqual(1);
+      // Docked, the work panel is part of the pane: it meets the main column and the pane's own edges with no gap
+      // (the floating card keeps the inter-card gap; workspace-rail-redesign covers that case).
+      expect(Math.abs(railBox!.x - (mainColumnBox!.x + mainColumnBox!.width))).toBeLessThanOrEqual(1);
       expect(railBox!.x).toBeGreaterThanOrEqual(chatBox!.x + chatBox!.width - 2);
       expect(railBox!.x).toBeGreaterThan(actionBarBox!.x + actionBarBox!.width - 8);
       expect(finalSplitterBox!.width).toBeGreaterThanOrEqual(7);
       expect(finalSplitterBox!.width).toBeLessThanOrEqual(9);
       expect(Math.abs(finalSplitterBox!.x - railBox!.x)).toBeLessThanOrEqual(1);
-      expect(Math.abs((paneBox!.x + paneBox!.width) - (railBox!.x + railBox!.width) - cardGap)).toBeLessThanOrEqual(2);
-      expect(Math.abs(railBox!.y - finalHeaderBox!.y - cardGap)).toBeLessThanOrEqual(1);
-      expect(Math.abs((paneBox!.y + paneBox!.height) - (railBox!.y + railBox!.height) - cardGap)).toBeLessThanOrEqual(2);
+      // The pane's 1px border sits outside the rail, so the inner edge is within 2px of the outer box.
+      expect(Math.abs((paneBox!.x + paneBox!.width) - (railBox!.x + railBox!.width))).toBeLessThanOrEqual(2);
+      expect(Math.abs(railBox!.y - finalHeaderBox!.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs((paneBox!.y + paneBox!.height) - (railBox!.y + railBox!.height))).toBeLessThanOrEqual(2);
       expect(Math.abs(chatBox!.width - mainColumnBox!.width)).toBeLessThanOrEqual(2);
       expect(Math.abs(actionBarBox!.width - mainColumnBox!.width)).toBeLessThanOrEqual(48);
       await expect(panel).not.toHaveCSS("position", "absolute");
