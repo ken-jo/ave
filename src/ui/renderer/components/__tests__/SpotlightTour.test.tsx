@@ -344,6 +344,48 @@ describe("SpotlightTour", () => {
     document.body.removeChild(composer);
   });
 
+  it("does not advance a held tour on the step's completion trigger while a modal dialog is open", async () => {
+    const scenario: TourScenario = {
+      id: "held-trigger",
+      title: "Held trigger",
+      steps: [
+        { anchorSelector: "#held-composer", title: "Type", body: "Type here", completionTrigger: { kind: "input", selector: "#held-composer" } },
+        { anchorSelector: "#held-composer", title: "Done", body: "Done" },
+      ],
+    };
+    const composer = document.createElement("input");
+    composer.id = "held-composer";
+    stubRect(composer, ANCHOR_WIDTH, ANCHOR_HEIGHT);
+    document.body.appendChild(composer);
+    const { api, fireStart } = spotlightTourHarness();
+    const { findByTestId, queryByTestId } = render(
+      <SpotlightTour api={api} scenarios={Object.freeze({ [scenario.id]: scenario })} />,
+    );
+    fireStart("held-trigger");
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("0");
+
+    let release = () => {};
+    act(() => {
+      release = registerOpenModal();
+    });
+    act(() => {
+      fireEvent.input(composer, { target: { value: "typed in the dialog's flow" } });
+    });
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+
+    act(() => {
+      release();
+    });
+    // Resumes on the same step: the input during the hold did not count.
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("0");
+    // And the trigger is live again once the dialog is gone.
+    act(() => {
+      fireEvent.input(composer, { target: { value: "now" } });
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("1");
+    document.body.removeChild(composer);
+  });
+
   // F5 — `prefers-reduced-motion: reduce` swaps the animated drop-shadow
   // glow for an opacity-only static border. We assert the
   // `data-reduce-motion` attribute on the tour root so future renders can

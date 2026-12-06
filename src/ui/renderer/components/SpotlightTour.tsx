@@ -328,7 +328,9 @@ export function SpotlightTour({
   const triggerForStep: CompletionTrigger | undefined =
     scenario?.steps[stepIndex]?.completionTrigger;
   useEffect(() => {
-    if (!scenario) return;
+    // A held tour (a modal dialog is over it) must not advance on the user's work in that dialog; the listener is
+    // re-attached for the same step when the dialog closes.
+    if (!scenario || modalOpen) return;
     if (!triggerForStep || triggerForStep.kind === "manual") return;
 
     let cleanup: (() => void) | null = null;
@@ -362,7 +364,7 @@ export function SpotlightTour({
     return () => {
       if (cleanup) cleanup();
     };
-  }, [scenario, stepIndex, triggerForStep, handleNext]);
+  }, [scenario, stepIndex, triggerForStep, handleNext, modalOpen]);
 
   const reduceMotion = usePrefersReducedMotion();
   if (!scenario || !currentStep || modalOpen) return null;
