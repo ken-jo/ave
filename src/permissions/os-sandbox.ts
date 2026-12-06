@@ -477,7 +477,7 @@ function finishFilesystemPolicy(
     ...write.map(entry => ({ entry, path: entry.path, access: "write" as const })),
   ];
   const set = admitObligations({
-    purpose, principal: "srt-sandbox",
+    purpose, principal: "os-sandbox",
     rows: rows.map(({ path, access }) => ({
       spelling: { path, literal: true }, polarity: { effect: "allow", access },
       source: purpose === "per-exec" ? "per-command" : "settings",
@@ -1504,7 +1504,7 @@ function windowsDenyTargets<T extends FilesystemPathEntry>(
       ? [...new Map((kind === "read" ? grants : writeGrants).map(entry => [(typeof entry === "string" ? entry : entry.path).toLowerCase(), entry])).values()]
       : [];
     const set = admitObligations({
-      purpose: "sandbox-config", principal: "srt-sandbox",
+      purpose: "sandbox-config", principal: "os-sandbox",
       unstampableRoots: home === undefined ? [] : [home],
       rows: [
         ...grantRows.map(entry => ({

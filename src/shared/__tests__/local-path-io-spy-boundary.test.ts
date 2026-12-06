@@ -203,7 +203,7 @@ describe.runIf(process.platform === "win32")("no decision path looks up a spelli
     expect(rows.every(entry => isAdmittedWindowsEntry(entry))).toBe(true);
   });
 
-  const admitDeny = (row: string) => admitObligations({ purpose: "sandbox-config", principal: "srt-sandbox",
+  const admitDeny = (row: string) => admitObligations({ purpose: "sandbox-config", principal: "os-sandbox",
     rows: [{ spelling: row, polarity: { effect: "deny", access: "read" }, source: "settings" }] });
 
   // Each case runs the entry point on an unproven spelling and expects no lookup of it; its control proves the harness
