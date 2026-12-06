@@ -94,6 +94,7 @@ function exactRuleUnavailableKey(rule: ShellRuleApproval): string {
   switch (rule.exactRuleUnavailable) {
     case "runtime-evaluation": return "toolApprovalDialog.shellExactRuleRuntimeEvaluation";
     case "executable-unverified": return "toolApprovalDialog.gitBashExecutableUnverified";
+    case "shell-builtin": return "toolApprovalDialog.gitBashShellBuiltin";
     case "one-shot": return "toolApprovalDialog.persistentUnavailableOneShot";
     default: return "toolApprovalDialog.shellExactRuleUnavailable";
   }

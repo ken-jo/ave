@@ -81,4 +81,10 @@ describe.skipIf(process.platform !== "win32")("Git Bash host rule eligibility on
       exactRule: null, gitBashPrefixRule: null, persistentAllowed: false, exactRuleUnavailable: "executable-unverified",
     });
   });
+
+  it("names the shell builtin, not the executable identity, for a command that starts no program", async () => {
+    expect(await gitBashCard("pwd", { PATH: bin })).toMatchObject({
+      exactRule: null, gitBashPrefixRule: null, persistentAllowed: false, exactRuleUnavailable: "shell-builtin",
+    });
+  });
 });

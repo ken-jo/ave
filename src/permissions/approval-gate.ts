@@ -40,7 +40,7 @@ import { canonicalStringify } from "../shared/canonical-json.js";
 import { isSessionOnlyApprovalMemoryScope, isUserOwnedSurface, isUserOwnedSurfaceChoice, resolveUserApprovalVerdict, type ApprovalMemory, type UserOwnedSurface, type UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
 import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { buildShellRuleApproval, type HostTerminalApprovalBinding } from "./rules/shell-rule-approval.js";
-import { resolveGitBashExecutable, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
+import { isGitBashBuiltinCommand, resolveGitBashExecutable, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
 import { captureProjectRuleRootBinding, type ProjectRuleRootBinding } from "./rules/project-rule-files.js";
 import type { ShellRuleApproval } from "../shared/permissions-events.js";
 import { captureApprovalWorkingDirectory } from "./user-approval-store.js";
@@ -1857,7 +1857,10 @@ export class ApprovalGate {
         ? { ...floorRuleContext, exactRule: null, sessionAllowed: true, persistentAllowed: false, floorSessionOnly: true }
         : gitBashHost && builtShellRule !== undefined && gitBashExecutable === undefined
           ? { ...builtShellRule, exactRule: null, gitBashPrefixRule: null, persistentAllowed: false,
-            ...(builtShellRule.exactRule !== null ? { exactRuleUnavailable: "executable-unverified" as const } : {}) }
+            ...(builtShellRule.exactRule !== null ? {
+              exactRuleUnavailable: typeof rawShellArgs?.command === "string" && isGitBashBuiltinCommand(rawShellArgs.command)
+                ? "shell-builtin" as const : "executable-unverified" as const,
+            } : {}) }
           : builtShellRule;
       const projectRootBinding = shellRule?.persistentAllowed ? captureProjectRuleRootBinding(shellRule.projectCwd) : undefined;
       const shellRuleProjectRoot = projectRootBinding?.path === shellRule?.projectRoot ? projectRootBinding : undefined;

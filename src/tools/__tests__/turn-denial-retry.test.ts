@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { en } from "../../i18n/messages/en.js";
+import { ko } from "../../i18n/messages/ko.js";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -46,6 +48,19 @@ describe("a write the user denied in this turn", () => {
   const write = (path: string, content = "denied\n") => call("write_file", { path, content });
   const retryRefusal = t("be_executor.approvalDeniedEarlierInTurn", { name: "write_file" });
 
+  it("tells the model to stop and report after a denial, in every catalog", () => {
+    // Neither result may invite another route to the same result.
+    for (const [catalog, stop, report] of [
+      [en, /do not retry it or reach the same result another way/i, /tell the user it was denied/i],
+      [ko, /다시 시도하거나 다른 방법으로 같은 결과를 만들지 말고/, /거부되었다고 사용자에게 알린 뒤/],
+    ] as const) {
+      for (const key of ["be_executor.approvalDeniedByUser", "be_executor.approvalDeniedEarlierInTurn"] as const) {
+        expect(catalog[key]).toMatch(stop);
+        expect(catalog[key]).toMatch(report);
+      }
+    }
+  });
+
   it("is refused without a new card when the model repeats it, and asked again in a new turn", async () => {
     const path = join(project, "Target.txt");
     await runWithTurnDenials(async () => {
@@ -56,6 +71,7 @@ describe("a write the user denied in this turn", () => {
       const retry = await write(path);
       expect(retry.is_error).toBe(true);
       expect(retry.content).toBe(retryRefusal);
+      expect(first.content).toBe(t("be_executor.approvalDeniedByUser", { name: "write_file" }));
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       // Other arguments are another call, which gets its own card.
       await write(path, "other content\n");

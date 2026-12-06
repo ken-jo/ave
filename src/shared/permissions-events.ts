@@ -136,7 +136,7 @@ export interface ApprovalRuleSave {
   readonly pattern?: string;
 }
 
-export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "executable-unverified";
+export type ShellExactRuleUnavailable = "one-shot" | "runtime-evaluation" | "executable-unverified" | "shell-builtin";
 
 /** A shell card's rule context (bash and PowerShell, Plan B and explicit host included). Each save stores `exactRule` (allow) or `denyRule` (Always deny) unless the person edits it; the host derives both from the live command and never takes them from the renderer. */
 export interface ShellRuleApproval {
