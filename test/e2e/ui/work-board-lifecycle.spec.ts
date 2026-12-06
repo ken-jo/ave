@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildE2eBaseSettings, launchSeededElectron, teardownSeededElectron, setWindowSize, type SeededElectronContext } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 let context: SeededElectronContext | undefined;
 test.afterEach(async () => {
@@ -53,7 +54,7 @@ for (const width of [1243, 900]) {
     await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { steps: 12 });
     await expect(target).toHaveAttribute("data-drop-enabled", "true");
     await page.mouse.up();
-    await expect(page.getByTestId("work-board-move-dialog")).toBeVisible();
+    await expect(liveByTestId(page, "work-board-move-dialog")).toBeVisible();
     await expect(page.getByRole("combobox")).toHaveValue("in_progress");
     // Hold the confirming press through the pointer sensor's post-drag click guard.
     await page.getByTestId("work-board-move-confirm").click({ delay: 75 });

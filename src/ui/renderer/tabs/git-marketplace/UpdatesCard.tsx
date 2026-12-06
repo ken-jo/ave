@@ -2,6 +2,7 @@
  * Follow live status after the initial read. */
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
 import { NativeSelect, NativeSelectOption } from "../../../../components/ui/native-select.js";
 import { Switch } from "../../../../components/ui/switch.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -755,7 +756,7 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
           )}
         </>
       )}
-      <ComponentApprovalDialog api={api} update={approvingUpdate} onClose={() => setApproving(null)} onReload={() => void api.updateStatus().then(answer)} />
+      <HoldWhileClosing>{approvingUpdate && <ComponentApprovalDialog api={api} update={approvingUpdate} onClose={() => setApproving(null)} onReload={() => void api.updateStatus().then(answer)} />}</HoldWhileClosing>
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchEl
 import { SIDE_PANEL_MIN_WIDTH } from "../../../src/shared/side-panel.js";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
 import { withPageWindow } from "./renderer-events.js";
+import { liveByTestId } from "./live-locator.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
@@ -120,7 +121,7 @@ test.describe("workspace rail redesign", () => {
     await expect(motion).toHaveAttribute("data-panel-mode", "docked");
 
     // Choose the rail before narrowing so this checks its reserved transcript width.
-    const sidebarToggle = page.getByTestId("sidebar-collapse-toggle");
+    const sidebarToggle = liveByTestId(page, "sidebar-collapse-toggle");
     if (await sidebarToggle.getAttribute("aria-pressed") === "true") await sidebarToggle.click();
     // Below docking width, float inside the tile without dimming or narrowing the transcript.
     await setWindowSize(app, 360, 840, page);

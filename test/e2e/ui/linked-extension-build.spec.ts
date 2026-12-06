@@ -21,6 +21,7 @@ import type { TestT } from "./i18n.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { startScriptedModel } from "./scripted-model.js";
 import { quitElectron } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 const LEGACY_RELOAD_FLAG: Exclude<"AVE_DEV_RELOAD", DevelopmentEnvVar> = "AVE_DEV_RELOAD";
 
@@ -163,7 +164,7 @@ async function installSameIdFixture(page: Page, app: ElectronApplication, folder
   await expect(status).toHaveText(t("gitMarketplace.state.install"));
   await status.click();
 
-  const sheet = page.getByTestId("git-marketplace:sheet");
+  const sheet = liveByTestId(page, "git-marketplace:sheet");
   await sheet.getByTestId("git-marketplace:plan").click();
   const review = sheet.getByTestId("git-marketplace:review");
   await expect(review).toBeVisible();

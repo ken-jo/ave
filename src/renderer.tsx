@@ -4,6 +4,7 @@ import { primeHostMarketplaceApi } from "./ui/renderer/host-marketplace-api.js";
 import { I18nSettingsProvider, resolveBootLocale } from "./ui/renderer/context/I18nSettingsProvider.js";
 import { getApi } from "./ui/renderer/api-client.js";
 import { installRendererModelCatalog, renderBootFailure } from "./ui/renderer/model-catalog-bootstrap.js";
+import { MotionReadyGate } from "./components/ui/motion/motion-ready.js";
 
 export { App } from "./ui/renderer/App.js";
 
@@ -22,6 +23,7 @@ if (typeof document !== "undefined") {
       createRoot(root).render(
         <I18nSettingsProvider initialLocale={initialLocale}>
           <App />
+          <MotionReadyGate />
         </I18nSettingsProvider>,
       );
     }, (error: unknown) => {

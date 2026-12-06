@@ -1,57 +1,27 @@
 /**
  * The work panel's docked column: how a pane's side panel opens beside its content, pushing it aside when the tile has
- * room (docked) or floating over it when it does not (overlay), with one slide-and-fade transition either way. Every pane
- * that has a work panel — a conversation or a terminal — draws it through this, so the panel is one surface everywhere.
+ * room (docked) or floating over it when it does not (overlay). The column takes its width in one step (a width that
+ * changes every frame would re-fit every terminal and grid beside it, frame by frame); the panel inside slides and fades
+ * in, and slides out half as far, before the column gives its room back (docs/DESIGN.md, Motion row 3). Every pane that
+ * has a work panel — a conversation or a terminal — draws it through this, so the panel is one surface everywhere.
  */
-import { forwardRef, useEffect, useState, type ReactNode, type RefObject } from "react";
-import { usePrefersReducedMotion } from "../hooks/use-prefers-reduced-motion.js";
+import { forwardRef, useCallback, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { SIDE_PANEL_DEFAULT_WIDTH } from "../../../shared/side-panel.js";
 import { EdgeResizeBar } from "./EdgeResizeBar.js";
-
-/** How long the open and close transition runs; a close without a transition end settles after it. */
-const SIDE_PANEL_LAYOUT_TRANSITION_MS = 300;
+import { enterExitClass, useEnterExit, type EnterExitState } from "../../../components/ui/motion/enter-exit.js";
 
 export interface DockedPanelMotion {
-  /** Mounted: from the first open until the close transition has finished. */
+  /** Mounted: from the open until the closing slide has finished. */
   present: boolean;
-  /** At full width and interactive. Starts collapsed so the opening transition can run. */
+  /** Open and interactive; false while it slides out. */
   expanded: boolean;
-  /** The close transition ended; the panel leaves the layout. */
-  settleClosed: () => void;
+  presence: EnterExitState;
 }
 
 export function useDockedPanelMotion(shouldOpen: boolean): DockedPanelMotion {
-  const [present, setPresent] = useState(shouldOpen);
-  const [expanded, setExpanded] = useState(false);
-  const reduceMotion = usePrefersReducedMotion();
-  useEffect(() => {
-    if (shouldOpen) {
-      setPresent(true);
-      if (reduceMotion) {
-        setExpanded(true);
-        return;
-      }
-      setExpanded(false);
-      // Two animation frames ensure the collapsed state paints; one may coalesce with mount.
-      let expansionFrame = 0;
-      const mountFrame = window.requestAnimationFrame(() => {
-        expansionFrame = window.requestAnimationFrame(() => setExpanded(true));
-      });
-      return () => {
-        window.cancelAnimationFrame(mountFrame);
-        if (expansionFrame) window.cancelAnimationFrame(expansionFrame);
-      };
-    }
-    setExpanded(false);
-    if (reduceMotion) {
-      setPresent(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setPresent(false), SIDE_PANEL_LAYOUT_TRANSITION_MS);
-    return () => window.clearTimeout(timer);
-  }, [shouldOpen, reduceMotion]);
-  return { present, expanded, settleClosed: () => setPresent(false) };
+  const presence = useEnterExit(shouldOpen);
+  return { present: presence.mounted, expanded: presence.mounted && presence.phase !== "exit", presence };
 }
 
 /** The column the panel card sits in. `keepMounted` keeps a closed panel's content alive, out of the layout. */
@@ -61,31 +31,38 @@ export const DockedPanelColumn = forwardRef<HTMLDivElement, {
   width: number;
   mode: "docked" | "overlay";
   overlayBottom?: number;
-  resizing: boolean;
   /**
-   * How the content beside a docked panel gets its width. Without it the content is pushed by the panel as it grows and shrinks, one width per
-   * frame. With it the content takes its final width at once and the panel grows into, or shrinks over, the room. A surface pane asks for
-   * it: what it shows is laid out by something outside the page (a terminal tells its shell every width it is given, a web page is a native
-   * view resized to its box), and must not be given widths nobody chose.
+   * How the content beside a docked panel gets its room. Without it the panel is in the row and its column takes or gives
+   * back its width in one step when it opens or finishes closing. With it the room is reserved separately and given back
+   * the moment the panel starts closing, while the panel leaves over it. A surface pane asks for it: what it shows is laid
+   * out by something outside the page (a terminal tells its shell every width it is given, a web page is a native view
+   * resized to its box), and must be given its final width once.
    */
   settledReserve?: boolean;
   id?: string;
   testId: string;
   children: ReactNode;
-}>(function DockedPanelColumn({ motion, shouldOpen, width, mode, overlayBottom = 0, resizing, settledReserve = false, id, testId, children }, ref) {
+}>(function DockedPanelColumn({ motion, shouldOpen, width, mode, overlayBottom = 0, settledReserve = false, id, testId, children }, ref) {
   const floating = mode === "overlay" || settledReserve;
+  const presenceRef = motion.presence.ref;
+  const columnRef = useCallback((node: HTMLDivElement | null) => {
+    presenceRef(node);
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  }, [ref, presenceRef]);
   const column = (
     <div
-      ref={ref}
+      ref={columnRef}
       {...(id ? { id } : {})}
       data-testid={testId}
       data-panel-mode={mode}
+      data-motion={motion.presence.phase}
       aria-hidden={!motion.expanded}
-      inert={!motion.expanded}
+      inert={!motion.present}
       style={{
         ...(settledReserve ? {} : { order: 2 }),
-        width: motion.expanded ? `${width}px` : "0px",
-        maxWidth: shouldOpen ? width : 0,
+        width: motion.present ? `${width}px` : "0px",
+        maxWidth: motion.present ? width : 0,
         ...(mode === "overlay" ? { bottom: overlayBottom } : {}),
         // Closed and settled, but kept for what it holds: out of the layout entirely, not a collapsed sliver of padding.
         ...(motion.present ? {} : { display: "none" }),
@@ -93,22 +70,13 @@ export const DockedPanelColumn = forwardRef<HTMLDivElement, {
       className={[
         // Docked, the panel is part of the pane and shares its edge: no air, no card of its own (see WorkPanelCard). Floating over
         // the conversation, it is a card with the inter-card gap around it rather than the window inset.
-        "group/dock z-40 flex min-w-0 shrink-0 origin-right justify-end will-change-[width,opacity,transform]",
+        "group/dock z-40 flex min-w-0 shrink-0 justify-end",
         mode === "docked" ? "" : "p-(--shell-card-gap)",
         floating ? "absolute inset-y-0 right-0" : "relative self-stretch",
-        resizing
-          ? "transition-none"
-          : "transition-[width,opacity,transform] duration-[var(--motion-layout)] ease-[var(--motion-ease-out)] motion-reduce:transition-none",
-        motion.expanded
-          ? "pointer-events-auto translate-x-0 overflow-visible opacity-100"
-          : `pointer-events-none translate-x-2 overflow-hidden ${mode === "overlay" ? "opacity-100" : "opacity-0"}`,
-      ].join(" ")}
-      onTransitionEnd={(event) => {
-        if (event.target === event.currentTarget && event.propertyName === "width" && !shouldOpen) motion.settleClosed();
-      }}
-      onTransitionCancel={() => {
-        if (!shouldOpen) motion.settleClosed();
-      }}
+        motion.expanded ? "pointer-events-auto overflow-visible" : "pointer-events-none overflow-hidden",
+        enterExitClass("dock", motion.presence.phase),
+      ].filter(Boolean).join(" ")}
+      onAnimationEnd={motion.presence.onAnimationEnd}
     >
       {children}
     </div>

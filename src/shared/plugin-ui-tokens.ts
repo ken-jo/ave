@@ -74,6 +74,8 @@ export const AVE_TOKEN_NAMES = [
   "--ave-motion-ease-standard",
   "--ave-motion-ease-out",
   "--ave-motion-ease-in-out",
+  "--ave-motion-instant",
+  "--ave-motion-base",
 ] as const;
 
 export type AveTokenName = typeof AVE_TOKEN_NAMES[number];

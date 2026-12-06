@@ -230,7 +230,7 @@ export function TerminalObservationCommands({ observation, commands = observatio
       <div role={error ? "alert" : "status"} data-testid="terminal-observation-live-strip"
         className={cn("flex min-w-0 items-center gap-2 rounded-md bg-agent/(--opacity-subtle) px-2.5 py-1.5 text-dense text-agent",
           error && "bg-destructive/(--opacity-subtle) text-destructive")}>
-        {!error ? <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", running && "motion-safe:animate-pulse")} /> : null}
+        {!error ? <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", running && "ave-working-pulse")} /> : null}
         <span className="shrink-0 font-medium" data-testid="terminal-observation-status">
           {error ? t(error === "resync-required" ? "terminalObservation.resyncRequired" : "terminalObservation.error")
             : t(running ? "terminalObservation.running" : "terminalObservation.completed")}

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactEle
 import { AlarmClock, AlertCircle, ChevronLeft, ChevronRight, Pause, Plus, RefreshCw, Repeat2 } from "lucide-react";
 import { t } from "../../../../i18n/runtime.js";
 import { Button } from "../../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "../../../../components/ui/popover.js";
 import type { AveApi } from "../../types.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
@@ -722,7 +723,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         </div>
       )}
 
-      {create && (
+      <HoldWhileClosing>{create && (
         <AddRoutineModal
           key={create.template ? packageRoutineSource(create.template) : create.at?.toISOString() ?? "manual"}
           api={api}
@@ -732,9 +733,9 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           onClose={() => setCreate(null)}
           onAdded={() => { setCreate(null); void refresh(); }}
         />
-      )}
-      {attachment && <AttachWorkflowScheduleDialog api={api} routine={attachment.routine} onClose={() => setAttachment(null)}
-        onAttached={() => { setAttachment(null); void refresh(); }} />}
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{attachment && <AttachWorkflowScheduleDialog api={api} routine={attachment.routine} onClose={() => setAttachment(null)}
+        onAttached={() => { setAttachment(null); void refresh(); }} />}</HoldWhileClosing>
     </div>
   );
 }

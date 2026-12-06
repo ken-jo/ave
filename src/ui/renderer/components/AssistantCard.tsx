@@ -2,6 +2,8 @@ import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { memo, useMemo } from "react";
+import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
+import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -36,13 +38,18 @@ function AssistantCardImpl({
   actions,
   isStarred,
   isFinal = true,
+  enterId,
 }: {
   entry: Extract<ChatEntry, { kind: "assistant" }>;
   actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
   isStarred?: boolean;
   isFinal?: boolean;
+  /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
+  enterId?: string;
 }) {
   const { t } = useTranslation();
+  const starConfirm = useToggleConfirm(isStarred === true);
+  const enter = useEntersLive(enterId) ? " ave-anim-message-in" : "";
   const paneChatNavigation = usePaneChatNavigation();
   const noticePane = entry.systemNotice === "operation-error" && entry.noticePaneTabId
     ? paneChatNavigation?.resolvePane(entry.noticePaneTabId)
@@ -82,10 +89,10 @@ function AssistantCardImpl({
     <div
       className={
         isRestoredNotice
-          ? "group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-border/(--opacity-medium) bg-card p-3 text-body-sm ave-anim-message-in"
+          ? `group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-border/(--opacity-medium) bg-card p-3 text-body-sm${enter}`
           : isSystemNotice
-            ? "group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-destructive/(--opacity-medium) bg-card p-3 text-body-sm shadow-e1 ave-anim-message-in"
-            : "group relative min-w-0 w-full max-w-full overflow-visible py-1 text-body-sm ave-anim-message-in"
+            ? `group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-destructive/(--opacity-medium) bg-card p-3 text-body-sm shadow-e1${enter}`
+            : `group relative min-w-0 w-full max-w-full overflow-visible py-1 text-body-sm${enter}`
       }
     >
       {/* Header bar — mirrors WorkBoardPanel's SectionShell header pattern */}
@@ -125,7 +132,7 @@ function AssistantCardImpl({
             </span>
           ) : null}
           {entry.streaming ? <Loader size={12} /> : null}
-          {isStarred ? <Pin key="starred" className="h-3 w-3 fill-emphasis text-emphasis ave-anim-star" /> : null}
+          {isStarred ? <Pin className={`h-3 w-3 fill-emphasis text-emphasis ${starConfirm ? CONFIRM_CLASS : ""}`} /> : null}
           {actions && !entry.streaming ? (
             <div className={`ml-auto gap-1 ${isFinal !== false ? "flex" : "hidden group-hover:flex"}`}>
               {actions.onRetry && (
@@ -163,7 +170,7 @@ function AssistantCardImpl({
                   onClick={actions.onToggleStar}
                   title={t("assistantCard.starButton")}
                 >
-                  <Pin key={isStarred ? "on" : "off"} className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis ave-anim-star" : ""}`} />
+                  <Pin className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis" : ""} ${starConfirm ? CONFIRM_CLASS : ""}`} />
                 </Button>
               )}
             </div>

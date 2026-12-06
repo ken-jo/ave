@@ -2,7 +2,7 @@ import { isAgentPluginMcpDiagnostic } from "../../../../shared/agent-plugin-mcp-
 import { useEffect, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, HoldWhileClosing } from "../../../../components/ui/dialog.js";
 import { Input } from "../../../../components/ui/input.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -306,6 +306,6 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
       <Button disabled={busy} onClick={() => void create()} data-testid="plugin-studio:create">{t("pluginStudio.create")}</Button>
       {drafts.length > 0 && <section className="space-y-1"><h3 className="text-body-sm font-semibold">{t("pluginStudio.drafts")}</h3>{drafts.map((draft) => <Button key={draft.name} size="sm" variant="ghost" onClick={() => void open(draft.name)}>{draft.name}</Button>)}</section>}
     </div>}
-    <LocalPluginPackageSheet api={api} preview={preview} onClose={() => setPreview(null)} onInstalled={onInstalled} />
+    <HoldWhileClosing>{preview && <LocalPluginPackageSheet api={api} preview={preview} onClose={() => setPreview(null)} onInstalled={onInstalled} />}</HoldWhileClosing>
   </div>;
 }

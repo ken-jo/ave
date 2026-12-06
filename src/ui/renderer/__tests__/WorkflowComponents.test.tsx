@@ -337,7 +337,7 @@ describe("SessionTasksPanel", () => {
     await screen.findByTestId("session-tasks-panel");
     await openPanel(container);
     const active = await findByTestId("session-tasks-active-row");
-    expect(active.className).toContain("animate-pulse");
+    expect(active.className).toContain("ave-working-pulse");
     // Only the in-progress row gets the active testid — pending/completed must not.
     expect(queryAllByTestId("session-tasks-active-row")).toHaveLength(1);
   });
@@ -352,7 +352,7 @@ describe("SessionTasksPanel", () => {
     const collapsed = container.querySelector('[data-testid="session-tasks-collapsed-active"]');
     expect(collapsed).not.toBeNull();
     expect(collapsed!.textContent).toBe("2. current thing");
-    expect(collapsed!.className).toContain("animate-pulse");
+    expect(collapsed!.className).toContain("ave-working-pulse");
   });
 
   it("falls back to the first pending item in the collapsed header when nothing is in progress", async () => {
@@ -370,7 +370,7 @@ describe("SessionTasksPanel", () => {
     expect(collapsed).not.toBeNull();
     expect(collapsed!.textContent).toBe("1. first pending");
     // A pending (not in-progress) focus item must not pulse.
-    expect(collapsed!.className).not.toContain("animate-pulse");
+    expect(collapsed!.className).not.toContain("ave-working-pulse");
   });
 
   it("shows the dismiss X only when every item is completed and clears via the store emit", async () => {

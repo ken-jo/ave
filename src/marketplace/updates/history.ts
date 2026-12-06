@@ -12,6 +12,9 @@ import { MARKETPLACE_ERROR_CODES, parseMarketplaceErrorDetail, type MarketplaceE
 import { fsErrorCode } from "../sources/registry.js";
 import { SOURCE_ID_RE } from "../sources/official.js";
 
+/** The scheduler keeps its history beside the sources, in the marketplaces root. */
+export const UPDATE_HISTORY_FILE = "updates.json";
+
 export const HOUR_MS = 60 * 60 * 1000;
 const RETRY_AFTER_FAILURE_MS = HOUR_MS;
 const APPLY_CHECK_INTERVAL_MS = 24 * HOUR_MS;

@@ -17,7 +17,7 @@ const defaultSuites = defaultWindowsSuites(collected);
 const required = windowsRequiredSuites(root, defaultSuites);
 const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8"));
 const PORTABLE = "src/ui/renderer/components/__tests__/ToolbarStatusPill.test.tsx";
-const PORTABLE_TOO = "src/ui/renderer/components/__tests__/MarqueeText.test.tsx";
+const PORTABLE_TOO = "src/ui/renderer/components/__tests__/TruncatedText.test.tsx";
 const tmp = mkdtempSync(join(process.env.AVE_TEST_TMP_ROOT ?? tmpdir(), "windows-requirements-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 

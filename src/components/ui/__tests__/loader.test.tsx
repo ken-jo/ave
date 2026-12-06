@@ -11,6 +11,7 @@ import { act, render, renderHook } from "@testing-library/react";
 import { RefreshCw } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
 import { LOADING_MIN_VISIBLE_MS, LOADING_REVEAL_DELAY_MS, Loader, useLoadingReveal } from "../loader.js";
+import { STATIC_DESIGN_TOKENS } from "../../../ui/renderer/theme/design-tokens.js";
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -199,5 +200,110 @@ describe("Loader", () => {
       const line = text.split("\n").find((l) => l.includes(`data-testid="${testId}"`));
       expect(line, rel).toMatch(/role="status" aria-busy="true"/);
     }
+  });
+});
+
+const STYLES = () => readFileSync(join(__dirname, "../../../styles.css"), "utf8");
+const isReduced = (rule: CssRule) => rule.within.some((at) => /^@media\b.*prefers-reduced-motion:\s*reduce/.test(at));
+const isKeyframes = (rule: CssRule) => rule.within.some((at) => at.startsWith("@keyframes"));
+const declaration = (body: string, property: string) => new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]*)`).exec(body)?.[1]?.trim();
+/** The loops that mean "working now"; each has its own reduced-motion stop (the test above). */
+const WORKING_LOOPS = new Set([".ave-working-pulse", ".browser-loading-line"]);
+const TOKEN_DURATION = /^var\(--motion-(?:instant|fast|base|slow)\)$/;
+
+/** A selector list split at its own commas, not those inside `:is(…)`. */
+function topLevel(list: string): string[] {
+  return list.split(/,(?![^(]*\))/).map((selector) => selector.trim());
+}
+
+/** Every animation shorthand in `value`, as `{ name, duration }` (the first time in each item). */
+function animations(value: string): { name: string; duration: string | undefined; infinite: boolean }[] {
+  return value.split(/,(?![^(]*\))/).map((item) => {
+    const parts = item.trim().split(/\s+(?![^(]*\))/);
+    return {
+      name: parts[0] ?? "",
+      duration: parts.find((part) => /^var\(--motion-|^\d/.test(part)),
+      infinite: parts.includes("infinite"),
+    };
+  }).filter((animation) => animation.name !== "none");
+}
+
+describe("Motion under reduced motion and at first paint", () => {
+  it("pins every motion token in the reduced-motion block except the working loop's period", () => {
+    const keys = Object.keys(STATIC_DESIGN_TOKENS).filter((key) => key.startsWith("--motion-"));
+    expect(keys).toContain("--motion-loop");
+    const pinned = cssRules(STYLES())
+      .filter((rule) => isReduced(rule) && rule.selectors.includes(":root"))
+      .flatMap((rule) => [...rule.body.matchAll(/(--motion-[\w-]+)\s*:/g)].map((m) => m[1]));
+    for (const key of keys) {
+      if (key === "--motion-loop") expect(pinned, key).not.toContain(key);
+      else expect(pinned, key).toContain(key);
+    }
+  });
+
+  it("collapses every finite stylesheet animation under reduced motion, and keeps mount enters behind first paint", () => {
+    const rules = cssRules(STYLES()).filter((rule) => !isKeyframes(rule));
+    const stopped = new Set(rules.filter(isReduced).filter((rule) => /\banimation\s*:\s*none\b/.test(rule.body)).flatMap((rule) => rule.selectors));
+    const offenders: string[] = [];
+    let checked = 0;
+    for (const rule of rules) {
+      if (isReduced(rule)) continue;
+      const theme = rule.selectors.some((selector) => selector.startsWith("@theme"));
+      for (const [, property = "", value = ""] of rule.body.matchAll(/(?:^|;)\s*(animation|--animate-[\w-]+)\s*:\s*([^;]*)/g)) {
+        for (const animation of animations(value)) {
+          if (animation.infinite) continue;
+          checked += 1;
+          const where = theme ? property : rule.selectors.join(", ");
+          // A token duration is pinned to 1ms by the block above; anything else must be stopped for its selector.
+          if (!TOKEN_DURATION.test(animation.duration ?? "") && !rule.selectors.every((selector) => stopped.has(selector))) {
+            offenders.push(`${where}: ${animation.name} ${animation.duration ?? "(no duration)"}`);
+          }
+          // An enter on a mounted class plays on every mount, including the app's first paint and a restored transcript, unless
+          // it waits for the ready gate. Notices are always live and their end drives layout, so they are not gated.
+          const enters = /^ave-(?:enter|fade-in|float-in|turn-control-glyph-in|confirm)/.test(animation.name);
+          if (enters && !theme && !topLevel(rule.selectors.join(", ")).every((selector) => selector.startsWith(':root[data-motion="ready"]'))) {
+            offenders.push(`${where}: ${animation.name} plays before first paint`);
+          }
+          if (enters && !theme && !rule.within.some((at) => /prefers-reduced-motion:\s*no-preference/.test(at))) {
+            offenders.push(`${where}: ${animation.name} is not limited to no-preference`);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(10);
+    expect(offenders).toEqual([]);
+  });
+
+  it("loops only to say something is working now", () => {
+    const rules = cssRules(STYLES()).filter((rule) => !isKeyframes(rule) && !isReduced(rule));
+    const endless = rules.filter((rule) => /\binfinite\b/.test(rule.body));
+    expect(endless.flatMap((rule) => rule.selectors).filter((selector) => !WORKING_LOOPS.has(selector))).toEqual([]);
+    // In class strings: the loader's spin (pinned above), the working pulse class, or a skeleton placeholder's pulse.
+    const root = join(__dirname, "../../..");
+    const offenders: string[] = [];
+    for (const path of sourceFiles(root)) {
+      const rel = relative(root, path);
+      readFileSync(path, "utf8").split("\n").forEach((line, i) => {
+        for (const m of line.matchAll(STRING_LITERAL)) {
+          const tokens = (m[1] ?? m[2] ?? m[3] ?? "").split(/[\s"'`${}]+/).filter(Boolean);
+          for (const token of tokens) {
+            const loop = /(?:^|:)animate-(pulse|ping|bounce)$/.exec(token);
+            if (!loop) continue;
+            const skeleton = loop[1] === "pulse" && tokens.some((each) => /^bg-muted(?:\/|$)/.test(each));
+            if (!skeleton) offenders.push(`${rel}:${i + 1} ${token}`);
+          }
+        }
+      });
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("never animates a signal mark", () => {
+    const offenders = cssRules(STYLES())
+      .filter((rule) => rule.selectors.some((selector) => selector.includes("[data-signal")))
+      .filter((rule) => declaration(rule.body, "animation(?:-name)?") !== undefined || declaration(rule.body, "transition(?:-property)?") !== undefined)
+      .flatMap((rule) => rule.selectors);
+    expect(offenders).toEqual([]);
+    expect(cssRules('.x[data-signal="busy"] { transition: opacity 1ms; }').filter((rule) => declaration(rule.body, "transition(?:-property)?") !== undefined)).toHaveLength(1);
   });
 });

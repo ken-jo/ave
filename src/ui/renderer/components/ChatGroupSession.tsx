@@ -9,6 +9,7 @@ import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../sh
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
 import { GalleryVerticalEnd, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -1181,19 +1182,23 @@ export function ChatGroupSession({
       {/* The arguments form belongs to the tile that asked for the prompt:
           a window-level dialog would send the result to whichever tile
           happened to be focused when the user finished typing. */}
-      <McpPromptArgsDialog
-        prompt={mcpPromptAwaitingArgs}
-        onCancel={() => setMcpPromptAwaitingArgs(null)}
-        onSubmit={handleMcpPromptArgsSubmit}
-      />
-      <AgentPluginPromptArgsDialog
-        prompt={pluginPromptAwaitingArgs}
-        onCancel={() => setPluginPromptAwaitingArgs(null)}
-        onSubmit={(prompt, args) => {
-          setPluginPromptAwaitingArgs(null);
-          void runPluginPrompt(prompt, args);
-        }}
-      />
+      <HoldWhileClosing>{mcpPromptAwaitingArgs && (
+        <McpPromptArgsDialog
+          prompt={mcpPromptAwaitingArgs}
+          onCancel={() => setMcpPromptAwaitingArgs(null)}
+          onSubmit={handleMcpPromptArgsSubmit}
+        />
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{pluginPromptAwaitingArgs && (
+        <AgentPluginPromptArgsDialog
+          prompt={pluginPromptAwaitingArgs}
+          onCancel={() => setPluginPromptAwaitingArgs(null)}
+          onSubmit={(prompt, args) => {
+            setPluginPromptAwaitingArgs(null);
+            void runPluginPrompt(prompt, args);
+          }}
+        />
+      )}</HoldWhileClosing>
     </ChatContextProvider>
   );
 

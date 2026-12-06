@@ -141,7 +141,6 @@
     "src/ui/renderer/components/__tests__/DevConsoleToggle.test.tsx": 2,
     "src/ui/renderer/components/__tests__/inline-slash-menu.test.tsx": 2,
     "src/ui/renderer/components/__tests__/InputActionBar.test.tsx": 1,
-    "src/ui/renderer/components/__tests__/MarqueeText.test.tsx": 2,
     "src/ui/renderer/components/__tests__/McpAppView.test.tsx": 1,
     "src/ui/renderer/components/__tests__/PluginAuthSection.test.tsx": 1,
     "src/ui/renderer/components/__tests__/SidebarPluginDoctor.test.tsx": 1,

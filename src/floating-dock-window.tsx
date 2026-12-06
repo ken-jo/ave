@@ -11,8 +11,11 @@ import { I18nProvider } from "./i18n/react.js";
 import type { AveDockBridge } from "./floating-dock-preload.js";
 import type { McpUiPayload } from "./mcp/types.js";
 import type { DockActivity } from "./main/floating-dock.js";
+import { scheduleMotionReady } from "./components/ui/motion/motion-ready.js";
 
 const dock = (window as unknown as { aveDock: AveDockBridge }).aveDock;
+// The dock opens empty; every panel it mounts later is an arrival, so the motion gate opens with the window.
+scheduleMotionReady(window);
 function element(id: string): HTMLElement {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Missing dock element: ${id}`);

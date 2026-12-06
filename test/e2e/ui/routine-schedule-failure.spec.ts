@@ -8,6 +8,7 @@ import {
   setWindowSize,
   teardownSeededElectron,
 } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 test("a failed schedule records its reason in the linked chat and the chat can still reply", async () => {
   const chatTitle = "Inventory chat";
@@ -41,7 +42,7 @@ test("a failed schedule records its reason in the linked chat and the chat can s
     await panel.getByRole("tab", { name: "Day", exact: true }).click();
     await page.getByTestId("pane-action-schedule-add").click();
     await page.getByTestId("pane-action-schedule-add-manual").click();
-    const form = page.getByTestId("add-routine-modal");
+    const form = liveByTestId(page, "add-routine-modal");
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     await form.getByLabel("Title (optional)", { exact: true }).fill(routineTitle);

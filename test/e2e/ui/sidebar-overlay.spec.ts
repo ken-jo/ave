@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 test("fits a saved wide sidebar inside a narrow window and restores its preferred width", async ({}, testInfo) => {
   const context = await launchSeededElectron({
@@ -73,20 +74,20 @@ test("restores a saved hidden sidebar and keeps one collapse control", async ({}
     await expect(page.getByTestId("sidebar-show")).toBeVisible();
     await expect(page.getByTestId("primary-sidebar")).toHaveCount(0);
     await page.getByTestId("sidebar-show").click();
-    await expect(page.getByTestId("sidebar-collapse-toggle")).toHaveCount(1);
+    await expect(liveByTestId(page, "sidebar-collapse-toggle")).toHaveCount(1);
     await expect(page.getByTestId("sidebar-hide")).toHaveCount(0);
-    await page.getByTestId("sidebar-collapse-toggle").click();
-    await expect(page.getByTestId("sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
+    await liveByTestId(page, "sidebar-collapse-toggle").click();
+    await expect(liveByTestId(page, "sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
     const shortcut = process.platform === "darwin" ? "Meta+Shift+B" : "Control+Shift+B";
     await page.keyboard.press(shortcut);
     await expect(page.getByTestId("sidebar-show")).toBeVisible();
     await expect(page.getByTestId("sidebar-show")).toBeFocused();
     await page.keyboard.press(shortcut);
-    await expect(page.getByTestId("sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
-    await expect(page.getByTestId("sidebar-collapse-toggle")).toBeFocused();
+    await expect(liveByTestId(page, "sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
+    await expect(liveByTestId(page, "sidebar-collapse-toggle")).toBeFocused();
     await page.keyboard.press(shortcut);
     await page.getByTestId("sidebar-show").click();
-    await expect(page.getByTestId("sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
+    await expect(liveByTestId(page, "sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
     await page.screenshot({ path: testInfo.outputPath("single-sidebar-control.png") });
   } finally {
     await teardownSeededElectron(context, { terminate: true });

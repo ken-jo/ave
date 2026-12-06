@@ -384,7 +384,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
   // Keep side-chat and agent-browser tabs mounted while hidden to preserve pending gates and working pages.
   const sideChatKeepsPanel = workspaceTabs.tabs.some((tab) =>
     (tab.kind === "side-chat" && !tab.content) || tab.agentRequestId !== undefined);
-  const [sidePanelResizing, setSidePanelResizing] = useState(false);
   useAgentDocumentPanel({
     api: window.ave?.preview, sessionId: currentSessionId ?? undefined, workspaceTabs,
     panelVisible: dockedPanelShouldOpen && dockedPanelPresent && dockedPanelExpanded, panelHidden: columns.panelHiddenForWidth && !revealedPanelOverlay,
@@ -395,21 +394,14 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
     openPanel: () => onSidePanelOpenChange(true),
   });
 
-  // A closing panel stops any resize in progress.
-  useEffect(() => {
-    if (!dockedPanelShouldOpen) setSidePanelResizing(false);
-  }, [dockedPanelShouldOpen]);
-
   const handleSidePanelWidthChange = useCallback(
     (px: number) => {
-      setSidePanelResizing(true);
       setSidePanelWidth(px);
     },
     [setSidePanelWidth],
   );
   const handleSidePanelWidthCommit = useCallback(
     (px: number) => {
-      setSidePanelResizing(false);
       setSidePanelWidth(px);
       commitSidePanelWidth(Math.max(SIDE_PANEL_MIN_RESERVE, px));
     },
@@ -1077,7 +1069,6 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
           width={dockedPanelWidth}
           mode={panelLayout.mode}
           overlayBottom={panelOverlayBottom}
-          resizing={sidePanelResizing}
         >
           <ChatSidePanel
             api={api}

@@ -1,0 +1,203 @@
+/**
+ * Motion foundations in the running app (docs/DESIGN.md, Motion): a restored chat and the first paint stay still, each
+ * Radix surface and the docked panel really animate in and out, every motion finishes inside its budget, and reduced
+ * motion leaves the same layout with nothing running but the 1ms exits.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  buildE2eBaseSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
+  type SeededElectronContext,
+} from "./seeded-electron.js";
+
+const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
+/** `--motion-slow` plus four stagger steps: every non-loop animation ends within this of its trigger (Motion R8). */
+const MOTION_BUDGET_MS = 416;
+
+let context: SeededElectronContext | undefined;
+test.afterEach(async () => {
+  if (context) await teardownSeededElectron(context, { terminate: true });
+  context = undefined;
+});
+
+async function launch(): Promise<Page> {
+  const now = Date.now();
+  context = await launchSeededElectron({
+    settings: { ...buildE2eBaseSettings(true, "en"), system: { sidebarState: "expanded" } },
+    sessionId: SESSION_ID,
+    sessionTitle: "Saved motion chat",
+    historyRows: Array.from({ length: 50 }, (_, index) => ({
+      index, role: index % 2 === 0 ? "user" : "assistant", content: `message ${index}`, createdAt: now - (50 - index) * 1000,
+    })),
+    prepareHome: (home) => {
+      mkdirSync(join(home, "work-board"), { recursive: true });
+      const at = new Date().toISOString();
+      writeFileSync(join(home, "work-board", "board.json"), JSON.stringify({ version: 1, nextId: 2, items: [
+        { id: 1, title: "Outline export checklist", status: "planned", priority: "medium", created_at: at, updated_at: at },
+      ] }));
+    },
+  });
+  await setWindowSize(context.app, 1243, 768);
+  const { page } = context;
+  await page.getByTestId("composer-textarea").first().waitFor({ timeout: 60_000 });
+  await expect(page.locator(":root[data-motion='ready']")).toHaveCount(1);
+  return page;
+}
+
+/** Non-loop animations still running, as `name@target`. */
+function running(page: Page): Promise<string[]> {
+  return page.evaluate(() => document.getAnimations()
+    .filter((animation) => animation.playState === "running" && animation.effect?.getTiming().iterations !== Infinity)
+    .map((animation) => {
+      const name = (animation as CSSAnimation).animationName ?? (animation as CSSTransition).transitionProperty ?? animation.id;
+      const target = (animation.effect as KeyframeEffect | null)?.target as HTMLElement | null;
+      return `${name}@${target?.dataset.testid ?? target?.getAttribute("role") ?? target?.tagName ?? "?"}`;
+    }));
+}
+
+/** Every non-loop animation finishes within the budget and leaves nothing running. */
+async function expectSettles(page: Page): Promise<void> {
+  const late = await page.evaluate((budget) => {
+    const pending = document.getAnimations()
+      .filter((animation) => animation.playState === "running" && animation.effect?.getTiming().iterations !== Infinity);
+    return Promise.race([
+      Promise.all(pending.map((animation) => animation.finished.then(() => true, () => true))).then(() => [] as string[]),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve(pending.filter((animation) => animation.playState === "running").map((animation) => {
+        const target = (animation.effect as KeyframeEffect | null)?.target as HTMLElement | null;
+        const name = (animation as CSSAnimation).animationName ?? `transition:${(animation as CSSTransition).transitionProperty}`;
+        return `${name}@${target?.dataset.testid ?? target?.className ?? "?"} ${animation.effect?.getTiming().duration}ms`;
+      })), budget + 84)),
+    ]);
+  }, MOTION_BUDGET_MS);
+  expect(late, "motion finishes within its budget").toEqual([]);
+  expect(await running(page)).toEqual([]);
+}
+
+const rect = (locator: Locator) => locator.evaluate((element) => {
+  const box = element.getBoundingClientRect();
+  return [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 2) / 2);
+});
+
+/**
+ * Record every animation that starts during `action`, as `name@testid` (the dialog overlay has no test id and reads as
+ * `name@overlay`). Listening in the page, rather than sampling afterwards, sees an exit even when it ends before a
+ * round trip could look.
+ */
+async function startsDuring(page: Page, action: () => Promise<void>): Promise<string[]> {
+  await page.evaluate(() => {
+    const log: string[] = [];
+    (window as unknown as { __motionStarts: string[] }).__motionStarts = log;
+    document.addEventListener("animationstart", (event) => {
+      const target = event.target as HTMLElement;
+      const name = target.dataset.testid ?? (target.classList.contains("ave-dialog-overlay") ? "overlay" : target.tagName.toLowerCase());
+      log.push(`${event.animationName}@${name}`);
+    }, true);
+  });
+  await action();
+  await expectSettles(page);
+  return page.evaluate(() => (window as unknown as { __motionStarts: string[] }).__motionStarts);
+}
+
+/** Open and close each surface; returns the settled rects so a reduced-motion pass can compare them. */
+async function exercise(page: Page, motion: boolean): Promise<Record<string, number[]>> {
+  const rects: Record<string, number[]> = {};
+  // With motion, each surface plays exactly its own enter and exit; under reduced motion the enters are gone and only the
+  // 1ms exits that Radix and the presence hook wait on remain.
+  const expectStarts = (starts: string[], withMotion: string[], reduced: string[]) => {
+    const targets = new Set([...withMotion, ...reduced].map((start) => start.split("@")[1]));
+    expect(starts.filter((start) => targets.has(start.split("@")[1])).sort()).toEqual((motion ? withMotion : reduced).sort());
+  };
+
+  // Popover: the notification centre.
+  const center = page.getByTestId("notification-center");
+  expectStarts(await startsDuring(page, async () => {
+    await page.getByTestId("notification-bell").click();
+    await center.waitFor();
+  }), ["ave-float-in@notification-center"], []);
+  rects.popover = await rect(center);
+  expectStarts(await startsDuring(page, async () => {
+    await page.keyboard.press("Escape");
+    await expect(center).toHaveCount(0);
+  }), ["ave-float-out@notification-center"], ["ave-float-out@notification-center"]);
+
+  // Dialog: the work-board move dialog, overlay and content.
+  await page.getByTestId("toolbar-work-board").click();
+  const card = page.getByTestId("work-board-card").filter({ hasText: "Outline export checklist" });
+  await card.waitFor();
+  await expectSettles(page);
+  const dialog = page.getByTestId("work-board-move-dialog");
+  expectStarts(await startsDuring(page, async () => {
+    await card.getByTestId("work-board-move").click();
+    await dialog.waitFor();
+  }), ["ave-enter-float@work-board-move-dialog", "ave-fade-in@overlay"], []);
+  rects.dialog = await rect(dialog);
+  expectStarts(await startsDuring(page, async () => {
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }), ["ave-exit-float@work-board-move-dialog", "ave-fade-out@overlay"], ["ave-exit-float@work-board-move-dialog", "ave-fade-out@overlay"]);
+  await page.getByTestId(`sidebar-session-${SESSION_ID}`).click();
+  await expectSettles(page);
+
+  // Dock: the conversation's side panel takes its width at once; its content slides on the spring and fades separately.
+  const toggle = page.locator("[data-testid='pane-panel-toggle']:visible").first();
+  const panel = page.getByTestId("chat-side-panel-motion");
+  expectStarts(await startsDuring(page, async () => {
+    await toggle.click();
+    await expect(panel).toBeVisible();
+  }), ["ave-enter-dock@chat-side-panel-motion", "ave-fade-in@chat-side-panel-motion"], []);
+  rects.dock = await rect(panel);
+  expectStarts(await startsDuring(page, async () => {
+    await toggle.click();
+    await expect(panel).toBeHidden();
+  }), ["ave-exit-dock@chat-side-panel-motion"], []);
+
+  // Press on the current button: no layout shift while held, and it settles.
+  const bell = page.getByTestId("notification-bell");
+  const before = await rect(bell);
+  const box = await bell.boundingBox();
+  if (!box) throw new Error("bell has no box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  expect(await rect(bell)).toEqual(before);
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await expectSettles(page);
+  rects.press = await rect(bell);
+  return rects;
+}
+
+test.describe("motion foundations", () => {
+  test.skip(!builtMainExists(), "dist/src/main/main.js not built; run bun run build first");
+
+  test("first paint and a reopened saved chat stay still", async () => {
+    const page = await launch();
+    // The transcript restored at launch carries no entry animation.
+    await expect(page.getByText("message 49", { exact: true })).toBeVisible();
+    expect(await page.locator(".ave-anim-message-in").count()).toBe(0);
+    await expectSettles(page);
+    // Switching away and back is a new population, not 50 arrivals.
+    await page.getByTestId("sidebar-new-chat").click();
+    await expect(page.getByText("message 49", { exact: true })).toHaveCount(0);
+    await expectSettles(page);
+    await page.evaluate(() => {
+      (window as unknown as { __started: string[] }).__started = [];
+      document.addEventListener("animationstart", (event) => (window as unknown as { __started: string[] }).__started.push(event.animationName), true);
+    });
+    await page.getByTestId(`sidebar-session-${SESSION_ID}`).click();
+    await expect(page.getByText("message 49", { exact: true })).toBeVisible();
+    await page.waitForTimeout(600);
+    const started = await page.evaluate(() => (window as unknown as { __started: string[] }).__started);
+    expect(started.filter((name) => name === "ave-enter-rise")).toEqual([]);
+    expect(await page.locator(".ave-anim-message-in").count()).toBe(0);
+    await expectSettles(page);
+  });
+
+  test("popover, dialog, dock and press animate, finish in budget, and reduced motion keeps the layout", async () => {
+    const page = await launch();
+    const moving = await exercise(page, true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const still = await exercise(page, false);
+    expect(still).toEqual(moving);
+  });
+});

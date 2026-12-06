@@ -45,6 +45,8 @@ const TYPOGRAPHY_AND_MOTION_TOKENS = [
   "--ave-motion-ease-standard",
   "--ave-motion-ease-out",
   "--ave-motion-ease-in-out",
+  "--ave-motion-instant",
+  "--ave-motion-base",
 ] as const;
 
 describe("AVE_TOKEN_NAMES — complete public token contract", () => {

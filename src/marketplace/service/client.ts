@@ -154,6 +154,9 @@ async function readCappedJson(response: Response, url: string, maxBytes: number)
   }
 }
 
+/** Move records live in the marketplaces root; a development override keeps its own. */
+export const SERVICE_MOVE_RECORD_FILES = { production: "service.json", staging: "service.staging.json" } as const;
+
 export interface ServiceClientOptions {
   /** Must not follow redirects (the host's single-hop fetch): a 3xx is a failure, so no request leaves the origin. */
   fetchImpl: typeof fetch;

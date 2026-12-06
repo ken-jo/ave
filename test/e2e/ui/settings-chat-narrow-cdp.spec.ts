@@ -3,6 +3,7 @@ import { closeInlineSettings } from './inline-settings.js';
 import { setWindowSize } from './seeded-electron.js';
 import { sendRendererEvent, withPageWindow } from './renderer-events.js';
 import { TEST_IDS, execModeTestId } from "../../../src/shared/test-ids.js";
+import { liveByTestId } from './live-locator.js';
 
 type WindowBounds = { x: number; y: number; width: number; height: number };
 
@@ -283,7 +284,7 @@ test('Settings stay horizontally contained on every narrow tab (CDP)', async ({ 
   test.slow();
 
   await setWindowSize(app, 400, 820, mainWindow);
-  const sidebarToggle = mainWindow.getByTestId("sidebar-collapse-toggle");
+  const sidebarToggle = liveByTestId(mainWindow, "sidebar-collapse-toggle");
   // An unchosen sidebar folds to the rail once the 400px width is measured, so one early read can see it still expanded and
   // the click would then unfold it again; fold it until the rail holds instead of deciding from a single read.
   await expect.poll(async () => {

@@ -32,7 +32,7 @@ import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
 import { migrateLegacyContent } from "../../marketplace/migration/legacy-content.js";
 import { clearKeptArtifacts, createArtifactCache, resolveKeepArtifacts } from "../../marketplace/resolve/artifact-cache.js";
 import { installerGitRoot } from "../../shared/host-git-executable.js";
-import { updateHistoryStore } from "../../marketplace/updates/history.js";
+import { UPDATE_HISTORY_FILE, updateHistoryStore } from "../../marketplace/updates/history.js";
 import { NetworkGate } from "../../marketplace/net/network-gate.js";
 import { createPinnedFetch } from "../../marketplace/net/pinned-fetch.js";
 import { createNodeFolderFs } from "../../marketplace/sources/folder-fs.js";
@@ -878,7 +878,7 @@ export function registerGitMarketplaceHandlers(
         }),
         publishUpdates: gated((updates) => broadcastTo(deps, CHANNELS.marketplace.updatesAvailable, updates)),
         publishUpdateStatus: gated((status) => broadcastTo(deps, channels.updateStatusChanged, status)),
-        history: updateHistoryStore(join(home, "marketplaces", "updates.json")),
+        history: updateHistoryStore(join(home, "marketplaces", UPDATE_HISTORY_FILE)),
         onResume: (listener) => {
           powerMonitor.on("resume", listener);
           return () => powerMonitor.removeListener("resume", listener);

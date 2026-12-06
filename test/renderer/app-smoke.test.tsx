@@ -1,7 +1,8 @@
 import "./setup.js";
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
+import { endAnimation } from "./helpers.js";
 import { MOCK_DEFAULT_SESSION_ID } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
@@ -136,6 +137,26 @@ describe("App smoke (Phase 1 infra)", () => {
   });
 
   it("opens and closes the side panel inside a narrow canvas", async () => {
+    // The app opens the motion gate two frames after its first paint (MotionReadyGate, mounted by renderer.tsx, not by App);
+    // until then a surface leaves at once. Open it as the app would, and name the exit keyframes the stylesheet names, since
+    // jsdom loads no stylesheet: the closing panel then stays for its slide out like it does in the app.
+    document.documentElement.dataset.motion = "ready";
+    const realStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      if (!element.className.toString().includes("animate-exit-dock")) return style;
+      return new Proxy(style, {
+        get: (target, key) => {
+          if (key === "animationName") return "ave-exit-dock";
+          const value = Reflect.get(target, key) as unknown;
+          return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+    });
+    onTestFinished(() => {
+      computed.mockRestore();
+      delete document.documentElement.dataset.motion;
+    });
     const { container, api, emitChatStream } = await renderApp({ shellWidth: 600, canvasWidth: 600 });
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
 
@@ -176,14 +197,16 @@ describe("App smoke (Phase 1 infra)", () => {
     await act(async () => {
       fireEvent.click(container.querySelector(testIdSelector(TEST_IDS.panePanelToggle))!);
     });
-    const closingMotion = container.querySelector('[data-testid="chat-side-panel-motion"]');
-    expect(closingMotion).toBeTruthy();
-    expect(closingMotion?.getAttribute("aria-hidden")).toBe("true");
+    // Held through its exit: still mounted with the panel inside, hidden from assistive tech and out of reach.
+    const closingMotion = container.querySelector<HTMLElement>('[data-testid="chat-side-panel-motion"]');
+    if (!closingMotion) throw new Error("the closing panel left before its exit played");
+    expect(closingMotion.dataset.motion).toBe("exit");
+    expect(closingMotion.getAttribute("aria-hidden")).toBe("true");
+    expect(closingMotion.inert).toBe(true);
     expect(container.querySelector(testIdSelector(TEST_IDS.chatSidePanel))).toBeTruthy();
-    await waitFor(
-      () => expect(container.querySelector('[data-testid="chat-side-panel-motion"]')).toBeFalsy(),
-      { timeout: 1_000 },
-    );
+    // Gone once the exit ends.
+    endAnimation(closingMotion);
+    expect(container.querySelector('[data-testid="chat-side-panel-motion"]')).toBeNull();
   });
 
   it("takes the work panel away with its conversation, rather than latching invisible state", async () => {

@@ -306,30 +306,29 @@ export function SubscriptionAuthControls({
           {t("subscriptionProvidersSection.chatgptPlanDisclosure", planNameVars)}
         </p>
       ) : null}
-      {status?.notice === "welcome" ? (
-        <Dialog
-          open={true}
-          onOpenChange={(open) => {
-            if (!open) invoke(() => actions.acknowledgeNotice?.(descriptor.id));
-          }}
-        >
-          <DialogContent data-testid={`subscription-provider:${descriptor.id}:welcome`}>
-            <DialogHeader>
-              <DialogTitle>{t("subscriptionProvidersSection.chatgptPlanWelcomeTitle", planNameVars)}</DialogTitle>
-              <DialogDescription>{t("subscriptionProvidersSection.chatgptPlanWelcomeBody", planNameVars)}</DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-              <Button
-                type="button"
-                onClick={() => invoke(() => actions.acknowledgeNotice?.(descriptor.id))}
-                data-testid={`subscription-provider:${descriptor.id}:welcome-got-it`}
-              >
-                {t("subscriptionProvidersSection.chatgptPlanWelcomeGotIt")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      ) : null}
+      {/* Always mounted, so dismissing it plays its exit. */}
+      <Dialog
+        open={status?.notice === "welcome"}
+        onOpenChange={(open) => {
+          if (!open) invoke(() => actions.acknowledgeNotice?.(descriptor.id));
+        }}
+      >
+        <DialogContent data-testid={`subscription-provider:${descriptor.id}:welcome`}>
+          <DialogHeader>
+            <DialogTitle>{t("subscriptionProvidersSection.chatgptPlanWelcomeTitle", planNameVars)}</DialogTitle>
+            <DialogDescription>{t("subscriptionProvidersSection.chatgptPlanWelcomeBody", planNameVars)}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              onClick={() => invoke(() => actions.acknowledgeNotice?.(descriptor.id))}
+              data-testid={`subscription-provider:${descriptor.id}:welcome-got-it`}
+            >
+              {t("subscriptionProvidersSection.chatgptPlanWelcomeGotIt")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {status?.notice && status.notice !== "welcome" ? (
         <div
           role="status"

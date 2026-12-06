@@ -127,13 +127,11 @@ function SurfaceWorkPanel({
   const slot = usePanePanelSlot();
   const { width: containerWidth, isNarrow } = useContainerNarrow(slot?.tile ?? null);
   const { width: savedWidth, setWidth, commitWidth } = usePanelWidth(api, SIDE_PANEL_WIDTH_PREF);
-  const [resizing, setResizing] = useState(false);
   const columns = chatColumnsLayout(containerWidth, false, open, savedWidth, isNarrow);
   const motion = useDockedPanelMotion(open);
   const columnRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => { if (!open) setResizing(false); }, [open]);
-  const onWidthChange = useCallback((px: number) => { setResizing(true); setWidth(px); }, [setWidth]);
-  const onWidthCommit = useCallback((px: number) => { setResizing(false); setWidth(px); commitWidth(Math.max(SIDE_PANEL_MIN_RESERVE, px)); }, [setWidth, commitWidth]);
+  const onWidthChange = useCallback((px: number) => { setWidth(px); }, [setWidth]);
+  const onWidthCommit = useCallback((px: number) => { setWidth(px); commitWidth(Math.max(SIDE_PANEL_MIN_RESERVE, px)); }, [setWidth, commitWidth]);
   if (!slot?.panel || !motion.present) return null;
   const shownTab = changesTab === null ? "chat" : tab;
   const tabButton = (id: SurfacePanelTab, label: ReactNode, icon: ReactNode) => (
@@ -145,7 +143,7 @@ function SurfaceWorkPanel({
   );
   return createPortal(
     <DockedPanelColumn ref={columnRef} testId="pane-work-panel-motion" motion={motion} shouldOpen={open}
-      width={columns.panelWidth} mode={columns.panelLayout.mode} resizing={resizing} settledReserve>
+      width={columns.panelWidth} mode={columns.panelLayout.mode} settledReserve>
       <WorkPanelCard testId="pane-work-panel" className="relative flex shrink-0" width={columns.panelWidth}
         minWidth={columns.panelLayout.min} maxWidth={columns.panelLayout.max} onWidthChange={onWidthChange} onWidthCommit={onWidthCommit}
         resizeElementRef={columnRef} splitterTestId="pane-work-panel-width-splitter">

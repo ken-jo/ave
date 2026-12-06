@@ -78,8 +78,8 @@ Split these into separate PRs with focused regression checks before deleting:
   `src/plugin-ui-shell.js`, `src/shared/host-font-stack.ts`,
   `src/floating-dock-window.js`.
 - Dependency candidates still reported as warnings include
-  `@ai-sdk/devtools`, `baseline-browser-mapping`, `caniuse-lite`, and
-  `tw-animate-css`. Packaging or CSS-only usage must be verified before removal.
+  `@ai-sdk/devtools`, `baseline-browser-mapping` and `caniuse-lite`.
+  Packaging or CSS-only usage must be verified before removal.
 - Export/type candidates across shared renderer, runtime, plugin, permission,
   i18n, and work-board surfaces. Treat public API and test seams as separate
   review buckets; do not auto-delete exported symbols from Knip output alone.

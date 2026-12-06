@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, HoldWhileClosing } from "../../../../components/ui/dialog.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { AveHomeTrustReason, AveHomeTrustReviewView, AveHomeTrustRow } from "../../../../shared/ave-home-trust.js";
 import { isIpcErrorResult } from "../../types.js";
@@ -130,7 +130,8 @@ export function HomeContentReview() {
         </div>
       )}
       {error !== null && <p role="alert" data-testid="home-trust-error" className="text-body-sm text-destructive">{error || t("permissionsTab.homeTrustActionFailed")}</p>}
-      <Dialog open={removing !== null} onOpenChange={(next) => { if (!next && !busy) setRemoving(null); }}>
+      <HoldWhileClosing>{removing !== null && (
+<Dialog open onOpenChange={(next) => { if (!next && !busy) setRemoving(null); }}>
         <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>{t("permissionsTab.homeTrustRemoveTitle")}</DialogTitle>
@@ -146,6 +147,7 @@ export function HomeContentReview() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      )}</HoldWhileClosing>
       <SandboxRestartDialog open={restartOpen} onOpenChange={setRestartOpen} />
     </section>
   );

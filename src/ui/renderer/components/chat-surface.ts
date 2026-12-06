@@ -2,7 +2,7 @@ import { cva } from "class-variance-authority";
 
 /** Shared frame for the composer, its notices, and conversation decisions. */
 export const chatSurface = cva(
-  "border bg-input-bar transition-colors duration-(--motion-fast) ease-(--motion-ease-out) motion-reduce:transition-none",
+  "border bg-input-bar transition-colors duration-(--motion-fast) ease-enter motion-reduce:transition-none",
   {
     variants: {
       edge: {

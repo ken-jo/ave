@@ -205,6 +205,37 @@
    * 1ms with `!important` (beating the inline design-token value), and
    * `@theme inline` emits this default as `var(--motion-fast)`. */
   --default-transition-duration: var(--motion-fast);
+  --default-transition-timing-function: var(--motion-ease-standard);
+
+  /* Motion curves as utilities: `ease-standard` (on-screen moves and every
+   * effect), `ease-enter` (arrivals, press-down), `ease-exit` (departures) and
+   * `ease-spring` (transforms only; an effect never overshoots). Tailwind's
+   * stock `ease-in|out|in-out|linear` are not tokens; check:motion-tokens
+   * rejects them. Durations have no theme namespace, so they are written
+   * `duration-(--motion-fast|base|slow|instant)`. */
+  --ease-standard: var(--motion-ease-standard);
+  --ease-enter: var(--motion-ease-out);
+  --ease-exit: var(--motion-ease-in);
+  --ease-spring: var(--motion-ease-spring);
+
+  /* Mount and unmount keyframes. An enter fills backwards only, so a finished
+   * arrival leaves nothing applied; an exit fills forwards so it holds its end
+   * until its owner (Radix Presence, EnterExit) removes the node. Exit is one
+   * step shorter than enter and travels half the distance. */
+  --animate-enter-rise: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards;
+  --animate-exit-sink: ave-exit-sink var(--motion-fast) var(--motion-ease-in) both;
+  --animate-enter-float: ave-enter-float var(--motion-base) var(--motion-ease-out) backwards;
+  --animate-exit-float: ave-exit-float var(--motion-fast) var(--motion-ease-in) both;
+  --animate-confirm: ave-confirm var(--motion-base) var(--motion-ease-out);
+  /* A docked panel: its column takes its width in one step and the panel
+   * slides in on the spring (transform) while it fades in on the standard
+   * curve (opacity never overshoots); it leaves sliding half as far. */
+  --animate-enter-dock:
+    ave-enter-dock var(--motion-slow) var(--motion-ease-spring) backwards,
+    ave-fade-in var(--motion-slow) var(--motion-ease-standard) backwards;
+  --animate-exit-dock: ave-exit-dock var(--motion-base) var(--motion-ease-in) both;
+  /* The sidebar list folding toward the rail: half the 8px it slides in by. */
+  --animate-exit-start: ave-exit-start var(--motion-base) var(--motion-ease-in) both;
 }
 
 /* ─── Action color tokens ─────────────────────────────────────────────────
@@ -258,41 +289,55 @@
   }
 }
 
-/* ─── ave-anim-* — shared micro-interaction primitives ────────────────────
-   Reusable keyframes + utility classes for chat message entry, toggle pops,
-   star throbs, banner slides, modal stagger, and expand/collapse height
-   transitions. Animations use shared motion tokens so timing/easing feels
-   coherent across surfaces.
+/* ─── Motion: keyframes and mount classes (docs/DESIGN.md, Motion) ─────────
+   Keyframe animation is for mount, unmount and "working now" loops only;
+   every state-to-state change is a transition. Arrivals decelerate
+   (`--motion-ease-out`), departures accelerate (`--motion-ease-in`), and an
+   exit is one step shorter than its enter and travels half as far.
 
-   Re-trigger pattern: components apply these classes via React `key` props
-   so the same DOM element gets unmounted/remounted on state change,
-   restarting the CSS animation. See AssistantCard / TurnActionBar / Star
-   button usage for the canonical pattern.
-
-   prefers-reduced-motion: collapses every variant into a fast opacity
-   fade-in so the surface still acknowledges the change without translate
-   or scale jumps. */
-@keyframes ave-message-in {
+   First paint never moves: every mount-enter class below applies only once
+   the renderer marks `:root[data-motion="ready"]` (motion-ready.ts), and
+   only under `prefers-reduced-motion: no-preference`, so reduced motion has
+   no enter animation at all. Exits are not gated: an owner that waits on
+   `animationend` (Radix Presence, EnterExit, the status notice) must always
+   get one, which the 1ms reduced-motion collapse keeps true. */
+@keyframes ave-enter-rise {
   from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
 }
-@keyframes ave-pop {
-  0%   { transform: scale(1); }
-  45%  { transform: scale(1.18); }
-  100% { transform: scale(1); }
+@keyframes ave-enter-drop {
+  from { opacity: 0; transform: translateY(-8px); }
 }
-@keyframes ave-star-throb {
-  0%   { transform: scale(1); opacity: 1; }
-  45%  { transform: scale(1.22); opacity: 0.88; }
-  100% { transform: scale(1); opacity: 1; }
+@keyframes ave-enter-float {
+  from { opacity: 0; transform: scale(0.96); }
 }
-@keyframes ave-fade-out {
-  from { opacity: 1; }
-  to   { opacity: 0; }
+@keyframes ave-enter-dock {
+  from { transform: translateX(16px); }
+}
+@keyframes ave-exit-dock {
+  to { opacity: 0; transform: translateX(8px); }
+}
+@keyframes ave-exit-sink {
+  to { opacity: 0; transform: translateY(-4px); }
+}
+@keyframes ave-exit-float {
+  to { opacity: 0; transform: scale(0.98); }
+}
+@keyframes ave-enter-start {
+  from { opacity: 0; transform: translateX(-8px); }
+}
+@keyframes ave-exit-start {
+  to { opacity: 0; transform: translateX(-4px); }
 }
 @keyframes ave-fade-in {
   from { opacity: 0; }
-  to   { opacity: 1; }
+}
+@keyframes ave-fade-out {
+  to { opacity: 0; }
+}
+/* A toggle that took (star, pin, thumbs, copy check): one restrained pulse on
+   the glyph, never above 1.06, and never on mount. */
+@keyframes ave-confirm {
+  45% { transform: scale(1.06); }
 }
 /* Composer turn control (send ⇄ stop). One button changing role, so the glyph
    fades+scales in place instead of being substituted instantly — an instant
@@ -300,13 +345,18 @@
    so the animation re-runs on every state change. */
 @keyframes ave-turn-control-glyph-in {
   from { opacity: 0; transform: scale(0.7); }
-  to   { opacity: 1; transform: scale(1); }
 }
-.ave-turn-control-glyph {
-  animation: ave-turn-control-glyph-in var(--motion-fast) var(--motion-ease-out);
+/* "Working now": the one pulse a running mark, an activity dot or a loading
+   skeleton may carry. It is bound to a running state, and stops under reduced
+   motion (the state keeps a static cue). */
+@keyframes ave-working-pulse {
+  50% { opacity: 0.45; }
+}
+.ave-working-pulse {
+  animation: ave-working-pulse var(--motion-loop) var(--motion-ease-standard) infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ave-turn-control-glyph { animation: none; }
+  .ave-working-pulse { animation: none; }
 }
 /* The browser address row's loading line: a short bar that travels the row while the page loads. */
 @keyframes ave-browser-loading {
@@ -317,89 +367,52 @@
 @media (prefers-reduced-motion: reduce) {
   .browser-loading-line { animation: none; width: 100%; opacity: 0.6; }
 }
-
-@keyframes ave-slide-down {
-  from { opacity: 0; transform: translateY(-8px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes ave-slide-up {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes ave-zoom-in {
-  from { opacity: 0; transform: scale(0.96); }
-  to   { opacity: 1; transform: scale(1); }
-}
 /* Floating notices animate only opacity and transform; the exit stays mounted until animationend. */
 @keyframes ave-notice-in {
   from { opacity: 0; transform: translateY(-4px); }
-  to   { opacity: 1; transform: translateY(0); }
 }
 @keyframes ave-notice-out {
-  from { opacity: 1; transform: translateY(0); }
-  to   { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 0; transform: translateY(-4px); }
 }
 
-/* ─── ave-marquee — overflow-only horizontal scroll for long banner text ───
-   Applied by MarqueeText only when the content is wider than its container.
-   The track is rendered twice side-by-side; translating it by exactly half
-   (-50%) yields a seamless loop. A leading + trailing pause is baked into the
-   keyframe timing (0–8% hold, 92–100% hold) so the text rests at each end.
-   prefers-reduced-motion: the component renders a static, truncated label
-   instead — see the @media block below, which also hard-stops the animation
-   should the class ever be applied under reduced motion. */
-@keyframes ave-marquee {
-  0%, 8%   { transform: translateX(0); }
-  92%, 100% { transform: translateX(-50%); }
+/* Registered so a gradient plate can transition between grounds: a
+   `background-image` does not interpolate, a registered <color> does. */
+@property --plate-top {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+@property --plate-bottom {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
 }
 
 @layer components {
-  .ave-anim-message-in  { animation: ave-message-in var(--motion-base) var(--motion-ease-out) both; }
-  .ave-anim-pop         { animation: ave-pop var(--motion-base) var(--motion-ease-out) both; }
-  .ave-anim-star        { animation: ave-star-throb var(--motion-slow) var(--motion-ease-out) both; }
-  .ave-anim-fade-in     { animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) both; }
-  .ave-anim-fade-out    { animation: ave-fade-out var(--motion-fast) var(--motion-ease-out) both; }
-  .ave-anim-slide-down  { animation: ave-slide-down var(--motion-base) var(--motion-ease-out) both; }
-  .ave-anim-slide-up    { animation: ave-slide-up var(--motion-base) var(--motion-ease-out) both; }
-  .ave-anim-zoom-in     { animation: ave-zoom-in var(--motion-base) var(--motion-ease-out) both; }
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-motion="ready"] .ave-anim-message-in   { animation: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards; }
+    :root[data-motion="ready"] .ave-anim-slide-up     { animation: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards; }
+    :root[data-motion="ready"] .ave-anim-slide-down   { animation: ave-enter-drop var(--motion-base) var(--motion-ease-out) backwards; }
+    :root[data-motion="ready"] .ave-anim-slide-in-start { animation: ave-enter-start var(--motion-base) var(--motion-ease-out) backwards; }
+    :root[data-motion="ready"] .ave-anim-fade-in      { animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) backwards; }
+    :root[data-motion="ready"] .ave-anim-confirm      { animation: ave-confirm var(--motion-base) var(--motion-ease-out); }
+    :root[data-motion="ready"] .ave-turn-control-glyph { animation: ave-turn-control-glyph-in var(--motion-fast) var(--motion-ease-out) backwards; }
+  }
   .ave-anim-notice-in   { animation: ave-notice-in var(--motion-fast) var(--motion-ease-out) both; }
-  .ave-anim-notice-out  { animation: ave-notice-out var(--motion-fast) var(--motion-ease-out) both; }
+  .ave-anim-notice-out  { animation: ave-notice-out var(--motion-fast) var(--motion-ease-in) both; }
+
+  /* Track fill: a determinate amount scales from the track's start, so it moves on the compositor and never re-lays-out.
+     `--progress` is 0..1; a changed amount glides at the base step. */
+  .ave-track-fill {
+    transform-origin: left center;
+    transform: scaleX(var(--progress, 1));
+    transition: transform var(--motion-base) var(--motion-ease-standard), background-color var(--motion-base) var(--motion-ease-standard);
+  }
+  [dir="rtl"] .ave-track-fill { transform-origin: right center; }
 
   .ave-surface-hairline { box-shadow: var(--surface-hairline); }
   .ave-surface-raised   { box-shadow: var(--elevation-raised); }
   .ave-surface-floating { box-shadow: var(--elevation-floating); }
-
-  /* Marquee: viewport clips, track holds the duplicated content and scrolls.
-     Duration is set inline by MarqueeText (proportional to overflow width) via
-     the `--ave-marquee-duration` custom property so longer text scrolls at a
-     steady speed rather than a fixed wall-clock loop. Hovering or keyboard
-     focus pauses it. */
-  .ave-marquee-viewport { overflow: hidden; }
-  .ave-marquee-fade {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 0.875rem,
-      #000 calc(100% - 0.875rem),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      #000 0.875rem,
-      #000 calc(100% - 0.875rem),
-      transparent
-    );
-  }
-  .ave-marquee-track {
-    display: inline-flex;
-    flex-wrap: nowrap;
-    white-space: nowrap;
-    will-change: transform;
-    animation: ave-marquee var(--ave-marquee-duration, 12s) linear infinite;
-  }
-  .ave-marquee-viewport:hover .ave-marquee-track,
-  .ave-marquee-viewport:focus-within .ave-marquee-track { animation-play-state: paused; }
 
   /* Height expand/collapse: works by toggling `data-expanded`. The upper bound
      is the optional `--expand-max-h`, which the element or any ancestor may set;
@@ -410,8 +423,8 @@
     max-height: 0;
     opacity: 0;
     transition:
-      max-height var(--motion-slow) var(--motion-ease-out),
-      opacity var(--motion-base) var(--motion-ease-out);
+      max-height var(--motion-slow) var(--motion-ease-standard),
+      opacity var(--motion-base) var(--motion-ease-standard);
   }
   .ave-anim-expand[data-expanded="true"] {
     max-height: var(--expand-max-h, 1200px);
@@ -425,7 +438,47 @@
   .ave-anim-hover {
     transition-property: background-color, color, border-color, opacity;
     transition-duration: var(--motion-fast);
+    transition-timing-function: var(--motion-ease-standard);
+  }
+
+  /* Press depth: a convex plate that sinks while held and springs back on
+     release. The release timing is the base state, so letting go runs
+     `--motion-base` (spring on the transform, standard on the shadow and
+     ground); `:active` swaps in the front-loaded press-down timing. A release
+     mid-press retargets from the current value, as transitions do. The five
+     depth recipes share one layer layout, so the shadow interpolates rather
+     than cuts. The depth rides Tailwind's own shadow slot, so a ring utility
+     still composes with it; focus on a pressable is an `outline` all the same,
+     so the indicator never rides this transition. */
+  .ave-press {
+    --plate-top: hsl(var(--raise-top));
+    --plate-bottom: hsl(var(--raise-bottom));
+    --tw-shadow: var(--depth-raise);
+    background-image: linear-gradient(to bottom, var(--plate-top), var(--plate-bottom));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+    transition-property: box-shadow, --plate-top, --plate-bottom, transform;
+    transition-duration: var(--motion-base);
+    transition-timing-function: var(--motion-ease-standard), var(--motion-ease-standard), var(--motion-ease-standard), var(--motion-ease-spring);
+  }
+  .ave-press:active:not(:disabled, [aria-disabled="true"]) {
+    --plate-top: hsl(var(--sink));
+    --plate-bottom: hsl(var(--sink));
+    --tw-shadow: var(--depth-sink);
+    transform: translateY(0.5px);
+    transition-duration: var(--motion-fast);
     transition-timing-function: var(--motion-ease-out);
+  }
+  /* A ghost pressable is flat until hovered, then raised; pressing still sinks. */
+  .ave-press-ghost {
+    --plate-top: transparent;
+    --plate-bottom: transparent;
+    /* The depth recipes' five-layer layout, every slot empty, so hover interpolates into the raise. */
+    --tw-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent, 0 0 0 0 transparent, inset 0 0 0 0 transparent, inset 0 0 0 0 transparent;
+  }
+  .ave-press-ghost:hover {
+    --plate-top: hsl(var(--raise-top));
+    --plate-bottom: hsl(var(--raise-bottom));
+    --tw-shadow: var(--depth-raise);
   }
 
   /* Arrival ring for a settings deep link. Scrolling the section into view and
@@ -435,7 +488,7 @@
   .ave-settings-section-arrival {
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-spotlight);
-    transition: box-shadow var(--motion-base) var(--motion-ease-out);
+    transition: box-shadow var(--motion-base) var(--motion-ease-standard);
   }
 }
 
@@ -492,36 +545,61 @@
   z-index: 52;
 }
 
-/* Radix Dialog state-driven entry/exit — DialogContent fades + zoom-in on
-   open, fades + zoom-out on close. The DialogOverlay (theme backdrop) fades
-   independently so the backdrop blur appears before the card content lands. */
-[data-radix-dialog-overlay][data-state="open"] {
-  animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) both;
+/* Radix floating content and dialogs (Motion rows 5 and 6). Radix Presence
+   keeps closing content mounted only while a CSS *animation* runs, and only
+   when the closed state names a different animation from the open one, so
+   every exit here is its own `@keyframes`, never a transition and never a
+   reversed enter. Enters wait for the motion gate and are off under reduced
+   motion; exits always run (1ms under reduced motion) so Presence always gets
+   its animationend. Closing content takes no pointer, so an exit never
+   blocks input. Floating content grows from its anchor
+   (`transform-origin` is the component's Radix origin variable) and travels
+   4px from the side it opens on. */
+@keyframes ave-float-in {
+  from { opacity: 0; transform: translate(var(--float-dx, 0), var(--float-dy, 0)) scale(0.96); }
 }
-[data-radix-dialog-overlay][data-state="closed"] {
-  animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) reverse both;
+@keyframes ave-float-out {
+  to { opacity: 0; transform: translate(calc(var(--float-dx, 0px) / 2), calc(var(--float-dy, 0px) / 2)) scale(0.98); }
 }
-[data-radix-dialog-content][data-state="open"] {
-  animation: ave-zoom-in var(--motion-base) var(--motion-ease-out) both;
-}
-[data-radix-dialog-content][data-state="closed"] {
-  animation: ave-zoom-in var(--motion-fast) var(--motion-ease-out) reverse both;
+@layer components {
+  .ave-float[data-side="top"]    { --float-dx: 0px; --float-dy: 4px; }
+  .ave-float[data-side="bottom"] { --float-dx: 0px; --float-dy: -4px; }
+  .ave-float[data-side="left"]   { --float-dx: 4px; --float-dy: 0px; }
+  .ave-float[data-side="right"]  { --float-dx: -4px; --float-dy: 0px; }
+  @media (prefers-reduced-motion: no-preference) {
+    :root[data-motion="ready"] .ave-float:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]) {
+      animation: ave-float-in var(--motion-base) var(--motion-ease-out) backwards;
+    }
+    :root[data-motion="ready"] .ave-float-quick:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]) {
+      animation-duration: var(--motion-fast);
+    }
+    :root[data-motion="ready"] .ave-dialog-overlay[data-state="open"] {
+      animation: ave-fade-in var(--motion-base) var(--motion-ease-out) backwards;
+    }
+    :root[data-motion="ready"] .ave-dialog-content[data-state="open"] {
+      animation: ave-enter-float var(--motion-base) var(--motion-ease-out) backwards;
+    }
+  }
+  .ave-float[data-state="closed"] {
+    animation: ave-float-out var(--motion-fast) var(--motion-ease-in) both;
+    pointer-events: none;
+  }
+  .ave-dialog-overlay[data-state="closed"] {
+    animation: ave-fade-out var(--motion-fast) var(--motion-ease-in) both;
+    pointer-events: none;
+  }
+  .ave-dialog-content[data-state="closed"] {
+    animation: ave-exit-float var(--motion-fast) var(--motion-ease-in) both;
+    pointer-events: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ave-anim-message-in,
-  .ave-anim-pop,
-  .ave-anim-star,
-  .ave-anim-slide-down,
-  .ave-anim-slide-up,
-  .ave-anim-zoom-in {
-    animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) both;
-  }
   .ave-anim-expand {
-    transition: opacity var(--motion-fast) var(--motion-ease-out);
+    transition: opacity var(--motion-fast) var(--motion-ease-standard);
   }
   .ave-anim-hover {
-    transition-duration: 0ms;
+    transition: none;
   }
   /* The ring still appears — it is the answer to "which section" — but it
      appears at once, in the tighter no-bloom variant, and does not fade. */
@@ -535,19 +613,6 @@
     box-shadow:
       var(--shadow-spotlight-reduced),
       0 0 0 100vmax hsl(var(--overlay) / var(--opacity-emphatic));
-  }
-  /* Marquee never scrolls under reduced motion. MarqueeText also renders the
-     static truncated variant in this case, so this is belt-and-suspenders. */
-  .ave-marquee-track {
-    animation: none;
-  }
-  [data-radix-dialog-overlay][data-state="open"],
-  [data-radix-dialog-content][data-state="open"] {
-    animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) both;
-  }
-  [data-radix-dialog-overlay][data-state="closed"],
-  [data-radix-dialog-content][data-state="closed"] {
-    animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) reverse both;
   }
 }
 
@@ -588,7 +653,6 @@
     --input-bar-focus: var(--ring);
     --input-bar-subtle: var(--muted);
     --input-bar-action: var(--foreground);
-    --motion-base: var(--motion-normal);
     /* Dev-only stacking tier above the z-50 overlay band. Only development tooling
      * (component labels) may use it, so a dev overlay still covers dialogs opened after it. */
     --z-dev-overlay: 60;
@@ -889,14 +953,21 @@
   @media (prefers-reduced-motion: reduce) {
     :root {
       transition: none;
+      /* Every motion step collapses to 1ms, not 0, so a Radix or notice exit
+       * that waits on animationend still gets it. Stagger collapses to 0.
+       * `--motion-loop` is deliberately absent: a loop at 1ms would strobe if
+       * its own stop rule were ever missed, so every loop is stopped by
+       * `animation: none` in its own reduced-motion rule instead. */
+      /* Already 0ms everywhere, so it needs no override; named so the block lists every step. */
+      --motion-instant: 0ms;
       --motion-fast: 1ms !important;
-      --motion-normal: 1ms !important;
       --motion-base: 1ms !important;
       --motion-slow: 1ms !important;
-      --motion-layout: 1ms !important;
+      --motion-stagger: 0ms !important;
       --motion-ease-out: linear !important;
+      --motion-ease-in: linear !important;
       --motion-ease-standard: linear !important;
-      --motion-ease-in-out: linear !important;
+      --motion-ease-spring: linear !important;
     }
   }
 

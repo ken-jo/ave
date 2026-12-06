@@ -4,6 +4,7 @@ import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "../../../../components/ui/badge.js";
 import { Button } from "../../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../../components/ui/dialog.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../../components/ui/dropdown-menu.js";
 import { Input } from "../../../../components/ui/input.js";
 import { Switch } from "../../../../components/ui/switch.js";
@@ -680,7 +681,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
         {view === "studio" && <PluginStudioView api={api.pluginStudio} onInstalled={() => void loadCatalog()} />}
       </SettingsSection>
 
-      <LocalPluginPackageSheet api={api.pluginStudio} preview={localPreview} onClose={() => setLocalPreview(null)} onInstalled={() => void loadCatalog()} />
+      <HoldWhileClosing>{localPreview && <LocalPluginPackageSheet api={api.pluginStudio} preview={localPreview} onClose={() => setLocalPreview(null)} onInstalled={() => void loadCatalog()} />}</HoldWhileClosing>
 
       <SettingsSection data-settings-section="marketplace-maintenance" title={t("gitMarketplace.maintenance.title")} description={t("gitMarketplace.maintenance.description")}>
         <UpdatesCard
@@ -777,19 +778,21 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
           setShownSource(id);
         }}
       />
-      <PackageSheet
-        api={market}
-        alertsApi={api}
-        onOpenPluginSettings={onOpenPluginSettings}
-        target={sheet}
-        source={sheet ? (sources.find((source) => source.id === sheet.key.sourceId) ?? null) : null}
-        onClose={() => setSheet(null)}
-        onChanged={() => {
-          void loadCatalog();
-          void loadSources();
-        }}
-        onAutoUpdateSwitch={persistAutoUpdate}
-      />
+      <HoldWhileClosing>{sheet && (
+        <PackageSheet
+          api={market}
+          alertsApi={api}
+          onOpenPluginSettings={onOpenPluginSettings}
+          target={sheet}
+          source={sources.find((source) => source.id === sheet.key.sourceId) ?? null}
+          onClose={() => setSheet(null)}
+          onChanged={() => {
+            void loadCatalog();
+            void loadSources();
+          }}
+          onAutoUpdateSwitch={persistAutoUpdate}
+        />
+      )}</HoldWhileClosing>
     </div>
   );
 }

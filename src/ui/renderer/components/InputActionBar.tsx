@@ -229,7 +229,7 @@ export function TurnControlButton({
       title={turnControlLabel}
       aria-label={turnControlLabel}
       className={
-        "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 transition-transform duration-(--motion-fast) ease-(--motion-ease-standard) active:scale-90 focus-visible:ring-input-bar-focus motion-reduce:transition-none motion-reduce:active:scale-100 " +
+        "inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full p-0 transition-transform duration-(--motion-fast) ease-standard active:scale-90 focus-visible:ring-input-bar-focus motion-reduce:transition-none motion-reduce:active:scale-100 " +
         (turnControlInert
           ? "border-input-bar-border bg-input-bar-subtle text-input-bar-action"
           : "")
@@ -273,7 +273,7 @@ export function AttachButton({
       onClick={() => void onAttach()}
       disabled={disabled}
       data-testid="iab-attach-button"
-      className="h-[26px] w-[26px] shrink-0 border-input-bar-border bg-input-bar-subtle p-0 text-input-bar-action transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:bg-input-bar-action/(--opacity-subtle) hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+      className="h-[26px] w-[26px] shrink-0 border-input-bar-border bg-input-bar-subtle p-0 text-input-bar-action transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-action/(--opacity-subtle) hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
       title={label}
       aria-label={label}
     >
@@ -349,7 +349,7 @@ export function ComposerStatusRow({
           type="button"
           onClick={onOpenApprovalQueue}
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={t("permissionModeBadge.queueButtonLabel", {
             pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
           })}
@@ -401,7 +401,7 @@ export function ComposerStatusRow({
           data-tour-anchor="model-picker"
           // A section link lands on the provider list even in a narrow pane, which opens Settings at its category list.
           onClick={() => { if (!requestSettingsSection({ tab: "llm", section: MODEL_PROVIDERS_SECTION })) onOpenModelSettings(); }}
-          className="inline-flex min-w-4 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="inline-flex min-w-4 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         >
           <Brain className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate">{t("bottomActionRow.setUpProvider")}</span>
@@ -490,7 +490,7 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`min-w-4 truncate transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`min-w-4 truncate transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
           {permissionLabel}
@@ -764,7 +764,7 @@ function ReasoningGauge({ level }: { level: ReasoningLevel }): React.JSX.Element
           control and the "off" state is unmistakable. */}
       {level !== 0 && (
         <Lightbulb
-          className="absolute inset-0 h-3 w-3 stroke-none transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) motion-reduce:transition-none"
+          className="absolute inset-0 h-3 w-3 stroke-none transition-colors duration-(--motion-fast) ease-standard motion-reduce:transition-none"
           style={{ fill: REASONING_FILL[level] }}
         />
       )}
@@ -887,7 +887,7 @@ function ModelQuickPicker({
           // carries the whole route; it still contains the visible text, so name-in-label holds and voice control can still say the model.
           aria-label={vendorModel}
           onClick={() => { openedByChipRef.current = false; }}
-          className="inline-flex min-w-4 shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="inline-flex min-w-4 shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={vendorModel}
         >
           <Brain className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
@@ -908,7 +908,7 @@ function ModelQuickPicker({
             openedByChipRef.current = !open;
             setPickerOpen(!open);
           }}
-          className={`flex shrink-0 cursor-pointer items-center transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
+          className={`flex shrink-0 cursor-pointer items-center transition-colors duration-(--motion-fast) ease-standard hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
         >
           <ReasoningGauge level={level} />
         </button>
@@ -1023,7 +1023,7 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
               size="icon"
               data-testid="composer-shortcuts-button"
               aria-label={label}
-              className="h-[26px] w-[26px] shrink-0 text-input-bar-action transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+              className="h-[26px] w-[26px] shrink-0 text-input-bar-action transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
             >
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>

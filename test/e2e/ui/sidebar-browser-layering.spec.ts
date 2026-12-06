@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { expect, test } from "@playwright/test";
 import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 test("sidebar overlay and rail tooltip stay above an embedded page", async ({ browserName: _browserName }, testInfo) => {
   const server = createServer((_request, response) => {
@@ -49,7 +50,7 @@ test("sidebar overlay and rail tooltip stay above an embedded page", async ({ br
     expect(tooltipHit.hit).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("rail-tooltip-over-page.png") });
     await page.keyboard.press("Escape");
-    await page.getByTestId("sidebar-collapse-toggle").click();
+    await liveByTestId(page, "sidebar-collapse-toggle").click();
     await expect(page.getByTestId("primary-sidebar")).toHaveAttribute("data-sidebar-overlay", "true");
     const action = page.getByTestId("sidebar-card-memory");
     await expect(action).toBeVisible();

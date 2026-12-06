@@ -3,6 +3,7 @@ import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
 import ReactMarkdown from "react-markdown";
 import { Button } from "../../../components/ui/button.js";
+import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import { Input } from "../../../components/ui/input.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Separator } from "../../../components/ui/separator.js";
@@ -218,11 +219,12 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
         )}
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-warning/(--opacity-light)">
-        {/* Determinate fill flows through --progress so the geometry stays
-            in classes; the indeterminate state keeps the pulsing w-1/3. */}
+        {/* A determinate fill scales from the track's start (a transform, not a width); the unknown amount is the working
+            pulse, the one loop a running task may show. */}
         <div
-          className={`h-full rounded-full bg-warning transition-[width] ${progressPct === null ? "w-1/3 animate-pulse motion-reduce:animate-none" : "w-[var(--progress)]"}`}
-          style={progressPct === null ? undefined : ({ "--progress": `${progressPct}%` } as CSSProperties)}
+          data-testid="plugin-preparation-progress-fill"
+          className={`ave-track-fill h-full rounded-full bg-warning ${progressPct === null ? "w-1/3 ave-working-pulse" : "w-full"}`}
+          style={progressPct === null ? undefined : ({ "--progress": `${progressPct / 100}` } as CSSProperties)}
         />
       </div>
       <div className="text-tiny text-muted-foreground">
@@ -819,14 +821,16 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         data-settings-section="plugin-config-installed"
         tabIndex={-1}
       >
-      <PluginUninstallDialog
-        target={uninstallTarget}
-        working={saving}
-        onClose={() => {
-          if (!saving) setUninstallTarget(null);
-        }}
-        onConfirm={(id) => handleUninstall(id, uninstallTarget?.name ?? id)}
-      />
+      <HoldWhileClosing>{uninstallTarget && (
+        <PluginUninstallDialog
+          target={uninstallTarget}
+          working={saving}
+          onClose={() => {
+            if (!saving) setUninstallTarget(null);
+          }}
+          onConfirm={(id) => handleUninstall(id, uninstallTarget.name)}
+        />
+      )}</HoldWhileClosing>
       <NoticeLiveRegion toast={banner} />
       {(configRead.error || Object.values(otherSettings).some((snapshot) => snapshot.error)) && (
         <p role="alert" className="text-micro text-destructive">{t("pluginConfigTab.errorLoadConfig")}

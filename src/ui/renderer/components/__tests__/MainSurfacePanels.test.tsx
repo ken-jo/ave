@@ -3,7 +3,7 @@
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render as renderUnwrapped, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { t } from "../../../../i18n/index.js";
 import { SurfacePane, surfacePaneChatGroup, webPanelTitle } from "../MainSurfacePanels.js";
@@ -282,6 +282,25 @@ describe("SurfacePane", () => {
   });
 
   it("gives the terminal its final width in one step: the docked panel's room is reserved whole and the panel moves inside it", async () => {
+    // With motion on, a closing panel stays mounted for its slide out; that is the moment the reserve must already be gone.
+    // jsdom loads no stylesheet, so the exit class's keyframes are named here as the app's stylesheet names them.
+    document.documentElement.dataset.motion = "ready";
+    const realStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      if (!element.className.toString().includes("animate-exit-dock")) return style;
+      return new Proxy(style, {
+        get: (target, key) => {
+          if (key === "animationName") return "ave-exit-dock";
+          const value = Reflect.get(target, key) as unknown;
+          return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+    });
+    onTestFinished(() => {
+      computed.mockRestore();
+      delete document.documentElement.dataset.motion;
+    });
     const reserveAt = async (width: number, chatOpen: boolean) => {
       vi.stubGlobal("ResizeObserver", class {
         constructor(private readonly callback: ResizeObserverCallback) {}
