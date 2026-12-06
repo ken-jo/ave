@@ -36,6 +36,7 @@ import {
   REGISTRY_KEY_DELETED_ERROR,
   REGISTRY_PENDING_DELETION_SETTLE_MS,
   REGISTRY_QUERY_SCRIPT,
+  REPLACE_TOAST_SERVER_DEFAULT_SCRIPT,
   settleRegistryPendingDeletion,
   validateRegistryQueryResult,
   waitForExactUninstallRegistrationRemoved,
@@ -383,6 +384,107 @@ describe("Windows NSIS installer smoke contracts", () => {
     expect(() => assertLimitedUninstallResult(null)).toThrow();
   });
 
+  it("waits for the result-bearing copied worker in failed-pass teardown", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const copy = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("function runLimitedUninstaller("));
+    expect(copy).toMatch(/copyFileSync\(machineInstall.uninstaller, worker\)[\s\S]*await runProcess\(worker, workerArgs,[\s\S]*windowsVerbatimArguments: true[\s\S]*requireUninstallerExit\(result, expectedExit/);
+    expect(smoke).toContain("await runCopiedUninstaller(state.machineInstall, args, timeoutMs)");
+    expect(smoke).not.toContain("runProcess(state.machineInstall.uninstaller");
+  });
+
+  it("compares the exact toast default before changing it and verifies restoration", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const probe = smoke.slice(smoke.indexOf("async function probeForeignToastUninstall("), smoke.indexOf("async function cleanupOwnedRuntimeNotificationArtifacts("));
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).toContain("RegistryHive]::CurrentUser");
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).toContain("RegistryView]::Registry64");
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).toContain("$env:AVE_WINDOWS_SMOKE_OWNER_SID");
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).toMatch(/OpenSubKey\('LocalServer32', \$true\)[\s\S]*if \(\$null -eq \$key\) \{ throw/);
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).toMatch(/GetValueKind\(''\).*String.*throw[\s\S]*AVE_TOAST_SERVER_REPLACEMENT.*Ordinal[\s\S]*return[\s\S]*AVE_TOAST_SERVER_EXPECTED.*Ordinal.*throw/);
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).toMatch(/elseif \(.*-not \$restore.*AVE_TOAST_ROOT_DEFAULT.*GetValueKind\('CustomActivator'\).*DWord.*GetValue\('CustomActivator'\) -ne 1[\s\S]*throw[\s\S]*SetValue\('',/);
+    expect(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT).not.toMatch(/CreateSubKey|DeleteSubKey|DeleteValue/);
+    expect(probe).toMatch(/const userData = snapshotUserData\(\);[\s\S]*replaceToastServerDefault\(toastClsid, original.value, foreign, \{ processState: writer \}\)[\s\S]*await launch\(1\);\s*deepStrictEqual\(snapshotUserData\(\), userData[\s\S]*deepStrictEqual\(await snapshotRefusedUninstallSurface\(machineInstall\), surface[\s\S]*deepStrictEqual\(await toastActivatorRegistrations\(toastClsid\), planted/);
+    const userData = smoke.slice(smoke.indexOf("function snapshotUserData("), smoke.indexOf("function userDataSentinel("));
+    expect(userData).toContain("userDataTargets()");
+    expect(userData).toContain("recursive: true");
+    expect(userData).toMatch(/entry.isDirectory\(\).*return \{ name \}[\s\S]*readFileSync\(path\)[\s\S]*name, size: data.length, hash: createHash\("sha256"\)/);
+    expect(probe).toContain("assertOwnedMachineProtocol(surface.machineProtocol, machineInstall.installedExe)");
+    expect(probe).toMatch(/if \(writer.started && !writer.exited\) throw[\s\S]*if \(state.workerLifecycle.mayBeRunning\) throw[\s\S]*await replaceToastServerDefault\(toastClsid, foreign, original.value, \{ originalRegistration \}\);\s*deepStrictEqual\(await toastActivatorRegistrations\(toastClsid\), before\);[\s\S]*catch \(error\) \{\s*state.discardRunner = true/);
+
+    const snapshot = smoke.slice(smoke.indexOf("async function snapshotRefusedUninstallSurface("), smoke.indexOf("async function probeForeignToastUninstall("));
+    expect(snapshot).toContain('productUninstallEntries("HKCU")');
+    expect(snapshot).toContain("userUninstallEntries,");
+    expect(snapshot).toContain("existsSync(localAppDataInstallDir())");
+    expect(snapshot).toContain("existsSync(userDesktopShortcutPath(userProfile, shortcutName))");
+    expect(snapshot).toContain('protocolRegistrations("HKLM")');
+    expect(snapshot).toContain('protocolRegistrations("HKCU")');
+    expect(snapshot).toMatch(/return \{[\s\S]*machineProtocol,\s*userProtocol,/);
+  });
+
+  it("pairs each owner refusal with a restored-default control on the same route", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const pass = smoke.slice(smoke.indexOf("async function runInstallerPass("), smoke.indexOf("async function main("));
+    const removal = smoke.slice(smoke.indexOf("async function uninstallAndVerify("), smoke.indexOf("export function assertLimitedUninstallResult("));
+    expect(smoke.slice(smoke.indexOf("async function main("))).toMatch(/RUNNER_ENVIRONMENT === "github-hosted"[\s\S]*hosted \? \["elevated", "filtered"\]/);
+    expect(pass).toMatch(/await seedOwnedCurrentUserProtocol[\s\S]*launchToastControl = \(expectedExit\) => runCopiedUninstaller\(machineInstall, args, timeoutMs, \{\s*filtered: toastRefusalRoute === "filtered", expectedExit, lifecycle, workerDirectory,[\s\S]*await probeForeignToastUninstall\(state, launchToastControl, timeoutMs,[\s\S]*await uninstallAndVerify\([\s\S]*launchToastControl,/);
+    expect(removal).toMatch(/await launchToastControl\(0\)[\s\S]*await assertRuntimeNotificationArtifactsRemoved\(machineInstall\)[\s\S]*await assertUninstalledSurface\(machineInstall\)/);
+    expect(pass).toMatch(/if \(state.discardRunner\) throw error;[\s\S]*if \(state.workerLifecycle.mayBeRunning\)[\s\S]*const report = await cleanupFailedInstallerPass/);
+  });
+
+  it("requires process exit evidence before restoring the foreign toast fixture", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const launcher = readRepoFile("scripts/lib/run-limited-windows-process.ps1");
+    const owner = readRepoFile("scripts/lib/run-windows-installer-owner.ps1");
+    expect(smoke).toMatch(/child.once\("spawn"[\s\S]*processState.started = true[\s\S]*child.on\("exit"[\s\S]*processState.exited = true;\s*processState.exitedNormally = !timedOut/);
+    expect(smoke).toMatch(
+      /child\.on\("exit"[\s\S]*processState\.exitedNormally = [^\n]+\n\s*}\n\s*if \(timedOut\) return;[^\n]*\n[^\n]*\n\s*clearTimeout\(timer\);\s*drainTimer = setTimeout\(\(\) => \{[\s\S]*?finish\(code, signal\);\s*}, 5_000\);\s*}\);\s*const finish = \(code, signal\) => \{[\s\S]*settle\(resolvePromise, result\)[\s\S]*child\.on\("close", finish\);/,
+    );
+    expect(smoke).toContain("env: windowsPowerShellEnv({ ...process.env, ...env }), processState");
+    expect(smoke).toContain("AVE_TOAST_SERVER_REPLACEMENT: replacement,\n  }, processState);");
+    const copy = smoke.slice(smoke.indexOf("async function runCopiedUninstaller("), smoke.indexOf("function runLimitedUninstaller("));
+    expect(copy).toMatch(/if \(!filtered\)[\s\S]*workerExited = processState.exitedNormally;\s*requireUninstallerExit/);
+    expect(copy).toMatch(
+      /const launch = async [^\n]+\n\s*const reportPath = join\(reportRoot, `result-\$\{randomUUID\(\)\}\.json`\);[\s\S]*"-ReportPath", reportPath/,
+    );
+    expect(copy).toMatch(
+      /parseJsonProcessResult\(result, "limited uninstall"\);\s*} catch \(error\) \{[\s\S]*JSON\.parse\(readFileSync\(reportPath, "utf8"\)[\s\S]*report\?\.userSid !== process\.env\.AVE_WINDOWS_SMOKE_OWNER_SID[\s\S]*!Number\.isInteger\(report\?\.exitCode\)[\s\S]*assertLimitedUninstallResult\(report, report\.exitCode\);\s*workerExited = launchError !== undefined \|\| processState\.exitedNormally;[\s\S]*assertLimitedUninstallResult\(report, result\.code\);\s*requireUninstallerExit[\s\S]*finally \{\s*if \(lifecycle\) lifecycle\.mayBeRunning = processState\.started === true && !workerExited/,
+    );
+    expect(owner).toMatch(/try \{\s*\$request = Get-Content -LiteralPath \$file.FullName -Raw \| ConvertFrom-Json\s*Remove-Item -LiteralPath \$file.FullName[\s\S]*WaitForExit\(\$remaining\)[\s\S]*throw 'The filtered owner child exceeded its deadline'[\s\S]*\$report.exitCode = \$process.ExitCode[\s\S]*catch \{ \$report.error/);
+    expect(launcher).toMatch(/if \(\$report.error\) \{ throw \$report.error \}[\s\S]*exit \$report.exitCode/);
+  });
+
+  it("preserves NSIS install metadata on refusal and removes it on success", () => {
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    const refusal = smoke.slice(
+      smoke.indexOf("async function snapshotRefusedUninstallSurface("),
+      smoke.indexOf("async function cleanupOwnedRuntimeNotificationArtifacts("),
+    );
+    const removal = smoke.slice(smoke.indexOf("async function assertUninstalledSurface("));
+    expect(smoke).toContain(
+      'const appGuid = packageJson.build?.nsis?.guid || registryPath.split("\\\\").at(-1);',
+    );
+    expect(smoke).toContain("installMetadataPath: `Software\\\\${appGuid}`");
+    expect(refusal).toMatch(
+      /InstallLocation: installDir,\s*KeepShortcuts: "true",\s*ShortcutName: shortcutName,\s*MenuDirectory: undefined/,
+    );
+    expect(refusal).toMatch(
+      /REGISTRY_VIEWS\.map\(\(view\) => Promise\.all\(\s*Object\.entries\(expectedMetadata\)\.map[\s\S]*queryRegistryValue\("HKLM", installMetadataPath, view, name\)[\s\S]*view === machineInstall\.entry\.view[\s\S]*value\.valueKind !== "String" \|\| value\.value !== expected[\s\S]*exactUninstallKeys,\s*installMetadata,[\s\S]*deepStrictEqual\(await snapshotRefusedUninstallSurface\(machineInstall\), surface,/,
+    );
+    expect(removal).toMatch(
+      /for \(const view of REGISTRY_VIEWS\) \{[\s\S]*if \(\(await queryRegistryDefault\("HKLM", installMetadataPath, view\)\)\.keyExists\) \{\s*throw new Error/,
+    );
+  });
+
+  it("budgets both hosted refusal probes and reserves time before planting the fixture", () => {
+    const packaged = readRepoFile("scripts/smoke-packaged-app.mjs");
+    const owner = readRepoFile("scripts/lib/run-windows-installer-owner.ps1");
+    const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
+    expect(packaged).toContain("180_000 + 2 * 120_000 + 30_000 + timeoutMs");
+    expect(packaged).toContain("Date.now() + existingOwnerBudgetMs + addedPassBudgetMs + 2 * TOAST_PROBE_OVERHEAD_MS");
+    expect(owner).toContain("$env:AVE_WINDOWS_SMOKE_OWNER_DEADLINE_UNIX_MS = $DeadlineUnixMs");
+    expect(smoke).toContain("const requiredBudgetMs = 2 * timeoutMs + TOAST_PROBE_OVERHEAD_MS");
+    expect(smoke).toMatch(/ownerDeadline - Date.now\(\) < requiredBudgetMs[\s\S]*await replaceToastServerDefault\(toastClsid, original.value, foreign, \{ processState: writer \}\)/);
+  });
+
   it("runs genuine uninstall from the retained filtered owner process", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     const body = smoke.slice(smoke.indexOf("async function uninstallAndVerify("), smoke.indexOf("export function assertLimitedUninstallResult("));
@@ -699,6 +801,7 @@ describe("Windows NSIS installer smoke contracts", () => {
         registry: REGISTRY_QUERY_SCRIPT,
         legacySandboxState: LEGACY_SANDBOX_STATE_SCRIPT,
         foreignProtocolFixture: FOREIGN_PROTOCOL_FIXTURE_SCRIPT,
+        replaceToastServerDefault: REPLACE_TOAST_SERVER_DEFAULT_SCRIPT,
         ownedProtocolFixture: OWNED_PROTOCOL_FIXTURE_SCRIPT,
         limitedProcessLauncher: readRepoFile("scripts/lib/run-limited-windows-process.ps1"),
         ownerProfileLauncher: readRepoFile("scripts/lib/run-windows-installer-owner.ps1"),

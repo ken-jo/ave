@@ -10,7 +10,9 @@
  * availability is logged, and elevation failure fails the smoke.
  */
 
+import { deepStrictEqual } from "node:assert";
 import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import {
   copyFileSync,
@@ -35,6 +37,7 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   prepareElectronLaunchArgs,
   prepareElectronLaunchEnv,
@@ -57,6 +60,8 @@ const USER_DATA_SENTINEL_CONTENT = "Ave Windows uninstall smoke\n";
 const NSIS_PER_MACHINE_MARKER_NAME = ".ave-nsis-per-machine-v1";
 const WINDOWS_TOAST_ACTIVATOR_CLSID =
   "{62FD3EFB-B3D2-4235-9402-6979F52C0286}";
+// Fixture setup, verification and restoration, including timeout margins.
+export const TOAST_PROBE_OVERHEAD_MS = 510_000;
 const TOAST_CLSID_REGISTRY_ROOT = "SOFTWARE\\Classes\\CLSID";
 
 function usage() {
@@ -730,6 +735,7 @@ function resolveMachineInstall(entries) {
     );
   }
   const registryPath = entry.key.slice(hklmPrefix.length);
+  const appGuid = packageJson.build?.nsis?.guid || registryPath.split("\\").at(-1);
   const installLocation = entry.values.InstallLocation?.replace(/^"|"$/g, "");
   const uninstallString = entry.values.UninstallString;
   const quietUninstallString = entry.values.QuietUninstallString;
@@ -769,6 +775,7 @@ function resolveMachineInstall(entries) {
   return {
     entry,
     registryPath,
+    installMetadataPath: `Software\\${appGuid}`,
     installDir: installLocation,
     uninstaller: uninstallExe,
     installedExe: join(installLocation, "Ave.exe"),
@@ -808,7 +815,7 @@ export function parseJsonProcessResult(result, label) {
   }
 }
 
-async function runPowerShellJson(script, env) {
+async function runPowerShellJson(script, env, processState) {
   const result = await runProcess(
     powershellExecutable(),
     [
@@ -820,7 +827,7 @@ async function runPowerShellJson(script, env) {
       "-Command",
       script,
     ],
-    { timeoutMs: 30_000, env: windowsPowerShellEnv({ ...process.env, ...env }) },
+    { timeoutMs: 30_000, env: windowsPowerShellEnv({ ...process.env, ...env }), processState },
   );
   return parseJsonProcessResult(result, "PowerShell");
 }
@@ -914,6 +921,27 @@ async function toastActivatorRegistrations(toastClsid) {
   return registrations;
 }
 
+function assertOwnedToastRegistrations(registrations, installedExe) {
+  if (registrations.length === 0) {
+    throw new Error("Electron runtime toast CLSID registration is missing");
+  }
+  for (const registration of registrations) {
+    if (
+      registration.rootDefault.value !== "Electron Notification Activator" ||
+      registration.rootDefault.valueKind !== "String" ||
+      registration.customActivator.value !== "1" ||
+      registration.customActivator.valueKind !== "DWord" ||
+      !registration.localServer.valueExists ||
+      registration.localServer.valueKind !== "String" ||
+      !samePath(registration.localServer.value, installedExe)
+    ) {
+      throw new Error(
+        `Electron runtime toast registration is not exact in HKCU ${registration.view}-bit view`,
+      );
+    }
+  }
+}
+
 async function assertRuntimeNotificationArtifacts(machineInstall) {
   const provenance = machineInstall.runtimeShortcutProvenance;
   if (!provenance?.absentBeforeLaunch || !provenance.path) {
@@ -954,30 +982,169 @@ async function assertRuntimeNotificationArtifacts(machineInstall) {
   }
 
   const registrations = await toastActivatorRegistrations(toastClsid);
-  if (registrations.length === 0) {
-    throw new Error("Electron runtime toast CLSID registration is missing");
-  }
-  for (const registration of registrations) {
-    if (
-      registration.rootDefault.value !== "Electron Notification Activator" ||
-      registration.rootDefault.valueKind !== "String" ||
-      registration.customActivator.value !== "1" ||
-      registration.customActivator.valueKind !== "DWord" ||
-      !registration.localServer.valueExists ||
-      registration.localServer.valueKind !== "String" ||
-      !samePath(registration.localServer.value, machineInstall.installedExe)
-    ) {
-      throw new Error(
-        `Electron runtime toast registration is not exact in HKCU ${registration.view}-bit view`,
-      );
-    }
-  }
+  assertOwnedToastRegistrations(registrations, machineInstall.installedExe);
 
   provenance.toastClsid = toastClsid;
   provenance.ownedBeforeUninstall = true;
   process.stdout.write(
     `[windows-installer-smoke] exact current-user notification shortcut and CLSID registration verified: ${toastClsid}\n`,
   );
+}
+
+export const REPLACE_TOAST_SERVER_DEFAULT_SCRIPT = buildPowerShellScript([
+  "$ErrorActionPreference = 'Stop'",
+  "$identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
+  "$principal = New-Object Security.Principal.WindowsPrincipal($identity)",
+  "if ($identity.User.Value -ne $env:AVE_WINDOWS_SMOKE_OWNER_SID -or -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'expected the elevated smoke owner' }",
+  "$baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)",
+  "$root = $null",
+  "$key = $null",
+  "try {",
+  "  $root = $baseKey.OpenSubKey($env:AVE_TOAST_CLSID_PATH)",
+  "  if ($null -ne $root) { $key = $root.OpenSubKey('LocalServer32', $true) }",
+  "  if ($null -eq $key) { throw 'toast server key is missing' }",
+  "  $restore = $env:AVE_TOAST_SERVER_RESTORE -eq '1'",
+  "  if ($key.GetValueNames() -contains '') {",
+  "    if ($key.GetValueKind('') -ne [Microsoft.Win32.RegistryValueKind]::String) { throw 'toast server default has an unexpected kind' }",
+  "    $current = $key.GetValue('')",
+  "    if ($restore -and [string]::Equals($current, $env:AVE_TOAST_SERVER_REPLACEMENT, [System.StringComparison]::Ordinal)) {",
+  "      @{ replaced = $true } | ConvertTo-Json -Compress",
+  "      return",
+  "    }",
+  "    if (-not [string]::Equals($current, $env:AVE_TOAST_SERVER_EXPECTED, [System.StringComparison]::Ordinal)) { throw 'toast server default changed before replacement' }",
+  "  } elseif (-not $restore -or $root.GetValueNames() -notcontains '' -or $root.GetValueNames() -notcontains 'CustomActivator' -or $root.GetValueKind('') -ne [Microsoft.Win32.RegistryValueKind]::String -or -not [string]::Equals($root.GetValue(''), $env:AVE_TOAST_ROOT_DEFAULT, [System.StringComparison]::Ordinal) -or $root.GetValueKind('CustomActivator') -ne [Microsoft.Win32.RegistryValueKind]::DWord -or $root.GetValue('CustomActivator') -ne 1) {",
+  "    throw 'missing toast server default has no matching ownership evidence'",
+  "  }",
+  "  $key.SetValue('', $env:AVE_TOAST_SERVER_REPLACEMENT, [Microsoft.Win32.RegistryValueKind]::String)",
+  "  @{ replaced = $true } | ConvertTo-Json -Compress",
+  "} finally {",
+  "  if ($null -ne $key) { $key.Dispose() }",
+  "  if ($null -ne $root) { $root.Dispose() }",
+  "  $baseKey.Dispose()",
+  "}",
+]);
+
+async function replaceToastServerDefault(toastClsid, expected, replacement, { originalRegistration, processState } = {}) {
+  const result = await runPowerShellJson(REPLACE_TOAST_SERVER_DEFAULT_SCRIPT, {
+    AVE_TOAST_CLSID_PATH: `${TOAST_CLSID_REGISTRY_ROOT}\\${toastClsid}`,
+    AVE_TOAST_SERVER_RESTORE: originalRegistration ? "1" : "0",
+    AVE_TOAST_ROOT_DEFAULT: originalRegistration?.rootDefault.value ?? "",
+    AVE_TOAST_SERVER_EXPECTED: expected,
+    AVE_TOAST_SERVER_REPLACEMENT: replacement,
+  }, processState);
+  if (result?.replaced !== true) {
+    throw new Error("toast server default replacement was not confirmed");
+  }
+}
+
+function snapshotInstallTree(root) {
+  return readdirSync(root, { recursive: true }).sort().map((entry) => {
+    const { mode, size, mtimeMs } = lstatSync(join(root, entry));
+    return { entry, mode, size, mtimeMs };
+  });
+}
+
+async function snapshotRefusedUninstallSurface(machineInstall) {
+  const { installDir, installedExe, markerPath, uninstaller, registryPath, installMetadataPath } = machineInstall;
+  const runtimeShortcut = machineInstall.runtimeShortcutProvenance.path;
+  const { ProgramData: programData, PUBLIC: publicDir, USERPROFILE: userProfile } = process.env;
+  const shortcutName = requiredPackageString(packageJson.build?.nsis?.shortcutName, "build.nsis.shortcutName");
+  const shortcuts = [...machineShortcutPaths(programData, publicDir, shortcutName), runtimeShortcut];
+  const files = [installedExe, markerPath, uninstaller, ...shortcuts].map((file) => {
+    if (!lstatSync(file).isFile()) throw new Error(`expected a regular file: ${file}`);
+    return createHash("sha256").update(readFileSync(file)).digest("hex");
+  });
+  const quarantine = readdirSync(dirname(runtimeShortcut)).filter((name) =>
+    /\.ave-uninstall-[0-9a-f]{32}\.lnk$/i.test(name),
+  ).sort();
+  const expectedMetadata = {
+    InstallLocation: installDir,
+    KeepShortcuts: "true",
+    ShortcutName: shortcutName,
+    MenuDirectory: undefined,
+  };
+  const [uninstallEntries, userUninstallEntries, exactUninstallKeys, installMetadata, machineProtocol, userProtocol] = await Promise.all([
+    productUninstallEntries("HKLM"),
+    productUninstallEntries("HKCU"),
+    Promise.all(REGISTRY_VIEWS.map((view) =>
+      queryRegistryDefault("HKLM", registryPath, view),
+    )),
+    Promise.all(REGISTRY_VIEWS.map((view) => Promise.all(
+      Object.entries(expectedMetadata).map(async ([name, expected]) => {
+        const value = await queryRegistryValue("HKLM", installMetadataPath, view, name);
+        if (view === machineInstall.entry.view && expected !== undefined &&
+            (value.valueKind !== "String" || value.value !== expected)) {
+          throw new Error(`missing or invalid HKLM ${view}-bit NSIS install metadata: ${installMetadataPath} (${name})`);
+        }
+        return value;
+      }),
+    ))),
+    protocolRegistrations("HKLM"),
+    protocolRegistrations("HKCU"),
+  ]);
+  return {
+    installTree: snapshotInstallTree(installDir),
+    files,
+    quarantine,
+    uninstallEntries,
+    userUninstallEntries,
+    perUserInstallExists: existsSync(localAppDataInstallDir()),
+    perUserDesktopShortcutExists: existsSync(userDesktopShortcutPath(userProfile, shortcutName)),
+    exactUninstallKeys,
+    installMetadata,
+    machineProtocol,
+    userProtocol,
+  };
+}
+
+async function probeForeignToastUninstall(state, launch, timeoutMs, foreign) {
+  const { machineInstall } = state;
+  const { toastClsid } = machineInstall.runtimeShortcutProvenance;
+  const before = await toastActivatorRegistrations(toastClsid);
+  assertOwnedToastRegistrations(before, machineInstall.installedExe);
+  const originalRegistration = before.find(({ view }) => view === "64");
+  const original = originalRegistration?.localServer;
+  if (!original) {
+    throw new Error("expected the owned REG_SZ toast server in HKCU Registry64");
+  }
+
+  const surface = await snapshotRefusedUninstallSurface(machineInstall);
+  const userData = snapshotUserData();
+  assertOwnedMachineProtocol(surface.machineProtocol, machineInstall.installedExe);
+  const ownerDeadline = Number(process.env.AVE_WINDOWS_SMOKE_OWNER_DEADLINE_UNIX_MS);
+  const requiredBudgetMs = 2 * timeoutMs + TOAST_PROBE_OVERHEAD_MS;
+  if (!Number.isFinite(ownerDeadline) || ownerDeadline - Date.now() < requiredBudgetMs) {
+    throw new Error("owner deadline leaves insufficient time for the toast refusal and restoration");
+  }
+  const writer = {};
+  let probeError;
+  try {
+    await replaceToastServerDefault(toastClsid, original.value, foreign, { processState: writer });
+    const planted = await toastActivatorRegistrations(toastClsid);
+    // The 32-bit view may alias the 64-bit view.
+    deepStrictEqual(planted, before.map((registration, index) => {
+      if (registration.view === "32" && planted[index]?.localServer.value !== foreign) return registration;
+      return { ...registration, localServer: { ...registration.localServer, value: foreign } };
+    }), "toast fixture changed unexpected registration slots");
+
+    await launch(1);
+    deepStrictEqual(snapshotUserData(), userData, "toast refusal changed the seeded user data");
+    deepStrictEqual(await snapshotRefusedUninstallSurface(machineInstall), surface, "toast refusal changed the installed surface");
+    deepStrictEqual(await toastActivatorRegistrations(toastClsid), planted);
+  } catch (error) {
+    probeError = error;
+  }
+
+  try {
+    if (writer.started && !writer.exited) throw new Error("toast fixture writer exit was not verified");
+    if (state.workerLifecycle.mayBeRunning) throw new Error("uninstall worker exit was not verified");
+    await replaceToastServerDefault(toastClsid, foreign, original.value, { originalRegistration });
+    deepStrictEqual(await toastActivatorRegistrations(toastClsid), before);
+  } catch (error) {
+    state.discardRunner = true;
+    throw new Error(`Discard the disposable runner: toast restoration was not verified. ${error.message}`, { cause: error });
+  }
+  if (probeError) throw probeError;
 }
 
 async function cleanupOwnedRuntimeNotificationArtifacts(machineInstall) {
@@ -1168,32 +1335,18 @@ async function seedOwnedCurrentUserProtocol(machineInstall) {
   }
 }
 
-async function assertInstalledSurface(machineInstall) {
-  const { installDir, installedExe, markerPath, uninstaller } = machineInstall;
-  await waitForFile(installedExe, 30_000);
-  await waitForFile(uninstaller, 30_000);
-  await waitForFile(markerPath, 30_000);
-  const marker = statSync(markerPath);
-  if (!marker.isFile() || marker.size !== 0) {
-    throw new Error(
-      `NSIS per-machine marker must be a zero-byte regular file: ${markerPath}`,
-    );
-  }
+function userDesktopShortcutPath(userProfile, shortcutName) {
+  return join(userProfile, "Desktop", `${shortcutName}.lnk`);
+}
 
-  if (existsSync(localAppDataInstallDir())) {
-    throw new Error(
-      `per-user install residue exists: ${localAppDataInstallDir()}`,
-    );
-  }
+function machineShortcutPaths(programData, publicDir, shortcutName) {
+  return [
+    join(publicDir, "Desktop", `${shortcutName}.lnk`),
+    join(programData, "Microsoft", "Windows", "Start Menu", "Programs", `${shortcutName}.lnk`),
+  ];
+}
 
-  const hkcuUninstall = await productUninstallEntries("HKCU");
-  if (hkcuUninstall.length !== 0) {
-    throw new Error(
-      `perMachine install wrote HKCU uninstall entries: ${hkcuUninstall.map((entry) => entry.key).join(", ")}`,
-    );
-  }
-
-  const machineProtocol = await protocolRegistrations("HKLM");
+function assertOwnedMachineProtocol(machineProtocol, installedExe) {
   if (machineProtocol.length === 0) {
     throw new Error(
       "ave protocol handler is missing from HKLM 32/64-bit registry views",
@@ -1224,6 +1377,34 @@ async function assertInstalledSurface(machineInstall) {
       );
     }
   }
+}
+
+async function assertInstalledSurface(machineInstall) {
+  const { installDir, installedExe, markerPath, uninstaller } = machineInstall;
+  await waitForFile(installedExe, 30_000);
+  await waitForFile(uninstaller, 30_000);
+  await waitForFile(markerPath, 30_000);
+  const marker = statSync(markerPath);
+  if (!marker.isFile() || marker.size !== 0) {
+    throw new Error(
+      `NSIS per-machine marker must be a zero-byte regular file: ${markerPath}`,
+    );
+  }
+
+  if (existsSync(localAppDataInstallDir())) {
+    throw new Error(
+      `per-user install residue exists: ${localAppDataInstallDir()}`,
+    );
+  }
+
+  const hkcuUninstall = await productUninstallEntries("HKCU");
+  if (hkcuUninstall.length !== 0) {
+    throw new Error(
+      `perMachine install wrote HKCU uninstall entries: ${hkcuUninstall.map((entry) => entry.key).join(", ")}`,
+    );
+  }
+
+  assertOwnedMachineProtocol(await protocolRegistrations("HKLM"), installedExe);
   await assertNoCurrentUserProtocolHandlers("perMachine install");
 
   const shortcutName = requiredPackageString(
@@ -1238,18 +1419,7 @@ async function assertInstalledSurface(machineInstall) {
     throw new Error("ProgramData/PUBLIC/APPDATA/USERPROFILE must be set");
   }
 
-  const machineShortcuts = [
-    join(publicDir, "Desktop", `${shortcutName}.lnk`),
-    join(
-      programData,
-      "Microsoft",
-      "Windows",
-      "Start Menu",
-      "Programs",
-      `${shortcutName}.lnk`,
-    ),
-  ];
-  for (const shortcut of machineShortcuts) {
+  for (const shortcut of machineShortcutPaths(programData, publicDir, shortcutName)) {
     const target = await shortcutTarget(shortcut);
     if (!target || !samePath(target, installedExe)) {
       throw new Error(
@@ -1267,7 +1437,7 @@ async function assertInstalledSurface(machineInstall) {
     `${shortcutName}.lnk`,
   );
   const userShortcuts = [
-    join(userProfile, "Desktop", `${shortcutName}.lnk`),
+    userDesktopShortcutPath(userProfile, shortcutName),
     userStartMenuShortcut,
   ];
   const userResidue = userShortcuts.filter((shortcut) => existsSync(shortcut));
@@ -1287,7 +1457,7 @@ async function assertInstalledSurface(machineInstall) {
 }
 
 async function assertUninstalledSurface(machineInstall) {
-  const { installDir, entry, markerPath, registryPath } = machineInstall;
+  const { installDir, entry, markerPath, registryPath, installMetadataPath } = machineInstall;
   await waitForPathRemoved(installDir, 30_000);
   if (existsSync(markerPath)) {
     throw new Error(`uninstall left NSIS per-machine marker: ${markerPath}`);
@@ -1303,6 +1473,9 @@ async function assertUninstalledSurface(machineInstall) {
       throw new Error(
         `uninstall left exact HKLM ${view}-bit key (discovered in ${entry.view}-bit view): ${entry.key}`,
       );
+    }
+    if ((await queryRegistryDefault("HKLM", installMetadataPath, view)).keyExists) {
+      throw new Error(`uninstall left HKLM ${view}-bit NSIS install metadata: ${installMetadataPath}`);
     }
   }
   const machineEntries = await productUninstallEntries("HKLM");
@@ -1337,16 +1510,8 @@ async function assertUninstalledSurface(machineInstall) {
     throw new Error("ProgramData/PUBLIC/APPDATA/USERPROFILE must be set");
   }
   const shortcutResidue = [
-    join(publicDir, "Desktop", `${shortcutName}.lnk`),
-    join(
-      programData,
-      "Microsoft",
-      "Windows",
-      "Start Menu",
-      "Programs",
-      `${shortcutName}.lnk`,
-    ),
-    join(userProfile, "Desktop", `${shortcutName}.lnk`),
+    ...machineShortcutPaths(programData, publicDir, shortcutName),
+    userDesktopShortcutPath(userProfile, shortcutName),
     join(
       appData,
       "Microsoft",
@@ -1433,7 +1598,10 @@ function terminateProcessTree(child, label) {
 async function runProcess(
   command,
   args,
-  { timeoutMs, env = process.env, input, allowNonZero = false, onStdout } = {},
+  {
+    timeoutMs, cwd, argv0, env = process.env, input, allowNonZero = false,
+    windowsVerbatimArguments = false, onStdout, processState,
+  } = {},
 ) {
   process.stdout.write(
     `[windows-installer-smoke] $ ${command} ${args.join(" ")}\n`,
@@ -1451,10 +1619,18 @@ async function runProcess(
     let settled = false;
     let terminationReport = "not requested";
     let graceTimer = null;
+    let drainTimer = null;
     const child = spawn(command, args, {
+      cwd,
+      argv0,
       env,
+      windowsVerbatimArguments,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
+    });
+
+    child.once("spawn", () => {
+      if (processState) processState.started = true;
     });
 
     const timer = setTimeout(() => {
@@ -1483,6 +1659,7 @@ async function runProcess(
       settled = true;
       clearTimeout(timer);
       if (graceTimer !== null) clearTimeout(graceTimer);
+      if (drainTimer !== null) clearTimeout(drainTimer);
       callback(value);
     };
 
@@ -1510,6 +1687,20 @@ async function runProcess(
       }
     });
     child.on("exit", (code, signal) => {
+      if (processState) {
+        processState.exited = true;
+        processState.exitedNormally = !timedOut && signal === null && Number.isInteger(code);
+      }
+      if (timedOut) return;
+      // After a confirmed exit, close only drains output under its own bound; never a timeout.
+      clearTimeout(timer);
+      drainTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code, signal);
+      }, 5_000);
+    });
+    const finish = (code, signal) => {
       const output = stdout + stderr;
       if (timedOut) {
         settle(
@@ -1539,7 +1730,8 @@ async function runProcess(
           `process exited with code=${code} signal=${signal ?? "none"}\n${output}`,
         ),
       );
-    });
+    };
+    child.on("close", finish);
 
     if (input !== undefined) child.stdin?.end(input);
   });
@@ -1593,6 +1785,22 @@ function userDataTargets() {
     unique.set(normalizeComparablePath(target), target);
   }
   return [...unique.values()];
+}
+
+function snapshotUserData() {
+  return userDataTargets().map((target) => {
+    if (!lstatSync(target).isDirectory()) throw new Error(`expected a user-data directory: ${target}`);
+    const entries = readdirSync(target, { recursive: true, withFileTypes: true }).map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const name = relative(target, path);
+      if (entry.isDirectory()) return { name };
+      if (!entry.isFile()) throw new Error(`expected a regular user-data file: ${path}`);
+      const data = readFileSync(path);
+      return { name, size: data.length, hash: createHash("sha256").update(data).digest("hex") };
+    });
+    entries.sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
+    return { target, entries };
+  });
 }
 
 function userDataSentinel(target) {
@@ -1933,10 +2141,13 @@ async function uninstallAndVerify(
   foreignProtocolFixture,
   gui,
   deleteAppData,
+  launchToastControl,
 ) {
   const args = ["/S", "/allusers", ...(keepAppData ? ["/KEEP_APP_DATA"] : [])];
   if (deleteAppData) args.push("--delete-app-data");
-  if (gui) {
+  if (launchToastControl) {
+    await launchToastControl(0);
+  } else if (gui) {
     await runLimitedUninstaller(machineInstall, args.filter((arg) => arg !== "/S"), timeoutMs, true);
   } else {
     await runLimitedUninstaller(machineInstall, args, timeoutMs);
@@ -1955,13 +2166,13 @@ async function uninstallAndVerify(
   );
 }
 
-export function assertLimitedUninstallResult(result) {
+export function assertLimitedUninstallResult(result, expectedExit = 0) {
   if (
     result?.administrator !== false ||
     result?.mediumIntegrity !== true ||
     typeof result?.userSid !== "string" ||
     !result.userSid.startsWith("S-1-5-") ||
-    result?.exitCode !== 0
+    result?.exitCode !== expectedExit
   ) {
     throw new Error(`limited uninstall did not complete successfully: ${JSON.stringify(result)}`);
   }
@@ -2021,17 +2232,35 @@ export async function observeUninstallDialogs({ executable, ownerSid, timeoutMs,
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
-async function runLimitedUninstaller(machineInstall, args, timeoutMs, gui) {
-  const reportRoot = mkdtempSync(join(tmpdir(), "ave-limited-uninstall-"));
+function requireUninstallerExit(result, expectedExit, label) {
+  if (result.signal !== null || result.code !== expectedExit) {
+    throw new Error(`${label}: expected exit ${expectedExit}, got code=${result.code} signal=${result.signal}\n${result.output}`);
+  }
+}
+
+async function runCopiedUninstaller(
+  machineInstall, args, timeoutMs, { filtered, gui, expectedExit = 0, lifecycle, workerDirectory } = {},
+) {
+  const processState = {};
+  let workerExited = false;
+  const reportRoot = workerDirectory ?? mkdtempSync(join(tmpdir(), "ave-uninstall-worker-"));
   try {
-    // Stage the same temporary worker the on-disk bootstrap would start. The
-    // bootstrap exits before removal finishes, so its exit code proves nothing
-    // about the worker. _?= disables that extra fork and must be last/unquoted.
+    // A copy with final unquoted _?= runs the result-bearing worker directly.
     const worker = join(reportRoot, basename(machineInstall.uninstaller));
     copyFileSync(machineInstall.uninstaller, worker);
+    const workerArgs = [...args, `_?=${machineInstall.installDir}`];
+    if (!filtered) {
+      const result = await runProcess(worker, workerArgs, {
+        cwd: reportRoot, argv0: `"${worker}"`, timeoutMs, allowNonZero: true,
+        windowsVerbatimArguments: true, processState,
+      });
+      workerExited = processState.exitedNormally;
+      requireUninstallerExit(result, expectedExit, "elevated owner uninstall");
+      return;
+    }
+
     const launcher = join(reportRoot, "limited.ps1");
     copyFileSync(fileURLToPath(new URL("./lib/run-limited-windows-process.ps1", import.meta.url)), launcher);
-    const workerArgs = [...args, `_?=${machineInstall.installDir}`];
     process.stdout.write(`[windows-installer-smoke] uninstall arguments: ${JSON.stringify(args)}\n`);
     const parent = await runPowerShellJson(buildPowerShellScript([
       "$identity = [Security.Principal.WindowsIdentity]::GetCurrent()",
@@ -2040,33 +2269,64 @@ async function runLimitedUninstaller(machineInstall, args, timeoutMs, gui) {
     ]));
     if (parent?.elevatedParent !== true) throw new Error("limited uninstall smoke requires an elevated parent");
     process.stdout.write(`[windows-installer-smoke] parent token: ${JSON.stringify(parent)}; launching a medium-integrity non-admin outer uninstaller\n`);
-    const launch = (deadlineUnixMs) => runProcess(
-      powershellExecutable(),
-      [
-        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-File", launcher,
-        "-FilePath", worker,
-        "-ArgumentsBase64", Buffer.from(JSON.stringify(workerArgs)).toString("base64"),
-        "-WorkingDirectory", tmpdir(),
-        "-ReportPath", join(reportRoot, "result.json"),
-        "-DeadlineUnixMs", String(deadlineUnixMs),
-      ],
-      { timeoutMs, env: windowsPowerShellEnv() },
-    );
+    const launch = async (deadlineUnixMs) => {
+      const reportPath = join(reportRoot, `result-${randomUUID()}.json`);
+      let result;
+      let report;
+      let launchError;
+      try {
+        result = await runProcess(
+          powershellExecutable(),
+          [
+            "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", launcher,
+            "-FilePath", worker,
+            "-ArgumentsBase64", Buffer.from(JSON.stringify(workerArgs)).toString("base64"),
+            "-WorkingDirectory", tmpdir(),
+            "-ReportPath", reportPath,
+            "-DeadlineUnixMs", String(deadlineUnixMs),
+          ],
+          { timeoutMs, env: windowsPowerShellEnv(), allowNonZero: Boolean(lifecycle), processState },
+        );
+        report = parseJsonProcessResult(result, "limited uninstall");
+      } catch (error) {
+        launchError = error;
+        try {
+          report = JSON.parse(readFileSync(reportPath, "utf8").replace(/^\uFEFF/, ""));
+        } catch {
+          throw error;
+        }
+      }
+      if (report?.userSid !== process.env.AVE_WINDOWS_SMOKE_OWNER_SID) {
+        throw new Error("filtered uninstall reported a different owner");
+      }
+      if (report?.error || !Number.isInteger(report?.exitCode)) {
+        throw new Error("filtered uninstall did not report a worker exit");
+      }
+      assertLimitedUninstallResult(report, report.exitCode);
+      workerExited = launchError !== undefined || processState.exitedNormally;
+      if (!result || result.stderrTruncated) throw launchError;
+      assertLimitedUninstallResult(report, result.code);
+      requireUninstallerExit(result, expectedExit, "filtered owner uninstall");
+      return report;
+    };
     if (gui && workerArgs.includes("/S")) throw new Error("GUI uninstall was given /S");
-    const observed = await observeUninstallDialogs({
+    const { result: report, report: dialogs } = await observeUninstallDialogs({
       executable: worker, ownerSid: process.env.AVE_WINDOWS_SMOKE_OWNER_SID, timeoutMs, launch,
     });
-    const report = parseJsonProcessResult(observed.result, "limited uninstall");
-    assertLimitedUninstallResult(report);
     process.stdout.write(`[windows-installer-smoke] limited uninstall: ${JSON.stringify(report)}\n`);
     const dataState = userDataTargets().map(target => ({ target, present: hasExpectedUserDataSentinel(target) }));
-    process.stdout.write(`[windows-installer-smoke] ${gui ? "GUI" : "SILENT"}: ${JSON.stringify({ ...observed.report, dataState })}\n`);
+    process.stdout.write(`[windows-installer-smoke] ${gui ? "GUI" : "SILENT"}: ${JSON.stringify({ ...dialogs, dataState })}\n`);
     assertUserDataTargetsExist();
-    assertUninstallDialogReport(observed.report, { gui: gui === true });
+    assertUninstallDialogReport(dialogs, { gui: gui === true });
   } finally {
-    rmSync(reportRoot, { recursive: true, force: true });
+    if (lifecycle) lifecycle.mayBeRunning = processState.started === true && !workerExited;
+    if (!workerDirectory) removeTempDirBestEffort(reportRoot);
   }
+}
+
+function runLimitedUninstaller(machineInstall, args, timeoutMs, gui) {
+  return runCopiedUninstaller(machineInstall, args, timeoutMs, { filtered: true, gui });
 }
 
 async function cleanupFailedInstallerPass(state, timeoutMs) {
@@ -2113,7 +2373,7 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
           "/allusers",
           ...(state.keepAppData ? ["/KEEP_APP_DATA"] : []),
         ];
-        await runProcess(state.machineInstall.uninstaller, args, { timeoutMs });
+        await runCopiedUninstaller(state.machineInstall, args, timeoutMs);
       },
     );
   } else {
@@ -2154,14 +2414,17 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
 async function runInstallerPass(
   installer,
   options,
-  { keepAppData, launchInstalledApp, gui, deleteAppData },
+  { keepAppData, launchInstalledApp, gui, deleteAppData, toastRefusalRoute },
 ) {
   const state = {
     keepAppData,
     machineInstall: null,
     runningApp: null,
     foreignProtocolFixture: null,
+    discardRunner: false,
+    workerLifecycle: { mayBeRunning: false },
   };
+  let workerDirectory;
   try {
     state.machineInstall = await installAndDiscover(
       installer,
@@ -2205,6 +2468,17 @@ async function runInstallerPass(
       state.foreignProtocolFixture = createForeignProtocolFixture(keepAppData);
       await seedForeignProtocolFixture(state.foreignProtocolFixture);
     }
+    let launchToastControl;
+    if (toastRefusalRoute && !launchError) {
+      const { machineInstall, workerLifecycle: lifecycle } = state;
+      const args = ["/S", "/allusers", "/KEEP_APP_DATA"];
+      const timeoutMs = options.uninstallTimeoutMs;
+      workerDirectory = mkdtempSync(join(tmpdir(), "ave-toast-uninstall-"));
+      launchToastControl = (expectedExit) => runCopiedUninstaller(machineInstall, args, timeoutMs, {
+        filtered: toastRefusalRoute === "filtered", expectedExit, lifecycle, workerDirectory,
+      });
+      await probeForeignToastUninstall(state, launchToastControl, timeoutMs, join(workerDirectory, "foreign-toast-server.exe"));
+    }
     await uninstallAndVerify(
       state.machineInstall,
       keepAppData,
@@ -2212,12 +2486,20 @@ async function runInstallerPass(
       state.foreignProtocolFixture,
       gui,
       deleteAppData,
+      launchToastControl,
     );
+    if (launchToastControl) {
+      process.stdout.write(`[windows-installer-smoke] ${toastRefusalRoute} owner: exit 1 preserved the install, exit 0 removed it after toast restoration\n`);
+    }
     state.foreignProtocolFixture = null;
     state.machineInstall = null;
     assertUserDataTargetsExist();
     if (launchError) throw launchError;
   } catch (error) {
+    if (state.discardRunner) throw error;
+    if (state.workerLifecycle.mayBeRunning) {
+      throw new Error("Discard the disposable runner: uninstall worker termination could not be verified", { cause: error });
+    }
     const report = await cleanupFailedInstallerPass(
       state,
       options.uninstallTimeoutMs,
@@ -2226,6 +2508,8 @@ async function runInstallerPass(
       error.message = `${error.message}\n[windows-installer-smoke] cleanup report\n${report}`;
     }
     throw error;
+  } finally {
+    if (workerDirectory && !state.workerLifecycle.mayBeRunning) removeTempDirBestEffort(workerDirectory);
   }
 }
 
@@ -2244,13 +2528,17 @@ async function main() {
   await assertLegacySandboxStateAbsent("before install");
   assertNoExistingUserDataTargets();
 
-  await runInstallerPass(installer, options, {
-    keepAppData: true,
-    launchInstalledApp: true,
-  });
-
-  cleanupSmokeUserDataBestEffort();
-  assertNoExistingUserDataTargets();
+  const hosted = process.env.GITHUB_ACTIONS === "true" &&
+    process.env.RUNNER_ENVIRONMENT === "github-hosted";
+  for (const toastRefusalRoute of hosted ? ["elevated", "filtered"] : [undefined]) {
+    await runInstallerPass(installer, options, {
+      keepAppData: true,
+      launchInstalledApp: true,
+      toastRefusalRoute,
+    });
+    cleanupSmokeUserDataBestEffort();
+    assertNoExistingUserDataTargets();
+  }
 
   await runInstallerPass(installer, options, {
     keepAppData: false, launchInstalledApp: false, gui: true,
