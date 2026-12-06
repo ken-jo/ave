@@ -2,6 +2,7 @@ import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import { memo, useMemo } from "react";
+import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -43,6 +44,7 @@ function AssistantCardImpl({
   isFinal?: boolean;
 }) {
   const { t } = useTranslation();
+  const starConfirm = useToggleConfirm(isStarred === true);
   const paneChatNavigation = usePaneChatNavigation();
   const noticePane = entry.systemNotice === "operation-error" && entry.noticePaneTabId
     ? paneChatNavigation?.resolvePane(entry.noticePaneTabId)
@@ -125,7 +127,7 @@ function AssistantCardImpl({
             </span>
           ) : null}
           {entry.streaming ? <Loader size={12} /> : null}
-          {isStarred ? <Pin key="starred" className="h-3 w-3 fill-emphasis text-emphasis ave-anim-star" /> : null}
+          {isStarred ? <Pin className={`h-3 w-3 fill-emphasis text-emphasis ${starConfirm ? CONFIRM_CLASS : ""}`} /> : null}
           {actions && !entry.streaming ? (
             <div className={`ml-auto gap-1 ${isFinal !== false ? "flex" : "hidden group-hover:flex"}`}>
               {actions.onRetry && (
@@ -163,7 +165,7 @@ function AssistantCardImpl({
                   onClick={actions.onToggleStar}
                   title={t("assistantCard.starButton")}
                 >
-                  <Pin key={isStarred ? "on" : "off"} className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis ave-anim-star" : ""}`} />
+                  <Pin className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis" : ""} ${starConfirm ? CONFIRM_CLASS : ""}`} />
                 </Button>
               )}
             </div>

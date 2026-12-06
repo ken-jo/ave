@@ -7,6 +7,7 @@ import {
   Pin, Rows2, Upload, X,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import {
   DropdownMenu,
@@ -1178,6 +1179,12 @@ export function PaneGutter({ gutter, canvasRef, previewResize, onResize }: PaneG
 }
 
 /** Headers and sidebar menus share conversation action descriptors and command ids so available actions cannot diverge. */
+/** The pin's fill pulses once when the user pins here; a session that is already pinned when this shows does not. */
+function PinGlyph({ pinned }: { pinned: boolean }) {
+  const confirm = useToggleConfirm(pinned);
+  return <Pin className={`h-4 w-4 ${pinned ? "fill-emphasis text-emphasis" : ""} ${confirm ? CONFIRM_CLASS : ""}`} />;
+}
+
 export function buildChatGroupActions({
   t,
   pinned,
@@ -1200,13 +1207,7 @@ export function buildChatGroupActions({
       id: pinned ? "conversation.unpin" : "conversation.pin",
       label: pinned ? t("mainToolbar.sessionUnstar") : t("mainToolbar.sessionStar"),
       active: pinned,
-      icon: (
-        <Pin
-          // Keyed so React remounts on toggle: the fill animation is a mount animation, and without the key it would never replay.
-          key={pinned ? "on" : "off"}
-          className={`h-4 w-4 ${pinned ? "fill-emphasis text-emphasis ave-anim-star" : ""}`}
-        />
-      ),
+      icon: <PinGlyph pinned={pinned} />,
       onSelect: onTogglePin,
     },
     {
