@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { BootstrapStatusPill } from "../BootstrapStatusPill.js";
 import type { AppBootstrapStatus } from "../../../../shared/bootstrap-status.js";
+import { translate } from "../../../../i18n/translate.js";
 
 describe("BootstrapStatusPill", () => {
   afterEach(() => cleanup());
@@ -117,20 +118,48 @@ describe("BootstrapStatusPill", () => {
     const onRetry = vi.fn();
     const onOpenPermissions = vi.fn();
     const error = "Extension start needs approval: it would run without OS isolation (no-backend; extension-start-consent-required)";
+    const consentRequired = { cause: "no-backend", platform: "win32" } as const;
     renderPill({ phase: "complete", installed: [], failed: [
-      { id: "meeting", error, consentRequired: true }, { id: "local-indexer", error, consentRequired: true },
+      { id: "meeting", error, consentRequired }, { id: "local-indexer", error, consentRequired },
     ] }, { onRetry, onOpenPermissions });
 
     const pill = screen.getByTestId("bootstrap-status-pill");
     expect(pill.textContent).toContain("격리 필요");
-    const title = pill.getAttribute("title") ?? "";
-    expect(title).toContain("meeting, local-indexer");
-    expect(title).toContain("설정 > 권한");
-    expect(title).not.toContain("extension-start-consent-required");
+    expect(pill.getAttribute("title")).toBe(translate("ko", "bootstrapStatusPill.consentRequiredNoBackendWindows", {
+      names: "meeting, local-indexer", tabPermissions: translate("ko", "settingsContent.tabPermissions"),
+    }));
 
     pill.click();
     expect(onOpenPermissions).toHaveBeenCalledWith("permissions-os-sandbox");
     expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it.for([
+    [{ cause: "no-backend", platform: "darwin" }, "bootstrapStatusPill.consentRequiredNoBackendMac"],
+    [{ cause: "no-backend", platform: "linux" }, "bootstrapStatusPill.consentRequiredNoBackendLinux"],
+    [{ cause: "readiness-deadline", platform: "win32" }, "bootstrapStatusPill.consentRequiredReadinessDeadline"],
+  ] as const)("names the fix for %o and leads to the OS sandbox setting", ([consentRequired, key]) => {
+    const onOpenPermissions = vi.fn();
+    renderPill({ phase: "complete", installed: [], failed: [{ id: "meeting", error: "refused", consentRequired }] }, { onOpenPermissions });
+    const pill = screen.getByTestId("bootstrap-status-pill");
+    expect(pill.getAttribute("title")).toBe(translate("ko", key, { names: "meeting", tabPermissions: translate("ko", "settingsContent.tabPermissions") }));
+    pill.click();
+    expect(onOpenPermissions).toHaveBeenCalledWith("permissions-os-sandbox");
+    cleanup();
+  });
+
+  it("leads an install refused because the folder's privacy is unverified to the home review, not the sandbox setting", () => {
+    const onOpenPermissions = vi.fn();
+    renderPill({ phase: "complete", installed: [], failed: [
+      { id: "meeting", error: "refused", consentRequired: { cause: "no-backend", platform: "win32" } },
+      { id: "notes", error: "refused", consentRequired: { cause: "home-privacy-unverified", platform: "win32" } },
+    ] }, { onOpenPermissions });
+    const pill = screen.getByTestId("bootstrap-status-pill");
+    expect(pill.getAttribute("title")).toBe(translate("ko", "bootstrapStatusPill.consentRequiredHomePrivacy", {
+      names: "meeting, notes", tabPermissions: translate("ko", "settingsContent.tabPermissions"), homeTrustTitle: translate("ko", "permissionsTab.homeTrustTitle"),
+    }));
+    pill.click();
+    expect(onOpenPermissions).toHaveBeenCalledWith();
   });
 
   it("retries the bootstrap when a plugin failed to install, and names it on hover", () => {

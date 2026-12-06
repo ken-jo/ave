@@ -91,11 +91,20 @@ export function BootstrapStatusPill({
     );
   }
 
-  if (status.failed.length > 0 && status.failed.every((item) => item.consentRequired)) {
-    // Retrying cannot supply the approval; the fix is OS isolation, set up under Settings > Permissions.
-    const title = t("bootstrapStatusPill.consentRequired", {
+  const consent = status.failed.map((item) => item.consentRequired);
+  if (consent.length > 0 && consent.every((item) => item !== undefined)) {
+    // Retrying cannot supply the approval, which the next attended turn asks for. The fix is the home repair when the folder's
+    // privacy is unverified, and OS isolation for this platform otherwise.
+    const home = consent.some((item) => item?.cause === "home-privacy-unverified");
+    const first = consent[0];
+    const key = home ? "bootstrapStatusPill.consentRequiredHomePrivacy"
+      : first?.cause === "readiness-deadline" ? "bootstrapStatusPill.consentRequiredReadinessDeadline"
+        : first?.platform === "win32" ? "bootstrapStatusPill.consentRequiredNoBackendWindows"
+          : first?.platform === "darwin" ? "bootstrapStatusPill.consentRequiredNoBackendMac" : "bootstrapStatusPill.consentRequiredNoBackendLinux";
+    const title = t(key, {
       names: status.failed.map((item) => item.id).join(", "),
       tabPermissions: t("settingsContent.tabPermissions"),
+      homeTrustTitle: t("permissionsTab.homeTrustTitle"),
     });
     return (
       <ToolbarStatusPill
@@ -104,7 +113,7 @@ export function BootstrapStatusPill({
         label={t("bootstrapStatusPill.pillConsentRequired")}
         title={title}
         ariaLabel={title}
-        onClick={() => onOpenPermissions("permissions-os-sandbox")}
+        onClick={() => (home ? onOpenPermissions() : onOpenPermissions("permissions-os-sandbox"))}
         testId="bootstrap-status-pill"
         secondaryAction={dismissAction(t, onDismiss)}
       />

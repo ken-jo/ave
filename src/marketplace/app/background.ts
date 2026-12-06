@@ -1,6 +1,6 @@
 /** Schedules discovery and update application from persisted wall-clock times. */
 import { AsyncResource } from "node:async_hooks";
-import type { AppBootstrapStatus } from "../../shared/bootstrap-status.js";
+import type { AppBootstrapStatus, BootstrapConsentRequired } from "../../shared/bootstrap-status.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import {
@@ -159,11 +159,15 @@ interface DiscoveryOutcome {
   error?: unknown;
 }
 
+function bootstrapPlatform(): BootstrapConsentRequired["platform"] {
+  return process.platform === "win32" || process.platform === "darwin" ? process.platform : "linux";
+}
+
 function statusFrom(report: BootInstallReport): AppBootstrapStatus {
   return {
     phase: "complete",
     installed: report.installed.map((key) => key.name),
-    failed: report.failed.map((item) => ({ id: item.key.name, error: item.message, ...(item.consentRequired ? { consentRequired: true as const } : {}) })),
+    failed: report.failed.map((item) => ({ id: item.key.name, error: item.message, ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}) })),
   };
 }
 
