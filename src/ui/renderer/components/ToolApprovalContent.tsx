@@ -57,7 +57,7 @@ import {
   type ElicitationEnumValue,
   type ElicitationFieldKind as ElicitationSchemaFieldKind,
 } from "../../../shared/mcp-elicitation-schema.js";
-import { hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
+import { displayHostPath, hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff } from "./permissions/ApprovalEditDiff.js";
@@ -344,7 +344,7 @@ function rememberScopeText(
   const memory = request.approvalMemory;
   // The sentence states what a remembered answer will cover, so every path in it is spelled as it is written.
   const shown = (value: string) => revealHiddenCharacters(value, { lineBreaks: true });
-  const path = shown(workingDirectory);
+  const path = shown(displayHostPath(workingDirectory));
   if (memory?.kind !== "key") return t("toolApprovalDialog.exactPersistentScope", { path });
   const toolName = request.toolName;
   const pathToolName = memory.scope.kind === "path" && request.source === "builtin"
@@ -358,7 +358,7 @@ function rememberScopeText(
     case "origin":
       return t("toolApprovalDialog.rememberScopeOrigin", { toolName, origin: memory.scope.origin, path });
     case "path":
-      return t("toolApprovalDialog.rememberScopePath", { toolName: pathToolName, target: shown(memory.scope.path), path });
+      return t("toolApprovalDialog.rememberScopePath", { toolName: pathToolName, target: shown(displayHostPath(memory.scope.path)), path });
     case "paths":
       return t("toolApprovalDialog.rememberScopePath", { toolName, target: memory.scope.paths.map((target) => shown(JSON.stringify(target))).join(", "), path });
     case "transfer":
@@ -366,7 +366,7 @@ function rememberScopeText(
         memory.scope.overwrite
           ? "toolApprovalDialog.rememberScopeTransferOverwrite"
           : "toolApprovalDialog.rememberScopeTransfer",
-        { toolName, source: shown(memory.scope.sourcePath), destination: shown(memory.scope.destinationPath), path },
+        { toolName, source: shown(displayHostPath(memory.scope.sourcePath)), destination: shown(displayHostPath(memory.scope.destinationPath)), path },
       );
     case "command":
       return t("toolApprovalDialog.rememberScopeCommand", { path });
@@ -1573,7 +1573,7 @@ export function ToolApprovalContent({
                     ? tHook("toolApprovalDialog.rememberScopeMcpToolGlobal", { serverId: request.approvalMemory.scope.serverId, toolName: request.approvalMemory.scope.toolName })
                     : tHook("toolApprovalDialog.exactScopeEverywhere")
                   : readjudicateSelected
-                    ? tHook("toolApprovalDialog.exactPersistentScope", { path: request.persistentApprovalCwd })
+                    ? tHook("toolApprovalDialog.exactPersistentScope", { path: displayHostPath(request.persistentApprovalCwd) })
                     : rememberScopeText(tHook, request, request.persistentApprovalCwd)}
               </p>
             ) : null}
@@ -1676,7 +1676,7 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
 function targetRowText(filePath: string | undefined, summary: string): string {
   return filePath === undefined
     ? revealHiddenCharacters(summary, { lineBreaks: false })
-    : revealHiddenCharacters(filePath, { lineBreaks: true });
+    : revealHiddenCharacters(displayHostPath(filePath), { lineBreaks: true });
 }
 
 function approvalReviewRows(
