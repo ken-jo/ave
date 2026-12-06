@@ -5,7 +5,7 @@
  * read or written again.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { THEME_SURFACE_NAMES, THEME_TOKEN_NAMES } from "../../../../shared/theme-tokens.js";
 import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
@@ -96,7 +96,7 @@ function scan(sources: readonly Source[]) {
 }
 
 function repoSources(): Source[] {
-  return sourceFiles(join(ROOT, "src")).map((path) => ({ rel: relative(ROOT, path), text: readFileSync(path, "utf8") }));
+  return sourceFiles(join(ROOT, "src")).map((path) => ({ rel: relative(ROOT, path).split(sep).join("/"), text: readFileSync(path, "utf8") }));
 }
 
 describe("CSS custom properties", () => {
