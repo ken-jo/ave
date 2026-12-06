@@ -46,24 +46,16 @@ describe("a write the user denied in this turn", () => {
   const write = (path: string, content = "denied\n") => call("write_file", { path, content });
   const retryRefusal = t("be_executor.approvalDeniedEarlierInTurn", { name: "write_file" });
 
-  it("is refused without a new card when the model repeats it, in any path spelling, and asked again in a new turn", async () => {
+  it("is refused without a new card when the model repeats it, and asked again in a new turn", async () => {
     const path = join(project, "Target.txt");
-    const variants = [
-      path,
-      ...(process.platform === "win32"
-        ? [path.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase()), path.replaceAll("\\", "/"), path.toUpperCase()]
-        : []),
-    ];
     await runWithTurnDenials(async () => {
       const first = await write(path);
       expect(first.is_error).toBe(true);
       expect(first.content).not.toBe(retryRefusal);
       expect(requestAndWait).toHaveBeenCalledTimes(1);
-      for (const variant of variants) {
-        const retry = await write(variant);
-        expect(retry.is_error).toBe(true);
-        expect(retry.content).toBe(retryRefusal);
-      }
+      const retry = await write(path);
+      expect(retry.is_error).toBe(true);
+      expect(retry.content).toBe(retryRefusal);
       expect(requestAndWait).toHaveBeenCalledTimes(1);
       // Other arguments are another call, which gets its own card.
       await write(path, "other content\n");
@@ -77,6 +69,20 @@ describe("a write the user denied in this turn", () => {
       expect(again.content).not.toBe(retryRefusal);
     });
     expect(requestAndWait).toHaveBeenCalledTimes(3);
+  });
+
+  it.runIf(process.platform === "win32")("is refused in any Windows spelling of the denied path", async () => {
+    const path = join(project, "Target.txt");
+    await runWithTurnDenials(async () => {
+      await write(path);
+      for (const variant of [path.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase()), path.replaceAll("\\", "/"), path.toUpperCase()]) {
+        const retry = await write(variant);
+        expect(retry.is_error).toBe(true);
+        expect(retry.content).toBe(retryRefusal);
+      }
+    });
+    expect(requestAndWait).toHaveBeenCalledTimes(1);
+    expect(existsSync(path)).toBe(false);
   });
 
   it("still asks for a call with the same targets in another order or with other text", async () => {
