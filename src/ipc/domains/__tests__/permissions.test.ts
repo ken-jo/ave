@@ -1923,7 +1923,7 @@ describe("home content review IPC", () => {
       setProcessPlatform("darwin");
       capability.setPluginWorkerConfinementRequestedAtBoot(true);
       capability.setActiveSandboxCapability({
-        kind: "asrt", platform: "darwin", confidence: "verified", reason: "Session active",
+        kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Session active",
         confines: { filesystem: true, process: true, network: true },
       });
       capability.setMacHolderCapability({ state: "unavailable", reason: "holder-start-failed" });

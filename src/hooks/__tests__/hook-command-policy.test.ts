@@ -40,9 +40,9 @@ import * as workingDirectory from "../../permissions/shell-working-directory-ide
 withSourceHostResources();
 
 const sandboxedHost = vi.hoisted(() => ({ active: false }));
-vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
-  isAsrtSandboxActive: () => false,
+vi.mock("../../permissions/os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../../permissions/os-sandbox.js")>(),
+  isOsSandboxActive: () => false,
 }));
 
 // Override only the plan platform for Windows fixtures so the hook still runs on this host.
@@ -53,7 +53,7 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => {
     ...actual,
     getHostShellExecutionPlan: (mode?: Parameters<typeof actual.getHostShellExecutionPlan>[0]) => {
       if (sandboxedHost.active) {
-        return { ...actual.getHostShellExecutionPlan(mode), mode: "asrt", sandboxed: true, requiresExplicitUserApproval: false };
+        return { ...actual.getHostShellExecutionPlan(mode), mode: "os-sandbox", sandboxed: true, requiresExplicitUserApproval: false };
       }
       if (!plans.windowsPartial) return actual.getHostShellExecutionPlan(mode);
       const platform = process.platform;
@@ -102,12 +102,12 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await cleanupTmpDir(root);
 });
 
-// The Windows partial-ASRT plan: requested sandbox, srt-win active, process confinement absent.
+// The Windows partial-sandbox plan: requested sandbox, filesystem and network confined, process confinement absent.
 function windowsPartialPlan(): void {
   plans.windowsPartial = true;
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt", confidence: "verified", platform: "win32", reason: "srt-win partial",
+    kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "partial sandbox",
     confines: { filesystem: true, process: false, network: true },
   });
 }

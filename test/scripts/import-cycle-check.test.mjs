@@ -125,11 +125,11 @@ test("rejects package imports, re-exports, lazy access and retired terminal rout
     ["permissions/deferred.ts", `void import("${packageName}");`],
     ["permissions/resolve.ts", `require.resolve("${packageName}/package.json");`],
     ["permissions/windows-wrap-utils.ts", `export function lazy() { return import("${packageName}"); }`],
-    ["main/terminal/route.ts", 'const route = { lane: "agent", substrate: "asrt" };'],
+    ["main/terminal/route.ts", 'const route = { lane: "agent", substrate: "os-sandbox" };'],
     ["shared/terminal-session.ts", 'interface Route { "lane": "agent" }'],
     ["main/app-shutdown.ts", "loadSandboxManager();"],
     ["permissions/types.ts", `import type { Type } from "${packageName}"; type Config = typeof import("${packageName}");`],
-    ["permissions/asrt-sandbox.ts", `async function loadSandboxManager() {
+    ["permissions/os-sandbox.ts", `async function loadSandboxManager() {
       if (process.platform !== "win32") throw new Error("Windows required");
       return await import("${packageName}");
     }`],
@@ -149,17 +149,17 @@ test("rejects the retired package even from Windows-only code", async (t) => {
   const packageName = "@anthropic-ai/sandbox-runtime";
   const aclImport = `import { admittedWindowsEntry, expandWindowsFsPaths } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
   const recoveryImport = `import { setWindowsAclRecoveryListener, type WindowsAclRecoveryReport } from "${packageName}/dist/sandbox/windows-sandbox-utils.js";`;
-  const recoverySource = parseSourceTexts(new Map([["permissions/asrt-sandbox.ts", recoveryImport]])).get("permissions/asrt-sandbox.ts");
-  assert.equal(posixRuntimeBoundaryViolations("permissions/asrt-sandbox.ts", recoverySource).length, 1);
+  const recoverySource = parseSourceTexts(new Map([["permissions/os-sandbox.ts", recoveryImport]])).get("permissions/os-sandbox.ts");
+  assert.equal(posixRuntimeBoundaryViolations("permissions/os-sandbox.ts", recoverySource).length, 1);
   const cases = [
-    ["additional Windows-guarded loader", "permissions/asrt-sandbox.ts", `async function extraWindowsLoad() {
+    ["additional Windows-guarded loader", "permissions/os-sandbox.ts", `async function extraWindowsLoad() {
       if (process.platform !== "win32") throw new Error("Windows required");
       return await import("${packageName}");
     }`, /retired package specifier/u],
     ["retired policy import", "permissions/windows-stamp-targets.ts", aclImport, /retired package specifier/u],
-    ["retired policy import in the recovery owner", "permissions/asrt-sandbox.ts", aclImport, /retired package specifier/u],
+    ["retired policy import in the recovery owner", "permissions/os-sandbox.ts", aclImport, /retired package specifier/u],
     ["type-only re-export", "permissions/types.ts", `export type { Type } from "${packageName}";`, /retired package specifier/u],
-    ["former Windows package lookup", "permissions/asrt-sandbox.ts",
+    ["former Windows package lookup", "permissions/os-sandbox.ts",
       `function windowsVendorWriteDenyPath() { if (process.platform !== "win32") throw new Error(); return createRequire(import.meta.url).resolve("${packageName}/package.json"); }`,
       /retired package specifier/u],
     ["assembled import specifier", "permissions/assembled.ts",

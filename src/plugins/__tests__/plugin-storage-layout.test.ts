@@ -36,7 +36,7 @@ import {
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPathWithin, isResolvedPathWithin } from "../plugin-storage-containment.js";
-import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/asrt-sandbox.js";
+import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/os-sandbox.js";
 import { PLUGIN_DATA_FIXTURE, makeTestTreeWritable, readPluginDataFixture, seedChildLockedTree, seedPluginDataFixture } from "./test-helpers.js";
 
 /** Inject one transient destination lock; other renames use the real filesystem. */

@@ -16,7 +16,7 @@ import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stag
 import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { createRunScopeHooks } from "../../permissions/run-scope.js";
 import { getHostShellExecutionPlan, onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
-import { getUnattendedPathReadRoots, protectedReadDenyMatcher } from "../../permissions/asrt-sandbox.js";
+import { getUnattendedPathReadRoots, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
 import { proveUnattendedIsolation } from "../../permissions/unattended-isolation.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
 import { MAX_STAGE_TOOLCHAIN_ROOTS } from "../../shared/workflow-template-types.js";

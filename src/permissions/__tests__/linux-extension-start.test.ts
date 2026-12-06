@@ -9,7 +9,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 });
 
 const { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } = await import("../../shared/ave-home.js");
-const { assertExtensionStartAllowed } = await import("../asrt-sandbox.js");
+const { assertExtensionStartAllowed } = await import("../os-sandbox.js");
 const { EXTENSION_START_CONSENT_REQUIRED_CODE, runExtensionStart, setExtensionStartAsker } = await import("../extension-start-consent.js");
 const { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } = await import("../mxc-extension-errors.js");
 const { setProvenLinuxHolderRoute } = await import("../linux-holder-route.js");
@@ -119,7 +119,7 @@ describe("a Linux extension start once the holder route is on (design 6.3)", () 
 describe("a Linux hook's plan once the holder route is on", () => {
   beforeEach(() => {
     setShellSandboxRequestedAtBoot(true);
-    setActiveSandboxCapability({ platform: "linux", kind: "asrt", confidence: "verified", reason: "Active sandbox",
+    setActiveSandboxCapability({ platform: "linux", kind: "os-sandbox", confidence: "verified", reason: "Active sandbox",
       confines: { filesystem: true, process: true, network: true } });
     setContainerShellSubstrate("linux", { state: "available" });
   });

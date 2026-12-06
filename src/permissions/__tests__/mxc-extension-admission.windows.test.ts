@@ -1,11 +1,10 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { removeLinkOnly } from "../../__tests__/support/tmp-dir-teardown.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
-import { admitMxcExtensionFilesystem, initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { admitMxcExtensionFilesystem, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { admitWindowsLookupPaths, consumeObligations } from "../admitted-obligation.js";
 import { inspectMxcProtectedNameLimitation } from "../mxc-ranked-holder-filesystem.js";
 import { mxcConfinementStatePaths } from "../mxc-runtime-root.js";
@@ -39,7 +38,7 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
   });
   afterEach(async () => {
     try {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
     } finally {
       vi.unstubAllEnvs();
     }
@@ -50,7 +49,7 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
     const profile = join(documents, "PowerShell", "profile.ps1");
     mkdirSync(dirname(profile), { recursive: true });
     writeFileSync(profile, "");
-    await initializeAsrtSandbox({
+    await initializeOsSandbox({
       resolveWindowsDocumentsPath: () => documents,
       windows: { externalConfinement: true },
     });
@@ -68,7 +67,7 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
     const settingsWriteDeny = join(fixture, "settings-readonly");
     const callerDeny = join(target, "caller-readonly");
     const requiredDeny = join(target, ".ave", "commands");
-    await initializeAsrtSandbox({ userDataDir, denyRead: [settingsReadDeny], denyWrite: [settingsWriteDeny],
+    await initializeOsSandbox({ userDataDir, denyRead: [settingsReadDeny], denyWrite: [settingsWriteDeny],
       windows: { externalConfinement: true } });
     const { model } = admitMxcExtensionFilesystem({ allowRead: [], allowWrite: [target], denyWrite: [callerDeny] },
       { readRoots: [], writeRoots: [target], hostStorageRoots: [] });
@@ -88,7 +87,7 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
     mkdirSync(staging);
     const deny = join(staging, ".ave");
     const writeRoots = [target, staging];
-    if (configured) await initializeAsrtSandbox({ denyWrite: [deny], windows: { externalConfinement: true } });
+    if (configured) await initializeOsSandbox({ denyWrite: [deny], windows: { externalConfinement: true } });
     const { model, configuredWriteDenies } = admitMxcExtensionFilesystem({ allowRead: [], allowWrite: writeRoots, denyWrite: [deny] },
       { readRoots: [], writeRoots, hostStorageRoots: [] }, staging);
     let ranked: readonly MxcRankedPath[] = [];
@@ -107,23 +106,15 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
   });
 
   it("re-checks a container holder's pinned writes at admission, except its own staging root", async () => {
-    const state = join(local, "sandbox-runtime");
     const [runtimeRoot] = mxcConfinementStatePaths();
     const staging = join(runtimeRoot, "staging", "0123456789abcdef0123456789abcdef");
-    for (const directory of [state, staging]) mkdirSync(directory, { recursive: true });
-    await initializeAsrtSandbox({ windows: { externalConfinement: true } });
-    const link = join(fixture, "link");
-    symlinkSync(state, link, "junction");
+    mkdirSync(staging, { recursive: true });
+    await initializeOsSandbox({ windows: { externalConfinement: true } });
 
-    try {
-      const admit = (allowWrite: string[], stagingRoot?: string) => admitMxcExtensionFilesystem({ allowRead: [], allowWrite },
-        { readRoots: [], writeRoots: allowWrite, hostStorageRoots: [] }, stagingRoot);
-      expect(() => admit([link])).toThrow(expect.objectContaining({ code: "confinement-state-write-grant", reason: "helper-ledger" }));
-      expect(() => admit([target, staging])).toThrow(expect.objectContaining({ code: "confinement-state-write-grant", reason: "container-runtime" }));
-      expect(() => admit([dirname(staging)], staging)).toThrow(expect.objectContaining({ code: "confinement-state-write-grant", reason: "container-runtime" }));
-      expect(mxcPolicyRows(admit([target, staging], staging).model).writeGrants).toEqual(expect.arrayContaining([target, staging]));
-    } finally {
-      removeLinkOnly(link);
-    }
+    const admit = (allowWrite: string[], stagingRoot?: string) => admitMxcExtensionFilesystem({ allowRead: [], allowWrite },
+      { readRoots: [], writeRoots: allowWrite, hostStorageRoots: [] }, stagingRoot);
+    expect(() => admit([target, staging])).toThrow(expect.objectContaining({ code: "confinement-state-write-grant", reason: "container-runtime" }));
+    expect(() => admit([dirname(staging)], staging)).toThrow(expect.objectContaining({ code: "confinement-state-write-grant", reason: "container-runtime" }));
+    expect(mxcPolicyRows(admit([target, staging], staging).model).writeGrants).toEqual(expect.arrayContaining([target, staging]));
   });
 });

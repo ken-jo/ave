@@ -47,16 +47,16 @@ Cases that need a live sandbox call `sandboxCasesRun()` (`src/plugins/isolation/
 - macOS permission path tests (no backend install needed).
 - Linux confinement path tests, which install `bwrap`, `socat` and `ripgrep`, allow unprivileged user namespaces, and prove the backend before running.
 
-Both run `confined-plugin-child.test.ts` and `adversarial-escapes.test.ts`, including `escape_network` cases where an out-of-allow-list host is refused and a loopback listener is unreachable. The general Linux job has no `bwrap`, so these cases pass there without measuring. On Windows, `windows-sandbox-logic.test.ts` checks policy configuration. The native tier includes `asrt-mxc-egress.test.ts` and `asrt-sandbox-mxc-proxy.test.ts`, which exercise per-invocation egress and relay teardown with local fixtures.
+Both run `confined-plugin-child.test.ts` and `adversarial-escapes.test.ts`, including `escape_network` cases where an out-of-allow-list host is refused and a loopback listener is unreachable. The general Linux job has no `bwrap`, so these cases pass there without measuring. On Windows, `windows-sandbox-logic.test.ts` checks policy configuration. The native tier includes `os-sandbox-mxc-egress.test.ts` and `os-sandbox-mxc-proxy.test.ts`, which exercise per-invocation egress and relay teardown with local fixtures.
 
 ### 4.3 Enforced network policy
 
-Configured at boot in `src/boot/steps/sandbox-init.ts` and built in `src/permissions/asrt-sandbox.ts`:
+Configured at boot in `src/boot/steps/sandbox-init.ts` and built in `src/permissions/os-sandbox.ts`:
 
 - One shared config with `strictAllowlist: false` and an empty `allowedDomains`; the ask callback (`src/permissions/egress-ask.ts`) decides every connection by the invocation that opened it, identified by its own proxy listener (macOS port, Linux socket path), not by the proxy username.
 - A plugin worker reaches its own extension's `networkAccess.allowedDomains` plus the host names of configured model-provider endpoints (`computeDynamicEndpointHosts`), recomputed when plugins or provider settings change (`refreshSandboxNetworkConfig` → `setWorkerEgressAllowlists`); any other host is refused without asking.
 - A Bash or PowerShell call reaches a host a grant covers; otherwise the person is asked (Allow once, This conversation, This workspace, Always). A background call, asks turned off, or no approval surface is a refusal. A workspace terminal tab is asked in a banner in that tab (Allow once for that one connection, This tab, Always), denied after 120 s without an answer. Workspace and always grants record their origin (shell call or terminal) and cover only that origin.
-- `normalizeUnionForAsrt` emits both `d` and `*.d` for each bare domain, so a worker reaches the same hosts as the host-fetch allow-list's dot-boundary match.
+- `normalizeEgressUnion` emits both `d` and `*.d` for each bare domain, so a worker reaches the same hosts as the host-fetch allow-list's dot-boundary match.
 - The upstream proxy is set explicitly. With no trusted proxy configured it is empty, so confined processes never inherit an ambient proxy from the environment.
 
 In-process requests have their own guards:

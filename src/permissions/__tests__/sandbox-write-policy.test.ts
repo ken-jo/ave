@@ -16,7 +16,7 @@ import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
 import { composeSeatbeltHolderLaunch } from "../seatbelt-holder-launch.js";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
 import { PROTECTED_ROOT_ENTRIES } from "../sensitive-paths.js";
-import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { buildSandboxConfig, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { permissionSettingsPath } from "../permission-settings-store.js";
 import { egressGrantFilePath } from "../egress-grants.js";
 import { userApprovalFilePath } from "../user-approval-store.js";

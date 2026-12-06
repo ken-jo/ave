@@ -504,7 +504,7 @@ export interface FeatureFlags {
   /**
    * Plugin-worker confinement — when `true`, the processes extensions run
    * (plugin workers, out-of-process plugin children, plugin script hooks and
-   * external MCP stdio servers) are spawned under ASRT. Separate from
+   * external MCP stdio servers) are spawned under the sandbox runtime. Separate from
    * {@link osToolSandbox} so that turning the shell sandbox on does not by
    * itself confine workers whose manifests under-declare their network
    * domains. Off by default; `loadSettings` derives it from a stored

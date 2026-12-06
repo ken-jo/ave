@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const factory = vi.hoisted(() => ({ specs: [] as Array<{ takeExtensionStart?: () => unknown }> }));
 const probe = vi.hoisted(() => ({ now: "no-backend" as "no-backend" | "confined" }));
-vi.mock("../../../permissions/asrt-sandbox.js", async (original) => ({ ...await original<typeof import("../../../permissions/asrt-sandbox.js")>(), probeExtensionStart: () => probe.now }));
+vi.mock("../../../permissions/os-sandbox.js", async (original) => ({ ...await original<typeof import("../../../permissions/os-sandbox.js")>(), probeExtensionStart: () => probe.now }));
 
 vi.mock("../../isolation/out-of-process-plugin.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../isolation/out-of-process-plugin.js")>();

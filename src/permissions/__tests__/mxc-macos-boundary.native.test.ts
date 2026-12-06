@@ -36,7 +36,7 @@ import { rawIpProbeShellLines } from "../mxc-macos-raw-ip.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "../mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "../policy-model.js";
-import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../asrt-sandbox.js";
+import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
@@ -468,7 +468,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
     configureHostResources(supervisor.resources);
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", platform: "darwin", confidence: "verified", reason: "Test relay",
+      kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Test relay",
       confines: { filesystem: true, network: true, process: true },
     });
     setContainerShellSubstrate("darwin", { state: "available" });
@@ -1493,7 +1493,7 @@ req.end();
       return pid;
     });
     setActiveSandboxCapability({
-      kind: "asrt", platform: "darwin", confidence: "verified", reason: "Status change",
+      kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Status change",
       confines: { filesystem: true, network: true, process: true },
     });
     expect(_mxcShellStandbyPidForTest(supervisor.location)).toBeUndefined();

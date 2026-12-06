@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { spawnGatedManagedProcess } from "../../main/managed-child-processes.js";
 import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 
-vi.mock("../asrt-sandbox.js", () => ({
+vi.mock("../os-sandbox.js", () => ({
   seatbeltHolderFloorRows: () => [{ path: "/users/example/.ssh", literal: false, access: "denied", reason: "secrets" }],
   getDefaultSensitiveWriteDenyEntries: () => [],
   runWithSandboxWritePreflight: (_signal: unknown, run: () => unknown) => run(),

@@ -14,7 +14,7 @@ import {
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { assertHolderSweepHelperUnchanged, runHolderSweep, type HolderSweepHelper } from "./holder-label-sweep.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
-import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyEntries, runWithSandboxWritePreflight, seatbeltHolderFloorRows } from "./os-sandbox.js";
 import { assertConfiguredLauncherEnvironment, buildLauncherEnvironment } from "./launcher-environment.js";
 import { atOrUnder, canonicalPath, posixPathFoldsCase, posixPolicyLookups, type PosixFilesystemGrants, type PosixPolicyLookups } from "./mxc-posix.js";
 import { buildPolicyModel, policyGrantRow, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";

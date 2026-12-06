@@ -85,7 +85,7 @@ export type SandboxEgressDenyInvocation = EgressDenialSource;
 
 /** Proxy-denial rows use entryKind; tool-execution rows use reviewer and no entryKind. */
 export interface SandboxEgressDenyAuditEntry {
-  timestamp: string; // ISO 8601, when ASRT recorded the deny
+  timestamp: string; // ISO 8601, when the sandbox runtime recorded the deny
   entryKind: "egress-deny";
   sandbox: {
     kind: SandboxKind;

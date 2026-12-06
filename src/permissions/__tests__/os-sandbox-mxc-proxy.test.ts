@@ -13,10 +13,10 @@ import {
   closeAllEgressConnections,
   closeEgressConnections,
   getWindowsProxyPortRange,
-  initializeAsrtSandbox,
-  isAsrtSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  initializeOsSandbox,
+  isOsSandboxActive,
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import { openInvocationProxyListener, type InvocationProxyListener } from "../egress-invocation-listener.js";
 import { openHostEgressListener } from "../egress-host-listener.js";
 import { EgressGrantStore } from "../egress-grants.js";
@@ -25,6 +25,7 @@ import { startEgressRelayService } from "../egress-relay/relay.js";
 const TOKEN = "proxy-only-invocation-token-00001";
 const DESTINATION = { host: "8.8.8.8", port: 443, network: "public" as const };
 const cleanups: Array<() => Promise<void>> = [];
+// biome-ignore lint/correctness/useHookAtTopLevel: This helper registers the module-wide temp directory fixture.
 const policyFixture = useTempDirs("proxy-stamp-floor-");
 
 beforeEach(() => {
@@ -34,7 +35,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.restoreAllMocks();
-  await resetAsrtSandbox();
+  await resetOsSandbox();
 });
 
 // A local route endpoint; destination traffic never leaves this process.
@@ -70,7 +71,7 @@ async function startTunnelUpstream(holdConnect = false) {
 }
 
 async function startRelay(upstreamRouter: ParentProxyRouter, ask: SandboxAskCallback = async () => true) {
-  await initializeAsrtSandbox({
+  await initializeOsSandbox({
     allowedDomains: [],
     windows: { externalConfinement: true, proxyPortRange: [42000, 42009] },
     upstreamRouter,
@@ -176,7 +177,7 @@ describe.skipIf(process.platform !== "win32")("proxy-only connection revocation"
     const relay = await startRelay(async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstream.port }] }));
     const tunnel = await openTunnel(relay);
 
-    await expectPromptClose(resetAsrtSandbox());
+    await expectPromptClose(resetOsSandbox());
     await expectTunnelStopped(tunnel, upstream);
     expect(closeAllEgressConnections()).toBe(0);
   });
@@ -200,7 +201,7 @@ describe.skipIf(process.platform !== "win32")("proxy-only connection revocation"
     expect(getWindowsProxyPortRange()).toEqual([42000, 42009]);
     expect(listener.port < 42000 || listener.port > 42009).toBe(true);
     const subject = { token: TOKEN, sessionId: "proxy-session", tabId: undefined, projectRoot: undefined, origin: "shell" as const };
-    const grants = new EgressGrantStore(join(process.env.AVE_HOME!, "grants.json"));
+    const grants = new EgressGrantStore(join(process.env.AVE_HOME as string, "grants.json"));
     await grants.grant("session", ["session"], subject, DESTINATION);
     grants.noteUse("session", subject, DESTINATION);
     const tunnel = await openTunnel(listener);
@@ -238,17 +239,17 @@ describe.skipIf(process.platform !== "win32")("proxy-only connection revocation"
   });
 
   it("keeps proxy-only boot and revocation on their own relay service", async () => {
-    await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => true);
-    expect(isAsrtSandboxActive()).toBe(true);
+    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => true);
+    expect(isOsSandboxActive()).toBe(true);
     expect(closeAllEgressConnections()).toBe(0);
     expect(closeEgressConnections([TOKEN], DESTINATION.host, DESTINATION.port)).toBe(0);
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     expect(closeAllEgressConnections()).toBe(0);
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
   });
 
   it("opens no route without an ask callback", async () => {
-    await initializeAsrtSandbox({ allowedDomains: ["example.com"], windows: { externalConfinement: true } });
+    await initializeOsSandbox({ allowedDomains: ["example.com"], windows: { externalConfinement: true } });
     await expect(openHostEgressListener(TOKEN)).rejects.toThrow("the service is not started");
   });
 
@@ -264,9 +265,9 @@ describe.skipIf(process.platform !== "win32")("proxy-only connection revocation"
 
   it("discards a session whose initialization fails, and its relay service", async () => {
     startEgressRelayService({ ask: async () => true });
-    await expect(initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => true))
+    await expect(initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => true))
       .rejects.toThrow("the service is already started");
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
     await expect(openHostEgressListener(TOKEN)).rejects.toThrow("the service is not started");
   });
 });

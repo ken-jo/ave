@@ -1,4 +1,4 @@
-import { isWindowsBackgroundConfinementRuntimeActive } from "./asrt-sandbox.js";
+import { isWindowsBackgroundConfinementRuntimeActive } from "./os-sandbox.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "../memory/session-search-index.js";
 import { isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
 import { windowsExtensionPlan } from "../shared/sandbox-capability-info.js";

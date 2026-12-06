@@ -37,7 +37,7 @@ vi.mock("../../permissions/mxc-holder-lifetime.js", () => ({ sealMxcHolderLifeti
 vi.mock("../../tools/shell-tools.js", () => ({
   backgroundShellManager: { disposeAllBrokerShells: vi.fn(), waitForAllBrokerCleanup: async () => [], stopAllHeldShells: async () => {}, stopAllContainedBackground: async () => {} },
 }));
-vi.mock("../../permissions/asrt-sandbox.js", () => ({ releaseAsrtSandboxForExit: () => releaseSandbox() }));
+vi.mock("../../permissions/os-sandbox.js", () => ({ releaseSandboxForExit: () => releaseSandbox() }));
 vi.mock("../host-instance-lock.js", () => ({ acquireHostInstanceLock: () => acquireHostInstanceLock() }));
 vi.mock("../../boot.js", () => ({ bootstrap: () => bootstrapHost() }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => createDesktopBootHost() }));

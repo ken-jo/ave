@@ -1,4 +1,4 @@
-import { isOfflineHolderConfinementActive } from "../../permissions/asrt-sandbox.js";
+import { isOfflineHolderConfinementActive } from "../../permissions/os-sandbox.js";
 import { MemoryMapHostError } from "./errors.js";
 
 // Local inference requires a proven offline container route.

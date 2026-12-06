@@ -487,7 +487,7 @@ const OUTPUT_SOURCE_PATHS = [
 ];
 
 it("keeps requested output modules outside filesystem and operand binding", () => {
-  const forbidden = /["'](?:node:(?:fs(?:\/promises)?|os)|[^"'\n]*\/(?:atomic-file|workspace-seed|owned-fs|asrt-sandbox|path-extraction|plugin-mcp-host|plugin-install-receipt)(?:\.js)?)["']/u;
+  const forbidden = /["'](?:node:(?:fs(?:\/promises)?|os)|[^"'\n]*\/(?:atomic-file|workspace-seed|owned-fs|os-sandbox|path-extraction|plugin-mcp-host|plugin-install-receipt)(?:\.js)?)["']/u;
   for (const path of OUTPUT_SOURCE_PATHS) {
     expect(readFileSync(new URL(path, import.meta.url), "utf8"), path).not.toMatch(forbidden);
   }

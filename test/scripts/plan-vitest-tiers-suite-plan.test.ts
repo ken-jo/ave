@@ -51,7 +51,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
 
   it("selects a tier only when its inventory contains a changed suite", () => {
     const refs = { headRef: "test/permissions", baseRef: "main" };
-    const native = "src/permissions/__tests__/asrt-mxc-egress.test.ts";
+    const native = "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts";
     const census = "src/permissions/__tests__/powershell-encoded-unicode/bash-head-first.test.ts";
     expect(suitePlan([native], PULL_REQUEST, refs).tiers()).toMatchObject({ census: false, native: true });
     expect(suitePlan([census], PULL_REQUEST, refs).tiers()).toMatchObject({ census: true, native: false });
@@ -67,7 +67,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
   it("selects the native tier for a traced dependency of a native tier suite", () => {
     // Discovery reports one native importer, so the tier comes from the traced plan rather than a must-run group.
     const source = "src/lib/confined-process-phase.ts";
-    const importer = "src/permissions/__tests__/asrt-mxc-egress.test.ts";
+    const importer = "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts";
     const { written, tiers } = suitePlan([source], PULL_REQUEST, { headRef: "fix/phase", baseRef: "main" },
       { status: 0, stdout: JSON.stringify([{ source, tests: [importer] }]) });
     expect(written.reason).toMatch(/^pull request into main; 1 changed module\(s\) reach 1 test file\(s\); /u);
@@ -111,7 +111,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
   it("trusts traced evidence only for the event that wrote it", () => {
     const source = "src/lib/confined-process-phase.ts";
     const { written, tiers } = suitePlan([source], PULL_REQUEST, { headRef: "fix/phase", baseRef: "main" },
-      { status: 0, stdout: JSON.stringify([{ source, tests: ["src/permissions/__tests__/asrt-mxc-egress.test.ts"] }]) });
+      { status: 0, stdout: JSON.stringify([{ source, tests: ["src/permissions/__tests__/os-sandbox-mxc-egress.test.ts"] }]) });
     const { tracedEvent: _, ...untraced } = written;
     for (const plan of [untraced, { ...written, tracedEvent: "push" }, { ...written, tracedEvent: "schedule" }]) {
       expect(tiers(plan)).toMatchObject({ census: true, native: true });

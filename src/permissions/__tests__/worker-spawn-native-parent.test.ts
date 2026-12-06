@@ -16,8 +16,8 @@ vi.mock("../mxc-runtime-root.js", async (original) => ({
 }));
 vi.mock("../mxc-holder-bootstrap.js", async () =>
   (await import("../../__tests__/support/mxc-supervisor.js")).mxcHolderBootstrapFixture(() => fixtureBootstrap()));
-vi.mock("../asrt-sandbox.js", async (original) => {
-  const actual = await original<typeof import("../asrt-sandbox.js")>();
+vi.mock("../os-sandbox.js", async (original) => {
+  const actual = await original<typeof import("../os-sandbox.js")>();
   const { mxcPolicyModel } = await import("../../__tests__/support/mxc-policy-rows.js");
   return {
   ...actual,

@@ -23,9 +23,9 @@ vi.mock("../../isolation/out-of-process-plugin.js", async (importOriginal) => {
     },
   };
 });
-vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../permissions/asrt-sandbox.js")>();
-  return { ...actual, isAsrtSandboxActive: () => sandbox.active };
+vi.mock("../../../permissions/os-sandbox.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../permissions/os-sandbox.js")>();
+  return { ...actual, isOsSandboxActive: () => sandbox.active };
 });
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

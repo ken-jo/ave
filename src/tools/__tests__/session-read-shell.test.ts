@@ -9,7 +9,7 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
-import { appOwnedSandboxHomeRoot, getBuiltinShellSessionReadPolicy, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, useAppOwnedSandboxTempRoot } from "../../permissions/asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, getBuiltinShellSessionReadPolicy, initializeOsSandbox, isOsSandboxActive, resetOsSandbox, useAppOwnedSandboxTempRoot } from "../../permissions/os-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import { spawnConfinedChild } from "../../permissions/confined-child.js";
 import { baseAllowedDirectories } from "../../permissions/base-allowed-directories.js";
@@ -68,7 +68,7 @@ beforeEach(() => {
   setPluginWorkerConfinementRequestedAtBoot(true);
 });
 afterEach(async () => {
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
   __resetSandboxRequestedAtBootForTest();
   __resetActiveSandboxCapabilityForTest();
   __resetContainerShellSubstrateForTest();
@@ -254,7 +254,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       expect(support).toMatchObject({ state: "available" });
       setContainerShellSubstrate("linux", support);
     }
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true }, async () => false);
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true }, async () => false);
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability(posixContainerOnlyCapability(process.platform === "linux" ? "linux" : "darwin"));
     if (process.platform === "darwin") {
@@ -283,7 +283,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const ordinary = join(cwd, "ordinary.txt"); writeFileSync(ordinary, "ordinary-child-fixture");
     if (MAC_HOLDER_ROUTE || LINUX_HOLDER_ROUTE) {
       // The shell and holder fixtures each own a relay. The shell read is settled before switching owners.
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       // macOS and Linux on their holder routes: the confined child is a holder, granted the same reads; the session floor still holds.
       const route = MAC_HOLDER_ROUTE ? provenMacHolderRoute() : await provenLinuxHolderRouteFixture();
       try {

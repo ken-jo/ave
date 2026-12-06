@@ -7,7 +7,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
@@ -38,14 +38,14 @@ describe.runIf(process.platform === "win32")("MXC PowerShell in a linked git wor
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "policy-home")]);
       establishMxcRuntimeRoot();
       establishMxcSandboxHomesParent();
-      await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
         mxc: { state: "available" }, windowsBuild: started.windowsBuild });
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
       setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
       setShellSandboxRequestedAtBoot(true);
       const context = { cwd: worktree, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
-      expect(context.hostShellExecutionPlan.mode).toBe("asrt");
+      expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
       const timeoutSeconds = TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000;
       const log = await new PowerShellTool().execute({ command: "git log -1 --format=%s", timeoutSeconds }, context);
       expect(log.metadata?.sandboxed, log.output).toBe(true);
@@ -60,7 +60,7 @@ describe.runIf(process.platform === "win32")("MXC PowerShell in a linked git wor
       expect(existsSync(join(main, ".git", "refs", "heads", "ave-container-probe"))).toBe(false);
     } finally {
       vi.restoreAllMocks();
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();

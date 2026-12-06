@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { getBuiltinShellSessionReadPolicy, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/asrt-sandbox.js";
+import { getBuiltinShellSessionReadPolicy, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/os-sandbox.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
@@ -70,7 +70,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", profile);
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
-    kind: "asrt", confidence: "verified", platform: process.platform,
+    kind: "os-sandbox", confidence: "verified", platform: process.platform,
     reason: "Controlled holder fixture",
     confines: { filesystem: true, process: true, network: true },
   });

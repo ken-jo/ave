@@ -55,7 +55,7 @@ import { userServerApproval, userServerFingerprint, userServerTrustSecretId } fr
 import {
   deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, mcpStdioStartIdentity, mcpStdioStartKey, type PendingExtensionStart,
 } from "../permissions/extension-start-consent.js";
-import { probeExtensionStart } from "../permissions/asrt-sandbox.js";
+import { probeExtensionStart } from "../permissions/os-sandbox.js";
 const log = createLogger("mcp-manager");
 
 type OAuthSessionEntry = { fingerprint: string; session: McpOAuthSession };

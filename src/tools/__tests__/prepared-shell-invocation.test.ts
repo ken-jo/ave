@@ -29,7 +29,7 @@ function fixture(command = "printf '%s\\0' \"$HOME\" \"$TMPDIR\" \"$PWD\" \"$HTT
   const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), "shell-prepared-"))); roots.push(cwd);
   const plan = buildHostShellExecutionPlan({ platform: process.platform, requestedSandbox: sandboxed,
     activeCapability: sandboxed
-      ? { kind: "asrt", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } }
+      ? { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } }
       : { kind: "none", confidence: "verified", platform: process.platform, reason: "Controlled plain fixture", confines: { filesystem: false, process: false, network: false } },
   });
   const identity = { command, executionCwd: cwd, resolvedCwd: cwd, toolUseId: "owned-invocation", plan };
@@ -47,7 +47,7 @@ it.each(["linux", "darwin", "win32"] as const)("allocates a private temporary di
   vi.spyOn(resolver, "shellPathForHostPath").mockImplementation((_, path) => path);
   vi.spyOn(resolver, "getBashCapabilities").mockReturnValue({ unicodeEscapes: true, prefixAssignmentRhs: "incoming" });
   const plan = buildHostShellExecutionPlan({ platform, requestedSandbox: true,
-    activeCapability: { kind: "asrt", confidence: "verified", platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
+    activeCapability: { kind: "os-sandbox", confidence: "verified", platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
   const identity = { command: "printf ready", executionCwd: home, resolvedCwd: home, plan };
   const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
   try {
@@ -214,7 +214,7 @@ describe.skipIf(process.platform === "win32")("prepared shell facts and resource
     vi.spyOn(resolver, "getBashCapabilities").mockImplementation((...args) => { const result = original(...args); controller.abort(); return result; });
     const cwd = process.cwd();
     const plan = buildHostShellExecutionPlan({ platform: process.platform, requestedSandbox: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
     expect(() => prepareShellInvocation({ command: "printf ready", executionCwd: cwd, resolvedCwd: cwd, plan }, controller.signal)).toThrow();
     expect(create).toHaveBeenCalledOnce(); expect(existsSync(create.mock.results[0]!.value.path)).toBe(false);
   });
@@ -225,7 +225,7 @@ describe.skipIf(process.platform === "win32")("prepared shell facts and resource
     const capabilities = vi.spyOn(resolver, "getBashCapabilities");
     const cwd = process.cwd();
     const plan = buildHostShellExecutionPlan({ platform: process.platform, requestedSandbox: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } } });
     expect(() => prepareShellInvocation({ command: "printf ready", executionCwd: cwd, resolvedCwd: cwd, plan }))
       .toThrow(expect.objectContaining({ code: "sandbox-home-unavailable", message: t("sandboxPolicy.homesUnavailable") }));
     expect(create).toHaveBeenCalledOnce();

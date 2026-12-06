@@ -16,7 +16,7 @@ const INTEGRITY: PluginIntegrityEvidence = {
   installSource: "marketplace", signerKeyId: "fixture-signer", artifactSha256: "a".repeat(64), rung: null, sourceOrigin: null,
 };
 const CAPABILITY: SandboxCapability = {
-  kind: "asrt", confidence: "verified", platform: process.platform, reason: "verified child confinement",
+  kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "verified child confinement",
   confines: { filesystem: true, process: true, network: false },
 };
 

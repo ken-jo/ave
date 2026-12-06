@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { sessionStorePath } from "../../shared/session-store-path.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
-import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor } from "../asrt-sandbox.js";
+import { getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor } from "../os-sandbox.js";
 import { buildSeatbeltShellRequest } from "../mxc-macos.js";
 import { buildSeatbeltSandboxWritePolicy } from "../sandbox-write-policy.js";
 import { posixPolicyLookups, rankPosixContainerRows, type PosixPolicyLookups } from "../mxc-posix.js";

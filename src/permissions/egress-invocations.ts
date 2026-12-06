@@ -53,7 +53,7 @@ export interface EgressInvocationOptions {
 }
 
 export interface EgressInvocation {
-  // The value passed to ASRT as `commandId`.
+  // The value passed to the sandbox runtime as `commandId`.
   readonly token: string;
   readonly owner: EgressInvocationOwner;
   // The process group the invocation's process leads (its pid, for a child spawned in its own session or group). Passed to the sandbox when the token is released, so an ended invocation's listener port is not handed back while anything that process started is still running. Call it once the process has started; a non-positive or non-integer pid is a bug.
@@ -140,7 +140,7 @@ export function onEgressInvocationReleased(listener: (token: string, release: Eg
   return () => releaseListeners.delete(listener);
 }
 
-// The attribution key a violation's `encodedCommand` carries. ASRT encodes the key as plain base64 of its first 100 characters (`encodeSandboxedCommand`), so a 32-character token decodes back to itself. The bytes come over a carrier the sandboxed process can write (the proxy username), so the result is only ever used as a lookup key, never displayed or stored.
+// The attribution key a violation's `encodedCommand` carries. The sandbox runtime encodes the key as plain base64 of its first 100 characters (`encodeSandboxedCommand`), so a 32-character token decodes back to itself. The bytes come over a carrier the sandboxed process can write (the proxy username), so the result is only ever used as a lookup key, never displayed or stored.
 export function decodeEgressAttributionKey(encodedCommand: string): string {
   return Buffer.from(encodedCommand, "base64").toString("utf8");
 }

@@ -19,8 +19,8 @@ vi.mock("node:fs", async (importOriginal) => {
     }) as typeof fs.lstatSync,
   };
 });
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../os-sandbox.js")>(),
   aveHomeReadBoundaryRoots: () => [join(roots.base, "ave-home")],
   appOwnedSandboxPrivateRoots: () => [join(roots.base, "sandbox-private")],
 }));

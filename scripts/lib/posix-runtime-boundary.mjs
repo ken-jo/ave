@@ -94,7 +94,7 @@ export function posixRuntimeBoundaryViolations(file, source) {
       const value = isPropertyAssignment(node) ? node.initializer
         : node.type && isLiteralTypeNode(node.type) ? node.type.literal : undefined;
       if ((node.name.text === "lane" && value?.text === "agent")
-        || (node.name.text === "substrate" && value?.text === "asrt")) {
+        || (node.name.text === "substrate" && value?.text === "os-sandbox")) {
         violations.push(`${file}: retired terminal property ${text(node)}`);
       }
     }

@@ -1,6 +1,6 @@
 import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
 import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
-import { assertForcedPosixExtensionStartAllowed, isOfflineHolderConfinementActive } from "./asrt-sandbox.js";
+import { assertForcedPosixExtensionStartAllowed, isOfflineHolderConfinementActive } from "./os-sandbox.js";
 import { assertEgressRelayServiceStarted } from "./egress-relay/relay.js";
 import { provenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";

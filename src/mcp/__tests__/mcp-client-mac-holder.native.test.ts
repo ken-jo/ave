@@ -52,7 +52,7 @@ describe.runIf(MAC_HOLDER_ROUTE)("an MCP stdio server on macOS's holder route (n
     mkdirSync(join(root, "ave-home", "secrets"), { recursive: true, mode: 0o700 });
     route = provenMacHolderRoute();
     setPluginWorkerConfinementRequestedAtBoot(true);
-    setActiveSandboxCapability({ kind: "asrt", platform: "darwin", confidence: "verified", reason: "test",
+    setActiveSandboxCapability({ kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "test",
       confines: { filesystem: true, network: true, process: true } });
     __resetWrappedMcpServersForTest();
   });

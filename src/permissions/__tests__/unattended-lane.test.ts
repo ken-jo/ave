@@ -79,7 +79,7 @@ describe("unattended permission decisions", () => {
   it("denies a conversation host plan even when the scheduled envelope names the command", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox: true, conversationRoute: "host",
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "Fixture confinement",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "Fixture confinement",
         confines: { filesystem: true, process: true, network: true } },
     });
     expect(plan.fallbackReason).toBe("disabled-for-conversation");

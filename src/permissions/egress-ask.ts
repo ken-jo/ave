@@ -12,7 +12,6 @@ import {
   refreshApprovalPersistence,
 } from "./approval-persistence-guard.js";
 import { NO_APPROVER_MESSAGE } from "./decision-pipeline.js";
-// The sandbox runtime package type stays here on purpose: this callback is still handed to the package's proxy. It goes when the package dependency goes.
 import type { SandboxAskCallback } from "./sandbox-config-types.js";
 import { matchesDomainPatternWithPort } from "./egress-relay/domain-pattern.js";
 import type { SandboxEgressDecisionAuditEntry, EgressDecisionBasis } from "./egress-observation.js";
@@ -105,7 +104,7 @@ export interface EgressAskDeps {
   readonly ownerOf: (token: string) => EgressInvocationOwner | undefined;
   // The abort signal the token was opened with (`egressInvocationAbortSignal`).
   readonly abortSignalOf: (token: string) => AbortSignal | undefined;
-  // The hosts a worker may reach: its extension's declared domains plus the model endpoints the host configured, as ASRT-style patterns (`d`, `*.d`, optionally `:port`). `undefined` pluginId is a worker no extension owns.
+  // The hosts a worker may reach: its extension's declared domains plus the model endpoints the host configured, as sandbox-style patterns (`d`, `*.d`, optionally `:port`). `undefined` pluginId is a worker no extension owns.
   readonly workerAllowedDomains: (pluginId: string | undefined) => readonly string[];
   readonly grants: EgressGrantStore;
   // Every actual shell connection re-enters the common pipeline before any standing host grant can authorize it.
@@ -208,7 +207,7 @@ type AskAnswer =
   | { readonly allow: true; readonly scope: EgressGrantScope; readonly scopes: readonly EgressGrantScope[]; readonly oneConnection?: true; readonly policyEpoch?: string; readonly approvalIdentity?: string }
   | { readonly allow: false; readonly decision: Decision; readonly settledRefusal?: true };
 
-// Whether `host:port` matches one allowlist entry, by ASRT's own `allowedDomains` matcher (`d` exactly, `*.d` strictly under `d`, `*` anything, an optional `:port` suffix), so a worker reaches exactly what the shared allowlist let it reach before the lists were split per extension.
+// Whether `host:port` matches one allowlist entry, by the sandbox runtime's own `allowedDomains` matcher (`d` exactly, `*.d` strictly under `d`, `*` anything, an optional `:port` suffix), so a worker reaches exactly what the shared allowlist let it reach before the lists were split per extension.
 // Not the relay's RelayAllowEntry: that one requires a port and has no bare `*`, so one grammar for both would widen or narrow extension allowlists.
 export function egressAllowlistMatches(entries: readonly string[], destination: EgressDestination): boolean {
   return entries.some((entry) =>
@@ -443,7 +442,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
       // Nothing is resolved yet: the class the name alone says (an address literal, localhost, a local-network name; any other name is public until the resolved phase says otherwise).
       network = egressDestinationNetwork(canonicalHost);
     } else if (phase === "resolved") {
-      // ASRT resolved the destination once and will dial exactly these addresses, so a name is judged by what it resolved to as well. Read as unknown: a JavaScript caller is not bound by the declared type.
+      // The sandbox runtime resolved the destination once and will dial exactly these addresses, so a name is judged by what it resolved to as well. Read as unknown: a JavaScript caller is not bound by the declared type.
       const raw = context as { addresses?: unknown; resolution?: unknown };
       const addresses: unknown = raw.addresses;
       const resolution: unknown = raw.resolution;

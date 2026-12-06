@@ -36,8 +36,8 @@ vi.mock("node:fs", async importOriginal => {
     },
   };
 });
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../os-sandbox.js")>(),
   getDefaultSensitiveReadDenyPaths: () => [join(paths.home, ".ssh")],
   aveHomeReadBoundaryRoots: () => [join(paths.home, ".ave")],
   appOwnedSandboxPrivateRoots: () => [],
@@ -210,7 +210,7 @@ describe.runIf(process.platform !== "win32")("Linux socket namespace", () => {
     expect(existsSync(namespace)).toBe(false);
     expect(first.linuxPrivateSocketRoots()).toEqual([namespace]);
     expect(second.linuxPrivateSocketRoots()).toEqual([namespace]);
-    const actual = await vi.importActual<typeof import("../asrt-sandbox.js")>("../asrt-sandbox.js");
+    const actual = await vi.importActual<typeof import("../os-sandbox.js")>("../os-sandbox.js");
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     expect(actual.appOwnedSandboxPrivateRoots()).toContain(namespace);
     vi.restoreAllMocks();

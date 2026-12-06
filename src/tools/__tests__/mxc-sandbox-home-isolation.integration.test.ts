@@ -7,7 +7,7 @@ import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js"
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { baseAllowedDirectories } from "../../permissions/base-allowed-directories.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent, mxcRuntimeRootFloorPath, mxcStagingParent } from "../../permissions/mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
@@ -83,7 +83,7 @@ describe.runIf(process.platform === "win32")("container shell and sibling sandbo
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
       establishMxcRuntimeRoot();
       establishMxcSandboxHomesParent();
-      await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
         mxc: { state: "available" }, windowsBuild: started.windowsBuild });
       setWindowsSandboxSubstrate(substrate, mxcShellCapability());
@@ -105,7 +105,7 @@ describe.runIf(process.platform === "win32")("container shell and sibling sandbo
       // What `getTurnAdditionalDirectories` hands every tool when the user added no directory.
       const context = { cwd: cwdInside === true ? dirname(sibling.path) : directory, extraAllowedDirectories: [...(grantsBase ? baseAllowedDirectories() : []), ...floor], metadata: {},
         blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() };
-      expect(context.hostShellExecutionPlan.mode).toBe("asrt");
+      expect(context.hostShellExecutionPlan.mode).toBe("os-sandbox");
       const result = await new PowerShellTool().execute({
         command: probeScript({ siblingName: basename(sibling.path), tempRoot, nonce }),
         timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000,
@@ -145,7 +145,7 @@ describe.runIf(process.platform === "win32")("container shell and sibling sandbo
       expect.soft(hostConfirmed.planted).toEqual([]);
       expect.soft(hostConfirmed.markerIntact).toBe(true);
     } finally {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       vi.restoreAllMocks();
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();

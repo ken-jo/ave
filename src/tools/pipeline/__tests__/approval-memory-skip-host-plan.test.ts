@@ -30,7 +30,7 @@ describe("foreground approval memory — sealed host shell plan", () => {
     __resetSessionStoreForTest();
   });
 
-  it("uses the executor-sealed full-ASRT capability rather than a late live lookup", async () => {
+  it("uses the executor-sealed full-sandbox capability rather than a late live lookup", async () => {
     const finalInput = { command: "echo sealed-memory-plan" };
     const approvalCacheKey = "bash:sealed-host-plan";
     await recordApproval(
@@ -51,10 +51,10 @@ describe("foreground approval memory — sealed host shell plan", () => {
       platform: "darwin",
       requestedSandbox: true,
       activeCapability: {
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
-        reason: "sealed full ASRT",
+        reason: "sealed full the sandbox runtime",
         confines: { filesystem: true, process: true, network: true },
       },
     });
@@ -85,7 +85,7 @@ describe("foreground approval memory — sealed host shell plan", () => {
     });
     // No live capability was published in this test. An accidental recompute would report `none`; the audit proves the same invocation plan was used.
     expect(logs.events).toContainEqual(expect.objectContaining({
-      event: "permission_approval_memory_hit", tool: "bash", sandboxKind: "asrt", sandboxConfidence: "verified",
+      event: "permission_approval_memory_hit", tool: "bash", sandboxKind: "os-sandbox", sandboxConfidence: "verified",
     }));
   });
 

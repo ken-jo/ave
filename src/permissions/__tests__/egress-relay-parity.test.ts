@@ -8,7 +8,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as relayDestination from "../egress-relay/destination.js";
-import type { AsrtViolationRecord } from "../asrt-sandbox.js";
+import type { SandboxViolationRecord } from "../os-sandbox.js";
 import { startEgressDenyMonitor } from "../egress-deny-monitor.js";
 import { openInvocationProxyListener, type InvocationProxyAdmission } from "../egress-invocation-listener.js";
 import { openEgressInvocation, releaseEgressInvocation } from "../egress-invocations.js";
@@ -84,7 +84,7 @@ const next = {
   },
   closeConnections: closeEgressRelayConnections,
   closeAll: closeAllEgressRelayConnections,
-  subscribe: async (listener: (violations: readonly AsrtViolationRecord[]) => void) => subscribeEgressRelayViolations(listener),
+  subscribe: async (listener: (violations: readonly SandboxViolationRecord[]) => void) => subscribeEgressRelayViolations(listener),
   stop: stopEgressRelayService,
 };
 
@@ -545,7 +545,7 @@ describe("egress relay parity", () => {
     await start({ ask: async () => ({ allow: false, reason: "no" }), resolve: resolverFor({}) });
     const token = newToken();
     const relay = await open(token);
-    const records: AsrtViolationRecord[] = [];
+    const records: SandboxViolationRecord[] = [];
     cleanups.push(await next.subscribe((violations) => { records.splice(0, records.length, ...violations); }));
 
     await refused(relay, "denied.example:443");

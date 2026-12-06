@@ -9,7 +9,7 @@ import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as policyHome from "../../shared/policy-home.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { createShellNetworkPermissionEvaluator } from "../egress-approval.js";
 import { createEgressAskCallback, EGRESS_DENY_REASONS, type EgressApprovalRequester } from "../egress-ask.js";
 import { EgressGrantStore } from "../egress-grants.js";
@@ -161,7 +161,7 @@ describe.skipIf(process.platform !== "win32")("contained shell egress identity",
       audit: () => {},
     });
     resolved.addresses = [{ address: PUBLIC_ADDRESS, family: 4 }];
-    await initializeAsrtSandbox({
+    await initializeOsSandbox({
       allowedDomains: [],
       strictAllowlist: false,
       windows: { externalConfinement: true, proxyPortRange: [42120, 42129] },
@@ -184,7 +184,7 @@ describe.skipIf(process.platform !== "win32")("contained shell egress identity",
     for (const socket of sockets) socket.destroy();
     sockets.clear();
     for (const cleanup of cleanups.splice(0).reverse()) await step(cleanup);
-    await step(resetAsrtSandbox);
+    await step(resetOsSandbox);
     await step(__resetActiveSandboxCapabilityForTest);
     await step(__resetSandboxRequestedAtBootForTest);
     await step(__resetWindowsSandboxSubstrateForTest);
@@ -456,13 +456,13 @@ describe.skipIf(process.platform !== "win32")("contained shell egress identity",
       return close.call(this, callback);
     });
     try {
-      await expect(resetAsrtSandbox()).rejects.toEqual(new Error("relay unbind failed"));
+      await expect(resetOsSandbox()).rejects.toEqual(new Error("relay unbind failed"));
       await expect(hostListener.openHostEgressListener(openInvocation(invocation.owner).token)).rejects.toThrow("the service is not started");
       expect(await probePort(relay.port, sockets)).toBe("dropped");
     } finally {
       closeSpy.mockRestore();
     }
-    await expect(resetAsrtSandbox()).resolves.toBeUndefined();
+    await expect(resetOsSandbox()).resolves.toBeUndefined();
     expect(await probePort(relay.port, sockets)).toBe("refused");
   });
 });

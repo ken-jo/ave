@@ -120,9 +120,6 @@ describe("the Ave home guard in a production bundle", () => {
       logLevel: "silent",
     });
     const inputs = Object.keys(result.metafile!.inputs);
-    expect(inputs).not.toContain("src/permissions/asrt-sandbox.ts");
-    expect(inputs.filter((path) => path.includes("sandbox-runtime"))).toEqual([]);
-    const imports = Object.values(result.metafile!.outputs).flatMap((output) => output.imports);
-    expect(imports.filter((entry) => /sandbox-runtime|srt-win/.test(entry.path))).toEqual([]);
+    expect(inputs).not.toContain("src/permissions/os-sandbox.ts");
   });
 });

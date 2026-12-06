@@ -4,7 +4,7 @@ import { delimiter, join, sep } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
-import * as shellReadPolicy from "../asrt-sandbox.js";
+import * as shellReadPolicy from "../os-sandbox.js";
 import { liveSandboxProcessHomes } from "../sandbox-home-registry.js";
 import * as shellWritePolicy from "../sandbox-write-jail.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";

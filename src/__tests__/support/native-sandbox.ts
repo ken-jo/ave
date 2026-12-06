@@ -4,7 +4,7 @@ import { cleanupTmpDir } from "./tmp-dir-teardown.js";
 import { tmpdir } from "node:os";
 import { afterAll, afterEach } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
-import { initializeAsrtSandbox, isAsrtSandboxActive } from "../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, isOsSandboxActive } from "../../permissions/os-sandbox.js";
 import { buildNativeShellSupervisor } from "./mxc-shell-supervisor-native.js";
 import { registerSourceHostResources } from "./source-host-resources.js";
 
@@ -46,10 +46,10 @@ export function shouldSkipNativeSandboxTests(
 
 /** A native case cannot report success after an unavailable-runtime early return. */
 export async function initializeRequiredSandbox(
-  ...args: Parameters<typeof initializeAsrtSandbox>
+  ...args: Parameters<typeof initializeOsSandbox>
 ): Promise<void> {
-  await initializeAsrtSandbox(...args);
-  if (!isAsrtSandboxActive()) throw new Error("Native sandbox enforcement is required");
+  await initializeOsSandbox(...args);
+  if (!isOsSandboxActive()) throw new Error("Native sandbox enforcement is required");
 }
 
 /** Establish the same measured POSIX shell route the boot gate consumes. */
@@ -75,7 +75,7 @@ export async function detectNativePosixShellSupport() {
   return { platform, support };
 }
 
-export async function initializeRequiredPosixShell(...args: Parameters<typeof initializeAsrtSandbox>): Promise<void> {
+export async function initializeRequiredPosixShell(...args: Parameters<typeof initializeOsSandbox>): Promise<void> {
   const { platform, support } = await detectNativePosixShellSupport();
   if (support.state !== "available") throw new Error(`Native shell detector refused the route: ${JSON.stringify(support)}`);
   const [settings, ask, monitor, signal] = args;
@@ -101,7 +101,7 @@ export async function runNativePosixShell(input: {
   const { createContainedShellLifecycle } = await import("../../tools/contained-shell-lifecycle.js");
   const { openEgressInvocation } = await import("../../permissions/egress-invocations.js");
   const { createSandboxProcessHome } = await import("../../permissions/sandbox-process-home.js");
-  const { getBuiltinShellReadPolicy, annotateWithSandboxViolations } = await import("../../permissions/asrt-sandbox.js");
+  const { getBuiltinShellReadPolicy, annotateWithSandboxViolations } = await import("../../permissions/os-sandbox.js");
   const { getPolicyHome } = await import("../../shared/policy-home.js");
   const { TOOL_TIMEOUT_POLICY } = await import("../../shared/tool-timeout-policy.js");
   const { prepareMxcPosixShellLaunch } = await import("../../tools/mxc-posix-shell-launch.js");

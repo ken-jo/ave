@@ -62,7 +62,7 @@ export function prepareShellInvocation(identity: ShellInvocationIdentity, signal
   const hostHome = getPolicyHome(safe);
   let home: SandboxProcessHome | undefined;
   try {
-    if (identity.plan.mode === "asrt") {
+    if (identity.plan.mode === "os-sandbox") {
       home = createSandboxProcessHome();
       // The profile may already own a temp root. Atomically create our own directory rather than trusting any existing entry at a fixed name.
       const temporary = mkdtempSync(join(home.path, "shell-tmp-"));

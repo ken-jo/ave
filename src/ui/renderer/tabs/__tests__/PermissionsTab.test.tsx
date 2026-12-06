@@ -111,8 +111,8 @@ function installApi(
         enabled: false,
         available: true,
         kind: "full" as const,
-        reason: "ASRT (bwrap) confines filesystem, process, and network egress when enabled",
-        potentialReason: "ASRT (bwrap) confines filesystem, process, and network egress when enabled",
+        reason: "the sandbox runtime (bwrap) confines filesystem, process, and network egress when enabled",
+        potentialReason: "the sandbox runtime (bwrap) confines filesystem, process, and network egress when enabled",
         runtime: {
           available: false,
           kind: "none" as const,
@@ -1121,7 +1121,7 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
       reason: "summary",
       potentialReason: "platform can confine",
       runtime: { available: false, kind: "none" as const, reason: "shell sandbox not requested at boot" },
-      workerRuntime: { available: true, kind: "full" as const, reason: "ASRT (Seatbelt) active" },
+      workerRuntime: { available: true, kind: "full" as const, reason: "the sandbox runtime (Seatbelt) active" },
       confines: { filesystem: true, process: true, network: true },
     });
 
@@ -1186,7 +1186,7 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
       runtime: {
         available: true,
         kind: "full" as const,
-        reason: "ASRT runtime registered at startup",
+        reason: "sandbox runtime registered at startup",
       },
       confines: { filesystem: true, process: true, network: true },
     });
@@ -1308,7 +1308,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     return { ave, updateSettings: api.updateSettings! };
   }
 
-  it("shows MXC shells, the Bash note and unconfined extensions when ASRT runs only as the containers' proxy", async () => {
+  it("shows MXC shells, the Bash note and unconfined extensions when the sandbox runtime runs only as the containers' proxy", async () => {
     const { ave } = installApiWithWindows();
     ave.permission.sandboxCapability.mockResolvedValueOnce({
       platform: "win32", enabled: true, available: true, kind: "partial", reason: "r", potentialReason: "r",
@@ -1365,7 +1365,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
 
   it("explains an AVE_HOME privacy degrade with available-but-unused MXC on the Permissions tab (native peer snapshot)", async () => {
     // The exact snapshot a Windows peer recorded: AVE_HOME on another drive keeps inherited principals, the gate degrades before
-    // ASRT starts, the MXC start probe still reports available, and no shell or extension uses a sandbox this session.
+    // The sandbox runtime starts, the MXC start probe still reports available, and no shell or extension uses a sandbox this session.
     const homePrivacyError = {
       path: "D:/ave-home", category: "extra-principals" as const,
       extraPrincipals: [{ sid: "S-1-5-11", account: "NT AUTHORITY\\Authenticated Users" }, { sid: "S-1-5-32-545" }],
@@ -1618,7 +1618,7 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
       expect(extensions().textContent).toBe(readiness === "checking"
         ? t("permissionsTab.osSandboxWindowsExtensionsChecking")
         : t("permissionsTab.osSandboxWindowsExtensionsRejected", { reason: t(reason === "request-rejected" ? "permissionsTab.osSandboxWindowsMxcReasonRequestRejected" : "permissionsTab.osSandboxWindowsExtensionReasonAncestorAlreadyAdmitted") }));
-      // The pre-row-6 copy said "not confined: srt-win is not ready", which is false for a refusing plan.
+      // The pre-row-6 copy said the extension account was not ready, which is false for a refusing plan.
       expect(extensions().textContent).not.toBe(t("permissionsTab.osSandboxWindowsExtensionsNone"));
       expect(extensions().textContent).not.toMatch(/not confined/u);
       expect(screen.queryByTestId("os-sandbox-windows-extension-disclosure")).toBeNull();

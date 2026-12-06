@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { getDefaultSensitiveWriteDenyPaths, getProtectedReadDenyFloor, initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyPaths, getProtectedReadDenyFloor, initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
@@ -28,7 +28,7 @@ describe.runIf(process.platform === "win32")("native pipe policy lifetime", () =
     let launch: Awaited<ReturnType<typeof prepareOwnedMxcShellLaunch>> | undefined;
     let egress: ReturnType<typeof openEgressInvocation> | undefined;
     try {
-      await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
         context: { sessionId: undefined, workspaceRoot: directory, approvalSurface: "unavailable" } });
       const executable = resolveTrustedPowerShellExecutable()!.executable;
@@ -57,7 +57,7 @@ describe.runIf(process.platform === "win32")("native pipe policy lifetime", () =
     } finally {
       await launch?.release();
       egress?.release();
-      await resetAsrtSandbox();
+      await resetOsSandbox();
       vi.restoreAllMocks();
       rmSync(directory, { recursive: true, force: true });
     }

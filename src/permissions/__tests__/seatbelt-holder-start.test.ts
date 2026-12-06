@@ -14,7 +14,7 @@ import {
 } from "../seatbelt-holder-launch.js";
 import { posixPolicyLookups } from "../mxc-posix.js";
 
-vi.mock("../asrt-sandbox.js", () => ({
+vi.mock("../os-sandbox.js", () => ({
   seatbeltHolderFloorRows: () => [],
   getDefaultSensitiveWriteDenyEntries: () => [],
   runWithSandboxWritePreflight: (_signal: unknown, run: () => unknown) => run(),

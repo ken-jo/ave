@@ -81,7 +81,7 @@ const state = vi.hoisted(() => ({
   // own name; undefined stands for a HOME never issued.
   liveHome: vi.fn((issued: { readonly home: string } | undefined): string | undefined => issued?.home),
   // Each backend's declared state: by default the runtime root alone.
-  declared: vi.fn((): { path: string; stateClass: "helper-ledger" | "container-runtime" }[] =>
+  declared: vi.fn((): { path: string; stateClass: "container-runtime" }[] =>
     [{ path: "C:\\ave-cache\\mxc-runtime", stateClass: "container-runtime" }]),
 }));
 vi.mock("../mxc-runtime-root.js", async (original) => ({
@@ -98,8 +98,8 @@ vi.mock("../sandbox-home-registry.js", async (original) => ({
   issuedContainerHome: (home: string | undefined) => home === undefined ? undefined : { home },
   heldIssuedContainerHome: (issued: { readonly home: string } | undefined) => state.liveHome(issued),
 }));
-vi.mock("../asrt-sandbox.js", async (original) => ({
-  ...await original<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (original) => ({
+  ...await original<typeof import("../os-sandbox.js")>(),
   assertExtensionStartAllowed: () => state.allowed(),
   admitMxcExtensionFilesystem: (...args: unknown[]) => ({ configuredWriteDenies: [], ...state.admit(...args) }),
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
@@ -1547,8 +1547,8 @@ describe("the HOME a confined child writes", () => {
   const staged = (): MxcConfinedChildSpec => ({ ...spec(), cwd: WORK, home: HOME, temp: `${STAGING}\\temp`,
     allowWrite: [WORK, STAGING], stagingRoot: STAGING,
     filesystemOwnership: { readRoots: [], writeRoots: [WORK, STAGING], hostStorageRoots: [] } });
-  const withLedger = (ledger: string) => [{ path: RUNTIME_ROOT, stateClass: "container-runtime" as const },
-    { path: ledger, stateClass: "helper-ledger" as const }];
+  const withNested = (nested: string) => [{ path: RUNTIME_ROOT, stateClass: "container-runtime" as const },
+    { path: nested, stateClass: "container-runtime" as const }];
   afterEach(() => {
     state.declared.mockReset();
     state.declared.mockReturnValue([{ path: RUNTIME_ROOT, stateClass: "container-runtime" }]);
@@ -1566,11 +1566,10 @@ describe("the HOME a confined child writes", () => {
   it.each([
     ["holds", `${HOME}\\AppData\\Local\\sandbox-runtime`],
     ["is", HOME],
-    ["lies inside", STAGING],
-  ])("refuses a HOME that %s other declared state, before admission, egress or the native spawn", async (_case, ledger) => {
-    state.declared.mockReturnValue(withLedger(ledger));
+  ])("refuses a HOME that %s other declared state, before admission, egress or the native spawn", async (_case, nested) => {
+    state.declared.mockReturnValue(withNested(nested));
     const before = liveEgressInvocationCount();
-    await expect(spawnMxcConfinedChild(staged())).rejects.toMatchObject({ code: "confinement-state-write-grant", path: HOME, reason: "helper-ledger" });
+    await expect(spawnMxcConfinedChild(staged())).rejects.toMatchObject({ code: "confinement-state-write-grant", path: HOME, reason: "container-runtime" });
     expect(state.admit).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
     expect(liveEgressInvocationCount()).toBe(before);
@@ -1579,12 +1578,12 @@ describe("the HOME a confined child writes", () => {
   it("checks the HOME again before the native spawn", async () => {
     admitWrites(WORK, STAGING);
     state.lease.mockImplementationOnce(async () => {
-      state.declared.mockReturnValue(withLedger(`${HOME}\\AppData`));
+      state.declared.mockReturnValue(withNested(`${HOME}\\AppData`));
       return { url: "http://127.0.0.1:43210", port: 43210, close: state.close };
     });
     const native = vi.fn();
     state.spawn.mockImplementationOnce(async (_request, options) => { options.beforeSpawn(); native(); });
-    await expect(spawnMxcConfinedChild(staged())).rejects.toMatchObject({ code: "confinement-state-write-grant", path: HOME, reason: "helper-ledger" });
+    await expect(spawnMxcConfinedChild(staged())).rejects.toMatchObject({ code: "confinement-state-write-grant", path: HOME, reason: "container-runtime" });
     expect(native).not.toHaveBeenCalled();
   });
 

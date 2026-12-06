@@ -2568,8 +2568,8 @@
     "test/smoke/live-model.smoke.test.ts": 8
   },
   "native": {
-    "src/permissions/__tests__/asrt-mxc-egress.test.ts": 8125,
-    "src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts": 6493,
+    "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts": 8125,
+    "src/permissions/__tests__/os-sandbox-mxc-proxy.test.ts": 6493,
     "src/permissions/__tests__/mxc-extension-native.integration.test.ts": 93,
     "src/permissions/__tests__/mxc-runtime-root-floor.test.ts": 932,
     "src/plugins/isolation/__tests__/confined-plugin-child.test.ts": 39971,

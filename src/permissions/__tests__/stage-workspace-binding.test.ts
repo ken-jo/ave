@@ -8,7 +8,7 @@ import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../.
 import { aveHome } from "../../shared/ave-home.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../../tools/file-tools.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
-import { aveHomeReadBoundaryCovering, getBuiltinShellReadPolicy } from "../asrt-sandbox.js";
+import { aveHomeReadBoundaryCovering, getBuiltinShellReadPolicy } from "../os-sandbox.js";
 import { decidePermission } from "../decision-pipeline.js";
 import { PermissionManager } from "../permission-manager.js";
 import { bindStageWorkspace, boundStageWorkspace, createStageWorkspacesMatcher, isBoundStageWorkspacePath, isOwnStageWorkspacePath, unbindStageWorkspace } from "../stage-workspace-binding.js";

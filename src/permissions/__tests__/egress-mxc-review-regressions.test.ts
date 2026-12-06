@@ -14,9 +14,9 @@ import {
   closeAllEgressConnections,
   closeEgressConnections,
   DEFAULT_WINDOWS_PROXY_PORT_RANGE,
-  initializeAsrtSandbox,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  initializeOsSandbox,
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
 import { openHostEgressListener } from "../egress-host-listener.js";
 import { EgressGrantStore, egressGrantScopesFor } from "../egress-grants.js";
@@ -45,7 +45,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   sockets.splice(0).forEach((socket) => socket.destroy());
   await Promise.all(listeners.splice(0).map((listener) => listener.close()));
-  await resetAsrtSandbox();
+  await resetOsSandbox();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
@@ -182,7 +182,7 @@ async function lane(token: string, kind: LaneKind) {
 }
 
 async function initialize(upstreamRouter: ParentProxyRouter, callback: SandboxAskCallback = async () => true) {
-  await initializeAsrtSandbox({
+  await initializeOsSandbox({
     allowedDomains: [], strictAllowlist: false,
     windows: { externalConfinement: true }, upstreamRouter,
   }, callback);

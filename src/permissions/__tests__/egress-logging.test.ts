@@ -12,7 +12,7 @@ it.each(["network-outbound", "http-request", "socks-tunnel"] as const)(
     watchPermissionEvents(observed);
     await emitSandboxAudit(buildSandboxEgressDenyAuditEntry({
       timestamp: new Date(),
-      sandbox: { kind: "asrt", confidence: "verified" },
+      sandbox: { kind: "os-sandbox", confidence: "verified" },
       invocation: { kind: "unattributed" },
       deny: {
         action, host: "example.test", port: 123, method: "GET",
@@ -20,7 +20,7 @@ it.each(["network-outbound", "http-request", "socks-tunnel"] as const)(
       },
     }));
     expect(observed).toHaveBeenCalledExactlyOnceWith({
-      event: "sandbox_egress_denied", sandboxKind: "asrt", attribution: "unattributed", action,
+      event: "sandbox_egress_denied", sandboxKind: "os-sandbox", attribution: "unattributed", action,
     });
   },
 );

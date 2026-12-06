@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../../../permissions/os-sandbox.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/support/mac-holder-route.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -61,7 +61,7 @@ afterEach(async () => {
   child?.link.terminate("test cleanup");
   await child?.waitForExit();
   await route?.release();
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
   __resetSandboxRequestedAtBootForTest();
   vi.unstubAllEnvs();
   if (root) rmSync(root, { recursive: true, force: true });
@@ -116,7 +116,7 @@ describe("real sandbox ceiling withdrawal", () => {
           fs.writeSync(fd, "ready\\n");
           setInterval(() => fs.writeSync(fd, "tick\\n"), 20);
         `);
-        await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+        await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
         setPluginWorkerConfinementRequestedAtBoot(true);
         route = MAC_HOLDER_ROUTE ? provenMacHolderRoute() : await provenLinuxHolderRouteFixture();
         const subject = new RunningSandboxRuntime({

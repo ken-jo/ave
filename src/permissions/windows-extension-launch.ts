@@ -14,7 +14,7 @@ import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
 import { isMxcHostLimitation, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessContractError, MxcWritableDenyAncestorError, WindowsExtensionDefinitionChangedError, type MxcHostLimitation, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
-import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./asrt-sandbox.js";
+import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./os-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";

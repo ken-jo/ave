@@ -9,10 +9,10 @@ import {
 import type { SandboxCapability } from "../sandbox-capability.js";
 
 const STRONG_CAP: SandboxCapability = {
-  kind: "asrt",
+  kind: "os-sandbox",
   confidence: "verified",
   platform: "linux",
-  reason: "ASRT (bwrap) detected",
+  reason: "the sandbox runtime (bwrap) detected",
 };
 
 const WEAK_CAP: SandboxCapability = {

@@ -42,7 +42,7 @@ import {
   type AudioCaptureRequest,
 } from "../public-contract.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
-import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/asrt-sandbox.js";
+import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/os-sandbox.js";
 import { WorkerTransportUnsupportedError } from "../../permissions/mxc-extension-errors.js";
 import { WorkerControlFailedError } from "../../permissions/worker-stdio-control.js";
 import { WorkerAlreadyRunningError } from "../../permissions/worker-spawn.js";

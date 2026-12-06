@@ -18,7 +18,7 @@ vi.mock('../local-runtime.js', async importOriginal => ({
   assertLocalEmbeddingRuntime: state.assertReady,
   refreshLocalInferenceAdmission: async () => ({}),
 }));
-vi.mock('../../../permissions/asrt-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => true }));
+vi.mock('../../../permissions/os-sandbox.js', () => ({ isOfflineHolderConfinementActive: () => true }));
 vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({
   spawnLinuxOfflineHolder: state.offlineSpawn,
   spawnSeatbeltOfflineHolder: state.offlineSpawn,

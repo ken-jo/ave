@@ -61,7 +61,7 @@ vi.mock("../../permissions/seatbelt-holder-boot.js", () => ({
     return { proof: { state: "unproven", reason: "binary-missing" } };
   }),
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   // Boot sweeps private roots; use an owned temporary home.
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -76,11 +76,11 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       return root;
     },
     useAppOwnedSandboxTempRoot: () => "/tmp/ave-test-sandbox-tmp",
-    initializeAsrtSandbox: h.initialize,
-    subscribeAsrtViolations: async () => () => {},
-    checkAsrtDependencies: h.checkDeps,
-    isAsrtLinuxRuntimeProbeError: h.isProbeError,
-    isAsrtMacRuntimeProbeError: h.isMacProbeError,
+    initializeOsSandbox: h.initialize,
+    subscribeSandboxViolations: async () => () => {},
+    checkSandboxDependencies: h.checkDeps,
+    isLinuxSandboxRuntimeProbeError: h.isProbeError,
+    isMacSandboxRuntimeProbeError: h.isMacProbeError,
     closeAllEgressConnections: h.closeAll,
   };
 });
@@ -133,7 +133,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
 });
 
-// The mocked asrt-sandbox above makes this file's private sandbox roots here; the file owns removing them.
+// The mocked os-sandbox above makes this file's private sandbox roots here; the file owns removing them.
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {
@@ -158,13 +158,13 @@ it.each(["linux", "darwin"] as const)("never reads or registers a Windows releas
 });
 
 describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes", () => {
-  it("activates ASRT for worker confinement alone and keeps host shells unsandboxed", async () => {
+  it("activates the sandbox runtime for worker confinement alone and keeps host shells unsandboxed", async () => {
     await initSandboxGate(harness.context(false, true));
 
     expect(h.initialize).toHaveBeenCalledOnce();
     expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(true);
     expect(isShellSandboxRequestedAtBoot()).toBe(false);
-    expect(detectSandboxCapability()).toMatchObject({ kind: "asrt" });
+    expect(detectSandboxCapability()).toMatchObject({ kind: "os-sandbox" });
     expect(getHostShellExecutionPlan()).toMatchObject({
       requestedSandbox: false,
       mode: "plain",
@@ -182,7 +182,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(h.checkDeps).not.toHaveBeenCalled();
     expect(isShellSandboxRequestedAtBoot()).toBe(true);
     expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(false);
-    expect(getHostShellExecutionPlan()).toMatchObject({ requestedSandbox: true, mode: "asrt" });
+    expect(getHostShellExecutionPlan()).toMatchObject({ requestedSandbox: true, mode: "os-sandbox" });
   });
 
   it("installs the upstream proxy route hook from the live setting, and on a change clears its cache and closes open connections", async () => {
@@ -201,7 +201,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     expect(h.closeAll).toHaveBeenCalledOnce();
   });
 
-  it("skips ASRT when neither scope is requested", async () => {
+  it("skips the sandbox runtime when neither scope is requested", async () => {
     await initSandboxGate(harness.context(false, false));
 
     expect(h.initialize).not.toHaveBeenCalled();
@@ -246,7 +246,7 @@ describe("initSandboxGate — shell sandbox and plugin-worker confinement scopes
     h.detectLinuxHolder.mockResolvedValue({ support: { state: "unavailable", reason: "holder-start-failed" } });
     await initSandboxGate(harness.context(true, false));
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate" });
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
   });
 
   it("continues boot if the relay for a forced holder fails to start", async () => {

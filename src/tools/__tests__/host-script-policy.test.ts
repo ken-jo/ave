@@ -9,7 +9,7 @@ import { windowsPathKindHelperIn } from "../../main/windows-path-kind-launcher.j
 import { checkWindowsWorkbookAccess, hostScriptInvocationReadPaths, hostScriptRuntimePaths, isVerifiedHostScript } from "../../main/host-script-runtime.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { isSensitivePath } from "../../permissions/sensitive-paths.js";
-import { getDefaultSensitiveWriteDenyPaths } from "../../permissions/asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyPaths } from "../../permissions/os-sandbox.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 import { findPowerShellAstPathViolation, powerShellHostScriptReadPaths } from "../shell-tools.js";
 import { collectShellExecutableReadPaths } from "../shell-executable-read-paths.js";

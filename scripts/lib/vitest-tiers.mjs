@@ -1,7 +1,7 @@
 // Suites that spawn real processes, stamp ACLs or run the real OS sandbox. The native project collects them.
 export const NATIVE_TIER_TESTS = [
-  "src/permissions/__tests__/asrt-mxc-egress.test.ts",
-  "src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts",
+  "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts",
+  "src/permissions/__tests__/os-sandbox-mxc-proxy.test.ts",
   "src/permissions/__tests__/container-route-unswitched.test.ts",
   "src/permissions/__tests__/mxc-extension-admission.windows.test.ts",
   "src/permissions/__tests__/mxc-extension-native.integration.test.ts",

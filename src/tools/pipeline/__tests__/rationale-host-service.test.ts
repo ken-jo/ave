@@ -79,7 +79,7 @@ function createCandidate(anchor: RequestAnchor, approvalGate: Pick<ApprovalGate,
     canonicalTargets: ["workspace/private-build"],
     approvalCacheKey: "shell_exec:workspace/private-build",
     sandboxCapability: {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "linux",
       reason: "test sandbox",

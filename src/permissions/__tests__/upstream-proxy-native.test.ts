@@ -4,7 +4,7 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { createUpstreamProxyRouter, type UpstreamProxyRouterDeps } from "../upstream-proxy.js";
 import { DEFAULT_UPSTREAM_PROXY, type UpstreamProxySettings } from "../../shared/upstream-proxy.js";
 import { requireSandboxCases, sandboxCasesRequired } from "../../plugins/isolation/__tests__/sandbox-cases.js";
@@ -74,7 +74,7 @@ afterEach(async () => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
 });
 
 // Initialize the sandbox the way boot does, with every destination allowed and the router built from `deps`.

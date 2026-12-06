@@ -27,8 +27,8 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { sandboxCasesRun } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../os-sandbox.js")>(),
   getProtectedReadDenyFloor: () => [],
 }));
 vi.mock("../mxc-windows.js", async (importOriginal) => ({
@@ -224,7 +224,7 @@ describe.runIf(process.platform === "win32")("egress grant class through the con
     const stop = await startEgressDenyMonitor({
       subscribe: async (listener) => subscribeEgressRelayViolations(listener),
       emit: async (entry) => { rows.push(entry); },
-      capability: () => ({ kind: "asrt", confidence: "verified" }),
+      capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
     });
     const launch = await launchFor(invocation.token);
     try {

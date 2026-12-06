@@ -54,7 +54,7 @@ async function run(toolName: "bash" | "powershell", command: string, savedGrant?
   __resetActiveSandboxCapabilityForTest();
   setShellSandboxRequestedAtBoot(runsSandboxed);
   __resetContainerShellSubstrateForTest();
-  if (runsSandboxed) setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform, reason: "Controlled shell containment", confines: { filesystem: true, process: true, network: true } });
+  if (runsSandboxed) setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Controlled shell containment", confines: { filesystem: true, process: true, network: true } });
   // A sandboxed POSIX shell runs in its container: boot published a live one.
   if (runsSandboxed && (process.platform === "linux" || process.platform === "darwin")) setContainerShellSubstrate(process.platform, { state: "available" });
   const pm = new PermissionManager(join(dir, "permissions.json"));

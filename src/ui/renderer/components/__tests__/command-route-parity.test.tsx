@@ -89,7 +89,7 @@ it.each([
   setProcessPlatform("darwin");
   setShellSandboxRequestedAtBoot(name !== "sandbox off");
   setActiveSandboxCapability({
-    kind: "asrt", confidence: "verified", platform: "darwin", reason: "fixture",
+    kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "fixture",
     confines: { filesystem: true, process: true, network: true },
   });
   setContainerShellSubstrate("darwin", { state: "available" });

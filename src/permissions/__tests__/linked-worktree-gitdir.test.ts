@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as policyHome from "../../shared/policy-home.js";
-import { getBuiltinShellReadPolicy, initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { getBuiltinShellReadPolicy, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { linkedWorktreeGitReads, validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
 
 let base: string;
@@ -136,7 +136,7 @@ describe("realhome-linked-gitdir", () => {
     vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("HOME", home);
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
-    await initializeAsrtSandbox({ allowedDomains: [], denyRead: [common], windows: { externalConfinement: true } }, async () => false);
+    await initializeOsSandbox({ allowedDomains: [], denyRead: [common], windows: { externalConfinement: true } }, async () => false);
     try {
       const reads = linkedWorktreeGitReads([worktree]);
       expect(reads.map(key)).toEqual([gitdir, common].map(key));
@@ -149,7 +149,7 @@ describe("realhome-linked-gitdir", () => {
       expect(allowRead.map(key)).toContain(key(worktree));
       expect(allowRead.filter(reaches)).toEqual([]);
     } finally {
-      await resetAsrtSandbox();
+      await resetOsSandbox();
     }
   });
 

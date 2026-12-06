@@ -29,7 +29,7 @@ const CONTAINER_ENTRIES = {
 };
 const NATIVE_REFERENCE = /\b(?:spawnMxcExtensionProcess|spawnMxcExtensionProcessForDiagnostics|_spawnMxcExtensionProcessForTest)\b/u;
 const producers = [
-  ["permissions/asrt-sandbox.ts", "buildSandboxConfig", "admitFilesystemPolicy"],
+  ["permissions/os-sandbox.ts", "buildSandboxConfig", "admitFilesystemPolicy"],
   ["permissions/worker-spawn.ts", "spawnWorker", "spawnContainedWorker"],
   ["permissions/worker-spawn.ts", "spawnContainedWorker", "spawnMxcBundledHolder"],
   ["plugins/isolation/out-of-process-plugin.ts", "createOutOfProcessPluginFactory", "spawnMxcPluginChild"],
@@ -37,8 +37,8 @@ const producers = [
   ["main/memory-map/inference-child-win32.ts", "spawnInferenceChild", "spawnMxcBundledHolder"],
   ["sandbox/wrap-bundled-command.ts", "spawnMxcBundledHolder", "spawnMxcConfinedChild"],
   ["permissions/confined-child.ts", "composeFilesystem", "admitMxcExtensionFilesystem"],
-  ["permissions/asrt-sandbox.ts", "admitMxcExtensionFilesystem", "admitMxcExtensionFilesystemInSnapshot"],
-  ["permissions/asrt-sandbox.ts", "admitMxcExtensionFilesystemInSnapshot", "admitFilesystemPolicy"],
+  ["permissions/os-sandbox.ts", "admitMxcExtensionFilesystem", "admitMxcExtensionFilesystemInSnapshot"],
+  ["permissions/os-sandbox.ts", "admitMxcExtensionFilesystemInSnapshot", "admitFilesystemPolicy"],
 ];
 const tracked = execFileSync("git", ["ls-files", "-z", "src", "tools", "scripts"], { cwd: ROOT, encoding: "utf8" });
 for (const file of tracked.split("\0")) {
@@ -85,7 +85,7 @@ test("the host has no legacy ACL or configuration producer", () => {
   assert.deepEqual(configModules, []);
 });
 test("filesystem policy pins Windows grants before checking machine-root writes", () => {
-  const admission = callsIn("permissions/asrt-sandbox.ts", "admitFilesystemPolicy");
+  const admission = callsIn("permissions/os-sandbox.ts", "admitFilesystemPolicy");
   assert.ok(admission.indexOf("expandWindowsGrantRequests") >= 0);
   assert.ok(admission.indexOf("expandWindowsGrantRequests") < admission.indexOf("pinWindowsGrantRequests"));
   assert.ok(admission.indexOf("pinWindowsGrantRequests") < admission.indexOf("assertWindowsMachineRootWriteGrants"));

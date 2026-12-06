@@ -33,7 +33,7 @@
       } } } } } }
     },
     {
-      "includes": ["src/permissions/asrt-sandbox.ts"],
+      "includes": ["src/permissions/os-sandbox.ts"],
       "linter": { "rules": { "style": { "noRestrictedImports": { "level": "error", "options": { "paths": {
         "fs": { "message": "Path lookups on the path boundary go through local-path-io; only the host-owned helper sites read the filesystem here.", "allowImportNames": ["chmodSync", "lstatSync", "mkdirSync", "realpathSync"] },
         "node:fs": { "message": "Path lookups on the path boundary go through local-path-io; only the host-owned helper sites read the filesystem here.", "allowImportNames": ["chmodSync", "lstatSync", "mkdirSync", "realpathSync"] },

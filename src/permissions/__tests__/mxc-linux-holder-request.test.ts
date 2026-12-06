@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const floors = vi.hoisted(() => ({ root: "", home: "" }));
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../asrt-sandbox.js")>(),
+vi.mock("../os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../os-sandbox.js")>(),
   getDefaultSensitiveReadDenyPaths: () => [join(floors.home, ".ssh")],
   aveHomeReadBoundaryRoots: () => [join(floors.home, ".ave")],
   appOwnedSandboxPrivateRoots: () => [],

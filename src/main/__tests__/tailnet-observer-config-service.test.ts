@@ -1,6 +1,6 @@
 import { DEFAULT_TAILNET_OBSERVER_PORT, TAILNET_OBSERVER_PORT_BLOCKED } from "../../shared/tailnet-observer-config.js";
 import { describe, expect, it, vi } from "vitest";
-import * as sandbox from "../../permissions/asrt-sandbox.js";
+import * as sandbox from "../../permissions/os-sandbox.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
 import { loadTailnetObserverConfig } from "../tailnet-surface-server.js";
 import type {

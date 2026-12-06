@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { SENSITIVE_PATH_ENTRIES, isSensitivePath } from "../sensitive-paths.js";
-import { getDefaultSensitiveReadDenyPaths } from "../asrt-sandbox.js";
+import { getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import { inspectPowerShellCommand, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
 import { configureHostResources } from "../../main/host-resources.js";
 

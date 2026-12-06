@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { protectAveHomeFixture } from '../../../__tests__/support/ave-home-privacy.js';
 import { configureHostResources } from '../../host-resources.js';
-import { initializeAsrtSandbox, isAsrtSandboxActive, isOfflineHolderConfinementActive, resetAsrtSandbox } from '../../../permissions/asrt-sandbox.js';
+import { initializeOsSandbox, isOsSandboxActive, isOfflineHolderConfinementActive, resetOsSandbox } from '../../../permissions/os-sandbox.js';
 import { verifyHolderSweepHelper } from '../../../permissions/holder-label-sweep.js';
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from '../../../permissions/mxc-runtime-root.js';
 import { __resetMacExtensionPlanForTest, setMacHolderCapability } from '../../../permissions/sandbox-capability.js';
@@ -91,7 +91,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!MAC_HOLDER && !LINUX_HOLDER) return;
-  if (isAsrtSandboxActive()) await resetAsrtSandbox();
+  if (isOsSandboxActive()) await resetOsSandbox();
   if (MAC_HOLDER) {
     __setProvenSeatbeltHolderRouteForTest(undefined);
     __resetMacExtensionPlanForTest();
@@ -132,7 +132,7 @@ describe.runIf(MAC_HOLDER || LINUX_HOLDER)('memory map inference child (native)'
       approvalGate: { requestAndWait: async (request: ApprovalRequestInput): Promise<ApprovalDecision> => ({ requestId: request.id, choice: 'deny-once' }) },
       shellAskEnabled: () => false,
     });
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: false }, async (params, askContext) => {
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: false }, async (params, askContext) => {
       const decision = await product(params, askContext);
       decisions.push(decision);
       return decision;

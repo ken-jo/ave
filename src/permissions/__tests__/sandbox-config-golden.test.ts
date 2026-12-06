@@ -33,13 +33,13 @@ import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../_
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { aveHome } from "../../shared/ave-home.js";
-import { buildSandboxConfig, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { buildSandboxConfig, resetOsSandbox } from "../os-sandbox.js";
 import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 
 const HOST = process.platform;
 /** Host platforms with a recorded file. A host outside this list has nothing to compare with yet. */
 const RECORDED_HOSTS: readonly NodeJS.Platform[] = ["darwin", "linux"];
-const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), "fixtures", `srt-config-golden.${HOST}.json`);
+const GOLDEN = join(dirname(fileURLToPath(import.meta.url)), "fixtures", `sandbox-config-golden.${HOST}.json`);
 const RECORDING = process.env.AVE_RECORD_SRT_GOLDEN === "1";
 
 const ws = join(fixture.root, "ws");
@@ -185,7 +185,7 @@ describe.runIf(HOST !== "win32")("package config composer and the protected read
 });
 
 describe.skipIf(shouldSkipNativeSandboxTests())("shared config inside a running session", () => {
-  afterEach(async () => { await resetAsrtSandbox(); });
+  afterEach(async () => { await resetOsSandbox(); });
 
   it("falls back to the session's user data directory when the settings name none", async () => {
     await initializeRequiredSandbox({ allowedDomains: [], strictAllowlist: true, userDataDir: userData });

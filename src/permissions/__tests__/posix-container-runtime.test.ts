@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { initializeAsrtSandbox, isAsrtSandboxActive } from "../asrt-sandbox.js";
+import { initializeOsSandbox, isOsSandboxActive } from "../os-sandbox.js";
 
 const imports = vi.hoisted(() => ({ manager: vi.fn() }));
 
@@ -14,14 +14,14 @@ describe.each(["darwin", "linux"] as const)("%s container runtime", (target) => 
   it("starts a relay session without initializing a wrapping backend", async () => {
     setProcessPlatform(target);
     try {
-      const result = await initializeAsrtSandbox({}, async () => false);
+      const result = await initializeOsSandbox({}, async () => false);
       expect(result.isCurrent()).toBe(true);
-      expect(isAsrtSandboxActive()).toBe(true);
+      expect(isOsSandboxActive()).toBe(true);
       expect(imports.manager).not.toHaveBeenCalled();
     } finally {
-      if (isAsrtSandboxActive()) {
-        const { resetAsrtSandbox } = await import("../asrt-sandbox.js");
-        await resetAsrtSandbox();
+      if (isOsSandboxActive()) {
+        const { resetOsSandbox } = await import("../os-sandbox.js");
+        await resetOsSandbox();
       }
     }
   });

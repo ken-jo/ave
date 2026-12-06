@@ -16,12 +16,12 @@ import { ConversationShellRouteStore } from "../conversation-shell-route-store.j
 import { setProvenLinuxHolderRoute, type ProvenLinuxHolderRoute } from "../linux-holder-route.js";
 
 import {
-  initializeAsrtSandbox,
-  isAsrtSandboxActive,
+  initializeOsSandbox,
+  isOsSandboxActive,
   isOfflineHolderConfinementActive,
   isShellSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import {
   __resetSandboxRequestedAtBootForTest,
   setPluginWorkerConfinementRequestedAtBoot,
@@ -35,7 +35,7 @@ const LINUX_ONLINE_ROUTE: ProvenLinuxHolderRoute = {
 };
 afterEach(async () => {
   try {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
   } finally {
     _resetAveHomePrivacyForTest();
     setProvenLinuxHolderRoute(undefined);
@@ -55,19 +55,19 @@ describe("scoped sandbox gates", () => {
   ])("a live relay does not enable legacy wrapping with shell=$shell workers=$workers", async ({ shell, workers }) => {
     setShellSandboxRequestedAtBoot(shell);
     setPluginWorkerConfinementRequestedAtBoot(workers);
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
 
-    expect(isAsrtSandboxActive()).toBe(true);
+    expect(isOsSandboxActive()).toBe(true);
     expect(isShellSandboxActive()).toBe(false);
   });
 
-  it.each([true, false])("with the Linux holder route on and ASRT active, workers=%s never confines an extension on the wrap", async (workers) => {
+  it.each([true, false])("with the Linux holder route on and the sandbox runtime active, workers=%s never confines an extension on the wrap", async (workers) => {
     linuxRoute.on = true;
     try {
       setShellSandboxRequestedAtBoot(true);
       setPluginWorkerConfinementRequestedAtBoot(workers);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
-      expect(isAsrtSandboxActive()).toBe(true);
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
+      expect(isOsSandboxActive()).toBe(true);
       expect(isOfflineHolderConfinementActive()).toBe(false);
     } finally {
       linuxRoute.on = false;
@@ -80,7 +80,7 @@ describe("scoped sandbox gates", () => {
     try {
       setProvenLinuxHolderRoute({ ...LINUX_ONLINE_ROUTE, offlineProven: true });
       expect(isOfflineHolderConfinementActive()).toBe(false);
-      await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       expect(isOfflineHolderConfinementActive()).toBe(true);
       conversation.set("session", "host");
       expect(conversation.get("session")).toBe("host");
@@ -95,11 +95,11 @@ describe("scoped sandbox gates", () => {
     }
   });
 
-  it("neither scope is active while ASRT is not initialized, whatever was requested", () => {
+  it("neither scope is active while the sandbox runtime is not initialized, whatever was requested", () => {
     setShellSandboxRequestedAtBoot(true);
     setPluginWorkerConfinementRequestedAtBoot(true);
 
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
     expect(isShellSandboxActive()).toBe(false);
   });
 });
@@ -119,26 +119,26 @@ describe("each spawn path reads only its own scope's gate", () => {
   it.each(workerPaths)("%s gates on the extension start gate, never the raw or shell gate", (file) => {
     const text = source(file);
     expect(text).toMatch(/\bassertExtensionStartAllowed\(/);
-    expect(text).not.toMatch(/\bisAsrtSandboxActive\b/);
+    expect(text).not.toMatch(/\bisOsSandboxActive\b/);
     expect(text).not.toMatch(/\bisShellSandboxActive\b/);
   });
 
   it("hooks/script-hook-runner.ts takes a user hook's sandbox from the host-shell plan", () => {
     // A user hook runs the user's own command: its scope is the host shell, read through the plan it was admitted under (or the live plan), while a bundled hook is never wrapped here.
     const text = source("hooks/script-hook-runner.ts");
-    expect(text).toMatch(/!confinement\s*&&\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "asrt"/);
+    expect(text).toMatch(/!confinement\s*&&\s*\(admittedPlan \?\? getHostShellExecutionPlan\("default", "hook"\)\)\.mode === "os-sandbox"/);
   });
 
   it("the host PTY manager does not read any sandbox gate", () => {
     const text = source("main/terminal/pty-manager.ts");
-    expect(text).not.toMatch(/\b(?:asrt-sandbox|sandbox-capability|host-shell-execution-plan)\b/u);
-    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isAsrtSandboxActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
+    expect(text).not.toMatch(/\b(?:os-sandbox|sandbox-capability|host-shell-execution-plan)\b/u);
+    expect(text).not.toMatch(/\b(?:isShellSandboxActive|isOsSandboxActive|isActiveSandboxShellContained|getHostShellExecutionPlan)\b/u);
   });
 
-  it("no source outside the ASRT runtime and its boot steps reads the raw gate", () => {
+  it("no source outside the sandbox runtime and its boot steps reads the raw gate", () => {
     // The inverse of the allow-lists above: a NEW spawn path that reaches for the raw state would confine (or not) by the wrong scope.
     const allowed = new Set([
-      "permissions/asrt-sandbox.ts",
+      "permissions/os-sandbox.ts",
       "boot/steps/marketplace-setup.ts",
       "boot/steps/sandbox-init.ts",
     ]);
@@ -157,7 +157,7 @@ describe("each spawn path reads only its own scope's gate", () => {
           const trimmed = line.trim();
           return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
         });
-        if (code.some((line) => /\bisAsrtSandboxActive\b/.test(line))) offenders.push(rel);
+        if (code.some((line) => /\bisOsSandboxActive\b/.test(line))) offenders.push(rel);
       }
     };
     walk(srcRoot);
@@ -176,7 +176,7 @@ describe("each spawn path reads only its own scope's gate", () => {
     expect(body).toContain('const holderReady = posix && posixHolderRouteProven(darwin ? "darwin" : "linux");');
     expect(body).toContain('const shellContainer = posix && consumer === "hook" && !holderHook ? undefined : detectMxcShellCapability();');
     expect(body).toContain("const mxc = holderHook && !holderReady ? undefined : shellContainer;");
-    expect(body).toContain('shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt"');
+    expect(body).toContain('shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "os-sandbox"');
   });
 
   // A Windows or macOS holder's release must run its egress release and identity cleanup in the same turn as before the

@@ -3,7 +3,7 @@ import type { ConversationActivityCoordinator } from "../../engine/conversation-
 import { createLogger } from "../../lib/logger.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, pluginChildStartKey, TrustedWindowsDesktopRequiredError } from "../../permissions/extension-start-consent.js";
-import { probeExtensionStart } from "../../permissions/asrt-sandbox.js";
+import { probeExtensionStart } from "../../permissions/os-sandbox.js";
 import type { RetainedLocalCapture } from "../../plugins/plugin-artifact-store.js";
 import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
 import type { PluginMarketplaceService } from "../../plugins/marketplace.js";

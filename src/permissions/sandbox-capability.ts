@@ -36,8 +36,8 @@ import { claimHostShellExecutionPlanIssuer, issuedHostShellExecutionPlanGenerati
 
 export type SandboxKind =
   | "none"
-  // OS isolation provided by the Anthropic Sandbox Runtime (ASRT). Backend is bwrap on Linux, Seatbelt on macOS (both full-confine), and srt-win on Windows (filesystem + network, no process isolation). All report as a single `asrt` kind; the per-substrate `confines` field distinguishes full vs partial, which is what sandboxRelaxesCategory reads.
-  | "asrt"
+  // OS isolation provided by the OS sandbox. Backend is bwrap on Linux, Seatbelt on macOS (both full-confine), and the egress relay plus MXC on Windows. All report as a single `os-sandbox` kind; the per-substrate `confines` field distinguishes full vs partial, which is what sandboxRelaxesCategory reads.
+  | "os-sandbox"
   // The invocation executes inside a host-issued disposable Linux guest (the workload broker only — the operator-attested container is same-process and never earns this kind; see DisposableSubstrate), not in this process. The guest owns its filesystem and process tree; the controller host, its profile and its environment are unreachable from it. Network is the guest's own policy and is NOT claimed as confined.
   | "disposable-container"
   // OS-level isolation present but evidence quality is PARTIAL.
@@ -45,7 +45,7 @@ export type SandboxKind =
   // Filesystem-only isolation (landlock-only — future-proofing for Linux landlock runner).
   | "fs-only";
 
-// Confidence in the detection result. - "verified" — actively checked (binary present + invocable, OS API reports the process is sandboxed, etc.). - "assumed" — inferred from platform without active probe (used when a probe is expensive or not yet implemented). - "policy-best-effort" — binary confirmed present + executable, but the sandbox profile is a best-effort policy with known bypass paths; enforcement is weaker than "verified". Reserved for a future PARTIAL backend; no current platform reports this (macOS + Linux are verified ASRT). Distinguishes a best-effort policy from "assumed".
+// Confidence in the detection result. - "verified" — actively checked (binary present + invocable, OS API reports the process is sandboxed, etc.). - "assumed" — inferred from platform without active probe (used when a probe is expensive or not yet implemented). - "policy-best-effort" — binary confirmed present + executable, but the sandbox profile is a best-effort policy with known bypass paths; enforcement is weaker than "verified". Reserved for a future PARTIAL backend; no current platform reports this (macOS + Linux are verified the sandbox runtime). Distinguishes a best-effort policy from "assumed".
 export type SandboxConfidence = "verified" | "assumed" | "policy-best-effort";
 
 export interface SandboxCapability {
@@ -92,7 +92,7 @@ export function isDisposableSubstrateCapability(
   );
 }
 
-// Active capability cache. Set by setActiveSandboxCapability when the ASRT sandbox path is initialized at boot. Defaults to `undefined` (the SOT then reports `kind: "none"`).
+// Active capability cache. Set by setActiveSandboxCapability when the OS sandbox path is initialized at boot. Defaults to `undefined` (the SOT then reports `kind: "none"`).
 let _activeCapability: SandboxCapability | undefined;
 let _sandboxGeneration = 0;
 let _shellSandboxRequestedAtBoot = false;
@@ -142,13 +142,13 @@ export function __issueHostShellExecutionPlanForTest(plan: HostShellExecutionPla
   return plan;
 }
 
-// Store the active sandbox capability after the ASRT sandbox is initialized at boot. Subsequent calls to detectSandboxCapability return this value. @internal — only the boot-time ASRT init path and tests should call this.
+// Store the active sandbox capability after the OS sandbox is initialized at boot. Subsequent calls to detectSandboxCapability return this value. @internal — only the boot-time the sandbox runtime init path and tests should call this.
 export function setActiveSandboxCapability(cap: SandboxCapability): void {
   _activeCapability = cap;
   _sandboxGeneration += 1;
   notifySandboxStatusChanged();
 }
-// Publish the boot-time SHELL sandbox intent (`features.osToolSandbox` / `AVE_SANDBOX_ENABLED=1`). This is deliberately independent from the live active capability: requested-on-but-degraded and explicit-off both have kind="none", yet the host-shell plan must distinguish them without re-reading mutable renderer settings. It is also what scopes the published ASRT capability to shells: with it off, ASRT may still be active for plugin workers, and detectShellSandboxCapability reports `none`. @internal — only the boot-time sandbox init path and tests should call this.
+// Publish the boot-time SHELL sandbox intent (`features.osToolSandbox` / `AVE_SANDBOX_ENABLED=1`). This is deliberately independent from the live active capability: requested-on-but-degraded and explicit-off both have kind="none", yet the host-shell plan must distinguish them without re-reading mutable renderer settings. It is also what scopes the published sandbox capability to shells: with it off, the sandbox runtime may still be active for plugin workers, and detectShellSandboxCapability reports `none`. @internal — only the boot-time sandbox init path and tests should call this.
 export function setShellSandboxRequestedAtBoot(requested: boolean): void {
   const changed = _shellSandboxRequestedAtBoot !== requested;
   if (changed) _sandboxGeneration += 1;
@@ -161,7 +161,7 @@ export function isShellSandboxRequestedAtBoot(): boolean {
   return _shellSandboxRequestedAtBoot;
 }
 
-// Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `assertExtensionStartAllowed` in asrt-sandbox.ts reads it. @internal — only the boot-time sandbox init path and tests should call this.
+// Publish the boot-time PLUGIN-WORKER confinement intent (`features.pluginWorkerConfinement` / `AVE_PLUGIN_WORKER_CONFINEMENT=1`). Sealed once per process like the shell intent, so a worker spawn never re-reads the mutable setting; `assertExtensionStartAllowed` in os-sandbox.ts reads it. @internal — only the boot-time sandbox init path and tests should call this.
 export function setPluginWorkerConfinementRequestedAtBoot(requested: boolean, forced = false): void {
   const changed = _pluginWorkerConfinementRequestedAtBoot !== requested;
   if (changed) _sandboxGeneration += 1;
@@ -381,21 +381,21 @@ export function getExtensionHolderReadiness(): SandboxMacExtensionPlan["readines
 
 const containerShellSubstrates: Partial<Record<"darwin" | "linux", SandboxContainerShellSupport>> = {};
 const MAC_CONTAINER_SHELL_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "darwin", confidence: "verified", reason: "macOS container shell verified",
+  kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "macOS container shell verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
 const LINUX_CONTAINER_SHELL_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux container shell verified",
+  kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Linux container shell verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
 const MAC_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "darwin", confidence: "verified", reason: "macOS extension container verified",
+  kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "macOS extension container verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 const LINUX_CONTAINER_HOLDER_CAPABILITY: SandboxCapability = Object.freeze({
-  kind: "asrt", platform: "linux", confidence: "verified", reason: "Linux extension container verified",
+  kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Linux extension container verified",
   confines: Object.freeze({ filesystem: true, process: true, network: true }),
 });
 
@@ -421,10 +421,10 @@ export function getContainerShellSubstrate(platform: "darwin" | "linux"): Sandbo
   return containerShellSubstrates[platform];
 }
 
-// The capability of a Bash/PowerShell tool command launched in an MXC container, or undefined when that route is not live: MXC carries the shells this boot, the shell sandbox was requested, and the process-wide ASRT runtime (whose proxy the containers reach) is still published.
+// The capability of a Bash/PowerShell tool command launched in an MXC container, or undefined when that route is not live: MXC carries the shells this boot, the shell sandbox was requested, and the process-wide sandbox runtime (whose proxy the containers reach) is still published.
 export function posixContainerOnlyCapability(platform: "darwin" | "linux"): SandboxCapability {
   return {
-    kind: "asrt", platform, confidence: "verified",
+    kind: "os-sandbox", platform, confidence: "verified",
     reason: "Containers confine individual launches. The host relay has no process-wide confinement.",
     confines: { filesystem: false, process: false, network: false },
   };
@@ -432,12 +432,12 @@ export function posixContainerOnlyCapability(platform: "darwin" | "linux"): Sand
 
 function isPosixRelayCapability(capability: SandboxCapability): boolean {
   return (capability.platform === "darwin" || capability.platform === "linux")
-    && capability.kind === "asrt" && capability.confines?.filesystem === false
+    && capability.kind === "os-sandbox" && capability.confines?.filesystem === false
     && !capability.confines.process && !capability.confines.network;
 }
 
 export function detectMxcShellCapability(): SandboxCapability | undefined {
-  if (!_shellSandboxRequestedAtBoot || _activeCapability?.kind !== "asrt") return undefined;
+  if (!_shellSandboxRequestedAtBoot || _activeCapability?.kind !== "os-sandbox") return undefined;
   const platform = process.platform;
   if ((platform === "darwin" || platform === "linux") && isContainerShellRouteEnabled(platform)) {
     if (getContainerShellSubstrate(platform)?.state !== "available") return undefined;
@@ -510,7 +510,7 @@ export function __resetActiveSandboxCapabilityForTest(): void {
   _activeCapability = undefined;
 }
 
-// Detect the OS sandbox ASRT provides in this process. Returns the capability stored by setActiveSandboxCapability when the ASRT sandbox path was initialized at boot. Falls back to kind="none" when no sandbox is active (isolation=none). ASRT activates when EITHER the shell sandbox or plugin-worker confinement was requested, so this describes what a WRAPPED process gets, not that a given substrate is wrapped. Host shells read detectShellSandboxCapability; a worker, plugin child or MCP server reports this only when its own wrapped registry says it was wrapped (resolveReviewerSandboxCapability).
+// Detect the OS sandbox the sandbox runtime provides in this process. Returns the capability stored by setActiveSandboxCapability when the OS sandbox path was initialized at boot. Falls back to kind="none" when no sandbox is active (isolation=none). The sandbox runtime activates when EITHER the shell sandbox or plugin-worker confinement was requested, so this describes what a WRAPPED process gets, not that a given substrate is wrapped. Host shells read detectShellSandboxCapability; a worker, plugin child or MCP server reports this only when its own wrapped registry says it was wrapped (resolveReviewerSandboxCapability).
 export function detectSandboxCapability(): SandboxCapability {
   if (_activeCapability) {
     return _activeCapability;
@@ -523,7 +523,7 @@ export function detectSandboxCapability(): SandboxCapability {
   };
 }
 
-// The OS sandbox host shells (bash / powershell tools, the workspace terminal) get: the ASRT capability when the shell sandbox was requested at boot, and `none` otherwise — including when ASRT is active only because plugin-worker confinement is on, since no shell is wrapped then.
+// The OS sandbox host shells (bash / powershell tools, the workspace terminal) get: the sandbox capability when the shell sandbox was requested at boot, and `none` otherwise — including when the sandbox runtime is active only because plugin-worker confinement is on, since no shell is wrapped then.
 export function detectShellSandboxCapability(): SandboxCapability {
   if (_shellSandboxRequestedAtBoot) {
     const active = detectSandboxCapability();
@@ -554,7 +554,7 @@ export function detectPluginWorkerSandboxCapability(): SandboxCapability {
     };
   }
   if (_pluginWorkerConfinementRequestedAtBoot && _windowsSubstrate?.extensions === "none" && _activeCapability !== undefined) {
-    // Windows with ASRT running as the MXC shells' proxy only: there is no substrate that confines plugin processes this boot.
+    // Windows with the sandbox runtime running as the MXC shells' proxy only: there is no substrate that confines plugin processes this boot.
     return {
       kind: "none",
       confidence: "verified",
@@ -605,7 +605,7 @@ export function getHostShellExecutionPlan(
     platform: process.platform,
     requestedSandbox: isShellSandboxRequestedAtBoot(),
     activeCapability: mxc ?? (posix && isShellSandboxRequestedAtBoot() ? detectSandboxCapability() : detectShellSandboxCapability()),
-    shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "asrt",
+    shellSubstrate: mxc !== undefined ? "mxc" : posix ? "none" : "os-sandbox",
     measuredContainerEgress: process.platform === "win32" && _windowsSubstrate?.shells === "mxc"
       ? getWindowsMxcShellEgressMeasurement()?.coverage
       : posixContainerMeasuredEgress(containerRawIpProbe),
@@ -636,14 +636,14 @@ export function getIssuedHostShellExecutionPlanGeneration(
 }
 
 // Only exact builtin bash/powershell names imply per-command shell wrapping. Do not merge this set with broad shell-name validation or canonical-instance checks; other builtins and loopback plugins run in-process, while external workers need their own live wrap records.
-const ASRT_WRAPPED_SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
+const SANDBOX_WRAPPED_SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell"]);
 
 // External server generations own separate wrap tokens; old exits must not clear replacement markers. Report confinement only with a successful local wrap record and an active verified capability; failed/pre-existing/unwrapped or torn-down workers remain none.
 const _wrappedMcpServerOwners = new Map<string, Set<symbol>>();
 
 export type McpWrappedOwner = symbol;
 
-// Record one transport generation of `serverId` as ASRT-wrapped. @internal — only StdioTransport's wrapped-spawn path and tests call this.
+// Record one transport generation of `serverId` as sandbox-wrapped. @internal — only StdioTransport's wrapped-spawn path and tests call this.
 export function markMcpServerWrapped(serverId: string): McpWrappedOwner {
   const owner = Symbol(serverId);
   const owners = _wrappedMcpServerOwners.get(serverId);
@@ -666,12 +666,12 @@ export function unmarkMcpServerWrapped(serverId: string, owner: McpWrappedOwner)
   }
 }
 
-// Whether any live `serverId` transport generation is wrapped through ASRT. @internal — exported for the reviewer resolver + tests.
+// Whether any live `serverId` transport generation is wrapped through the sandbox runtime. @internal — exported for the reviewer resolver + tests.
 export function isMcpServerWrapped(serverId: string): boolean {
   return _wrappedMcpServerOwners.has(serverId);
 }
 
-// Drop every wrapped-MCP-server marker. Called by resetAsrtSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
+// Drop every wrapped-MCP-server marker. Called by resetOsSandbox on sandbox teardown so no stale `os-sandbox` signal survives, and by test teardown. @internal
 export function clearWrappedMcpServers(): void {
   if (_wrappedMcpServerOwners.size > 0) _sandboxGeneration += 1;
   _wrappedMcpServerOwners.clear();
@@ -691,7 +691,7 @@ function pluginWorkerKey(pluginId: string, workerId: string): string {
   return `${pluginId.length}:${pluginId}:${workerId}`;
 }
 
-// Record that a plugin worker (`pluginId`/`workerId`) was spawned through the ASRT wrap. @internal — only spawnWorker's wrapped-spawn path and tests call this.
+// Record that a plugin worker (`pluginId`/`workerId`) was spawned through the sandbox wrap. @internal — only spawnWorker's wrapped-spawn path and tests call this.
 export function markPluginWorkerWrapped(pluginId: string, workerId: string): void {
   const key = pluginWorkerKey(pluginId, workerId);
   if (!_wrappedPluginWorkerIds.has(key)) _sandboxGeneration += 1;
@@ -705,7 +705,7 @@ export function unmarkPluginWorkerWrapped(pluginId: string, workerId: string): v
   }
 }
 
-// Whether a plugin worker (`pluginId`/`workerId`) is currently wrapped through ASRT. @internal — exported for the reviewer resolver + tests.
+// Whether a plugin worker (`pluginId`/`workerId`) is currently wrapped through the sandbox runtime. @internal — exported for the reviewer resolver + tests.
 export function isPluginWorkerWrapped(pluginId: string, workerId: string): boolean {
   return _wrappedPluginWorkerIds.has(pluginWorkerKey(pluginId, workerId));
 }
@@ -713,7 +713,7 @@ export function isPluginWorkerWrapped(pluginId: string, workerId: string): boole
 // Confined plugin children mark only successful wraps and unmark on failure/exit; verify live capability as well. Bare pluginId is safe only because restart stops/unmarks the sole prior child before replacing it.
 const _confinedPluginChildIds = new Set<string>();
 
-// Record that a plugin's out-of-process child was spawned through the ASRT wrap. @internal — only `spawnConfinedPluginChild`'s wrapped path and tests call this.
+// Record that a plugin's out-of-process child was spawned through the sandbox wrap. @internal — only `spawnConfinedPluginChild`'s wrapped path and tests call this.
 export function markPluginChildConfined(pluginId: string): void {
   if (!_confinedPluginChildIds.has(pluginId)) _sandboxGeneration += 1;
   _confinedPluginChildIds.add(pluginId);
@@ -726,12 +726,12 @@ export function unmarkPluginChildConfined(pluginId: string): void {
   }
 }
 
-// Whether a plugin's out-of-process child is currently ASRT-confined. @internal — exported for the reviewer resolver + tests.
+// Whether a plugin's out-of-process child is currently sandbox-confined. @internal — exported for the reviewer resolver + tests.
 export function isPluginChildConfined(pluginId: string): boolean {
   return _confinedPluginChildIds.has(pluginId);
 }
 
-// Drop every wrapped-plugin-worker marker. Called by resetAsrtSandbox on sandbox teardown so no stale `asrt` signal survives, and by test teardown. @internal
+// Drop every wrapped-plugin-worker marker. Called by resetOsSandbox on sandbox teardown so no stale `os-sandbox` signal survives, and by test teardown. @internal
 export function clearWrappedPluginWorkers(): void {
   if (_wrappedPluginWorkerIds.size > 0) _sandboxGeneration += 1;
   _wrappedPluginWorkerIds.clear();
@@ -778,8 +778,8 @@ export function resolveReviewerSandboxCapability(
   if (disposableSubstrate !== undefined) {
     return disposableContainerCapability(disposableSubstrate);
   }
-  if (source === "builtin" && ASRT_WRAPPED_SHELL_TOOLS.has(toolName)) {
-    // The executor seals this plan before any reviewer/cache path. Never recompute a host-shell substrate after it has been selected for an invocation; an ASRT teardown must become a fail-closed execution error, not a reviewer verdict for a different late fallback.
+  if (source === "builtin" && SANDBOX_WRAPPED_SHELL_TOOLS.has(toolName)) {
+    // The executor seals this plan before any reviewer/cache path. Never recompute a host-shell substrate after it has been selected for an invocation; a sandbox teardown must become a fail-closed execution error, not a reviewer verdict for a different late fallback.
     return hostShellExecutionPlan?.capability ?? getHostShellExecutionPlan().capability;
   }
   // Worker relaxation needs both its own successful local wrap marker and the still-live verified capability; failure/exit/teardown must return none.
@@ -790,14 +790,14 @@ export function resolveReviewerSandboxCapability(
     isPluginWorkerWrapped(pluginId, workerId)
   ) {
     const active = detectMarkedExtensionCapability();
-    if (active.kind === "asrt") {
+    if (active.kind === "os-sandbox") {
       return {
         ...active,
-        reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "ASRT-wrapped"} — ${active.reason}`,
+        reason: `plugin worker '${pluginId}/${workerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "sandbox-wrapped"} — ${active.reason}`,
       };
     }
   }
-  // An admitted OUT-OF-PROCESS plugin executes every tool inside its one host-spawned ASRT-confined child (`spawnConfinedPluginChild`) — no workerId exists on those Tool descriptors because the substrate is the plugin child itself, keyed by pluginId. Same TWO main-process-only signals as the branches around it: (1) the pluginId is in the confined-child registry (populated only by the confined spawn's wrapped path, cleared on exit/failure/teardown); (2) the active capability is a genuine verified `asrt`. Both must hold (no-leak). The wrapped-worker branch above stays first so a worker-backed call keeps its more specific reason string.
+  // An admitted OUT-OF-PROCESS plugin executes every tool inside its one host-spawned sandbox-confined child (`spawnConfinedPluginChild`) — no workerId exists on those Tool descriptors because the substrate is the plugin child itself, keyed by pluginId. Same TWO main-process-only signals as the branches around it: (1) the pluginId is in the confined-child registry (populated only by the confined spawn's wrapped path, cleared on exit/failure/teardown); (2) the active capability is a genuine verified `os-sandbox`. Both must hold (no-leak). The wrapped-worker branch above stays first so a worker-backed call keeps its more specific reason string.
   if (
     source === "plugin" &&
     pluginId !== undefined &&
@@ -805,20 +805,20 @@ export function resolveReviewerSandboxCapability(
     !isPosixRelayCapability(detectSandboxCapability())
   ) {
     const active = detectMarkedExtensionCapability();
-    if (active.kind === "asrt") {
+    if (active.kind === "os-sandbox") {
       return {
         ...active,
-        reason: `plugin child '${pluginId}' ASRT-confined — ${active.reason}`,
+        reason: `plugin child '${pluginId}' sandbox-confined — ${active.reason}`,
       };
     }
   }
   // External server confinement needs both its successful local wrap record and the still-live verified published capability; teardown or missing markers returns none without renderer-unsafe runtime imports.
   if (source === "mcp" && mcpServerId !== undefined && isMcpServerWrapped(mcpServerId)) {
     const active = detectMarkedExtensionCapability();
-    if (active.kind === "asrt") {
+    if (active.kind === "os-sandbox") {
       return {
         ...active,
-        reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "ASRT-wrapped"} — ${active.reason}`,
+        reason: `external MCP stdio worker '${mcpServerId}' ${isPosixRelayCapability(detectSandboxCapability()) ? "runs in its own container" : "sandbox-wrapped"} — ${active.reason}`,
       };
     }
   }
@@ -828,8 +828,8 @@ export function resolveReviewerSandboxCapability(
     platform: process.platform,
     reason:
       source === "builtin"
-        ? "in-process builtin tool — not ASRT-wrapped (isolation=none)"
-        : "plugin/MCP worker not ASRT-wrapped (isolation=none)",
+        ? "in-process builtin tool — not sandbox-wrapped (isolation=none)"
+        : "plugin/MCP worker not sandbox-wrapped (isolation=none)",
     confines: { filesystem: false, process: false, network: false },
   };
 }
@@ -859,7 +859,7 @@ export interface ReviewerSandboxCacheState {
   };
 }
 
-// Cache-invalidation identity for reviewer sandbox composition. The reviewer cache may store a verdict relaxed because a long-lived MCP or plugin worker is ASRT-wrapped. That relaxation is valid only while the exact worker remains wrapped in THIS process. Fold the live wrap marker into the invalidation key so an un-wrap turns the previous relaxed verdict stale before any future producer can make plugin-worker relaxation live.
+// Cache-invalidation identity for reviewer sandbox composition. The reviewer cache may store a verdict relaxed because a long-lived MCP or plugin worker is sandbox-wrapped. That relaxation is valid only while the exact worker remains wrapped in THIS process. Fold the live wrap marker into the invalidation key so an un-wrap turns the previous relaxed verdict stale before any future producer can make plugin-worker relaxation live.
 export function resolveReviewerSandboxCacheState(
   source: ToolSource,
   toolName: string,
@@ -880,13 +880,13 @@ export function resolveReviewerSandboxCacheState(
   );
   const hostShellExecutionPlanAudit =
     source === "builtin" &&
-    ASRT_WRAPPED_SHELL_TOOLS.has(toolName) &&
+    SANDBOX_WRAPPED_SHELL_TOOLS.has(toolName) &&
     hostShellExecutionPlan !== undefined
       ? getHostShellExecutionPlanAuditProjection(hostShellExecutionPlan)
       : undefined;
   const substrate = (() => {
     if (disposableSubstrate !== undefined) return "disposable-container" as const;
-    if (source === "builtin" && ASRT_WRAPPED_SHELL_TOOLS.has(toolName)) {
+    if (source === "builtin" && SANDBOX_WRAPPED_SHELL_TOOLS.has(toolName)) {
       return "host-shell" as const;
     }
     if (source === "mcp") return "mcp-worker" as const;
@@ -896,12 +896,12 @@ export function resolveReviewerSandboxCacheState(
   const wrapped =
     substrate === "host-shell"
       ? hostShellExecutionPlan !== undefined
-        ? hostShellExecutionPlan.mode === "asrt"
-        : capability.kind === "asrt"
+        ? hostShellExecutionPlan.mode === "os-sandbox"
+        : capability.kind === "os-sandbox"
       : substrate === "mcp-worker" && mcpServerId !== undefined
-        ? isMcpServerWrapped(mcpServerId) && capability.kind === "asrt"
+        ? isMcpServerWrapped(mcpServerId) && capability.kind === "os-sandbox"
         : substrate === "plugin-worker" && pluginId !== undefined && workerId !== undefined
-          ? isPluginWorkerWrapped(pluginId, workerId) && capability.kind === "asrt"
+          ? isPluginWorkerWrapped(pluginId, workerId) && capability.kind === "os-sandbox"
           : false;
 
   return {
@@ -930,7 +930,7 @@ export function formatSandboxCapabilityForPrompt(capability: SandboxCapability):
   const kindLabel = (() => {
     switch (capability.kind) {
       case "none":         return "none";
-      case "asrt":         return "asrt";
+      case "os-sandbox":         return "os-sandbox";
       case "disposable-container": return "disposable-container";
       case "partial":      return t("be_sandboxCapability.partialLabel");
       case "fs-only":      return t("be_sandboxCapability.fsOnlyLabel");
@@ -952,7 +952,7 @@ export function formatSandboxCapabilityForPrompt(capability: SandboxCapability):
   );
 }
 
-// Returns true when the capability is "weak" — i.e. the LLM reviewer MUST NOT downgrade a rule-based MEDIUM/HIGH verdict to LOW on this invocation. Centralised here so the reviewer + audit + UI agree. - `kind === "none"` → weak (no isolation) - `kind === "partial"` → weak (partial isolation = evidence gap) - `confidence === "assumed"` → weak (unverified isolation = no isolation) `fs-only` is NOT weak — it is strong-for-fs. The composition rule handles network egress separately for fs-only runners. Anything else (verified `asrt`) is "strong".
+// Returns true when the capability is "weak" — i.e. the LLM reviewer MUST NOT downgrade a rule-based MEDIUM/HIGH verdict to LOW on this invocation. Centralised here so the reviewer + audit + UI agree. - `kind === "none"` → weak (no isolation) - `kind === "partial"` → weak (partial isolation = evidence gap) - `confidence === "assumed"` → weak (unverified isolation = no isolation) `fs-only` is NOT weak — it is strong-for-fs. The composition rule handles network egress separately for fs-only runners. Anything else (verified `os-sandbox`) is "strong".
 export function isWeakSandbox(cap: SandboxCapability): boolean {
   if (cap.kind === "none") return true;
   if (cap.kind === "partial") return true;
@@ -967,7 +967,7 @@ export function sandboxRelaxesCategory(
 ): boolean {
   // none/partial/assumed never relax — unchanged from the binary gate.
   if (isWeakSandbox(cap)) return false;
-  // LEGACY: a verified non-none capability WITHOUT a declared `confines` field keeps the old all-or-nothing behaviour, so existing fixtures and mac/linux-verified ASRT (published with full confines) are unaffected.
+  // LEGACY: a verified non-none capability WITHOUT a declared `confines` field keeps the old all-or-nothing behaviour, so existing fixtures and mac/linux-verified the sandbox runtime (published with full confines) are unaffected.
   if (!cap.confines) return true;
   if (category === "network") return cap.confines.network === true;
   if (category === "shell") {
@@ -995,7 +995,7 @@ export interface PluginEffectContainmentLookup {
   readonly workerId?: string;
 }
 
-// Whether the foreground plugin effect-boundary can stand in for the removed pre-exec ask for THIS plugin tool call. The generic host-shell capability is deliberately not enough here. Plugin effect-boundary relaxation is valid only when the call is tied to a host-owned `Tool.workerId` and that exact `pluginId/workerId` is currently marked as ASRT-wrapped by spawnWorker. This keeps ordinary in-process plugin tools on the pre-exec ask path until their execution substrate is actually worker-backed.
+// Whether the foreground plugin effect-boundary can stand in for the removed pre-exec ask for THIS plugin tool call. The generic host-shell capability is deliberately not enough here. Plugin effect-boundary relaxation is valid only when the call is tied to a host-owned `Tool.workerId` and that exact `pluginId/workerId` is currently marked as sandbox-wrapped by spawnWorker. This keeps ordinary in-process plugin tools on the pre-exec ask path until their execution substrate is actually worker-backed.
 export function isActiveSandboxFilesystemContainedForPluginEffects(
   input?: PluginEffectContainmentLookup,
 ): boolean {

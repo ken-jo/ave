@@ -109,7 +109,8 @@ export function createStageWorkspacesMatcher(): (path: string) => boolean {
   return match;
 }
 
-// Win32 trims trailing dots and spaces from each component, so `worktrees.` opens `worktrees`.
+// Win32 drops one trailing dot from any component and all trailing dots and spaces from the final one; trimming all of them
+// here is deliberately broader.
 function win32Opened(path: string): string {
   return path.split(/[\\/]/u).map(component => component === "." || component === ".." ? component : component.replace(/[. ]+$/u, "")).join("\\");
 }
