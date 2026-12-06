@@ -73,6 +73,19 @@ describe("EnterExit", () => {
     expect(screen.queryByTestId("panel")).toBeNull();
   });
 
+  it("unmounts when its exit is cancelled, as when an ancestor turns display:none mid-exit", () => {
+    const view = render(<div data-testid="host"><Panel open /></div>);
+    view.rerender(<div data-testid="host"><Panel open={false} /></div>);
+    const panel = screen.getByTestId("panel");
+    expect(panel).toHaveAttribute("data-motion", "exit");
+    // The browser cancels the running animation when the host stops rendering, and no animationend follows.
+    screen.getByTestId("host").style.display = "none";
+    act(() => { screen.getByTestId("field").dispatchEvent(new Event("animationcancel", { bubbles: true })); });
+    expect(screen.getByTestId("panel")).toBeInTheDocument();
+    act(() => { panel.dispatchEvent(new Event("animationcancel", { bubbles: true })); });
+    expect(screen.queryByTestId("panel")).toBeNull();
+  });
+
   it("moves focus to the successor before the exit starts", () => {
     const view = render(<Panel open />);
     act(() => screen.getByTestId("field").focus());

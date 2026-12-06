@@ -43,9 +43,19 @@ export function useEnterExit(present: boolean, options: { focusSuccessor?: () =>
   useLayoutEffect(() => {
     const element = node.current;
     if (!element) return;
+    // A cancelled animation (an ancestor turned display:none, the node left the render tree) never ends, so it settles
+    // the phase the same way an end does, as the dialog presence does.
+    const settle = (event: Event) => {
+      if (event.target !== element) return;
+      setState((current) => current.phase === "exit"
+        ? { ...current, mounted: false, phase: "present" }
+        : current.phase === "enter" ? { ...current, phase: "present" } : current);
+    };
+    element.addEventListener("animationcancel", settle);
+    const stopListening = () => element.removeEventListener("animationcancel", settle);
     if (phase !== "exit") {
       element.inert = false;
-      return;
+      return stopListening;
     }
     const active = element.ownerDocument.activeElement;
     if (active && element.contains(active)) {
@@ -59,6 +69,7 @@ export function useEnterExit(present: boolean, options: { focusSuccessor?: () =>
     if (style?.animationName === "none" || style?.display === "none") {
       setState((current) => current.phase === "exit" ? { ...current, mounted: false, phase: "present" } : current);
     }
+    return stopListening;
   }, [phase]);
 
   const ref = useCallback<RefCallback<HTMLElement>>((element) => {
