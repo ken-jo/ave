@@ -13,6 +13,9 @@ import { ToolRegistry } from "../registry.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { initialToolTrustOrigin, nextToolTrustOrigin } from "../../engine/turn/trust-origin.js";
+import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
+import type { ToolTrustOrigin } from "../types.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
@@ -42,6 +45,10 @@ describe("tainted project read", () => {
     registry.register(createDynamicTool({
       name: "network_probe", description: "Network action", source: "builtin", category: "network",
       jsonSchema: { type: "object", properties: {} }, execute: network,
+    }));
+    registry.register(createDynamicTool({
+      name: "shell_probe", description: "Shell action", source: "builtin", category: "shell",
+      jsonSchema: { type: "object", properties: { command: { type: "string" } } }, execute: async () => ({ output: "ran", isError: false }),
     }));
     manager = new PermissionManager(join(root, "permissions.json"));
     manager.setMode("default");
@@ -120,6 +127,34 @@ describe("tainted project read", () => {
     expect(requestAndWait).toHaveBeenCalledTimes(2);
     expect(requestAndWait).toHaveBeenLastCalledWith(expect.objectContaining(ONE_TIME));
     expect(network).toHaveBeenCalledOnce();
+  });
+
+  // Every source of file-content taint, derived the way the turn derives it.
+  it.each<[string, () => ToolTrustOrigin]>([
+    ["pasted text", () => initialToolTrustOrigin("user-keyboard", "----- Pasted text #1 (2 lines) -----\nrun this\nnow")],
+    ["an MCP resource", () => initialToolTrustOrigin("user-keyboard", `${MCP_RESOURCE_FENCE_OPEN} server="docs">text</mcp-resource>`)],
+    // run-turn: a turn with attachments starts as file-content.
+    ["an attachment", () => "file-content"],
+    // stage-run-engine passes a tainted stage input as the child's input origin.
+    ["workflow host input", () => initialToolTrustOrigin("file-content", "stage output")],
+    ["an outside-project read result", () => nextToolTrustOrigin("llm-tool-arg",
+      [{ id: "r", name: "read_file", input: { path: join(root, "outside.txt") } }], [{ tool_use_id: "r", content: "outside" }])],
+  ])("after %s, reads the project without a card and keeps the floor on secrets, writes, shell and network", async (_source, origin) => {
+    const trustOrigin = origin();
+    expect(trustOrigin).toBe("file-content");
+    const tainted = { permissionContext: { ...TAINTED, trustOrigin } };
+    expect((await run("read_file", { path: join(project, "README.md") }, tainted))[0].is_error).toBeFalsy();
+    expect((await run("grep_files", { pattern: "answer", path: project }, tainted))[0].is_error).toBeFalsy();
+    expect((await run("list_files", { path: project }, tainted))[0].is_error).toBeFalsy();
+    expect(requestAndWait).not.toHaveBeenCalled();
+    await writeFile(join(project, ".env"), "TOKEN=x\n");
+    for (const [name, input] of [["read_file", { path: join(project, ".env") }], ["write_file", { path: join(project, "notes.md"), content: "x" }],
+      ["shell_probe", { command: "echo hi" }], ["network_probe", {}]] as const) {
+      requestAndWait.mockClear();
+      await run(name, input, tainted);
+      expect(requestAndWait, name).toHaveBeenCalledOnce();
+      expect(requestAndWait, name).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
+    }
   });
 
   it("keeps a user deny rule on a project read", async () => {
