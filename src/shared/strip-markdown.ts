@@ -1,6 +1,8 @@
 /** Native notification bodies are plain text; in-app Markdown toasts must not use this helper. Block-level Markdown is outside its bounded notification scope. */
 export function stripMarkdown(input: string): string {
   let s = input;
+  // Code fence lines carry no words; the code between them stays.
+  s = s.replace(/^[ \t]*(?:`{3,}|~{3,}).*$/gm, "");
   // Balance one URL parenthesis level and strip links before emphasis so link text is preserved.
   s = s.replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, "$1");
   s = s.replace(/\*\*([\s\S]+?)\*\*/g, "$1");

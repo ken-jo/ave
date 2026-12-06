@@ -249,10 +249,9 @@ export class NotificationService {
       this.lastFiredAt.set(opts.kind, now);
     }
 
-    // Sanitize title and body; OS notifications need plain text while in-app records support markdown. Strip markup before the visible-text cap.
+    // Every surface shows the body as a one-line plain preview: strip markup and fold line breaks before the visible-text cap.
     const cleanTitle = capTitle(opts.title);
-    const truncatedBody = truncateBody(opts.body);
-    const truncatedPlainBody = truncateBody(stripMarkdown(opts.body));
+    const truncatedPlainBody = truncateBody(stripMarkdown(opts.body).replace(/\s+/g, " ").trim());
     // Critical bypass implies urgency unless the caller explicitly sets urgent:false.
     const urgent =
       opts.urgent ??
@@ -272,7 +271,7 @@ export class NotificationService {
         createdAt: Date.now(),
         kind: opts.kind,
         title: cleanTitle,
-        body: truncatedBody,
+        body: truncatedPlainBody,
         contextRef: opts.contextRef,
         ...(opts.sticky === true ? { sticky: true as const } : {}),
       };
