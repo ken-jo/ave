@@ -617,7 +617,7 @@ async function runTurnInSpan(
     // Set tool scope before prompt building so advertised schemas match execution scope.
     // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
     const scope = self.resolveToolScope(input,
-      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined);
+      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId);
     const subscriptionRuntime = self.provider?.subscriptionRuntime;
     const isSubscriptionRuntime = subscriptionRuntime !== undefined;
     const subscriptionAuditRoute = subscriptionRuntime
