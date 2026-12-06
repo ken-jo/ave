@@ -24,6 +24,19 @@ function expectFloat(element: Element | null, origin: string) {
   expect(cls).not.toMatch(DEAD_VOCABULARY);
 }
 
+
+/** A dialog with a button outside it, the caller listening for outside presses. */
+function WithOutside({ open, onPointerDownOutside }: { open: boolean; onPointerDownOutside: () => void }) {
+  return (
+    <>
+      <button type="button">outside</button>
+      <Dialog open={open}>
+        <DialogContent onPointerDownOutside={onPointerDownOutside}><DialogTitle>t</DialogTitle><DialogDescription>d</DialogDescription></DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 describe("Radix motion hooks", () => {
   it("dialog overlay and content carry the dialog motion classes", () => {
     render(
@@ -193,6 +206,45 @@ describe("HoldWhileClosing", () => {
     fireEvent.click(press);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(screen.getByRole("dialog")).toHaveAttribute("data-state", "open");
+  });
+
+  it("listens for presses on the document only while its content is on screen, open or exiting", () => {
+    stubExitAnimation();
+    const added = vi.spyOn(document, "addEventListener");
+    const removed = vi.spyOn(document, "removeEventListener");
+    onTestFinished(() => { added.mockRestore(); removed.mockRestore(); });
+    const pressListeners = (spy: typeof added) => spy.mock.calls.filter(([type, , options]) => type === "pointerdown" && options === true).map(([, listener]) => listener);
+    const view = render(<Dialog open={false}><DialogContent><DialogTitle>t</DialogTitle><DialogDescription>d</DialogDescription></DialogContent></Dialog>);
+    expect(pressListeners(added)).toEqual([]);
+    view.rerender(<Dialog open><DialogContent><DialogTitle>t</DialogTitle><DialogDescription>d</DialogDescription></DialogContent></Dialog>);
+    expect(pressListeners(added)).toHaveLength(1);
+    view.rerender(<Dialog open={false}><DialogContent><DialogTitle>t</DialogTitle><DialogDescription>d</DialogDescription></DialogContent></Dialog>);
+    // Exiting, the content still stands, and so does the listener that keeps a press from dismissing its reopen.
+    expect(pressListeners(removed)).toEqual([]);
+    const content = screen.getByRole("dialog", { hidden: true });
+    act(() => {
+      content.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: "ave-exit-float" }));
+      document.querySelector(".ave-dialog-overlay")?.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: "ave-exit-float" }));
+    });
+    expect(screen.queryByRole("dialog", { hidden: true })).toBeNull();
+    expect(pressListeners(removed)).toEqual(pressListeners(added));
+  });
+
+  it("hands the caller's onPointerDownOutside a press begun while open, and not one it refuses", async () => {
+    stubExitAnimation();
+    const onPointerDownOutside = vi.fn();
+    const view = render(<WithOutside open onPointerDownOutside={onPointerDownOutside} />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const outside = screen.getByRole("button", { name: "outside", hidden: true });
+    fireEvent.pointerDown(outside, { button: 0 });
+    fireEvent.click(outside);
+    expect(onPointerDownOutside).toHaveBeenCalledTimes(1);
+    // A press that starts while the dialog exits is not an outside press of an open dialog: it is refused, and the caller
+    // never hears of it.
+    view.rerender(<WithOutside open={false} onPointerDownOutside={onPointerDownOutside} />);
+    fireEvent.pointerDown(outside, { button: 0 });
+    fireEvent.click(outside);
+    expect(onPointerDownOutside).toHaveBeenCalledTimes(1);
   });
 
   it("closes through the dialog's own close as well, and the parent's drop then plays out", () => {
