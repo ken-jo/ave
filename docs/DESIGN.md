@@ -261,10 +261,16 @@ New code uses the depth utilities instead.
 
 ### Depth roles
 
-`scripts/check-depth-roles.mjs` (run by `bun run build`) allows each concave and convex token only
-in the files that own one of its roles below, and refuses a depth token inside a raw `box-shadow`.
-`plane` and `hairline` are free. In `button.tsx`, `sink` may appear only under `active:`. Adding a
-file to the gate needs its role row here in the same change.
+`scripts/check-depth-roles.mjs` (run by `bun run build`) allows each depth, ground and signal token
+only in the files that own one of its roles below, in every spelling: the shadow utilities, the
+colour utilities (`bg-`, `text-`, `border-`, `ring-`, `fill-`, `stroke-`, `from-`/`via-`/`to-` …) and
+`var(--x)` in code, stylesheets, CSS modules and HTML. `plane` and `hairline` are free. The depth
+ink (`--shadow-ink`, `--depth-lip`, `--depth-edge-ink`, `--depth-a-*`) is read only by the recipes
+in `src/styles.css`. It refuses a depth or signal token inside a raw `box-shadow` in any form,
+including `[box-shadow:…]` classes, quoted `boxShadow` keys and `setProperty("box-shadow", …)`, and
+any depth or signal name built at run time. In `button.tsx`, `sink` may appear only under a variant
+chain that contains `active:`. A mapped file must exist, and a scan that reads no file fails.
+Adding a file to the gate needs its role row here in the same change.
 
 <!-- depth-roles:start -->
 | Role | Depth | Tokens | Where |
@@ -279,6 +285,9 @@ file to the gate needs its role row here in the same change.
 | `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
 | `selected` | convex | `raise` | the selected rail item, sidebar row, tree row or segmented thumb |
 | `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
+| `needs-you` | colour | `signal` | the signal dot, dot ring, badge, pill and text of an item that needs you |
+| `main-panel` | flat | `surface-main`, `frost-edge` | the main session panel and its inner light edge (no file yet) |
+| `window-ground` | flat | `canvas` | the window ground behind the planes (no file yet) |
 | `card` | plane | `plane` | cards and panels |
 <!-- depth-roles:end -->
 
