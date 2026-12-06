@@ -1068,4 +1068,42 @@ describe("TranscriptRenderer — entry motion plays only for live arrivals", () 
       delete document.documentElement.dataset.motion;
     }
   });
+
+  // A finished turn's reasoning and tools sit in a collapsed group; they were there when the chat opened.
+  const restoredTurn = (tag: string): ChatEntry[] => [
+    userEntry(`${tag} q1`),
+    { kind: "reasoning", text: `${tag} thought` },
+    toolGroup(`${tag}-tool`),
+    { kind: "reasoning", text: `${tag} second thought` },
+    assistant(`${tag} a1`),
+  ];
+
+  it("keeps restored entries still when their collapsed group is expanded later", () => {
+    document.documentElement.dataset.motion = "ready";
+    try {
+      const rendered = renderCore(view(restoredTurn("s1"), "s1"));
+      const toggle = rendered.getAllByTestId("work-group")[0]?.querySelector("button");
+      if (!toggle) throw new Error("no work group toggle");
+      fireEvent.click(toggle);
+      expect(rendered.getAllByTestId("work-group")[0]?.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+      expect(entering(rendered.container)).toEqual([]);
+    } finally {
+      delete document.documentElement.dataset.motion;
+    }
+  });
+
+  it("keeps restored entries still when a search forces their group open", () => {
+    document.documentElement.dataset.motion = "ready";
+    try {
+      const entries = restoredTurn("s1");
+      const rendered = renderCore(view(entries, "s1"));
+      rendered.rerender(
+        <TooltipProvider><TranscriptRenderer entries={entries} streaming={false} currentSessionId="s1" workGroupsForceOpen /></TooltipProvider>,
+      );
+      expect(rendered.getAllByTestId("work-group")[0]?.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+      expect(entering(rendered.container)).toEqual([]);
+    } finally {
+      delete document.documentElement.dataset.motion;
+    }
+  });
 });

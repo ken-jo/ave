@@ -9,10 +9,12 @@ function Item({ id }: { id: string }) {
   return <div data-testid={`item-${id}`} data-enters={enters ? "yes" : "no"} />;
 }
 
-function Surface({ scope, ids }: { scope: string; ids: string[] }) {
+/** `ids` is what the data holds; `mounted` (default: all of it) is what renders, and `wrap` regroups it under a new parent. */
+function Surface({ scope, ids, mounted = ids, wrap = false }: { scope: string; ids: string[]; mounted?: string[]; wrap?: boolean }) {
+  const items = mounted.map((id) => <Item key={id} id={id} />);
   return (
-    <EnterScope scopeKey={scope} populated={ids.length > 0}>
-      {ids.map((id) => <Item key={id} id={id} />)}
+    <EnterScope scopeKey={scope} ids={ids}>
+      {wrap ? <section>{items}</section> : items}
     </EnterScope>
   );
 }
@@ -62,6 +64,35 @@ describe("EnterScope", () => {
     expect(entering(view.container)).toEqual(["item-1"]);
     view.rerender(<Surface scope="s2" ids={["0", "1"]} />);
     expect(entering(view.container)).toEqual([]);
+  });
+
+  it("keeps a restored item still when it first mounts later, as a collapsed group expands or a search forces it open", () => {
+    const view = render(<Surface scope="saved:live" ids={["0", "1", "2", "3"]} mounted={["0", "3"]} />);
+    view.rerender(<Surface scope="saved:live" ids={["0", "1", "2", "3"]} />);
+    expect(entering(view.container)).toEqual([]);
+    // A live arrival inside a still-collapsed group is new when it finally mounts.
+    view.rerender(<Surface scope="saved:live" ids={["0", "1", "2", "3", "4"]} mounted={["0", "3"]} />);
+    view.rerender(<Surface scope="saved:live" ids={["0", "1", "2", "3", "4"]} />);
+    expect(entering(view.container)).toEqual([]);
+  });
+
+  it("keeps a switched-to session still when its items are regrouped, though some were mounted before the switch", () => {
+    const view = render(<Surface scope="A:live" ids={["entry:0", "entry:1"]} />);
+    view.rerender(<Surface scope="B:live" ids={["entry:0", "entry:1", "entry:2"]} />);
+    expect(entering(view.container)).toEqual([]);
+    view.rerender(<Surface scope="B:live" ids={["entry:0", "entry:1", "entry:2"]} wrap />);
+    expect(entering(view.container)).toEqual([]);
+  });
+
+  it("keeps a session still when it comes back from a checkpoint view and is regrouped", () => {
+    const all = ["entry:0", "entry:1", "entry:2", "entry:3"];
+    const view = render(<Surface scope="A:live" ids={all} />);
+    view.rerender(<Surface scope="A:view" ids={all.slice(0, 2)} />);
+    view.rerender(<Surface scope="A:live" ids={all} />);
+    view.rerender(<Surface scope="A:live" ids={all} wrap />);
+    expect(entering(view.container)).toEqual([]);
+    view.rerender(<Surface scope="A:live" ids={[...all, "entry:4"]} wrap />);
+    expect(entering(view.container)).toEqual(["item-entry:4"]);
   });
 
   it("enters nothing outside a scope or before the motion gate opens", () => {

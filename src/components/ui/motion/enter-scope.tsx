@@ -2,47 +2,47 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, 
 import { isMotionReady } from "./motion-ready.js";
 
 /**
- * "New since this surface went live" (docs/DESIGN.md, Motion R2). A surface's first non-empty population is what was
- * already there — a saved chat opening, a session switch — so none of it enters. After that commit the scope is live, and
- * an item whose id it has never committed enters once. A remount of a committed id (regrouping, a key change) stays still,
- * and a new `scopeKey` starts a new population.
+ * "New since this surface went live" (docs/DESIGN.md, Motion R2). The scope is told the ids of everything its data holds.
+ * The first non-empty list for a `scopeKey` is the population: all of it was already there (a saved chat opening, a
+ * session switch, a checkpoint view and back), whether or not its item has mounted yet, so an item that mounts later — a
+ * collapsed group expanded, a forced-open search, a regroup — stays still. After that, an id the scope has never been
+ * told enters once, when its item mounts in the commit that brought it. A new `scopeKey` starts a new population.
  */
 interface ScopeState {
   key: string;
   generation: number;
-  live: boolean;
-  committed: Set<string>;
+  /** Every id the data has held since the population, ids of this commit included once it has committed. */
+  known: Set<string> | null;
 }
 
 interface EnterScopeApi {
   entersLive(id: string): boolean;
-  commit(id: string): void;
   generation(): number;
 }
 
 const EnterScopeContext = createContext<EnterScopeApi | null>(null);
 
-export function EnterScope({ scopeKey, populated, children }: {
+export function EnterScope({ scopeKey, ids, children }: {
   /** Changing it starts a new population: a different session, project or list. */
   scopeKey: string;
-  /** Whether this commit renders any item; the first commit that does is the population. */
-  populated: boolean;
+  /** The ids of every item the data holds now, rendered or not. */
+  ids: readonly string[];
   children: ReactNode;
 }) {
-  const state = useRef<ScopeState>({ key: scopeKey, generation: 0, live: false, committed: new Set() });
+  const state = useRef<ScopeState>({ key: scopeKey, generation: 0, known: null });
   if (state.current.key !== scopeKey) {
-    state.current = { key: scopeKey, generation: state.current.generation + 1, live: false, committed: new Set() };
+    state.current = { key: scopeKey, generation: state.current.generation + 1, known: null };
   }
+  // The population is decided during render, before any item of it renders.
+  if (state.current.known === null && ids.length > 0) state.current.known = new Set(ids);
   const api = useMemo<EnterScopeApi>(() => ({
-    entersLive: (id) => state.current.live && !state.current.committed.has(id) && isMotionReady(),
-    commit: (id) => {
-      state.current.committed.add(id);
-    },
+    entersLive: (id) => state.current.known !== null && !state.current.known.has(id) && isMotionReady(),
     generation: () => state.current.generation,
   }), []);
-  // Children's layout effects run first, so the population's own items have committed before the scope goes live.
+  // After the commit, this commit's arrivals are known: a later remount of them is not an arrival.
   useLayoutEffect(() => {
-    if (populated) state.current.live = true;
+    const known = state.current.known;
+    if (known) for (const id of ids) known.add(id);
   });
   return <EnterScopeContext.Provider value={api}>{children}</EnterScopeContext.Provider>;
 }
@@ -58,8 +58,5 @@ export function useEntersLive(id: string | undefined): boolean {
     enters: id !== undefined && (scope?.entersLive(id) ?? false),
     generation: scope?.generation() ?? 0,
   }));
-  useLayoutEffect(() => {
-    if (id !== undefined) scope?.commit(id);
-  }, [scope, id]);
   return decision.enters && scope !== null && decision.generation === scope.generation();
 }

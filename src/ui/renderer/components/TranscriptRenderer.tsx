@@ -882,9 +882,12 @@ export function TranscriptRenderer({
     terminalObservation,
   ]);
 
-  // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new.
+  const enterIds = useMemo(() => transcriptEnterIds(entries), [entries]);
+
+  // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new. The
+  // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
   return (
-    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} populated={entries.length > 0}>
+    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
       {rendered}
     </EnterScope>
   );
@@ -1221,4 +1224,17 @@ export function CheckpointDivider({
       {summary && <SummaryToast summary={summary} />}
     </div>
   );
+}
+
+/**
+ * The enter ids the transcript's cards ask for (`entry:<index>`, a tool group's `tool:<groupId>`, a standalone review's
+ * `review:<toolUseId>`), for every entry whether or not its card is mounted.
+ */
+export function transcriptEnterIds(entries: readonly ChatEntry[]): string[] {
+  return entries.flatMap((entry, index) => {
+    const ids = [`entry:${index}`];
+    if (entry.kind === "tool_group") ids.push(`tool:${entry.groupId}`);
+    if (entry.kind === "permission_review") ids.push(`review:${entry.toolUseId}`);
+    return ids;
+  });
 }
