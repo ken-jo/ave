@@ -155,7 +155,7 @@ describe("Linux package architecture audit", () => {
     const root = tempRoot();
     const app = unpackedApp(root, "x64");
     write(join(app, "ave"), elf(EM.arm64), 0o755);
-    write(join(app, "resources/app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime/vendor/seccomp/arm64/apply-seccomp"), elf(EM.arm64, 2), 0o755);
+    write(join(app, "resources/linux-shell-seccomp/arm64/apply-seccomp"), elf(EM.arm64, 2), 0o755);
     write(join(app, "resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/pty.node"), MACHO_ARM64);
     const text = posix(auditLinuxRelease(root, "x64", { fileCommand: fakeFile }).violations.join("\n"));
     expect(text).toContain("linux-unpacked/ave: ELF is aarch64");

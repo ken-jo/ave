@@ -306,12 +306,12 @@ describe("host shell execution plan", () => {
   it("names what to install only on the unavailable plan, and only for causes an install fixes", () => {
     const unavailable = (unavailableCauses: Parameters<typeof buildHostShellExecutionPlan>[0]["unavailableCauses"]) =>
       buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { ...NONE, platform: "linux" }, unavailableCauses });
-    const hinted = unavailable(["missing-bwrap", "dependency-check-failed", "missing-socat", "missing-bwrap", "missing-ripgrep"]);
-    expect(hinted.installHints).toEqual(["bubblewrap", "socat", "ripgrep"]);
+    const hinted = unavailable(["missing-bwrap", "dependency-check-failed", "missing-bwrap"]);
+    expect(hinted.installHints).toEqual(["bubblewrap"]);
     expect(Object.isFrozen(hinted.installHints)).toBe(true);
-    expect(getHostShellExecutionPlanAuditProjection(hinted).installHints).toEqual(["bubblewrap", "socat", "ripgrep"]);
+    expect(getHostShellExecutionPlanAuditProjection(hinted).installHints).toEqual(["bubblewrap"]);
     expect(requiresUnsandboxedShellAsk(hinted)).toBe(true);
-    for (const causes of [undefined, [], ["linux-runtime-probe-failed"], ["init-failed"], ["windows-setup-incomplete"]] as const) {
+    for (const causes of [undefined, [], ["linux-runtime-probe-failed"], ["init-failed"]] as const) {
       expect(unavailable(causes)).not.toHaveProperty("installHints");
       expect(getHostShellExecutionPlanAuditProjection(unavailable(causes))).not.toHaveProperty("installHints");
     }

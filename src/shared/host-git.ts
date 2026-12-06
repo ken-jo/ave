@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process";
 import { statSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { inspectPhysicalFilesystemPath } from "./shell-filesystem-path.js";
 import { isHostWorkspaceConsumable } from "./host-workspace-gate.js";
 
@@ -50,8 +50,11 @@ export function isHostGitWorkspaceAvailable(root: string): boolean {
   } catch {
     return false;
   }
+  // A checkout requested through a held path still overlaps the hold if the path now resolves somewhere else.
+  const spelled = process.platform === "win32" ? resolve(root).toLowerCase() : resolve(root);
   for (const roots of sandboxGitWrites.values()) {
-    if (roots.some((held) => containsWorkspace(held, workspace) || containsWorkspace(workspace, held))) return false;
+    if (roots.some((held) => containsWorkspace(held, workspace) || containsWorkspace(workspace, held)
+      || containsWorkspace(held, spelled) || containsWorkspace(spelled, held))) return false;
   }
   return true;
 }

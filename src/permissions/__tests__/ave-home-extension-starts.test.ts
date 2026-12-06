@@ -157,7 +157,7 @@ describe.each([
       }
       if (kind === "plugin child") {
         return spawnConfinedChild({ command: "privacy-child.exe", args: [], label: "plugin-child:privacy",
-          baseEnv: {}, grantMode: "deny-only", egressOwner: TEST_WORKER_EGRESS_OWNER,
+          baseEnv: {}, egressOwner: TEST_WORKER_EGRESS_OWNER,
           extensionStart: { key, identity: ID, authority: takeExtensionStartGrant(key) } });
       }
       client = new McpClient({ id: "privacy", transport: "stdio", command: "privacy-server.exe", args: [] },
@@ -229,7 +229,7 @@ describe("the privacy helper gave no answer", () => {
     const key = pluginChildStartKey("privacy");
     await approve(key, "plugin-child", "home-privacy-unverified");
     await expect(spawnConfinedChild({ command: "privacy-child.exe", args: [], label: "plugin-child:privacy",
-      baseEnv: {}, grantMode: "deny-only", egressOwner: TEST_WORKER_EGRESS_OWNER,
+      baseEnv: {}, egressOwner: TEST_WORKER_EGRESS_OWNER,
       extensionStart: { key, identity: ID, authority: takeExtensionStartGrant(key) } })).rejects.toThrow("Restart Ave");
     expect(spawn).not.toHaveBeenCalled();
   });

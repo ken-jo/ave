@@ -1,0 +1,438 @@
+{
+  "entry:local path": {
+    "value": {
+      "path": "C:\\policy\\file",
+      "literal": true,
+      "admitted": {
+        "kind": "file",
+        "volumeSerial": "1234",
+        "fileId": "5678"
+      }
+    }
+  },
+  "entry:drive root": {
+    "value": {
+      "path": "c:\\",
+      "literal": true,
+      "admitted": {
+        "kind": "dir",
+        "volumeSerial": "1234",
+        "fileId": "5678"
+      }
+    }
+  },
+  "entry:trailing separator": {
+    "value": {
+      "path": "C:\\policy\\file\\",
+      "literal": true,
+      "admitted": {
+        "kind": "missing",
+        "volumeSerial": "1234",
+        "fileId": "5678"
+      }
+    }
+  },
+  "entry:brackets": {
+    "value": {
+      "path": "C:\\[project]\\file",
+      "literal": true,
+      "admitted": {
+        "kind": "file",
+        "volumeSerial": "1234",
+        "fileId": "5678"
+      }
+    }
+  },
+  "entry:forward slash": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:/policy/file"
+    }
+  },
+  "entry:mixed slashes": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy/file"
+    }
+  },
+  "entry:drive-relative": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:policy"
+    }
+  },
+  "entry:root-relative": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: \\policy"
+    }
+  },
+  "entry:extended prefix": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: \\\\?\\C:\\policy\\file"
+    }
+  },
+  "entry:UNC": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: \\\\policy.invalid\\share\\File"
+    }
+  },
+  "entry:star": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file*"
+    }
+  },
+  "entry:question mark": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file?"
+    }
+  },
+  "entry:quote": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file\""
+    }
+  },
+  "entry:left angle": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file<"
+    }
+  },
+  "entry:right angle": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file>"
+    }
+  },
+  "entry:pipe": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file|"
+    }
+  },
+  "entry:interior dot": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\.\\file"
+    }
+  },
+  "entry:terminal dot-dot": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\.."
+    }
+  },
+  "entry:unknown kind": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Not an admitted local path: C:\\policy\\file"
+    }
+  },
+  "admitted-only-paths": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Windows filesystem policy contains an unadmitted entry"
+    }
+  },
+  "admitted-only-deny-lists": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "unadmitted_fs_entry",
+      "message": "Windows filesystem policy contains an unadmitted entry"
+    }
+  },
+  "emit:dir:grant": {
+    "value": [
+      "c:\\MiXeD\\"
+    ]
+  },
+  "admitted-set:dir:grant": [
+    "c:\\MiXeD\\"
+  ],
+  "emit:dir:deny": {
+    "value": [
+      "c:\\MiXeD\\"
+    ]
+  },
+  "admitted-set:dir:deny": [
+    "c:\\MiXeD\\"
+  ],
+  "emit:file:grant": {
+    "value": [
+      "c:\\MiXeD\\"
+    ]
+  },
+  "admitted-set:file:grant": [
+    "c:\\MiXeD\\"
+  ],
+  "emit:file:deny": {
+    "value": [
+      "c:\\MiXeD\\"
+    ]
+  },
+  "admitted-set:file:deny": [
+    "c:\\MiXeD\\"
+  ],
+  "emit:missing:grant": {
+    "value": []
+  },
+  "admitted-set:missing:grant": [],
+  "emit:missing:deny": {
+    "value": [
+      "c:\\MiXeD\\"
+    ]
+  },
+  "admitted-set:missing:deny": [
+    "c:\\MiXeD\\"
+  ],
+  "rows:-1:0": {},
+  "rows:-1:1": {},
+  "rows:0:0": {},
+  "rows:0:1": {},
+  "rows:1:0": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "acl_policy_too_large",
+      "message": "Windows ACL policy exceeds 256 KiB or 1,024 deny rows"
+    }
+  },
+  "rows:1:1": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "acl_policy_too_large",
+      "message": "Windows ACL policy exceeds 256 KiB or 1,024 deny rows"
+    }
+  },
+  "bytes:-1:0": {},
+  "bytes:-1:1": {},
+  "bytes:0:0": {},
+  "bytes:0:1": {},
+  "bytes:1:0": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "acl_policy_too_large",
+      "message": "Windows ACL policy exceeds 256 KiB or 1,024 deny rows"
+    }
+  },
+  "bytes:1:1": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "acl_policy_too_large",
+      "message": "Windows ACL policy exceeds 256 KiB or 1,024 deny rows"
+    }
+  },
+  "rank-held-grants": {
+    "value": {
+      "grantRead": [
+        "C:\\policy\\file"
+      ],
+      "grantWrite": [
+        "C:\\policy-neighbor\\file"
+      ],
+      "denyRead": [
+        "C:\\policy",
+        "C:\\POLICY\\private",
+        "c:\\policy\\private\\key"
+      ],
+      "denyWrite": [
+        "C:\\policy",
+        "C:\\policy\\file"
+      ],
+      "admitted": [
+        "C:\\POLICY\\private",
+        "C:\\policy",
+        "c:\\policy\\private\\key",
+        "C:\\policy\\file",
+        "C:\\policy-neighbor\\file"
+      ]
+    }
+  },
+  "expand:existing file": {
+    "value": [
+      "<ROOT>\\Top.TXT"
+    ]
+  },
+  "expand:existing directory": {
+    "value": [
+      "<ROOT>\\nested"
+    ]
+  },
+  "expand:missing grant": {
+    "value": []
+  },
+  "expand:missing deny": {
+    "value": [
+      "<ROOT>\\missing"
+    ]
+  },
+  "expand:missing directory deny": {
+    "value": [
+      "<ROOT>\\missing\\"
+    ]
+  },
+  "expand:asterisk": {
+    "value": [
+      "<ROOT>\\Top.TXT"
+    ]
+  },
+  "expand:globstar": {
+    "value": [
+      "<ROOT>\\nested\\Deep\\Third.txt"
+    ]
+  },
+  "expand:question mark": {
+    "value": [
+      "<ROOT>\\Top.TXT"
+    ]
+  },
+  "expand:mid-path glob": {
+    "value": [
+      "<ROOT>\\nested\\Second.txt"
+    ]
+  },
+  "expand:no matches": {
+    "value": []
+  },
+  "expand:junction itself": {
+    "value": [
+      "<ROOT>\\Link"
+    ]
+  },
+  "expand:junction traversal": {
+    "value": []
+  },
+  "expand:literal bracket anchor": {
+    "value": [
+      "<ROOT>\\[project]\\Notes.txt"
+    ]
+  },
+  "expand:UNC literal": {
+    "value": [
+      "\\\\policy.invalid\\share\\File"
+    ]
+  },
+  "expand:extended UNC literal": {
+    "value": [
+      "\\\\policy.invalid\\share\\File"
+    ]
+  },
+  "extended-drive-path": {
+    "value": [
+      "<ROOT>\\nested\\Second.txt"
+    ]
+  },
+  "case-duplicates": {
+    "value": [
+      "<ROOT>\\Top.TXT",
+      "<ROOT>\\top.txt"
+    ]
+  },
+  "profile-reference": {
+    "value": [
+      "<ROOT>\\Top.TXT"
+    ]
+  },
+  "literal-write-deny-off": {
+    "value": [
+      "<ROOT>\\<ROOT>"
+    ]
+  },
+  "literal-write-deny-on": {
+    "value": {
+      "denyRead": [],
+      "denyWrite": [
+        "<ROOT>\\%USERPROFILE%"
+      ],
+      "credentialDeny": [],
+      "admitted": []
+    }
+  },
+  "overlapping-deny-lists": {
+    "value": {
+      "denyRead": [
+        "<ROOT>\\Top.TXT"
+      ],
+      "denyWrite": [
+        "<ROOT>\\Top.TXT",
+        "<ROOT>\\nested"
+      ],
+      "credentialDeny": [
+        "<ROOT>\\Top.TXT",
+        "<ROOT>\\Top.TXT"
+      ],
+      "admitted": [
+        "<ROOT>\\Top.TXT"
+      ]
+    }
+  },
+  "admitted-deny-lists": {
+    "value": {
+      "denyRead": [
+        "<ROOT>\\Top.TXT"
+      ],
+      "denyWrite": [
+        "<ROOT>\\Top.TXT"
+      ],
+      "credentialDeny": [
+        "<ROOT>\\Top.TXT",
+        "<ROOT>\\Top.TXT"
+      ],
+      "admitted": [
+        "<ROOT>\\Top.TXT"
+      ]
+    }
+  },
+  "walk-at-limit": {
+    "value": {
+      "denyRead": [],
+      "denyWrite": [],
+      "credentialDeny": [],
+      "admitted": []
+    }
+  },
+  "walk-over-limit": {
+    "error": {
+      "name": "WindowsSandboxError",
+      "code": "acl_policy_too_large",
+      "message": "Windows ACL deny expansion exceeds its work or policy budget"
+    }
+  },
+  "rank-path-spellings": {
+    "value": {
+      "grantRead": [
+        "<ROOT>\\Link\\Second.txt",
+        "<ROOT>\\absent",
+        "\\\\policy.invalid\\share\\File"
+      ],
+      "grantWrite": [],
+      "denyRead": [],
+      "denyWrite": [
+        "<ROOT>\\nested\\Second.txt",
+        "<ROOT_LOWER>\\absent",
+        "\\\\?\\UNC\\policy.invalid\\share\\File"
+      ],
+      "admitted": []
+    }
+  }
+}

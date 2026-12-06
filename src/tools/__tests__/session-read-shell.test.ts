@@ -9,7 +9,7 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { detectHostMxcLinuxShellSupport } from "../../permissions/mxc-linux.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
-import { appOwnedSandboxHomeRoot, cleanupAsrtSandboxAfterCommand, getBuiltinShellSessionReadPolicy, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, useAppOwnedSandboxTempRoot } from "../../permissions/asrt-sandbox.js";
+import { appOwnedSandboxHomeRoot, getBuiltinShellSessionReadPolicy, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox, useAppOwnedSandboxTempRoot } from "../../permissions/asrt-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import { spawnConfinedChild } from "../../permissions/confined-child.js";
 import { baseAllowedDirectories } from "../../permissions/base-allowed-directories.js";
@@ -306,38 +306,11 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       }
       return;
     }
-    let wrapped = false;
-    try {
-      const { child, confinement } = await spawnConfinedChild({
+    await expect(spawnConfinedChild({
         command: "/bin/cat", args: [ordinary, transcript], label: "session-read-confined-fixture",
         egressOwner: TEST_WORKER_EGRESS_OWNER,
-        grantMode: "allow-list", tempPrincipal: { kind: "plugin", id: "session-read-fixture" },
-        allowRead: [cwd, profile], allowWrite: [cwd], baseEnv: buildSafeChildEnv(),
-        onWrapped: () => { wrapped = true; },
-      });
-      const output: Buffer[] = [];
-      const errors: Buffer[] = [];
-      child.stdout!.on("data", (chunk: Buffer) => output.push(chunk));
-      child.stderr!.on("data", (chunk: Buffer) => errors.push(chunk));
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const code = await new Promise<number | null>((resolve, reject) => {
-          timer = setTimeout(() => { child.kill("SIGKILL"); }, 5_000);
-          child.once("error", reject);
-          child.once("close", resolve);
-        });
-        const stdout = Buffer.concat(output).toString("utf8");
-        expect(wrapped).toBe(true);
-        expect(confinement).not.toBe("unconfined");
-        expect(code, Buffer.concat(errors).toString("utf8")).toBe(1);
-        expect(stdout).toContain("ordinary-child-fixture");
-        expect(stdout).not.toContain(CONTENT.trim());
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
-    } finally {
-      if (wrapped) await cleanupAsrtSandboxAfterCommand();
-    }
+        baseEnv: buildSafeChildEnv(),
+    })).rejects.toMatchObject({ code: "native-entry-required" });
   });
 
   it.for(["user-data", "custom-literal", "custom-glob"] as const)("native sandbox preserves %s protection over the configured session root", async (kind, test) => {

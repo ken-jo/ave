@@ -1,22 +1,15 @@
-import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { type FileHandle, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import { cleanupAsrtSandboxAfterCommand, isOfflineHolderConfinementActive } from '../../permissions/asrt-sandbox.js';
-import { NODE_PRESERVE_SYMLINK_FLAGS, spawnConfinedChild, srtWinTargetEnv } from '../../permissions/confined-child.js';
-import { createSandboxProcessHome, isSandboxHomeUnavailable } from '../../permissions/sandbox-process-home.js';
-import { CHILD_LOOPBACK_TRANSPORT_ARG, connectToAnnouncedChild, encodeChildEnv } from '../../plugins/isolation/child-loopback-link.js';
-import { raceWithAbort, raceWithTimeout } from '../../shared/abortable-deadline.js';
+import { isOfflineHolderConfinementActive } from '../../permissions/asrt-sandbox.js';
+import { raceWithAbort } from '../../shared/abortable-deadline.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
-import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
-import { win32SystemBinary } from '../../shared/windows-system-path.js';
 import { buildSafeChildEnv } from '../../tools/safe-env.js';
 import { spawnLinuxOfflineHolder, spawnSeatbeltOfflineHolder } from '../../sandbox/wrap-bundled-command.js';
 import { createLogger } from '../../lib/logger.js';
-import { forceKillManagedChildProcess, retainUnterminatedChildProcess } from '../managed-child-processes.js';
 import { mainDir } from '../main-paths.js';
 import { MemoryMapHostError } from './errors.js';
 import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES } from './inference-request.js';
@@ -77,58 +70,10 @@ async function writeRequest(output: Writable, folder: string, taskJson: string, 
   } finally { await Promise.all(handles.map(handle => handle.close())); }
 }
 
-function sandboxHomeOrRefusal(): ReturnType<typeof createSandboxProcessHome> {
-  try {
-    return createSandboxProcessHome();
-  } catch (error) {
-    if (isSandboxHomeUnavailable(error)) throw new MemoryMapHostError('sandbox-home-unavailable');
-    throw error;
-  }
-}
-
 const log = createLogger('memory-map-inference');
 
 /** The running child as the request loop sees it: its two pipes and one way to end it, idempotent. */
 interface InferenceChild { readonly input: Readable; readonly output: Writable; stop(): void | Promise<void> }
-
-function reportCleanupFailure(error: unknown): void {
-  log.warn(`Inference launcher cleanup failed: ${String(error)}`);
-}
-
-function windowsLauncherLifetime(child: ChildProcess, release: () => Promise<void>) {
-  const closed = new Promise<void>(resolve => { child.once('close', () => resolve()); });
-  const exited = new Promise<string>(resolve => {
-    child.once('exit', (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
-    void closed.then(() => resolve('launcher closed'));
-  });
-  // Signal delivery errors do not establish that the launcher has exited.
-  child.on('error', () => {});
-  const shutdownError = () => new Error('Inference launcher cleanup did not complete');
-  let stopping: Promise<void> | undefined;
-  const dispose = async () => {
-    const exitedInGrace = await raceWithTimeout(exited, TOOL_TIMEOUT_POLICY.windowsInferenceLauncherExitGraceMs, shutdownError)
-      .then(() => true, () => false);
-    if (!exitedInGrace) {
-      retainUnterminatedChildProcess(child, 'memory-map-inference');
-      await forceKillManagedChildProcess(child, 'inference launcher did not exit');
-      await exited;
-    }
-    const drained = await raceWithTimeout(closed, TOOL_TIMEOUT_POLICY.windowsInferenceLauncherPipeDrainMs, shutdownError)
-      .then(() => true, () => false);
-    if (!drained) {
-      child.stdin?.destroy();
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-    }
-    await closed;
-    await release();
-  };
-  return {
-    exited,
-    // The deadline releases the caller. The process registry and late close still own cleanup.
-    stop: () => stopping ??= raceWithTimeout(dispose(), TOOL_TIMEOUT_POLICY.windowsInferenceLauncherStopMs, shutdownError),
-  };
-}
 
 async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild> {
   const linux = process.platform === 'linux';
@@ -145,70 +90,7 @@ async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild>
       stop: () => { void holder.release().catch((error: unknown) => log.warn(`offline holder release failed: ${String(error)}`)); },
     };
   }
-  const windows = process.platform === 'win32';
-  const home = windows ? sandboxHomeOrRefusal() : undefined;
-  let wrapped = false;
-  const releaseWrap = () => {
-    if (!wrapped) return;
-    wrapped = false;
-    return cleanupAsrtSandboxAfterCommand();
-  };
-  const releaseWindows = async () => {
-    try { await releaseWrap(); }
-    finally { await home?.cleanup({ waitForRemoval: true }); }
-  };
-  let child: ChildProcess | undefined;
-  let stopWindows: (() => Promise<void>) | undefined;
-  try {
-    const entry = join(mainDir, 'memory-map-child.js');
-    const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT });
-    const extraEnv = { ...home?.env, ...TELEMETRY_OPT_OUT };
-    // Windows: srt-win delivers no spawn environment or stdin, so the child gets its environment on the cmd.exe line and an argument, and talks over authenticated loopback.
-    const launch = home
-      ? {
-          args: [...NODE_PRESERVE_SYMLINK_FLAGS, entry, CHILD_LOOPBACK_TRANSPORT_ARG, encodeChildEnv(srtWinTargetEnv(baseEnv, extraEnv))],
-          windowsShell: 'cmd' as const,
-          windowsCommandLineEnv: { ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT },
-          cwd: win32SystemBinary(''),
-        }
-      : { args: [entry] };
-    ({ child } = await spawnConfinedChild({
-      command: process.execPath,
-      ...launch,
-      label: 'memory-map-inference',
-      egressOwner: { kind: 'worker', role: 'worker', pluginId: undefined, instanceId: 'memory-map', network: 'offline' },
-      grantMode: 'deny-only',
-      baseEnv,
-      extraEnv,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      onWrapped: () => { wrapped = true; },
-    }));
-    const running = child;
-    const lifetime = home && windowsLauncherLifetime(running, releaseWindows);
-    stopWindows = lifetime?.stop;
-    if (!lifetime) {
-      running.once('close', () => { void releaseWrap(); });
-      running.once('error', () => { if (running.pid === undefined) void releaseWrap(); });
-    }
-    running.stderr?.resume();
-    const { stdout, stdin } = running;
-    if (!stdout || !stdin) throw new Error('[memory-map-inference] the child has no pipes');
-    if (!lifetime) return {
-      input: stdout, output: stdin,
-      stop: () => { if (running.exitCode === null && running.signalCode === null) running.kill(); },
-    };
-    const socket = await connectToAnnouncedChild({
-      stdout, exited: lifetime.exited, timeoutMs: TOOL_TIMEOUT_POLICY.windowsInferenceChildConnectMs, signal,
-    });
-    return {
-      input: socket, output: socket,
-      stop: () => { socket.destroy(); return lifetime.stop(); },
-    };
-  } catch (error) {
-    if (windows) void (stopWindows?.() ?? releaseWindows()).catch(reportCleanupFailure);
-    else { child?.kill(); void releaseWrap(); }
-    throw error;
-  }
+  throw new MemoryMapHostError('local-runtime-unavailable');
 }
 
 /** Build or embed in a child the OS sandbox keeps off the network; without that sandbox local inference is unavailable. */
@@ -258,7 +140,7 @@ async function runInferenceRequest<T>(folder: string, task: MemoryInferenceTask,
   });
   if (!windows) return result;
   return result.then(async value => { await stop(); return value; }, error => {
-    void Promise.resolve(stop()).catch(reportCleanupFailure);
+    void Promise.resolve(stop()).catch((cause: unknown) => log.warn(`Inference holder cleanup failed: ${String(cause)}`));
     throw error;
   });
 }

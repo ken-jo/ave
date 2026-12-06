@@ -74,7 +74,7 @@ state durable constraints here and put detailed designs in their owning docs.
 - A name stays only where the code would be wrong or ambiguous without it: a
   literal the runtime needs, a provider discriminant, a secret-store key, an
   endpoint or package name, or a feature that names what it integrates with
-  (`openai-compatible`, `llm.apiKey.anthropic`, `@anthropic-ai/sandbox-runtime`,
+  (`openai-compatible`, `llm.apiKey.anthropic`,
   the desktop config importer). A name that identifies something the code talks
   to stays; a name that justifies a decision goes.
 - PR bodies and GitHub issues are out of scope: they are not committed, and
@@ -276,8 +276,8 @@ Pre-push runs static checks only and logs its tier
 the tests and the build through `scripts/run-ci-suite.mjs`:
 
 - every push: ref, shared-history and checkout guards, `git diff --check`
-  and merge-marker checks on pushed Markdown and HTML, the ASRT version-claim check when such a
-  document changes, and the retired-name and Biome gates.
+  and merge-marker checks on pushed Markdown and HTML, and the retired-name
+  and Biome gates.
 - docs-only: documentation prose with no test or build consumer stops there.
 - static, every other push: also the typecheck gate (`typecheck` and
   `check:typecheck-tests`) and the duplicate-helper scan, `check:i18n-catalog`

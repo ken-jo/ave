@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -519,22 +518,19 @@ describe("Windows CI path helper restore", () => {
     const helper = readFileSync(join(root, PATH_KIND));
     const receipt = readFileSync(join(root, RECEIPT));
     const holdFixture = readFileSync(join(root, HOLD_FIXTURE));
-    const { TARGETS } = createRequire(import.meta.url)("../../scripts/lib/srt-win-integrity.cjs") as { TARGETS: Record<string, unknown> };
-    const vendor = "node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win";
-    for (const file of [LAUNCHER, queryFailure, POLICY_READER_FIXTURE, ...Object.keys(TARGETS).flatMap(arch => ["upstream-srt-win.exe", "srt-win.exe", "build-receipt.json"]
-      .map(name => join(vendor, arch, name))), ...["js", "json"].map(extension => `src/permissions/generated/srt-win-build-receipts.${extension}`)]) {
-      write(inputs, file, OLD);
+    for (const file of [LAUNCHER, queryFailure, POLICY_READER_FIXTURE, PATH_KIND, RECEIPT, HOLD_FIXTURE]) {
+      const target = join(inputs, file);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, file === PATH_KIND ? helper : file === RECEIPT ? receipt : file === HOLD_FIXTURE ? holdFixture : "fixture");
     }
-    for (const [file, bytes] of [[PATH_KIND, helper], [RECEIPT, receipt], [HOLD_FIXTURE, holdFixture]] as const) {
-      rmSync(join(root, file));
-      mkdirSync(dirname(join(inputs, file)), { recursive: true });
-      writeFileSync(join(inputs, file), bytes);
-    }
-    const runnerTemp = join(root, ".runner");
-    mkdirSync(join(runnerTemp, "python-release-mirror"), { recursive: true });
-    writeFileSync(join(runnerTemp, "python-release-mirror", "python.tar.gz"), "archive");
-    writeFileSync(join(runnerTemp, "env"), "");
-    const restore = (digests: Partial<Record<(typeof digestNames)[number], string>>) => {
+    rmSync(join(root, PATH_KIND));
+    rmSync(join(root, RECEIPT));
+    rmSync(join(root, HOLD_FIXTURE));
+    const runnerTemp = join(root, "runner-temp");
+    const mirror = join(runnerTemp, "python-release-mirror");
+    mkdirSync(mirror, { recursive: true });
+    writeFileSync(join(mirror, "fixture.tar.gz"), "fixture");
+    const restore = (digests: Partial<Record<typeof digestNames[number], string>>) => {
       const env: NodeJS.ProcessEnv = { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: join(runnerTemp, "env"), ELECTRON_RUN_AS_NODE: "1", ...digests };
       for (const name of digestNames) if (!(name in digests)) delete env[name];
       return spawnSync(process.execPath, [resolve(".github/scripts/restore-windows-ci-inputs.mjs")], { cwd: root, encoding: "utf8", windowsHide: true, env });

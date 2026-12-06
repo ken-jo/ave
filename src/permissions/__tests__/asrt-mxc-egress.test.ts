@@ -2,7 +2,7 @@ import http from "node:http";
 import net from "node:net";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { SandboxManager, type SandboxAskContext } from "@anthropic-ai/sandbox-runtime";
+import type { SandboxAskContext } from "../sandbox-config-types.js";
 import { deferred, useTempDirs } from "../../__tests__/test-helpers.js";
 import { prepareOwnedMxcShellLaunch } from "../../__tests__/support/contained-shell-launch.js";
 import { closed, echoParentProxy, openTunnel, probePort, within } from "../../__tests__/support/proxy-tunnel-probe.js";
@@ -192,10 +192,6 @@ describe.skipIf(process.platform !== "win32")("contained shell egress identity",
     if (failures.length > 0) throw new AggregateError(failures, "contained shell egress teardown failed");
   });
 
-  it("starts no shared proxy for a contained session", () => {
-    expect(SandboxManager.getProxyPort()).toBeUndefined();
-    expect(SandboxManager.getProxyAuthToken()).toBeUndefined();
-  });
 
   it.each(["GET", "CONNECT"] as const)("attributes a contained command at both listener decision phases (%s)", async (method) => {
     const launch = await launchShell();

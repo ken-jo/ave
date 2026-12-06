@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../confinement-state-paths.js";
-import { mxcConfinementStatePaths } from "../mxc-runtime-root.js";
-import { srtWinConfinementStatePaths } from "../srt-win-integrity.js";
 import { getLocale, setLocale } from "../../i18n/runtime.js";
+import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../confinement-state-paths.js";
+import { legacySandboxStatePaths } from "../legacy-sandbox-state.js";
+import { mxcConfinementStatePaths } from "../mxc-runtime-root.js";
 
 // Paths that resolve to a given identity, on any host: a drive letter can map to a network share.
 const resolvesTo = vi.hoisted(() => new Map<string, string>());
@@ -17,9 +17,9 @@ vi.mock("node:fs", async (original) => {
     resolvesTo.get(String(path).toLowerCase()) ?? (actual.realpathSync.native as (...args: unknown[]) => string)(path, ...rest);
   return { ...actual, realpathSync: Object.assign((...args: Parameters<typeof actual.realpathSync>) => actual.realpathSync(...args), { native }) };
 });
-vi.mock("../srt-win-integrity.js", async (original) => {
-  const actual = await original<typeof import("../srt-win-integrity.js")>();
-  return { ...actual, srtWinConfinementStatePaths: vi.fn(actual.srtWinConfinementStatePaths) };
+vi.mock("../legacy-sandbox-state.js", async (original) => {
+  const actual = await original<typeof import("../legacy-sandbox-state.js")>();
+  return { ...actual, legacySandboxStatePaths: vi.fn(actual.legacySandboxStatePaths) };
 });
 vi.mock("../mxc-runtime-root.js", async (original) => {
   const actual = await original<typeof import("../mxc-runtime-root.js")>();
@@ -39,7 +39,7 @@ describe("a host with no declared confinement state", () => {
 
   it.each(["darwin", "linux"] as const)("declares nothing on %s without looking up either backend's state", (platform) => {
     const real = process.platform;
-    vi.mocked(srtWinConfinementStatePaths).mockClear();
+    vi.mocked(legacySandboxStatePaths).mockClear();
     vi.mocked(mxcConfinementStatePaths).mockClear();
     setProcessPlatform(platform);
     try {
@@ -47,8 +47,34 @@ describe("a host with no declared confinement state", () => {
     } finally {
       setProcessPlatform(real);
     }
-    expect(srtWinConfinementStatePaths).not.toHaveBeenCalled();
+    expect(legacySandboxStatePaths).not.toHaveBeenCalled();
     expect(mxcConfinementStatePaths).not.toHaveBeenCalled();
+  });
+});
+
+describe("legacy sandbox state paths", () => {
+  const home = "C:\\Users\\alice";
+  const profileLocal = `${home}\\AppData\\Local`;
+  const programData = "C:\\ProgramData";
+
+  it("includes the configured locations and the default profile location", () => {
+    expect(legacySandboxStatePaths({ LOCALAPPDATA: "D:\\Local", ProgramData: programData }, home)).toEqual([
+      "D:\\Local\\sandbox-runtime",
+      `${profileLocal}\\sandbox-runtime`,
+      `${programData}\\sandbox-runtime`,
+    ]);
+  });
+
+  it("deduplicates the per-user location when it matches the profile default", () => {
+    expect(legacySandboxStatePaths({ LOCALAPPDATA: profileLocal, ProgramData: programData }, home)).toEqual([
+      `${profileLocal}\\sandbox-runtime`,
+      `${programData}\\sandbox-runtime`,
+    ]);
+  });
+
+  it("requires both configured bases to be drive paths", () => {
+    expect(legacySandboxStatePaths({ ProgramData: programData }, home)).toBeUndefined();
+    expect(legacySandboxStatePaths({ LOCALAPPDATA: profileLocal, ProgramData: "\\\\server\\share" }, home)).toBeUndefined();
   });
 });
 
@@ -109,8 +135,8 @@ describe.runIf(process.platform === "win32")("write admission resolves the decla
     ["the per-user helper state on an unmapped drive", () => ({ LOCALAPPDATA: `${missingDrive()}Local`, ProgramData: base })],
     ["the machine helper store on an unmapped drive", () => ({ LOCALAPPDATA: base, ProgramData: `${missingDrive()}Machine` })],
   ])("refuses an unrelated write when %s cannot be resolved, and allows no read-side change", (_name, env) => {
-    refusesUnresolved([unrelated], declaredConfinementStatePaths(srtWinConfinementStatePaths(env(), base)));
-    expect(() => assertWriteGrantsOutsideConfinementState([], declaredConfinementStatePaths(srtWinConfinementStatePaths(env(), base)))).not.toThrow();
+    refusesUnresolved([unrelated], declaredConfinementStatePaths(legacySandboxStatePaths(env(), base)));
+    expect(() => assertWriteGrantsOutsideConfinementState([], declaredConfinementStatePaths(legacySandboxStatePaths(env(), base)))).not.toThrow();
   });
 
   it("refuses an unrelated write when the container runtime root's cache directory cannot be resolved", () => {
@@ -160,7 +186,7 @@ describe.runIf(process.platform === "win32")("write admission resolves the decla
     const local = join(base, "Local");
     const helper = join(local, "sandbox-runtime");
     mkdirSync(helper, { recursive: true });
-    const state = declaredConfinementStatePaths(srtWinConfinementStatePaths({ LOCALAPPDATA: local, ProgramData: join(base, "Machine") }, base), []);
+    const state = declaredConfinementStatePaths(legacySandboxStatePaths({ LOCALAPPDATA: local, ProgramData: join(base, "Machine") }, base), []);
     const refused = (grant: string) => expect(() => assertWriteGrantsOutsideConfinementState([grant], state), grant)
       .toThrow(expect.objectContaining({ path: grant, reason: "helper-ledger" }));
     refused(join(helper.toUpperCase(), "x"));

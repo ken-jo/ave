@@ -1,5 +1,5 @@
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
+import type { FilesystemPathEntry } from "./sandbox-config-types.js";
 import { homedir } from "node:os";
 import { win32 } from "node:path";
 import { routeLocality, withLocalityDecision } from "../shared/local-path-io.js";

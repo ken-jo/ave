@@ -68,10 +68,6 @@ const accountRoute = {
   grantWindowsWorkerFilesystemAccess: vi.fn(() => { throw new Error("account grant reached"); }),
   spawnConfinedChild: vi.fn(() => { throw new Error("account launcher reached"); }),
 };
-vi.mock("../windows-acl-grant-holder.js", () => ({
-  startWindowsAclGrantHolder: () => accountRoute.startWindowsAclGrantHolder(),
-  terminateChildBestEffort: () => {},
-}));
 vi.mock("../confined-child.js", () => ({ spawnConfinedChild: () => accountRoute.spawnConfinedChild(), assertMxcDescendantOutsideParent: () => {} }));
 vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
   // Under a selected container plan the legacy guard refuses and the legacy gate reads off; the route may consult neither.
@@ -91,7 +87,7 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: () => () => {},
 }));
 
-import { __resetActiveWrappedWorkersForTest, spawnWorker, WorkerAlreadyRunningError } from "../worker-spawn.js";
+import { __resetActiveWrappedWorkersForTest, spawnWorker, waitForPluginWorkersStopped, WorkerAlreadyRunningError } from "../worker-spawn.js";
 
 const platform = process.platform;
 beforeAll(() => { Object.defineProperty(process, "platform", { value: "win32" }); });
@@ -180,6 +176,8 @@ describe("contained plugin worker", () => {
     const inFlight = worker.request("slow", {});
     const refused = expect(inFlight).rejects.toMatchObject({ code: "worker-incarnation-ended" });
 
+    let stopped = false;
+    const stopBarrier = waitForPluginWorkersStopped("example-plugin").then(() => { stopped = true; });
     worker.stop();
     await refused;
     expect(holder(0).release).toHaveBeenCalledTimes(1);
@@ -191,8 +189,11 @@ describe("contained plugin worker", () => {
     holder(0).stderr.end();
     await new Promise((resolve) => setImmediate(resolve));
     expect(exits).toEqual([]);
+    expect(stopped).toBe(false);
 
     holder(0).finishRelease();
+    await stopBarrier;
+    expect(stopped).toBe(true);
     await vi.waitFor(() => expect(exits).toEqual([{ code: 0, signal: null, reason: "stopped" }]));
     expect(marks.unmark).toHaveBeenCalledWith("example-plugin", "indexer");
     await expect(worker.request("late", {})).rejects.toMatchObject({ code: "worker-incarnation-ended" });

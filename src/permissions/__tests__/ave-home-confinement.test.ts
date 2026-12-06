@@ -11,35 +11,17 @@ import * as policyHome from "../../shared/policy-home.js";
 import * as hostScriptRuntime from "../../main/host-script-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive, resetAsrtSandbox, wrapWorkerCommand, wrapTerminalCommand, grantWindowsWorkerFilesystemAccess } from "../asrt-sandbox.js";
+import { assertExtensionStartAllowed, initializeAsrtSandbox, isAsrtSandboxActive, isPluginWorkerConfinementActive, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../sandbox-capability.js";
-import { readAsrtWindowsStatus } from "../asrt-windows-support.js";
 
 withSourceHostResources();
 
-const runtime = vi.hoisted(() => ({ initialize: vi.fn(), wrap: vi.fn() }));
 
 // Simulated win32 on a POSIX host: drive-path math, an empty simulated drive, ASRT resolved on it, and spelling-only stamp pins.
 vi.mock("node:path", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDrivePath(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveFs(await original()));
-vi.mock("node:module", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedDriveModule(await original()));
 vi.mock("../mxc-runtime-root.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedRuntimeRoot(await original()));
 vi.mock("../windows-stamp-targets.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedStampTargets(await original()));
-vi.mock("@anthropic-ai/sandbox-runtime", async () => {
-  const { withSandboxManagerConfig } = await import("../../__tests__/support/linux-wrapper-programs.js");
-  return { SandboxManager: withSandboxManagerConfig({
-    initialize: runtime.initialize,
-    wrapWithSandboxArgv: runtime.wrap,
-    reset: vi.fn(),
-    // The macOS runtime probe opens an attributed listener and cleans up after its wrap.
-    openInvocationListener: vi.fn(async () => undefined),
-    closeInvocationListener: vi.fn(),
-    cleanupAfterCommand: vi.fn(),
-    setParentProxyRouter: vi.fn(),
-    getProxyPort: () => undefined,
-    getSocksProxyPort: () => undefined,
-  }) };
-});
 
 const ORIGINAL_PLATFORM = process.platform;
 const OWNER_SID = "S-1-5-21-100-200-300-1001";
@@ -71,26 +53,18 @@ afterEach(async () => {
 });
 
 describe("private-directory confinement gate", () => {
-  it("refuses initialization, wraps and ACL grants before boot publishes protection", async () => {
+  it("refuses initialization before boot publishes protection", async () => {
     setProcessPlatform("win32");
     const reason = "home privacy not established (boot did not publish AVE_HOME protection)";
     await expect(initializeAsrtSandbox({ allowedDomains: [] })).rejects.toThrow(reason);
-    await expect(wrapWorkerCommand("echo denied", { commandId: "before-boot" })).rejects.toThrow(reason);
-    await expect(wrapTerminalCommand("echo denied", { commandId: "before-boot-terminal", ownTty: "/dev/ttys0" })).rejects.toThrow(reason);
-    await expect(grantWindowsWorkerFilesystemAccess({ holderPid: process.pid })).rejects.toThrow(reason);
-    expect(runtime.initialize).not.toHaveBeenCalled();
     await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
     expect(isAsrtSandboxActive()).toBe(true);
-    await expect(wrapWorkerCommand("echo denied", { commandId: "proxy-only" })).rejects.toThrow(reason);
-    await expect(grantWindowsWorkerFilesystemAccess({ holderPid: process.pid })).rejects.toThrow(reason);
-    expect(runtime.wrap).not.toHaveBeenCalled();
   });
 
   it("does not accept POSIX mode evidence as Windows protection", async () => {
     setProcessPlatform("win32");
     setAveHomePrivacyAtBoot({ enforcement: "posix-mode", home: home() });
     await expect(initializeAsrtSandbox({ allowedDomains: [] })).rejects.toThrow("home privacy not established");
-    expect(runtime.initialize).not.toHaveBeenCalled();
   });
 
   it.each(["home-command", "home-read", "secrets-command", "secrets-read"])("refuses %s failure and publishes the failed path to the UI", async (failure) => {
@@ -108,29 +82,23 @@ describe("private-directory confinement gate", () => {
     setAveHomePrivacyAtBoot(privacy);
     await expect(initializeAsrtSandbox({ allowedDomains: [] })).rejects.toThrow(path);
     expect(isAsrtSandboxActive()).toBe(false);
-    expect(runtime.initialize).not.toHaveBeenCalled();
-    expect(await readAsrtWindowsStatus()).toMatchObject({ ready: false, homePrivacyError: { path } });
   });
 
-  it("allows proxy-only initialization but refuses extension wraps and ACL grants after protection fails", async () => {
+  it("allows relay initialization while refusing extension confinement after protection fails", async () => {
     setProcessPlatform("win32");
     const path = home();
     setAveHomePrivacyAtBoot({ enforcement: "none", home: path, category: "invalid-owner-grant", reason: "DACL mismatch" });
     await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } });
     expect(isAsrtSandboxActive()).toBe(true);
-    await expect(wrapWorkerCommand("echo denied", { commandId: "private-directory-test" })).rejects.toThrow(path);
-    await expect(grantWindowsWorkerFilesystemAccess({ holderPid: process.pid, allowRead: [path] })).rejects.toThrow(path);
-    expect(runtime.wrap).not.toHaveBeenCalled();
   });
 
-  it("does not impose the Windows privacy gate on POSIX confinement", async () => {
+  it("initializes the POSIX relay independently of the Windows DACL verdict", async () => {
     setProcessPlatform("darwin");
     setAveHomePrivacyAtBoot({ enforcement: "none", home: home(), category: "read-back-failed", reason: "fixture" });
-    // The post-initialize runtime probe runs the wrapped no-op; this one exits 0.
-    runtime.wrap.mockResolvedValueOnce({ argv: [process.execPath, "-e", ""], env: { ELECTRON_RUN_AS_NODE: "1" } });
-    await initializeAsrtSandbox({ allowedDomains: [] });
+    const session = await initializeAsrtSandbox({ allowedDomains: [] });
+    expect(session.isCurrent()).toBe(true);
     expect(isAsrtSandboxActive()).toBe(true);
-    expect(await readAsrtWindowsStatus()).toMatchObject({ applicable: false });
+    expect(isPluginWorkerConfinementActive()).toBe(false);
   });
 
   it("refuses every start under an unverified home that carries no consent of its own", () => {

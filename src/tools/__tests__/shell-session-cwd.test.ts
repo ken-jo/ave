@@ -3,14 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { mockPosixShellChild } from "./support/posix-shell-child.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
-  wrapToolCommand: vi.fn(async (command: string) => ({ argv: ["/bin/bash", "-c", command], env: { ...process.env } })),
-  cleanupAsrtSandboxAfterCommand: vi.fn(async () => {}),
-  getDefaultSensitiveReadDenyPaths: () => [], getDefaultSensitiveWriteDenyEntries: () => [],
-}));
+vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
 
 import type { ToolExecutionContext } from "../base.js";
 import { createShellCwdProbe, ShellCwdProbeFilter } from "../shell-cwd-probe.js";
@@ -232,14 +228,16 @@ describe.skipIf(process.platform === "win32")("bash session working directory", 
     expect(readShellSessionCwd(sessionId, root)).toBeUndefined();
   });
 
-  it("reports the final directory through the sandbox wrapper route", async () => {
+  it("reports the final directory through the POSIX container route", async () => {
     setup();
     const command = "cd sub && printf ok";
     const prepared = prepareSandboxFixture(command, root);
     expect(preparedShellCwdProbe(prepared).probe).toBeDefined();
-    const result = await spawnWithSandbox(command, root, [root], SHELL_TIMEOUT_SECONDS, prepared);
+    const result = await spawnWithSandbox(command, root, [root], SHELL_TIMEOUT_SECONDS, prepared,
+      undefined, undefined, undefined, sessionId, undefined, mockPosixShellChild());
     expect(result.output).toBe("ok");
     expect(result.reportedCwd).toBe(join(root, "sub"));
+    expect(result.metadata.sandboxed).toBe(true);
   });
 
   it("does not track background shells", async () => {

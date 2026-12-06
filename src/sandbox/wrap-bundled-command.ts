@@ -1,26 +1,12 @@
 import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
-import {
-  getDefaultSensitiveReadDenyPaths,
-  getDefaultSensitiveWriteDenyEntries,
-  cleanupAsrtSandboxAfterCommand,
-  ensureSandboxTempPrincipalDir,
-  isOfflineHolderConfinementActive,
-  wrapWorkerCommand,
-  type SandboxTempPrincipal,
-} from "../permissions/asrt-sandbox.js";
+import { isOfflineHolderConfinementActive } from "../permissions/asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
-import { buildLauncherEnvironment, prepareSandboxTargetLaunch, type SandboxTargetLaunch } from "../permissions/launcher-environment.js";
 import type { ChildProcess } from "node:child_process";
-import {
-  abandonManagedLaunch, assertManagedChildProcessAdmissionOpen, createManagedRelayResources, createManagedResources, ManagedExitUnconfirmedError,
-  observeManagedWindowsRelayExit, observeManagedWindowsRelayTreeExit, recordManagedCleanup,
-  releaseManagedResources, type ManagedResources, type RelayBestEffortExit,
-} from "../main/managed-child-processes.js";
+import { abandonManagedLaunch, assertManagedChildProcessAdmissionOpen, createManagedRelayResources, createManagedResources, ManagedExitUnconfirmedError, observeManagedWindowsRelayExit, observeManagedWindowsRelayTreeExit, recordManagedCleanup, releaseManagedResources } from "../main/managed-child-processes.js";
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, posix as posixPath, win32 as winPath } from "node:path";
-import type { Readable, Writable } from "node:stream";
 import { t } from "../i18n/index.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -30,15 +16,7 @@ import { captureLinuxHolderRows, linuxHolderProcess, startLinuxContainerHolder }
 import { provenLinuxHolderRoute } from "../permissions/linux-holder-route.js";
 import { requireLinuxOfflineHolderLaunchReadiness, requireLinuxOnlineHolderLaunchReadiness } from "../permissions/mxc-linux-launch-readiness.js";
 import { createLogger } from "../lib/logger.js";
-import {
-  liveMxcHolderWritableRoots,
-  spawnConfinedChild,
-  spawnMxcConfinedChild,
-  type MxcConfinedChildSpawn,
-  type MxcHolderIncarnation,
-  type MxcHolderProcess,
-  type MxcConfinedChildSpec,
-} from "../permissions/confined-child.js";
+import { liveMxcHolderWritableRoots, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcHolderIncarnation, type MxcHolderProcess, type MxcConfinedChildSpec } from "../permissions/confined-child.js";
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
@@ -57,114 +35,18 @@ import type { SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-i
 import { createSandboxProcessHome, resolvedHostProcessOwner } from "../permissions/sandbox-process-home.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../permissions/sandbox-home-registry.js";
 import { readWindowsProcessRunStates, type ProcessRunStateProbe } from "../permissions/windows-process-start-time.js";
-import {
-  holdWindowsFilesystemGrant,
-  terminateChildBestEffort,
-  type HeldWindowsGrant,
-} from "../permissions/windows-acl-grant-holder.js";
+import { terminateChildBestEffort } from "../permissions/child-termination.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { AVE_HOME_RUNTIME_DIRECTORY, AVE_RUNTIME_LAYOUT, aveHome } from "../shared/ave-home.js";
 import { assertMxcHolderStaging } from "../permissions/mxc-filesystem-ownership.js";
 import { createMxcRunStaging, mxcStagingParent, mxcStagingParentPath, removeMxcRunStaging } from "../permissions/mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { renameDirectory, renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
-import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "../permissions/egress-invocations.js";
+import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
 
 const log = createLogger("wrap-bundled-command");
 
-export interface BundledWrapInput {
-  command: string;
-  args: readonly string[];
-  sandboxHome: { path: string; env: Record<string, string> };
-  targetEnv: NodeJS.ProcessEnv;
-  allowWrite: readonly string[];
-  /** The directories of the process's own plugin it reads, re-allowed inside the plugins-root deny: a hook's generation root,
-   * a bundled server's payload root. Empty for a server that belongs to no plugin, which then reads nothing under the root. */
-  ownPluginReads: readonly string[];
-  /** Host-owned principal whose private temporary directory the process receives. */
-  tempPrincipal: SandboxTempPrincipal;
-  /** Who the process's proxy denies are audited under (`egress-invocations.ts`). */
-  egressOwner: WorkerEgressOwner;
-}
-
-/** Apply the same sensitive-path floors and egress policy to bundled processes. The wrapped launch, and the egress token it carries. The
- * caller spawns the process itself, so it owns the token too: `egress.release()` once the process has exited, or when the spawn fails. */
-export async function wrapBundledCommand(input: BundledWrapInput): Promise<{
-  argv: string[]; env: NodeJS.ProcessEnv; egress: EgressInvocation; targetLaunch: SandboxTargetLaunch;
-}> {
-  if (process.platform === "win32") {
-    // The macOS and Linux wrap: allow paths in the command. Windows has no per-exec allow; its
-    // bundled processes go through `spawnWindowsBundledProcess`, and reaching here is a caller's mistake.
-    throw new Error("wrapBundledCommand is the macOS and Linux wrap; a Windows bundled process is spawned by spawnWindowsBundledProcess");
-  }
-  const tmpDir = process.env.TMPDIR ?? process.env.TEMP ?? process.env.TMP;
-  // The principal's own temp directory, set as its TMPDIR inside the wrap (ASRT's own assignment would otherwise name the shared root) and granted alone; the read floor denies the
-  // shared temp and HOME roots, so no other principal's temp files or HOME can be read either, and the process HOME re-allowed here is its own; as `confined-child.ts` does for its children.
-  const temp = ensureSandboxTempPrincipalDir(input.tempPrincipal);
-  const targetLaunch = prepareSandboxTargetLaunch(input.command, input.args, { ...input.targetEnv, ...input.sandboxHome.env }, temp.dir);
-  const egress = openEgressInvocation(input.egressOwner);
-  let result: { argv: string[]; env: NodeJS.ProcessEnv };
-  try {
-    const boundarySnapshot = createAveHomeBoundarySnapshot();
-    result = await wrapWorkerCommand(targetLaunch.command, {
-      commandId: egress.token,
-      boundarySnapshot,
-      filesystem: {
-        allowWrite: [temp.dir, input.sandboxHome.path, ...input.allowWrite],
-        // An ancestor grant can re-emit a protected deny after the exact hook file carve-out. User hooks need only their own temporary directory.
-        // A host runtime program sits inside the Ave home read deny, so it reads its own runtime directories as on Windows.
-        allowRead: [temp.dir, input.sandboxHome.path, ...input.ownPluginReads, ...input.allowWrite, ...hostRuntimeReads(input.command),
-          ...(tmpDir && input.tempPrincipal.kind !== "hook" ? [tmpDir] : [])],
-        ...(input.tempPrincipal.kind === "hook" ? { floorPierces: input.ownPluginReads } : {}),
-        denyRead: boundarySnapshot.run(() => getDefaultSensitiveReadDenyPaths()),
-        denyWrite: getDefaultSensitiveWriteDenyEntries(),
-        // Bundled hooks and MCP stdio servers are plugin-owned (or third-party) code, and every root they
-        // write into is one the host created: a plugin's data root, a server's sandbox root, the process HOME.
-        pinWriteRoots: true,
-        // And none of them reads another plugin's directories: a hook writes its plugin's data root, which
-        // that plugin's child reads, so a hook that could read a neighbour's data could hand it to the child.
-        denyPluginsRoot: true,
-      },
-    });
-  } catch (error) {
-    egress.release();
-    throw error;
-  }
-  if (!result.argv[0]) {
-    egress.release();
-    await cleanupAsrtSandboxAfterCommand();
-    throw new Error("ASRT returned an empty argv for a bundled process");
-  }
-  return { argv: result.argv, env: buildLauncherEnvironment(), egress, targetLaunch };
-}
-
-/** {@link wrapBundledCommand} with a throwaway HOME, whose teardown the owner holds on `resources` from acquisition: the caller
- * gets the launch and the egress group hook, never the cleanup. A wrap failure records only the HOME. */
-export async function wrapManagedBundledCommand(input: Omit<BundledWrapInput, "sandboxHome"> & {
-  readonly resources: ManagedResources;
-}): Promise<{
-  argv: string[]; env: NodeJS.ProcessEnv; homeEnv: Record<string, string>; targetLaunch: SandboxTargetLaunch; noteProcessGroup: (pid: number) => void;
-}> {
-  const { resources, ...wrapInput } = input;
-  const sandboxHome = createSandboxProcessHome();
-  let wrapped: Awaited<ReturnType<typeof wrapBundledCommand>>;
-  try {
-    wrapped = await wrapBundledCommand({ ...wrapInput, sandboxHome });
-  } catch (error) {
-    recordManagedCleanup(resources, sandboxHome.cleanup);
-    throw error;
-  }
-  recordManagedCleanup(resources, wrapped.egress.release, cleanupAsrtSandboxAfterCommand, sandboxHome.cleanup);
-  return {
-    argv: wrapped.argv,
-    env: wrapped.env,
-    homeEnv: sandboxHome.env,
-    targetLaunch: wrapped.targetLaunch,
-    noteProcessGroup: (pid) => wrapped.egress.noteProcessGroup(pid),
-  };
-}
-
-/** Own a private HOME and command wrap for a Windows launch with no lifetime ACL grants. */
+/** Own a private HOME for the Windows container launch. */
 export function prepareManagedWindowsProcessHome(label: string, treeReceiptLine?: string, onExitConfirmed?: () => void, onExitLost?: () => void) {
   if (process.platform !== "win32") throw new Error("Managed Windows process HOME requires Windows");
   const home = treeReceiptLine === undefined ? createSandboxProcessHome() : createSandboxProcessHome("win32", undefined, null);
@@ -172,11 +54,9 @@ export function prepareManagedWindowsProcessHome(label: string, treeReceiptLine?
   let child: ChildProcess | undefined;
   let treeExit: Promise<void> | undefined;
   let directExit: Promise<void> | undefined;
-  let wrapped = false;
-  recordManagedCleanup(resources, home.cleanup, () => wrapped ? cleanupAsrtSandboxAfterCommand() : undefined);
+  recordManagedCleanup(resources, home.cleanup);
   return {
     env: home.env,
-    onWrapped() { wrapped = true; },
     onSpawn(running: ChildProcess) {
       child = running;
       if (treeReceiptLine !== undefined) {
@@ -218,116 +98,6 @@ export function prepareManagedWindowsProcessHome(label: string, treeReceiptLine?
       }
     },
   };
-}
-
-/** A bundled process started under srt-win, and what it holds while it runs. */
-export interface WindowsBundledSpawn {
-  readonly child: ChildProcess;
-  /** The program's input and output, through the stdio relay (`confined-child.ts`). */
-  readonly stdin: Writable;
-  readonly stdout: Readable;
-  readonly exit: Promise<RelayBestEffortExit>;
-  /** Revoke the filesystem grant and remove the throwaway HOME once the relay settles. Idempotent; the HOME removal stays retryable, as
-   * `createSandboxProcessHome` documents. ASRT's per-command cleanup is the caller's unless it passed `ownsCommandSandbox`. */
-  readonly releaseHold: () => void;
-}
-
-/** Windows holds lifetime ACL grants for allowed reads/writes, private home, and bundled runtime binaries; relay stdio with the intended environment and cwd.
- * It shares one sandbox identity without per-plugin root pinning; lost grants stop the process, and any launch failure releases all acquired resources. */
-export async function spawnWindowsBundledProcess(input: {
-  readonly label: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly baseEnv: NodeJS.ProcessEnv;
-  readonly cwd?: string;
-  readonly allowRead: readonly string[];
-  readonly allowWrite: readonly string[];
-  readonly egressOwner: WorkerEgressOwner;
-  /** Recheck caller-owned admission at the queued grant and the actual spawn boundaries. */
-  readonly assertStillValid?: (phase?: "create") => void;
-  readonly assertRelayAdmission?: () => void;
-  readonly windowsAttempt?: WindowsExtensionAttempt;
-  readonly windowsStartSignal?: AbortSignal;
-  /** Refresh caller-owned authority after asynchronous launch preparation. */
-  readonly refreshStillValid?: () => Promise<void>;
-  /** The owner also runs ASRT's per-command cleanup with the hold. */
-  readonly ownsCommandSandbox?: boolean;
-}): Promise<WindowsBundledSpawn> {
-  if (process.platform !== "win32") {
-    throw new Error(`[wrap-bundled-command] ${input.label}: spawnWindowsBundledProcess is the Windows path`);
-  }
-  const sandboxHome = createSandboxProcessHome();
-  const resources = createManagedRelayResources();
-  let grant: HeldWindowsGrant | undefined;
-  let wrapped = false;
-  let launchFailed = false;
-  let child: ChildProcess | undefined;
-  let exit: Promise<RelayBestEffortExit> | undefined;
-  // Recorded with the handle; the grant and wrap state are read when the owner releases.
-  recordManagedCleanup(resources,
-    () => (wrapped && (launchFailed || input.ownsCommandSandbox) ? cleanupAsrtSandboxAfterCommand() : undefined), () => grant?.release(), sandboxHome.cleanup);
-  const settleHold = (): void => {
-    const release = exit ? exit.then(receipt => releaseManagedResources(resources, receipt)) : abandonManagedLaunch(resources);
-    void release.catch((error: unknown) => log.warn(`[${input.label}] sandbox hold release failed: ${errorMessage(error)}`));
-  };
-  const acquire = (running: ChildProcess): void => {
-    child = running;
-    exit = observeManagedWindowsRelayExit(running, resources);
-  };
-  try {
-    grant = await holdWindowsFilesystemGrant({
-      label: `${input.label}:asrt-win-acl`,
-      allowRead: [...new Set([sandboxHome.path, ...input.allowWrite, ...input.allowRead, ...hostRuntimeReads(input.command)])],
-      allowWrite: [...new Set([sandboxHome.path, ...input.allowWrite])],
-      ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
-      sandboxHome: sandboxHome.path,
-    });
-    const held = grant;
-    const spawned = await spawnConfinedChild({
-      command: input.command,
-      args: input.args,
-      label: `${input.label}:asrt-win`,
-      egressOwner: input.egressOwner,
-      grantMode: "deny-only",
-      baseEnv: input.baseEnv,
-      extraEnv: { ...sandboxHome.env },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsStdio: "relay",
-      ...(input.assertRelayAdmission ? { assertRelayAdmission: input.assertRelayAdmission } : {}),
-      ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
-      ...(input.windowsStartSignal ? { windowsStartSignal: input.windowsStartSignal } : {}),
-      // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
-      cwd: input.cwd ?? sandboxHome.path,
-      refreshStillValid: input.refreshStillValid,
-      assertStillValid: phase => {
-        held.assertAlive();
-        input.assertStillValid?.(phase);
-      },
-      onWrapped: () => {
-        wrapped = true;
-      },
-      onSpawn: acquire,
-    });
-    if (spawned.confinement !== "windows-srt") {
-      throw new Error(`[wrap-bundled-command] ${input.label}: the sandbox was expected but the process came back ${spawned.confinement}`);
-    }
-    const running = spawned.child;
-    if (!exit) throw new Error("Windows relay exit is unowned.");
-    held.onLost((reason) => {
-      log.warn(`[${input.label}] filesystem grant lost, ending the process: ${reason.message}`);
-      terminateChildBestEffort(running);
-    });
-    // A start that produced no process emits `error` and may emit nothing else.
-    running.once("error", () => {
-      if (running.pid === undefined) settleHold();
-    });
-    return { child: running, stdin: spawned.stdin!, stdout: spawned.stdout!, exit, releaseHold: settleHold };
-  } catch (error) {
-    if (child !== undefined) terminateChildBestEffort(child);
-    launchFailed = true;
-    settleHold();
-    throw error instanceof Error ? error : new Error(String(error));
-  }
 }
 
 /** The runtime-boundary children a program inside `<AVE_HOME>/runtime` needs, never the boundary itself: a grant entry left by a
@@ -619,7 +389,11 @@ function assertExecutableAdmissible(executable: string, ownWriteRoots: readonly 
     ...liveMxcHolderWritableRoots(),
   ];
   const hit = forbidden.find((root) => atOrUnderOnHost(executable, root));
-  if (hit !== undefined) throw new MxcExecutableNotAdmissibleError(t("be_wrapBundledCommand.executableInsideWorkspace", { path: executable }));
+  if (hit !== undefined) {
+    throw new MxcExecutableNotAdmissibleError(windowsHost()
+      ? t("be_wrapBundledCommand.executableInsideWindowsWorkspace", { path: executable })
+      : t("be_wrapBundledCommand.executableInsideWorkspace", { path: executable }));
+  }
 }
 
 /** Two holders writing one workspace cannot both be live. Refuse only that concurrency, never queue it. */

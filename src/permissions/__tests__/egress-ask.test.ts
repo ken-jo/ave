@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, symlink
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SandboxAskCallback, SandboxAskContext } from "@anthropic-ai/sandbox-runtime";
+import type { SandboxAskCallback, SandboxAskContext } from "../sandbox-config-types.js";
 import type { SandboxEgressDecisionAuditEntry } from "../../permissions/egress-observation.js";
 import {
   egressAllowlistMatches,

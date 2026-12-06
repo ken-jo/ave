@@ -65,7 +65,7 @@ export function commandRouteBackendDetail(route: CommandRoute, translate: typeof
   return selected?.kind === "contained" ? translate("commandRoute.backend", { backend: selected.backend }) : undefined;
 }
 
-const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", ripgrep: "ripgrep (rg)" } as const;
+const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)" } as const;
 
 /** Public descriptions of the selected child, never the host's environment values. */
 export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {

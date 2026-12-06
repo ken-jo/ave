@@ -685,8 +685,6 @@ export function buildInternalApiSurface() {
       return () =>
         ipcRenderer.removeListener(PERMISSIONS.sandboxCapabilityChanged, listener);
     },
-    /** Read-only: Windows srt-win install readiness (group + WFP + instructions). */
-    /** Read-only: the ASRT proxy denies of the last 24 h, newest first. */
     /** Read-only: the shell egress grants for a conversation, a terminal tab, a workspace or always. */
     egressGrantsList: async () => ipcRenderer.invoke(PERMISSIONS.egressGrantsList),
     /** MUTATING: revoke one shell egress grant (user-keyboard intent attached). */

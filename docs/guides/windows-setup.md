@@ -107,7 +107,8 @@ bun install
 ### Uninstall and remove local data
 
 Remove Ave from Settings → Apps → Installed apps. Uninstall removes the app,
-shortcuts, protocol registration, notification artifacts and sandbox setup.
+shortcuts, protocol registration and notification artifacts. See the [legacy
+Windows sandbox cleanup note](#5-windows-specific-features) for earlier installs.
 It always keeps your chats, settings, memories, credentials and plugin data,
 without a data-deletion question. Silent uninstall and updates also keep data;
 `/KEEP_APP_DATA` remains accepted for compatibility and has no additional effect.
@@ -156,7 +157,8 @@ After rebuilding, choose **Reload local content**. Review changed executable byt
 ## 5. Windows-specific features
 
 - **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the C++ build tools. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
-- **OS tool sandbox** is configured in Settings, Permissions. For details, see [Sandbox isolation](../research/sandbox-isolation.md). If the Windows sandbox account cannot start a process because access is denied, follow the [README recovery steps](../../README.md#asrt-sandbox-access-denied-createprocesswithlogonw-0x80070005).
+- **OS tool sandbox** is configured in Settings → Permissions. On supported PCs, Ave runs each confined shell command in a Microsoft Execution Container (MXC). Extension confinement is separately enabled and requires a verified build record. See [Sandbox isolation](../research/sandbox-isolation.md).
+- **Upgrading from older versions.** The current installer creates no sandbox account. Upgrading or uninstalling the current release leaves any legacy account, group, Windows Filtering Platform entries, registry entries and state directories from earlier installs in place. Legacy access-control entries on paths outside the removed application payload also stay in place. Application files and their access-control entries follow normal removal. To remove that state, run the separate legacy Windows sandbox cleanup script supplied outside Ave.
 
 ## 6. Path-sensitive validation
 
@@ -164,12 +166,12 @@ Windows path spelling (drive letters, `\` separators, case folding, file locking
 
 ```powershell
 bun run check:plugin-host-protocol-schema
-bun run test -- src/permissions/__tests__/allowed-directories.test.ts src/permissions/__tests__/sensitive-paths-canonicalize.test.ts src/shared/__tests__/ave-home.test.ts src/lib/__tests__/atomic-file.test.ts src/lib/__tests__/with-file-lock.test.ts src/tools/__tests__/bash-dialect.test.ts src/tools/__tests__/shell-windows-partial-plan-b.test.ts src/permissions/__tests__/windows-sandbox-logic.test.ts src/permissions/__tests__/sandbox-start-failure.test.ts src/main/__tests__/windows-job-launcher.test.ts
+bun run test -- src/permissions/__tests__/allowed-directories.test.ts src/permissions/__tests__/sensitive-paths-canonicalize.test.ts src/shared/__tests__/ave-home.test.ts src/lib/__tests__/atomic-file.test.ts src/lib/__tests__/with-file-lock.test.ts src/tools/__tests__/bash-dialect.test.ts src/tools/__tests__/shell-windows-partial-plan-b.test.ts src/permissions/__tests__/windows-sandbox-logic.test.ts src/main/__tests__/windows-job-launcher.test.ts
 ```
 
 When CI requires native platform checks, eight regular Windows x64 shards run the collected Vitest suites outside the native tier, with two workers per shard. The build job balances estimated worker loads using `config/windows-test-times.json`. It uses Windows samples first, then Mac durations scaled to Windows, then a 1 s default, and adds a per-suite allowance for collection and startup. Each shard re-derives the inventory from its own checkout and refuses a plan that omits, repeats or adds a suite. The three tier shards run the native and census workloads when selected.
 
-The build job provides the test plan. The preparation job verifies launcher process ownership, folder classification, and the patched sandbox helper, then uploads the checked helpers and interpreter mirror. It reuses native helper build outputs when the tracked inputs, toolchain, runner image, and installed pinned patch and upstream binaries match. It verifies the cached digests and binary identities before use and rebuilds if verification fails.
+The build job provides the test plan. The preparation job verifies launcher process ownership and folder classification, fetches the container runtime for native permission tests, and uploads the checked native helpers and interpreter mirror. It keys the helper cache on tracked inputs, the toolchain, and the runner image. It verifies cached digests and binary identities before use and rebuilds if verification fails.
 
 When Windows preparation is selected, three jobs run alongside the eligible shards on the same checkout. They verify both payload packages, run the Windows script tests, and build and smoke-test the development desktop. Each uses the same run's checked helpers and an isolated job root. `build-and-test` requires each selected job to succeed.
 
@@ -184,8 +186,6 @@ The preparation job trusts its own workflow steps, because code running in any o
 
 - In the preparation job, the trust point rehashes the launcher and helpers at their installed paths against the same sealed manifest. A mismatch stops that step before launch.
 - In each shard and each of the three validation jobs, the trust point installs the same run's checked artifacts.
-
-The `node_modules` cache can also carry a sandbox helper saved after an earlier rebuild. So the sandbox helper runs only after the job has replaced that copy and the same step has checked its integrity.
 
 Publication requires the producer's preparation steps to succeed through containment cleanup and the final digest check. A cancellation after the verified upload leaves that entry eligible for reuse.
 

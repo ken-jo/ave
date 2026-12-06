@@ -153,10 +153,10 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(foreign, "HEAD"), "ref: refs/heads/main\n");
     writeFileSync(join(foreign, "commondir"), ".\n");
     writeFileSync(join(root, "HEAD"), "moved");
-    const scan = sandboxWritePolicy.snapshotSandboxGitControls;
-    const after = vi.spyOn(sandboxWritePolicy, "snapshotSandboxGitControls").mockImplementation((roots, previous) => {
-      const snapshot = scan(roots, previous);
-      if (previous) rmSync(dirname(foreign), { recursive: true, force: true });
+    const scan = sandboxWritePolicy.rescanSandboxGitControls;
+    const after = vi.spyOn(sandboxWritePolicy, "rescanSandboxGitControls").mockImplementation(previous => {
+      const snapshot = scan(previous);
+      rmSync(dirname(foreign), { recursive: true, force: true });
       return snapshot;
     });
     const notice = cleanup();

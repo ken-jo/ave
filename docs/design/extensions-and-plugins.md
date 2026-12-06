@@ -1,5 +1,9 @@
 # Extensions and plugins
 
+The current [platform sandbox routes](../research/sandbox-isolation.md#31-container-backends)
+replace the older wrapper paths recorded below. Windows extension starts use
+[the Windows extension contract](windows-extension-policy-contract.md).
+
 Plugin names such as `mail`, `portal` and `assistant` in this
 record are generic stand-ins for plugins that are no longer part of this project.
 

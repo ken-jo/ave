@@ -1,40 +1,22 @@
 import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 // Per-command deny arrays replace the shared boot floor, even when empty; this primitive always restates it so children cannot regain secret reads. Callers provide allow paths only.
-import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from "node:child_process";
-import { assertSrtWinSpawnIntegrity, srtWinSpawnEnvironment } from "./srt-win-integrity.js";
+import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
+import { refuseLegacySandboxHelper } from "./legacy-sandbox-state.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../shared/tool-timeout-policy.js";
-import { win32SystemBinary } from "../shared/windows-system-path.js";
-import { existsSync } from "node:fs";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { createHash } from "node:crypto";
-import { extname, join, win32 as winPath } from "node:path";
+import { join, win32 as winPath } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
-import {
-  ensureSandboxTempPrincipalDir,
-  getDefaultSensitiveReadDenyPaths,
-  getDefaultSensitiveWriteDenyEntries,
-  isOfflineProcessConfinementActive,
-  isPluginWorkerConfinementActive,
-  assertExtensionStartAllowed,
-  admitMxcExtensionFilesystem,
-  appOwnedSandboxHomeRoot,
-  appOwnedSandboxTempRoot,
-  appOwnedTerminalHandoffRoot,
-  runWithSandboxWritePreflight,
-  userDenyInsidePierceNotices,
-  wrapWorkerCommand,
-  type SandboxTempPrincipal,
-  type WrapOptions,
-} from "./asrt-sandbox.js";
+import { getDefaultSensitiveWriteDenyEntries, isPluginWorkerConfinementActive, assertExtensionStartAllowed, admitMxcExtensionFilesystem, appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, appOwnedTerminalHandoffRoot, runWithSandboxWritePreflight, userDenyInsidePierceNotices } from "./asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../shared/windows-path-facts.js";
-import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
+import { openEgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
   getExtensionBackendPlan,
   getMacHolderCapability,
@@ -81,23 +63,10 @@ import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "./sandbox-home-registry.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { assertMxcHolderPrivateDirectories, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
-import { isSandboxWrapperEnvKey } from "../tools/safe-env.js";
-import {
-  assertManagedChildProcessAdmissionOpen,
-  spawnGatedManagedProcess,
-  trackManagedChildProcess,
-} from "../main/managed-child-processes.js";
-import { buildLauncherEnvironment, prepareSandboxTargetLaunch, type SandboxTargetLaunch } from "./launcher-environment.js";
+import { assertManagedChildProcessAdmissionOpen, trackManagedChildProcess } from "../main/managed-child-processes.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { mainDir } from "../main/main-paths.js";
-import {
-  assertRelayRequest,
-  batchFileRefusal,
-  CHILD_RELAY_TRANSPORT_ARG,
-  relayStdioOverLoopback,
-  type RelayRequest,
-} from "../plugins/isolation/child-loopback-link.js";
 
 const log = createLogger("confined-child");
 
@@ -106,100 +75,49 @@ export function resolvePluginChildEntryPath(): string {
   return join(mainDir, "plugin-child-main.js");
 }
 
-// How long a relayed Windows process has to start and announce its listener.
-const WINDOWS_RELAY_CONNECT_TIMEOUT_MS = 30_000;
-
-// Node's symlink-preserving flags, for the host's own runtime on the Windows sandboxed launch and for any Node program a relay starts. Node otherwise `realpath`s a module path in JavaScript, which `lstat`s every ancestor directory, and the `srt-sandbox` account may not list the user-profile directories above `<AVE_HOME>` (measured: `EPERM: lstat` on the first one, with the plugin's own grant held). What they give up is resolving symlinks inside the program's own tree: a symlinked file loads under its link's path, and dependencies reached through links (pnpm's layout) resolve from the link's location.
-export const NODE_PRESERVE_SYMLINK_FLAGS = ["--preserve-symlinks", "--preserve-symlinks-main"] as const;
-
-// Relay target env separately because sandbox spawn env is not forwarded. Exclude runtime-owned PATH/PATHEXT, proxy/CA and GIT_CONFIG_* overlays, TMPDIR, USERNAME and ELECTRON_RUN_AS_NODE; preserve the sandbox's own values.
-export function srtWinTargetEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  extraEnv: Readonly<Record<string, string>>,
-): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries({ ...baseEnv, ...extraEnv })) {
-    if (value === undefined) continue;
-    const lower = name.toLowerCase();
-    if (SRT_WIN_OWN_ENV.has(lower) || lower.startsWith("git_config_") || isSandboxWrapperEnvKey(name)) continue;
-    env[name] = value;
-  }
-  return env;
-}
-
-const SRT_WIN_OWN_ENV = new Set(["path", "pathext", "tmpdir", "electron_run_as_node", "username"]);
-
-// How the child's filesystem access is granted. `allow-list` puts the paths in the ASRT command itself (macOS seatbelt, Linux bwrap `--bind`). `deny-only` is Windows, where reachability is an ACL question decided outside the wrap — a grant against a holder process the caller owns for the process's lifetime (`windows-acl-grant-holder.ts`; a worker in `worker-spawn.ts`, a plugin child in `spawnConfinedPluginChild`) — so the wrap carries the deny floor and nothing else: passing allow paths there would imply a confinement the wrap does not perform. An offline service uses it on every platform, with no write roots.
-type ConfinementGrantMode = "allow-list" | "deny-only";
-
 export interface ConfinedChildSpec {
   readonly command: string;
   readonly args: readonly string[];
   // Used for the managed-child registration and in errors.
   readonly label: string;
-  // Whose plugin-owned code this is, for egress attribution: while the sandbox is active the wrap carries an egress token (`egress-invocations.ts`) minted for this owner, and every proxy deny of the child is audited under it. The token lives as long as the child.
   readonly egressOwner: WorkerEgressOwner;
-  readonly grantMode: ConfinementGrantMode;
   readonly requireWrap?: boolean;
   readonly requireProcessGroupReaper?: boolean;
-  // Ignored under `deny-only`, where ACLs grant reachability instead.
-  readonly allowRead?: readonly string[];
-  readonly allowWrite?: readonly string[];
-  // Whose temp directory the child gets: the plugin it belongs to. Required under `allow-list`, where the wrap grants that directory alone and sets the child's `TMPDIR` to it; ignored under `deny-only`, where the sandbox HOME's own `TEMP`/`TMP` is already per process (`sandbox-process-home.ts`).
-  readonly tempPrincipal?: SandboxTempPrincipal;
-  // The child may write INSIDE each write root but not unlink, rename or replace the root itself, its temp directory included. For a child whose write roots are directories the host created and keeps resolving — a plugin's data root above all — so that the child cannot `rmdir` one and leave a link in its place. Carried to the wrap as `PerCommandFilesystem.pinWriteRoots` (`asrt-sandbox.ts`), the one place every wrap of plugin-owned code pins its roots.
-  readonly pinWriteRoots?: boolean;
-  // The reads, among `allowRead`, this child may hold inside the protected read floor: a plugin's declared `hostDirectory` that pierces it. Carried to the wrap as `PerCommandFilesystem.floorPierces`; absent, none.
-  readonly floorPierces?: readonly string[];
-  // Refuse the child the plugins root beyond the protected floor, its own directories re-allowed through `allowRead`. Carried to the wrap as `PerCommandFilesystem.denyPluginsRoot` (`asrt-sandbox.ts`), which says why and why Windows refuses it: set only under `allow-list`.
-  readonly denyPluginsRoot?: boolean;
   // Secret-stripped base environment the child starts from.
   readonly baseEnv: NodeJS.ProcessEnv;
   // Overlaid last — the sandbox process HOME, which must win.
   readonly extraEnv?: Record<string, string>;
-  // Checked before and after the wrap. Throw to abort. Windows uses this for holder-process liveness: the ACL grant is only real while the holder is alive, so a holder that died between the grant and the spawn would otherwise produce a child believed to be confined by a grant that no longer exists.
+  // Revalidate authority before preparation and immediately before spawning.
   readonly assertStillValid?: (phase?: "create", confinement?: SpawnConfinement) => void;
   // Refresh asynchronous authority after launch preparation; the synchronous fence below still runs immediately before spawn.
   readonly refreshStillValid?: () => Promise<void>;
-  // Called the instant the wrap succeeds, BEFORE the spawn. The wrap increments ASRT per-command state (the Linux active-sandbox count and proxy refcount). From that moment a later failure must decrement it, and only the caller knows how its own cleanup is arranged — so this is where the caller records that the wrap happened.
-  readonly onWrapped?: () => void;
   readonly onSpawn?: (child: ChildProcess) => void;
   // The child's standard streams. Defaults to `["ignore", "pipe", "pipe"]`, so a caller with no use for stdin does not hand an idle descriptor into a confined process. Both callers pipe stdin today, for different reasons: the JS plugin child is a JSON-RPC server whose pipes the host owns, and the plugin worker's stdin is the host's liveness pipe (see `worker-spawn.ts`) — it carries no bytes and closes only when the host process is gone.
   readonly stdio?: StdioOptions;
-  // Windows direct children require exact cmd flags with delayed expansion off; checked tokens are not escaped. Refuse sandboxed spawns without this or a relay: the default inner shell loses stdin/env/exit status and may not wait for GUI children. Other platforms/unwrapped paths ignore this mode.
-  readonly windowsShell?: "cmd";
-  // Environment set ON the `"cmd"` command line, ahead of the command. srt-win gives the target the sandbox account's profile environment plus its own proxy overlay, never `baseEnv`/`extraEnv`, so a variable that must exist before the binary starts — `ELECTRON_RUN_AS_NODE` — can only arrive this way. Values are held to the same check as the tokens. Requires `windowsShell: "cmd"`.
-  readonly windowsCommandLineEnv?: Readonly<Record<string, string>>;
-  // Use returned relay streams rather than child pipes to preserve stdin, env, cwd and runtime symlink flags. Require piped stdin/stdout and exclude direct shell/env options; other platforms/unwrapped paths keep the original command.
-  readonly windowsStdio?: "relay";
-  // The authenticated request is the target create boundary, after the wrapper has started.
-  readonly assertRelayAdmission?: () => void;
   readonly windowsAttempt?: WindowsExtensionAttempt;
-  readonly windowsStartSignal?: AbortSignal;
-  // The child's working directory; on the relay, the program's too. srt-win refuses one the sandbox account cannot read, and a Windows sandboxed spawn without one is refused.
   readonly cwd?: string;
   /** The per-start consent of an extension start nothing confines; this spawn spends it. */
   readonly extensionStart?: Omit<ExtensionStartPresentation, "spend">;
 }
 
-// The wrap a spawn actually applied — never the `features.pluginWorkerConfinement` setting. A child spawned unwrapped is `unconfined` whatever the setting says, because "confined" is a claim about this process, and only the wrap makes it true. One value per substrate ASRT wraps with.
-// `windows-mxc` is a per-holder Microsoft Execution Container started through `spawnMxcConfinedChild`. Its holder adapter reports it only after the native spawn AND its own transport setup (the plugin protocol handshake) succeed, and stops reporting it when authority is revoked; `MxcConfinedChildSpawn.confinement` carries the value, never a boot plan.
-// `linux-container` is a Linux holder on the system bwrap started from the pinned launcher's recorded call
-// (`holder-admission-linux.ts`); `linux-bubblewrap` stays the wrap's.
-export type SpawnConfinement = "macos-sandbox" | "linux-bubblewrap" | "windows-srt" | "windows-mxc" | "macos-seatbelt" | "linux-container" | "unconfined";
+// The confinement reported for the specific child or holder.
+export type SpawnConfinement = "macos-sandbox" | "linux-bubblewrap" | "windows-mxc" | "macos-seatbelt" | "linux-container" | "unconfined";
 
-// A spawned, registered child and the wrap it runs under.
+// A registered child and its standard streams.
 export interface ConfinedChildSpawn {
   readonly child: ChildProcess;
   readonly confinement: SpawnConfinement;
-  // Where the caller writes the program's input and reads its output: the child's own pipes, except through the Windows relay, where they are the relay's (see ConfinedChildSpec.windowsStdio). `null` where the corresponding stdio entry is not a pipe.
+  // A stream is null when the corresponding stdio entry is not a pipe.
   readonly stdin: Writable | null;
   readonly stdout: Readable | null;
 }
 
 /** Native holders use owned streams and completion, never a fabricated ChildProcess. */
 export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
-  "command" | "args" | "label" | "egressOwner" | "allowRead" | "allowWrite" | "floorPierces" | "assertStillValid" | "baseEnv"> {
+  "command" | "args" | "label" | "egressOwner" | "assertStillValid" | "baseEnv"> {
+  readonly allowRead?: readonly string[];
+  readonly allowWrite?: readonly string[];
+  readonly floorPierces?: readonly string[];
   /** Host-owned variables the holder kind receives on its legacy path; see `MxcConfinedChildRequestInput.holderEnv`. */
   readonly holderEnv?: Readonly<Record<string, string>>;
   readonly cwd: string;
@@ -387,6 +305,7 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  refuseLegacySandboxHelper(spec.command);
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const linux = process.platform === "linux";
@@ -1023,7 +942,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   }
 }
 
-// Only active confinement wraps and marks a child; inactive spawn leaves no confinement marker. If failure follows onWrapped, caller cleanup owns the already-incremented runtime state.
+// The ordinary adapter admits only host starts. Native holder callers use spawnMxcConfinedChild.
 export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<ConfinedChildSpawn> {
   const extensionPlan = process.platform === "win32" ? getExtensionBackendPlan() : undefined;
   if (extensionPlan?.readiness === "checking" || extensionPlan?.readiness === "rejected") {
@@ -1034,338 +953,29 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
     throw new MxcNativeEntryRequiredError();
   }
   spec.assertStillValid?.();
-  const stdio = spec.stdio ?? ["ignore", "pipe", "pipe"];
-  if (spec.windowsStdio === "relay") assertRelayableSpec(spec, stdio);
-
-  const { executable, args, env, confinement, relayRequest, egress, targetLaunch } = await resolveSpawnLine(spec);
-  let child: ChildProcess;
-  const assertStillValid = (phase?: "create"): void => {
-    spec.assertStillValid?.(phase, confinement);
-    assertManagedChildProcessAdmissionOpen(spec.label);
-    if (spec.requireWrap && !isPluginWorkerConfinementActive()) {
-      throw new Error(`[confined-child] ${spec.label}: child requires active confinement`);
-    }
-  };
-  const noteSpawn = (running: ChildProcess): void => {
-    targetLaunch?.sendEnvironment(running);
-    spec.onSpawn?.(running);
-    if (egress === undefined) return;
-    if (process.platform !== "win32" && running.pid !== undefined) egress.noteProcessGroup(running.pid);
-    running.once("exit", () => egress.release());
-    running.once("close", () => egress.release());
-    running.once("error", () => { if (running.pid === undefined) egress.release(); });
-  };
-  try {
-    if (spec.refreshStillValid) await spec.refreshStillValid();
-    assertStillValid(process.platform === "win32" ? "create" : undefined);
-    if (confinement !== "unconfined") assertSrtWinSpawnIntegrity(executable);
-    // An unconfined child is a plain host spawn, so a bare name resolves on PATH only, never in a current directory.
-    const program = confinement === "unconfined" ? resolveHostProgram(executable, env) : executable;
-    const options: SpawnOptions = {
-      stdio: targetLaunch?.withStdio(stdio) ?? stdio,
+  const offline = spec.egressOwner.network === "offline";
+  assertExtensionStartAllowed(offline ? { hostOwned: true }
+    : { ...(spec.extensionStart ? { start: { ...spec.extensionStart, spend: false } } : {}) });
+  if (offline || spec.requireWrap || spec.requireProcessGroupReaper || isPluginWorkerConfinementActive()) {
+    throw new MxcNativeEntryRequiredError();
+  }
+  await spec.refreshStillValid?.();
+  spec.assertStillValid?.(process.platform === "win32" ? "create" : undefined, "unconfined");
+  assertManagedChildProcessAdmissionOpen(spec.label);
+  const env = { ...spec.baseEnv, ...spec.extraEnv };
+  const program = resolveHostProgram(spec.command, env);
+  const create = () => {
+    assertExtensionStartAllowed(spec.extensionStart ? { start: { ...spec.extensionStart, spend: true } } : {});
+    return spawn(program, [...spec.args], {
+      stdio: spec.stdio ?? ["ignore", "pipe", "pipe"],
       shell: false,
       windowsHide: true,
-      // A wrapped child starts its own process session, so the sandbox profile's refusal to read other processes' arguments and environment (the carried ASRT patch) covers this process group too: Seatbelt only refuses it across sessions.
-      ...(egress !== undefined && process.platform !== "win32" ? { detached: true } : {}),
-      env: srtWinSpawnEnvironment(program, env),
-      // On the relay the program's directory also travels in its request; srt-win itself still starts in it.
+      env,
       ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
-    };
-    if (spec.requireProcessGroupReaper) {
-      if (confinement !== "linux-bubblewrap" && confinement !== "macos-sandbox") {
-        throw new Error(`[confined-child] ${spec.label}: process group launch requires POSIX confinement`);
-      }
-      child = await spawnGatedManagedProcess(program, args, options, { label: spec.label, onSpawn: noteSpawn, assertStillValid });
-    } else {
-      const create = () => {
-        if (process.platform === "win32" && confinement === "unconfined") {
-          assertExtensionStartAllowed(spec.extensionStart ? { start: { ...spec.extensionStart, spend: true } } : {});
-        }
-        return spawn(program, args, options);
-      };
-      child = spec.windowsAttempt?.createChild(confinement === "windows-srt" ? "account" : "legacy", create, relayRequest !== undefined) ?? create();
-      noteSpawn(child);
-      trackManagedChildProcess(child, { label: spec.label, killProcessGroup: egress !== undefined && process.platform !== "win32" });
-    }
-  } catch (error) {
-    egress?.release();
-    throw error;
-  }
-  if (relayRequest === undefined) {
-    return { child, confinement, stdin: child.stdin, stdout: child.stdout };
-  }
-  const exited = new Promise<string>((resolve) => {
-    child.once("exit", (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
-    child.once("error", (error) => resolve(error.message));
-  });
-  const attempt = spec.windowsAttempt;
-  const relayed = relayStdioOverLoopback({
-    stdout: child.stdout!,
-    exited,
-    request: relayRequest,
-    timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS,
-    ...(attempt ? { writeRequest: (write: () => void) => attempt.writeRelay(() => {
-      spec.assertRelayAdmission?.();
-      write();
-    }, spec.windowsStartSignal) } : {}),
-    onFailure: (error) => {
-      log.warn(`[${spec.label}] stdio relay not connected, ending the process: ${error.message}`);
-      child.kill();
-    },
-  });
-  return { child, confinement, stdin: relayed.stdin, stdout: relayed.stdout };
-}
-
-function assertRelayableSpec(spec: ConfinedChildSpec, stdio: StdioOptions): void {
-  if (spec.windowsShell !== undefined || spec.windowsCommandLineEnv !== undefined) {
-    throw new Error(`[confined-child] ${spec.label}: the stdio relay sets its own Windows shell and command-line environment`);
-  }
-  const entries = typeof stdio === "string" ? [stdio, stdio] : stdio;
-  if (entries[0] !== "pipe" || entries[1] !== "pipe") {
-    throw new Error(`[confined-child] ${spec.label}: the stdio relay needs piped stdin and stdout`);
-  }
-}
-
-// The relay's own launch and the request naming the program. The launch is the reference runtime's, run as Node from `cmd.exe` with only host-owned tokens on the line; the program, its arguments, its environment and its directory go in the request, over the authenticated channel.
-// The batch file a bare program name (`npx`) would mean to a Windows shell, when the relay's own lookup — which, without a shell, tries the name with `.com` and `.exe` only, directory by directory — would find no program by it on `PATH`. Asked so that such a name is refused with the reason (batchFileRefusal) rather than reported by the relay as not found. `PATH` is the launch's own, which srt-win's overlay carries into the sandbox.
-function batchFileBehindBareName(command: string, env: NodeJS.ProcessEnv): string | undefined {
-  if (/[\\/:]/.test(command) || extname(command) !== "") return undefined;
-  const pathName = Object.keys(env).find((name) => name.toLowerCase() === "path");
-  const dirs = (pathName === undefined ? "" : env[pathName] ?? "").split(";").filter((dir) => dir.trim() !== "");
-  const found = (exts: readonly string[]): string | undefined => {
-    for (const dir of dirs) {
-      for (const ext of exts) {
-        const candidate = join(dir, `${command}${ext}`);
-        if (existsSync(candidate)) return candidate;
-      }
-    }
-    return undefined;
+    });
   };
-  return found([".com", ".exe"]) === undefined ? found([".cmd", ".bat"]) : undefined;
-}
-
-function windowsRelayLaunch(spec: ConfinedChildSpec): {
-  readonly launch: Pick<ConfinedChildSpec, "label" | "windowsShell" | "windowsCommandLineEnv"> & { command: string; args: string[] };
-  readonly request: RelayRequest;
-} {
-  const env = srtWinTargetEnv(spec.baseEnv, spec.extraEnv ?? {});
-  const nodeOptions = Object.keys(env).find((name) => name.toLowerCase() === "node_options");
-  const inheritedOptions = nodeOptions === undefined ? "" : env[nodeOptions]!;
-  if (nodeOptions !== undefined) delete env[nodeOptions];
-  env.NODE_OPTIONS = [...NODE_PRESERVE_SYMLINK_FLAGS, inheritedOptions].filter((part) => part.length > 0).join(" ");
-  const request: RelayRequest = {
-    command: spec.command,
-    args: [...spec.args],
-    env,
-    ...(spec.cwd !== undefined ? { cwd: spec.cwd } : {}),
-  };
-  // Refused here, before anything is wrapped or spawned, rather than after the relay is already running with no request it could be sent.
-  assertRelayRequest(request);
-  const batchFile = batchFileBehindBareName(spec.command, spec.baseEnv);
-  if (batchFile !== undefined) throw batchFileRefusal(batchFile);
-  return {
-    launch: {
-      label: spec.label,
-      command: process.execPath,
-      args: [...NODE_PRESERVE_SYMLINK_FLAGS, resolvePluginChildEntryPath(), CHILD_RELAY_TRANSPORT_ARG],
-      windowsShell: "cmd",
-      windowsCommandLineEnv: { ELECTRON_RUN_AS_NODE: "1" },
-    },
-    request,
-  };
-}
-
-// The substrate ASRT wraps with on this platform. Asked only on the wrapped path; a platform ASRT does not wrap on is an internal contract violation, because `isPluginWorkerConfinementActive` reported a live sandbox there.
-function wrapConfinement(label: string): Exclude<SpawnConfinement, "unconfined"> {
-  switch (process.platform) {
-    case "darwin":
-      return "macos-sandbox";
-    case "linux":
-      return "linux-bubblewrap";
-    case "win32":
-      return "windows-srt";
-    default:
-      throw new Error(`[confined-child] ${label}: the sandbox is active on '${process.platform}', which no wrap substrate serves`);
-  }
-}
-
-// What actually gets spawned: the ASRT-wrapped argv while the sandbox is active, the caller's own command otherwise. The two are one function so the decision is made in one place and `onWrapped` cannot fire on the plain path.
-async function resolveSpawnLine(
-  spec: ConfinedChildSpec,
-): Promise<{
-  executable: string;
-  args: string[];
-  env: NodeJS.ProcessEnv;
-  confinement: SpawnConfinement;
-  relayRequest?: RelayRequest;
-  egress?: EgressInvocation;
-  targetLaunch?: SandboxTargetLaunch;
-}> {
-  // Host-owned offline inference uses its own runtime gate. This adapter only handles its confined route.
-  assertExtensionStartAllowed(isOfflineOwner(spec) ? { hostOwned: true }
-    : { ...(spec.extensionStart ? { start: { ...spec.extensionStart, spend: process.platform !== "win32" || isPluginWorkerConfinementActive() } } : {}) });
-  // An offline owner's refusal is enforced by the wrap, so it never runs without one; it follows the offline-service gate, not the extension setting.
-  const offline = isOfflineOwner(spec);
-  if (offline ? !isOfflineProcessConfinementActive() : !isPluginWorkerConfinementActive()) {
-    if (offline) throw new Error(`[confined-child] ${spec.label}: an offline process needs the OS sandbox, which is not active`);
-    if (spec.requireWrap) throw new Error(`[confined-child] ${spec.label}: child requires active confinement`);
-    return { executable: spec.command, args: [...spec.args], env: { ...spec.baseEnv, ...spec.extraEnv }, confinement: "unconfined" };
-  }
-  const confinement = wrapConfinement(spec.label);
-  // srt-win refuses to start unless the sandbox account can read the attributes of its working directory (it reports that as
-  // `mapped_drive_cwd`, exit 16). Inherited, that is the host's `<AVE_HOME>\workspace`, which the owner-only home keeps from it.
-  // Refused before the temp directory, the egress lease or the wrap exist.
-  if (confinement === "windows-srt" && spec.cwd === undefined) {
-    throw new Error(`[confined-child] ${spec.label}: srt-win requires an explicit cwd, one the sandbox account is granted`);
-  }
-  const relay = spec.windowsStdio === "relay" && confinement === "windows-srt" ? windowsRelayLaunch(spec) : undefined;
-  const temp = spec.grantMode === "allow-list" ? ensureSandboxTempPrincipalDir(requireTempPrincipal(spec)) : undefined;
-  const launcherEnv = buildLauncherEnvironment();
-  const targetLaunch = confinement === "windows-srt" ? undefined
-    : prepareSandboxTargetLaunch(spec.command, spec.args, { ...spec.baseEnv, ...spec.extraEnv }, temp?.dir);
-  const { cmdline, binShell } = targetLaunch === undefined
-    ? buildWindowsConfinedCommandLine(relay?.launch ?? spec)
-    : { cmdline: targetLaunch.command, binShell: undefined };
-  const egress = openEgressInvocation(spec.egressOwner);
-  // The child's floor and its wrap share one Ave home boundary snapshot.
-  const boundarySnapshot = createAveHomeBoundarySnapshot();
-  let argv: string[];
-  try {
-    ({ argv } = await runWithSandboxWritePreflight(undefined, () => wrapWorkerCommand(cmdline, {
-      filesystem: boundarySnapshot.run(() => buildFilesystemConfinement(spec, temp)),
-      boundarySnapshot,
-      ...(binShell !== undefined ? { binShell } : {}),
-      commandId: egress.token,
-      ...(offline ? { denyUnixSockets: true } : {}),
-    })));
-  } catch (error) {
-    egress.release();
-    throw error;
-  }
-  try {
-    spec.onWrapped?.();
-  } catch (error) {
-    egress.release();
-    throw error;
-  }
-  const [executable, ...args] = argv;
-  if (executable === undefined) {
-    egress.release();
-    throw new Error(`[confined-child] ASRT returned an empty argv for ${spec.label}`);
-  }
-  return {
-    executable,
-    args,
-    env: launcherEnv,
-    confinement,
-    egress,
-    ...(targetLaunch !== undefined ? { targetLaunch } : {}),
-    ...(relay !== undefined ? { relayRequest: relay.request } : {}),
-  };
-}
-
-function isOfflineOwner(spec: ConfinedChildSpec): boolean {
-  return spec.egressOwner.network === "offline";
-}
-
-function requireTempPrincipal(spec: ConfinedChildSpec): SandboxTempPrincipal {
-  if (spec.tempPrincipal === undefined) {
-    throw new Error(`[confined-child] ${spec.label}: an allow-list confinement needs the temp principal it belongs to`);
-  }
-  return spec.tempPrincipal;
-}
-
-// The filesystem section of the ASRT command. The deny floor is restated unconditionally in BOTH modes, because a per-command array replaces the shared one rather than extending it.
-function buildFilesystemConfinement(spec: ConfinedChildSpec, temp: { dir: string } | undefined): {
-  allowRead?: string[];
-  allowWrite?: string[];
-  denyRead: ReturnType<typeof getDefaultSensitiveReadDenyPaths>;
-  denyWrite: ReturnType<typeof getDefaultSensitiveWriteDenyEntries>;
-  pinWriteRoots?: boolean;
-  floorPierces?: readonly string[];
-  denyPluginsRoot?: boolean;
-} {
-  const floor = {
-    denyRead: getDefaultSensitiveReadDenyPaths(),
-    denyWrite: getDefaultSensitiveWriteDenyEntries(),
-  };
-  if (spec.grantMode === "deny-only") {
-    if (spec.denyPluginsRoot === true) {
-      throw new Error(`[confined-child] ${spec.label}: denyPluginsRoot needs an allow-list confinement to re-allow the child's own directories`);
-    }
-    // An offline service writes nothing. Without the empty list, macOS and Linux would apply the session's write roots.
-    return isOfflineOwner(spec) && process.platform !== "win32" ? { ...floor, allowWrite: [] } : floor;
-  }
-  if (temp === undefined) throw new Error(`[confined-child] ${spec.label}: an allow-list confinement was built without its temp directory`);
-  // The temp directory is granted here for the same reason the deny floor is restated here: no caller should have to remember it, and one that forgot would produce a child whose `os.tmpdir` names a directory it cannot write — a failure with no obvious cause, arriving inside whatever library wanted a temp file. It is the principal's OWN directory, read and write; the shared root above it is read-denied by the floor, with the sandbox HOME root beside it, and ASRT's reads are deny-only, so that deny is what keeps one plugin from reading another's temp files or HOME.
-  return {
-    allowRead: [temp.dir, ...(spec.allowRead ?? [])],
-    allowWrite: [temp.dir, ...(spec.allowWrite ?? [])],
-    denyRead: floor.denyRead,
-    denyWrite: floor.denyWrite,
-    ...(spec.pinWriteRoots === true ? { pinWriteRoots: true } : {}),
-    ...(spec.floorPierces !== undefined ? { floorPierces: spec.floorPierces } : {}),
-    ...(spec.denyPluginsRoot === true ? { denyPluginsRoot: true } : {}),
-  };
-}
-
-function buildWindowsConfinedCommandLine(
-  spec: Pick<ConfinedChildSpec, "command" | "args" | "label" | "windowsShell" | "windowsCommandLineEnv">,
-): { readonly cmdline: string; readonly binShell?: WrapOptions["binShell"] } {
-  if (spec.windowsCommandLineEnv !== undefined && spec.windowsShell !== "cmd") {
-    throw new Error(`[confined-child] ${spec.label}: windowsCommandLineEnv needs windowsShell "cmd"`);
-  }
-  if (spec.windowsShell !== "cmd") {
-    throw new Error(
-      `[confined-child] ${spec.label}: a Windows sandboxed spawn names windowsStdio "relay" or windowsShell "cmd"; `
-        + "srt-win's PowerShell launch delivers no stdin, no environment and no exit code",
-    );
-  }
-  return {
-    cmdline: buildCmdCommandLine(spec.label, spec.command, spec.args, spec.windowsCommandLineEnv ?? {}),
-    binShell: { exe: win32SystemBinary("cmd"), args: ["/d", "/v:off", "/s", "/c"] },
-  };
-}
-
-// `cmd.exe` limits its command line to 8191 characters; this leaves room for nothing else to be added to it.
-const CMD_LINE_LIMIT = 8_000;
-const CMD_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-// Quote every cmd token and disable delayed expansion; refuse quotes, %, CR/LF and NUL rather than attempt unsafe escaping. Double trailing backslashes for the target argument parser. Only host-owned launch tokens reach this line; plugin env and relayed program args travel separately.
-function buildCmdCommandLine(
-  label: string,
-  command: string,
-  args: readonly string[],
-  env: Readonly<Record<string, string>>,
-): string {
-  const parts: string[] = [];
-  for (const [name, value] of Object.entries(env)) {
-    if (!CMD_ENV_NAME_RE.test(name)) {
-      throw new Error(`[confined-child] ${label}: '${name}' is not an environment variable name`);
-    }
-    assertCmdSafe(label, `${name}=${value}`);
-    parts.push(`set "${name}=${value}"&&`);
-  }
-  for (const token of [command, ...args]) {
-    assertCmdSafe(label, token);
-    parts.push(`"${token.replace(/(\\+)$/, "$1$1")}"`);
-  }
-  const line = parts.join(" ");
-  if (line.length > CMD_LINE_LIMIT) {
-    throw new Error(
-      `[confined-child] ${label}: the cmd.exe command line is ${line.length} characters, over the ${CMD_LINE_LIMIT} it can carry`,
-    );
-  }
-  return line;
-}
-
-function assertCmdSafe(label: string, token: string): void {
-  const bad = /["%\r\n\0]/.exec(token);
-  if (bad !== null) {
-    const what = bad[0] === '"' ? "a double quote" : bad[0] === "%" ? "'%'" : "a control character";
-    throw new Error(
-      `[confined-child] ${label}: '${token.slice(0, 200)}' contains ${what}, which cmd.exe cannot be given safely; `
-        + "move the plugin, or the app, to a path without it",
-    );
-  }
+  const child = spec.windowsAttempt?.createChild("legacy", create) ?? create();
+  spec.onSpawn?.(child);
+  trackManagedChildProcess(child, { label: spec.label });
+  return { child, confinement: "unconfined", stdin: child.stdin, stdout: child.stdout };
 }

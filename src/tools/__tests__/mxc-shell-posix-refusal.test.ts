@@ -17,11 +17,8 @@ const harness = vi.hoisted(() => ({
   startSupervisor: vi.fn(),
   recordOwner: vi.fn(),
   hostSpawn: vi.fn(() => { throw new Error("The host was asked to start a contained command"); }),
-  poison: vi.fn(() => { throw new Error("The POSIX adapter loaded the wrap runtime"); }),
 }));
 
-vi.mock("@anthropic-ai/sandbox-runtime", harness.poison);
-vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-manager.js", harness.poison);
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   spawn: harness.hostSpawn,
@@ -77,7 +74,6 @@ describe.runIf(host === "darwin" || host === "linux")("a refused POSIX container
     try {
       expect(await lifecycle.dispose()).toEqual([]);
       expect(harness.hostSpawn).not.toHaveBeenCalled();
-      expect(harness.poison).not.toHaveBeenCalled();
     } finally {
       invocation.release();
       await stopEgressRelayService();

@@ -151,6 +151,7 @@ function oneLine(text: string): string {
 }
 
 function addViolation(line: string, encodedCommand: string | undefined): void {
+  // Preserve retained record identities when notifying so observers can audit each record once.
   violations = [...violations, { line: oneLine(line), ...(encodedCommand !== undefined ? { encodedCommand } : {}), timestamp: new Date() }]
     .slice(-MAX_RETAINED_VIOLATIONS);
   for (const listener of violationListeners) {
@@ -164,8 +165,14 @@ function addViolation(line: string, encodedCommand: string | undefined): void {
 
 // The listener receives the retained tail at once and on every change; a record keeps its identity while retained.
 export function subscribeEgressRelayViolations(listener: (violations: readonly EgressRelayViolation[]) => void): () => void {
+  const alreadySubscribed = violationListeners.has(listener);
   violationListeners.add(listener);
-  listener(violations);
+  try {
+    listener(violations);
+  } catch (error) {
+    if (!alreadySubscribed) violationListeners.delete(listener);
+    throw error;
+  }
   return () => {
     violationListeners.delete(listener);
   };

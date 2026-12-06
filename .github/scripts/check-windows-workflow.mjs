@@ -106,12 +106,7 @@ const UNCONTAINED_COMMANDS = new Map([
     "builds the containment launcher and its native helpers",
   ]),
   ["bun run check:plugin-host-protocol-schema", "regenerates and compares a schema"],
-  ["node scripts/check-srt-win-integrity.cjs --upstream --inputs", "hashes the sandbox helper sources"],
-  ["node scripts/check-srt-win-integrity.cjs", "hashes the sandbox helper"],
   ["node scripts/fetch-mxc.mjs --target win32-x64", "fetches pinned native payloads"],
-  ["& './node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe' install", "provisions the sandbox account"],
-  ["& './node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe' user status", "reads the sandbox account"],
-  ["ConvertFrom-Json", "parses in process"],
   ["node .github/scripts/python-download-mirror.mjs", "downloads an interpreter archive"],
   ["node .github/scripts/restore-windows-ci-inputs.mjs", "restores the native helper artifacts and configures the mirror"],
   ["node ave/.github/scripts/isolate-job-home.mjs --cleanup", "removes the job root"],
@@ -178,7 +173,6 @@ export function windowsRegressionSuites(workflow, root) {
 
 const WORKFLOW_EXECUTABLES = [
   "bun", "node", "powershell.exe",
-  "./node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win/x64/srt-win.exe",
 ];
 const TEST_COMMAND_NAME_RE = /\.(?:ts|tsx|mjs)$|\.test\./i;
 const PARSER_OUTPUT_BYTES_PER_GROUP = 1024 * 1024;
@@ -402,7 +396,7 @@ function checkPreparationCache(job) {
     throw new Error("Windows preparation must build the Windows path helper on every run");
   }
   for (const name of ["Verify native background process ownership",
-    "Verify Windows folder classification", "Build and test patched Windows sandbox helper"]) {
+    "Verify Windows folder classification"]) {
     const step = find(name);
     if (!before(pathKind, step) || step.if !== REGRESSION_CONDITION || !before(step, seal)) {
       throw new Error("Windows preparation must run its checks on both cold and warm paths: " + name);
@@ -444,25 +438,18 @@ function checkFirstPreparationLaunch(steps) {
   }
 }
 
-// Restored or cached native binaries: the containment launcher (every
-// run-in-job line), its fixtures, the path classifier and the sandbox helper.
-const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:upstream-)?(?:srt-win|ave-job(?:-failure|-query-failure)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test)\.exe(?![\w.-])/u;
-const SRT_WIN_EXECUTABLE_RE = /(?:^|[^\w-])srt-win\.exe(?![\w.-])/u;
+// The native launcher, fixtures and path classifier must come from checked inputs.
+const HELPER_EXECUTABLE_RE = /(?:^|[^\w-])(?:ave-job(?:-failure|-query-failure|-policy-reader-test)?|ave-path-kind(?:-hold-fixture)?|ave-path-pin-test)\.exe(?![\w.-])/u;
+const RETIRED_HELPER_RE = /(?:^|[^\w-])(?:upstream-)?srt-win(?:\.exe)?(?![\w-])/iu;
 const EXIT_ON_FAILURE = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
-const SRT_WIN_INTEGRITY = "node scripts/check-srt-win-integrity.cjs";
-// Where each job's helper bytes become the checked ones, and where the sandbox
-// helper in node_modules is replaced. The node_modules cache is saved after a
-// job has rebuilt or restored that helper, so its copy is never trusted.
 const HELPER_TRUST = {
   [PREPARATION_JOB]: {
     anchor: PREPARATION_CACHE_COMMAND + " verify-installed",
     what: "rehashing the installed helpers",
-    srtWin: "node .github/scripts/run-in-job.mjs node scripts/build-srt-win.mjs --test-native",
   },
   [CONTAINED_JOB]: {
     anchor: "node .github/scripts/restore-windows-ci-inputs.mjs",
     what: "installing the checked helper artifacts",
-    srtWin: "node .github/scripts/restore-windows-ci-inputs.mjs",
   },
 };
 for (const job of [TIER_JOB, PACKAGING_JOB, SCRIPT_TEST_JOB, DEV_BOOT_JOB]) {
@@ -473,20 +460,13 @@ function executesHelper(line) {
   return CONTAINED_LINE_RE.test(line) || HELPER_EXECUTABLE_RE.test(line);
 }
 
-/**
- * Every step that executes a restored or cached binary runs after the job's
- * trust point, and the sandbox helper also runs only after this job replaced
- * the node_modules copy and the same step checked its integrity.
- */
 export function checkHelperExecutionOrder(jobId, steps) {
   const trust = HELPER_TRUST[jobId];
   if (!trust) throw new Error(`Unknown contained Windows job: ${jobId}`);
   let anchored = false;
-  let replaced = false;
   for (const step of steps) {
     if (step.run === undefined) continue;
     const lines = step.run.trimEnd().split(/\r?\n/u).map(line => line.trim());
-    let integrityChecked = false;
     for (const [index, line] of lines.entries()) {
       if (line === trust.anchor) {
         if (anchored) throw new Error(`${jobId}: ${trust.what} must happen once`);
@@ -496,16 +476,11 @@ export function checkHelperExecutionOrder(jobId, steps) {
         }
         anchored = true;
       }
-      if (line === SRT_WIN_INTEGRITY && lines[index + 1] === EXIT_ON_FAILURE) integrityChecked = true;
       if (executesHelper(line)) {
         if (!anchored) {
           throw new Error(`${jobId}: ${step.name}: executes a restored or cached binary before ${trust.what}: ${line}`);
         }
-        if (SRT_WIN_EXECUTABLE_RE.test(line) && !(replaced && integrityChecked)) {
-          throw new Error(`${jobId}: ${step.name}: runs the sandbox helper before this job replaced the cached node_modules copy and checked its integrity: ${line}`);
-        }
       }
-      if (line === trust.srtWin) replaced = true;
     }
   }
   if (!anchored) throw new Error(`${jobId}: no step for ${trust.what}`);
@@ -610,6 +585,13 @@ function checkValidationJobs(jobs, condition) {
 
 export function checkWindowsWorkflow(workflow, inspect) {
   const { jobs } = parse(workflow);
+  for (const [jobId, job] of Object.entries(jobs)) {
+    for (const step of job.steps ?? []) {
+      if (RETIRED_HELPER_RE.test(step.run ?? "")) {
+        throw new Error(`${jobId}: ${step.name}: runs the retired sandbox helper`);
+      }
+    }
+  }
   checkArm64PathKindJob(jobs);
   const x64 = jobs[PREPARATION_JOB]?.steps?.filter(step => step.name === "Verify Windows folder classification");
   if (x64?.length !== 1 || x64[0]["timeout-minutes"] !== PATH_KIND_TIMEOUT_MINUTES) {

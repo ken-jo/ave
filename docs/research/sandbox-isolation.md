@@ -1,6 +1,7 @@
 # Sandbox Isolation
 
-Status: Decided and shipped, with the per-OS runner design superseded by a single sandbox runtime package. Section 3 describes the current code; sections 1 and 2 record the question and the options that were weighed.
+Status: Shipped. Section 3 describes the current container backends. Sections 1
+and 2 record the original question and options.
 
 The permission layers (deny rules, allowed directories, the approval gate, the reviewer) decide whether a tool call may run. None of them physically confines what the spawned process does afterwards. This record covers the OS-level confinement layer, how its presence is reported to the reviewer and the approval surface, and the audit channel that records each reviewed call. Product intent lives in [the vision](../vision/README.md).
 
@@ -46,28 +47,33 @@ Superseded: the original design registered one runner per OS behind a host-owned
 
 ## 3. What shipped
 
-### 3.1 One sandbox runtime, one `asrt` kind
+### 3.1 Container backends
 
-Confinement is provided by the `@anthropic-ai/sandbox-runtime` package (pinned in `package.json`), loaded only in the main process by `src/permissions/asrt-sandbox.ts`. Every platform reports `kind: "asrt"`; what is actually confined is carried separately in `confines` (`src/shared/sandbox-capability-info.ts`):
+| Platform | Backend | Availability |
+|---|---|---|
+| macOS | Seatbelt profile through the container runtime | Supported arm64 hosts with a verified runtime. |
+| Linux | Bubblewrap namespaces, Ave's seccomp filter and the loopback egress relay | Requires working OS namespaces and the Linux backend's dependencies. The workspace terminal also needs util-linux `script`. |
+| Windows | Microsoft Execution Containers (MXC) and the loopback egress relay | Supported Windows hosts. Extension containers also require a verified release record. |
 
-| Platform | Backend | `confines` | Install |
-|---|---|---|---|
-| macOS | OS built-in sandbox, egress through the runtime's loopback proxy | filesystem, process, network | Nothing to install. |
-| Linux | `bwrap`, plus `socat` and `ripgrep` | filesystem, process, network | OS packages. The workspace terminal also needs util-linux `script` at `/usr/bin/script` (installed by default: `bsdutils` on Debian and Ubuntu, `util-linux` elsewhere). |
-| Windows | Vendored `srt-win` helper running tools as a dedicated low-privilege `srt-sandbox` account; filesystem by ACL, egress by an OS packet filter and the loopback proxy | filesystem, network (no process isolation) | One-time administrator setup from Settings. |
+The capability reports which of filesystem, process and network confinement
+the selected route provides. On Windows, shell and extension readiness are
+reported separately. With no Windows container route, eligible work can
+request explicit approval to run on the host. See the
+[Windows extension contract](../design/windows-extension-policy-contract.md)
+and [Windows setup guide](../guides/windows-setup.md#5-windows-specific-features).
 
-The Windows helper is the one bundled binary: it ships inside the package and is unpacked from `app.asar` (`getVendoredSrtWinExePath`). On Windows every confined process runs as the same account, so filesystem confinement protects the host, not one plugin from another.
-
-The write jail for a spawn comes from `src/permissions/sandbox-write-jail.ts` (the plugin's data directory, user-authorized directories), sensitive paths are read- and write-denied by the floors in `asrt-sandbox.ts`, and each confined process gets a private HOME and temp directory (`sandbox-process-home.ts`). `linux-sandbox-wrap.ts` hardens the generated Linux argv.
+The write jail comes from `src/permissions/sandbox-write-jail.ts`. Each
+confined process receives a private HOME and temporary directory. Ave's
+per-invocation listeners forward to the same egress relay across platforms.
 
 ### 3.2 Boot gate
 
 `src/boot/steps/sandbox-init.ts` decides once per process, with `decideSandboxGate` in `sandbox-gate.ts`:
 
-- Two scopes over one ASRT runtime. The shell sandbox is on by default on macOS and Linux and off on Windows; extension confinement is off by default everywhere. The shell sandbox (`features.osToolSandbox`, or `AVE_SANDBOX_ENABLED=1`) confines host shells: the bash and PowerShell tools and the workspace terminal. Extension confinement (`features.pluginWorkerConfinement`, or `AVE_PLUGIN_WORKER_CONFINEMENT=1`) confines plugin workers, plugin children, plugin hooks and MCP stdio servers. ASRT initializes when either scope is requested; each spawn path reads only its own scope (`isShellSandboxActive`, `isPluginWorkerConfinementActive`), and the host-shell plan reads `detectShellSandboxCapability`. Settings load derives `pluginWorkerConfinement` from the stored `osToolSandbox` whenever the file lacks the boolean (a file an older build wrote, including after a downgrade), so an install that had `osToolSandbox: true` gets both scopes and every other install neither. Booting with `AVE_SANDBOX_ENABLED=1` and no worker request logs a warning that extension processes run unconfined.
+- Shell confinement (`features.osToolSandbox` or `AVE_SANDBOX_ENABLED=1`) defaults on for macOS, Linux and Windows. Extension confinement (`features.pluginWorkerConfinement` or `AVE_PLUGIN_WORKER_CONFINEMENT=1`) is a separate opt-in for plugin children, workers, hooks and MCP stdio servers. Each spawn decides from its own scope.
 - Dependencies present: initialize and publish the capability (`activate`).
 - Dependencies missing with the Settings toggle: stay unconfined, report `none`, warn loudly (`degrade`).
-- Dependencies missing with `AVE_SANDBOX_ENABLED=1` or `AVE_PLUGIN_WORKER_CONFINEMENT=1` on macOS or Linux: refuse to start (`abort`). Windows never aborts, so first run can reach the install step.
+- Dependencies missing with `AVE_SANDBOX_ENABLED=1` or `AVE_PLUGIN_WORKER_CONFINEMENT=1` on macOS or Linux: refuse to start (`abort`). Windows warns and continues when containment is unavailable.
 
 The outcome is logged at boot and shown in the Permissions tab.
 
@@ -75,10 +81,10 @@ The outcome is logged at boot and shown in the Permissions tab.
 
 `src/permissions/sandbox-capability.ts` owns the capability. `detectSandboxCapability()` returns the published capability, or `{ kind: "none", confidence: "verified" }` when nothing was published.
 
-- `SandboxKind`: `none`, `asrt`, `disposable-container`, `partial`, `fs-only`. Only `none` and `asrt` are produced for host tools today; `disposable-container` belongs to a [brokered guest route](../architecture/permission-policy-design.md#host-native-workload-broker); `partial` and `fs-only` are reserved.
+- `SandboxKind`: `none`, `asrt`, `disposable-container`, `partial`, `fs-only`. The macOS and Linux container capabilities retain the `asrt` identifier. Windows MXC reports `disposable-container`; the reviewer uses the selected route's confinement dimensions.
 - Confidence: `verified`, `assumed`, `policy-best-effort` (reserved; no current backend reports it).
 - `isWeakSandbox()` is true for `none`, `partial` or `assumed`. The reviewer framework (`src/shared/permission-reviewer-framework.ts`) then forbids an LLM downgrade of a rule MEDIUM or HIGH to LOW; `risk-classifier.ts` composes `max(rule, llm)`.
-- `sandboxRelaxesCategory()` decides relaxation per tool category from `confines`: network needs network, read/write/meta need filesystem, shell needs filesystem and process. On Windows, shell calls therefore never relax.
+- `sandboxRelaxesCategory()` decides relaxation per tool category from `confines`: network needs network, read/write/meta need filesystem, shell needs filesystem and process.
 
 The approval surface renders the capability card (`tool-approval-sandbox`) from the same value.
 
@@ -86,15 +92,15 @@ The approval surface renders the capability card (`tool-approval-sandbox`) from 
 
 | Path | Where |
 |---|---|
-| Shell tools | `src/tools/shell-tools.ts` (`wrapToolCommand`) |
-| Integrated terminal | `src/main/terminal/pty-manager.ts` (`wrapWorkerCommand`; on macOS `wrapTerminalCommand`, which grants `file-ioctl` on the shell's own pty slave only, through the trampoline in `terminal-tty-handoff.ts`; on Linux the shell runs on its own pty under util-linux `script` inside the sandbox, `terminal-inner-pty.ts`) |
+| Shell tools | `src/tools/shell-tools.ts` (platform shell launchers) |
+| Integrated terminal | `src/main/terminal/pty-manager.ts`. macOS uses the terminal TTY handoff and Linux uses a private PTY inside the sandbox. Windows offers an eligible host-approved terminal route. |
 | MCP stdio servers | `src/mcp/mcp-client.ts` |
 | Out-of-process plugins | `src/plugins/isolation/out-of-process-plugin.ts` through `spawnConfinedChild` |
 | Bundled hook and server processes | `src/sandbox/wrap-bundled-command.ts`, used by `src/hooks/script-hook-runner.ts` and the MCP client |
 
 The `uv` setup commands in `src/main/python-runtime.ts` are deliberately not confined: they run at boot, before the sandbox is initialized, and need package-index egress.
 
-Network policy for all of these is one shared allow-list; see [network-restricted evaluation](./network-restricted-eval.md).
+Network policy is scoped to each invocation. See the [architecture's egress policy](../architecture/architecture.md) and the [network-restricted evaluation](./network-restricted-eval.md).
 
 ### 3.5 Exact user-decision memory and canonical keys
 
@@ -118,8 +124,7 @@ Current producers are `PermissionManager.dispatchReviewer` (`src/permissions/per
 
 ## 4. Risks that remain
 
-- Windows has no process isolation, and all confined processes share one account.
-- The Linux CI job that runs the full suite has no `bwrap`; live confinement is measured only in the dedicated jobs (see the evaluation page).
+- Windows container DNS can use the host resolver. The container's inbound isolation depends on the host and should be read from the reported capability.
 - Runtime-observed events and overhead are defined in the schema but not populated.
 
 ## Related

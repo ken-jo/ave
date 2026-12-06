@@ -47,17 +47,17 @@
       "owner": "permissions",
       "introduced": "2026-11-25",
       "introducedBy": "refactor/pm1-policy-model",
-      "rationale": "toSrtConfig projects the backend-neutral policy rows onto the sandbox runtime package's four filesystem lists, so the package-shaped config is an adapter output while Ave still launches through that package.",
+      "rationale": "toSrtConfig projects backend-neutral policy rows onto the four filesystem lists used by Ave's sandbox policy builders.",
       "codeReferences": [
         "src/permissions/srt-policy-adapter.ts",
-        "src/permissions/asrt-sandbox.ts"
+        "src/permissions/sandbox-config-types.ts",
+        "src/permissions/windows-fs-policy.ts"
       ],
       "validation": [
         "bun run test:vitest -- run src/permissions/__tests__/policy-model-adapters.test.ts"
       ],
       "sunsetCriteria": [
-        "No launch path depends on the @anthropic-ai/sandbox-runtime package any more.",
-        "The package dependency is removed in the same change, and src/permissions/srt-policy-adapter.ts is deleted with it."
+        "Sandbox policy builders consume backend-neutral filesystem policy rows directly, and the four-list compatibility projection and its adapter are removed."
       ]
     }
   ]

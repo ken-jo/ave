@@ -3,8 +3,6 @@ import { DEFAULT_TAILNET_OBSERVER_PORT } from "../../shared/tailnet-observer-con
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { wrapCommandWithSandboxMacOS } from "@anthropic-ai/sandbox-runtime/dist/sandbox/macos-sandbox-utils.js";
-import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { hardenMacSandboxGitMetadata, followNamedEntry, macAppOwnedDirectoryWriteRules, macLinkedNameTargetRules, macWriteRootNameRules } from "../macos-sandbox-wrap.js";
 import { parseSandboxWrappedWords, quoteSandboxWrappedWord } from "../sandbox-wrapped-command.js";
 import { t } from "../../i18n/index.js";
@@ -29,28 +27,6 @@ describe("typed repository marker rules", () => {
       expect(profile).toContain(proxyPermit);
     } finally {
       release();
-    }
-  });
-  it("pins the executable that precedes the sandbox in the runtime's command", () => {
-    const platform = process.platform;
-    const shell = process.execPath.replaceAll("\\", "/");
-    setProcessPlatform("darwin");
-    try {
-      const command = "printf '%s' 'env is also user data'";
-      const runtimeCommand = wrapCommandWithSandboxMacOS({
-        command,
-        binShell: shell,
-        needsNetworkRestriction: false,
-        readConfig: undefined,
-        writeConfig: undefined,
-        setEnvVars: { LABEL: "two words" },
-      });
-      const wrapped = hardenMacSandboxGitMetadata({ argv: [shell, "-c", runtimeCommand], env: {} });
-      const words = parseSandboxWrappedWords(wrapped.argv[2] ?? "").map(word => word.value);
-      expect(words.slice(0, 5)).toEqual(["/usr/bin/env", "LABEL=two words", "SANDBOX_RUNTIME=1", "/usr/bin/sandbox-exec", "-p"]);
-      expect(words.slice(-3)).toEqual([shell, "-c", command]);
-    } finally {
-      setProcessPlatform(platform);
     }
   });
 

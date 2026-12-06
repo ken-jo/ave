@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { buildPerCommandSandboxCustomConfig, getBuiltinShellSessionReadPolicy, getDefaultSensitiveReadDenyPaths, wrapToolCommand } from "../../permissions/asrt-sandbox.js";
+import { getBuiltinShellSessionReadPolicy, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../../permissions/asrt-sandbox.js";
 import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
@@ -23,14 +23,7 @@ import { getConfiguredSessionReadPolicy } from "../../permissions/sensitive-path
 import { sessionStorePath } from "../../shared/session-store-path.js";
 import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
 import { PowerShellTool, spawnWithSandbox } from "../shell-tools.js";
-import { isContainerHolderRouteEnabled } from "../../shared/container-platform.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
-
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
-  // Stop at the wrapper boundary: this suite proves wiring, not OS isolation.
-  wrapToolCommand: vi.fn(async () => { throw new Error("fixture wrapper boundary"); }),
-}));
 
 vi.mock("../mxc-posix-shell-launch.js", () => ({
   prepareMxcPosixShellLaunch: vi.fn(async () => { throw new Error("fixture container boundary"); }),
@@ -78,7 +71,7 @@ beforeEach(() => {
   setShellSandboxRequestedAtBoot(true);
   setActiveSandboxCapability({
     kind: "asrt", confidence: "verified", platform: process.platform,
-    reason: "Controlled wrapper fixture",
+    reason: "Controlled holder fixture",
     confines: { filesystem: true, process: true, network: true },
   });
   setShellSandboxRequestedAtBoot(true);
@@ -86,6 +79,10 @@ beforeEach(() => {
 });
 afterEach(async () => {
   setProcessPlatform(hostPlatform);
+  if (hostPlatform === "darwin" || hostPlatform === "linux") {
+    setContainerShellSubstrate("linux", { state: "unavailable", reason: "shell-start-failed" });
+    setContainerShellSubstrate("darwin", { state: "unavailable", reason: "shell-start-failed" });
+  }
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
   vi.unstubAllEnvs();
@@ -95,61 +92,61 @@ afterEach(async () => {
 async function invoke(dialect: "bash" | "powershell", extraAllowedDirectories: readonly string[] = []) {
   if (dialect === "bash") {
     const command = "printf fixture";
-    return spawnWithSandbox(command, cwd, [cwd, ...extraAllowedDirectories], 5, prepareSandboxFixture(command, cwd));
+    const platform = process.platform;
+    if (platform !== "linux" && platform !== "darwin") throw new Error("Expected a POSIX holder");
+    setContainerShellSubstrate(platform, { state: "available" });
+    return spawnWithSandbox(command, cwd, [cwd, ...extraAllowedDirectories], 5, prepareSandboxFixture(command, cwd),
+      undefined, undefined, undefined, undefined, undefined, getHostShellExecutionPlan());
   }
   return new PowerShellTool().execute({ command: "Write-Output fixture", timeoutSeconds: 5 }, {
     cwd, extraAllowedDirectories, blockReadsOutsideWorkingDirectories: true, metadata: {},
-    // Exercise the issued wrap still used by hooks alongside the live shell route.
     hostShellExecutionPlan: getHostShellExecutionPlan("default", "hook"),
   });
 }
 
-// The hook plan issues the wrap only where no holder route is on (macOS and Linux before theirs); on it a hook is a holder.
-const hookPlanWraps = (platform: NodeJS.Platform): boolean => !((platform === "darwin" || platform === "linux") && isContainerHolderRouteEnabled(platform));
-const wrappedDialects = (["bash", "powershell"] as const).filter(dialect => dialect === "bash" || hookPlanWraps(process.platform));
+function lastHolderInput() {
+  const input = vi.mocked(prepareMxcPosixShellLaunch).mock.lastCall?.[0];
+  if (input === undefined) throw new Error("Expected a prepared holder");
+  return input;
+}
 
 describe.skipIf(process.platform === "win32")("saved-session native shell policy wiring", () => {
-  it.each(wrappedDialects)("%s keeps ancestor write scope and broad HOME reads", async (dialect) => {
+  it("keeps ancestor write scope and broad HOME reads", async () => {
     const ancestor = dirname(root);
     const alias = join(root, "ancestor-link");
     symlinkSync(ancestor, alias);
-    await invoke(dialect, [ancestor, alias]);
-    const filesystem = vi.mocked(wrapToolCommand).mock.calls[0]![1]!.filesystem!;
+    await invoke("bash", [ancestor, alias]);
+    const filesystem = lastHolderInput();
     expect(filesystem.allowWrite).toContain(ancestor);
     expect(filesystem.allowRead).toContain(ancestor);
-    expect(filesystem.allowRead!.some((path) => realpathSync(path) === realpathSync(alias))).toBe(true);
+    expect(filesystem.allowRead.some((path) => realpathSync(path) === realpathSync(alias))).toBe(true);
     expect(filesystem.allowRead).toContain(cwd);
     expect(filesystem.allowRead).toContain(sessions);
     expect(filesystem.denyRead).not.toContain(root);
-    expect(filesystem.denyWrite).toContain(sessions);
+    expect(getDefaultSensitiveWriteDenyPaths()).toContain(sessions);
   });
 
-  it.each(([
-    ["bash", "linux", false], ["powershell", "linux", false], ["bash", "darwin", true], ["powershell", "darwin", true],
-  ] as const).filter(([dialect, platform]) => dialect === "bash" || hookPlanWraps(platform)))("%s on %s: the wrap grants a protected write root only where the grant stays write-only", async (dialect, platform, granted) => {
-    // A bubblewrap write grant is a read-write bind over the deny's mask, so on Linux it would reopen reads the
-    // protected floor hides. The shell hands its roots to the wrap unchanged; the wrap's shared layer decides.
+  it.each(["linux", "darwin"] as const)("keeps protected reads denied on %s even with a write request", async (platform) => {
     const protectedRoot = join(root, ".ssh", "work"); mkdirSync(protectedRoot, { recursive: true });
     const ordinary = join(root, "ordinary"); mkdirSync(ordinary);
     setProcessPlatform(platform);
-    await invoke(dialect, [protectedRoot, ordinary]);
-    const filesystem = vi.mocked(wrapToolCommand).mock.calls[0]![1]!.filesystem!;
+    await invoke("bash", [protectedRoot, ordinary]);
+    const filesystem = lastHolderInput();
     expect(filesystem.denyRead).toContain(join(root, ".ssh"));
     expect(filesystem.allowRead).not.toContain(protectedRoot);
-    const allowWrite = buildPerCommandSandboxCustomConfig(filesystem)?.filesystem?.allowWrite ?? [];
-    expect(allowWrite).toEqual(expect.arrayContaining([cwd, ordinary]));
-    expect(allowWrite.includes(protectedRoot)).toBe(granted);
+    expect(filesystem.allowWrite).toEqual(expect.arrayContaining([cwd, ordinary]));
   });
 
-  it.each(wrappedDialects)("%s pairs the configured read grant with nested exclusions and write protection", async (dialect) => {
-    const result = await invoke(dialect);
-    expect(result.output).toContain("fixture wrapper boundary");
-    expect(wrapToolCommand).toHaveBeenCalledTimes(1);
-    const filesystem = vi.mocked(wrapToolCommand).mock.calls[0]![1]!.filesystem!;
+  it("pairs the configured read grant with nested exclusions and write protection", async () => {
+    const result = await invoke("bash");
+    expect(result.output).toContain("fixture container boundary");
+    expect(prepareMxcPosixShellLaunch).toHaveBeenCalledTimes(1);
+    const filesystem = lastHolderInput();
     expect(filesystem.allowRead).toContain(sessions);
     expect(filesystem.allowRead).not.toContain(profile);
+    expect(filesystem.floorPierces).toEqual([sessions]);
     expect(filesystem.allowWrite).not.toContain(sessions);
-    expect(filesystem.denyWrite).toContain(sessions);
+    expect(getDefaultSensitiveWriteDenyPaths()).toContain(sessions);
     expect(filesystem.denyRead).not.toContain(sessions);
     expect(getDefaultSensitiveReadDenyPaths()).toContain(sessions);
     expect(filesystem.denyRead).toEqual(expect.arrayContaining([
@@ -162,29 +159,30 @@ describe.skipIf(process.platform === "win32")("saved-session native shell policy
     expect(Object.isFrozen(policy.denyRead)).toBe(true);
     expect(filesystem.denyRead).toEqual(expect.arrayContaining([...policy.denyRead]));
     const sandboxHome = filesystem.allowWrite?.find((path) => path.includes("ave-sandbox-home-"));
-    expect(sandboxHome).toBeDefined();
-    expect(existsSync(sandboxHome!)).toBe(false);
-    expect(spawn).toHaveBeenCalledTimes(dialect === "powershell" ? 1 : 0);
+    if (sandboxHome === undefined) throw new Error("The holder did not receive its isolated HOME");
+    expect(existsSync(sandboxHome)).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.each(wrappedDialects)("%s grants nothing when the sessions directory escapes through a link", async (dialect) => {
+  it("grants nothing when the sessions directory escapes through a link", async () => {
     const outside = join(root, "ungranted"); mkdirSync(outside);
     rmdirSync(sessions); symlinkSync(outside, sessions);
     expect(getConfiguredSessionReadPolicy()).toEqual({ allowRead: [], denyRead: [] });
-    const result = await invoke(dialect);
-    expect(result.output).toContain("fixture wrapper boundary");
-    const filesystem = vi.mocked(wrapToolCommand).mock.calls[0]![1]!.filesystem!;
+    const result = await invoke("bash");
+    expect(result.output).toContain("fixture container boundary");
+    const filesystem = lastHolderInput();
     expect(filesystem.allowRead).not.toContain(sessions);
     expect(filesystem.allowRead).not.toContain(outside);
+    expect(filesystem.floorPierces).toEqual([]);
     expect(filesystem.allowRead).not.toContain(profile);
-    expect(filesystem.denyWrite).toContain(sessions);
+    expect(getDefaultSensitiveWriteDenyPaths()).toContain(sessions);
   });
 
-  it.runIf(!hookPlanWraps("darwin"))("never hands PowerShell the wrap through a macOS hook plan on the holder route", async () => {
+  it("refuses PowerShell with a macOS hook plan and no shell permit", async () => {
     setProcessPlatform("darwin");
     const result = await invoke("powershell");
     expect(result.output).toContain("one-shot host approval permit");
-    expect(wrapToolCommand).not.toHaveBeenCalled();
+    expect(prepareMxcPosixShellLaunch).not.toHaveBeenCalled();
   });
 
   it("chooses the proved macOS container for a PowerShell shell tool", async () => {
@@ -194,7 +192,6 @@ describe.skipIf(process.platform === "win32")("saved-session native shell policy
       cwd, extraAllowedDirectories: [], blockReadsOutsideWorkingDirectories: true, metadata: {},
     });
     expect(result.output).toContain("fixture container boundary");
-    expect(wrapToolCommand).not.toHaveBeenCalled();
     expect(prepareMxcPosixShellLaunch).toHaveBeenCalledWith(expect.objectContaining({
       cwd, allowRead: expect.arrayContaining([cwd, sessions]), floorPierces: [sessions],
       commandLine: expect.stringContaining("Write-Output fixture"),

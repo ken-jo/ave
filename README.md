@@ -230,19 +230,6 @@ bun run start
 
 PowerShell 5.x may also require `[Console]::OutputEncoding` updates because `chcp` alone does not refresh the cached encoding. See [docs/guides/windows-setup.md](./docs/guides/windows-setup.md).
 
-### ASRT sandbox access denied (`CreateProcessWithLogonW`, `0x80070005`)
-
-If the provisioned Windows sandbox reports `CreateProcessWithLogonW(srt-sandbox): Access is denied (0x80070005)` when it tries to start a process, use the following recovery sequence:
-
-1. **Root cause — grant `srt-sandbox` read+execute on the ASRT backend.** The sandbox runs the egress probe / tool runner AS the low-privilege `srt-sandbox` user, which cannot read/execute `srt-win.exe` (or the ASRT package files) under a path whose ACL does not grant it — e.g. a per-user / workspace `node_modules`. Grant the ASRT-created `sandbox-runtime-users` group (srt-sandbox is a member) RX, recursively:
-   - `icacls node_modules\@anthropic-ai\sandbox-runtime /grant "sandbox-runtime-users:(OI)(CI)(RX)" /T /C`
-   - The packaged app does this automatically in the NSIS installer (and a perMachine Program Files install grants Users RX by default); this manual step is for a dev/workspace checkout.
-2. Prerequisites, if step 1 alone does not resolve it:
-   - `Get-Service seclogon` → `Start-Service seclogon` (Secondary Logon must be running)
-   - `net user srt-sandbox` → confirm active and still in `sandbox-runtime-users`
-   - re-provision if the account/group looks wrong: `srt-win.exe uninstall` then `srt-win.exe install`
-3. Restart Ave, check the Windows sandbox status in **Settings > Permissions**, and retry the operation that reported access denied.
-
 For source changes, run the Windows policy and startup-error checks:
 
 ```powershell

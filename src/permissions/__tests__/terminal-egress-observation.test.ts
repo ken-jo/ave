@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SandboxViolationStore } from "@anthropic-ai/sandbox-runtime";
+import { TestViolationStore } from "../../__tests__/support/violation-store.js";
 import { ObservationDaemon } from "../../observation/daemon.js";
 import { TerminalObservationAdapter } from "../../observation/terminal-adapter.js";
 import { setAgentTerminalObservationSink } from "../../tools/agent-terminal-observation.js";
@@ -100,7 +100,7 @@ describe("terminal observation egress correlation", () => {
 
   it("attaches sandbox refusals once without importing audit or output into a transcript", async () => {
     command();
-    const store = new SandboxViolationStore();
+    const store = new TestViolationStore();
     stop = await startEgressDenyMonitor({ subscribe: async (listener) => store.subscribe(listener),
       emit: async () => {}, capability: () => ({ kind: "asrt", confidence: "verified" }) });
     store.addViolation({ line: "deny network-outbound denied.example:443 (blocked by sandbox)",

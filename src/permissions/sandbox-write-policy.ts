@@ -1,8 +1,7 @@
 import { type BigIntStats, type Stats, closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 // Sandbox runtime package types stay here on purpose: this module builds or feeds a package config. They go when the package dependency goes.
-import type { FilesystemPathEntry } from "@anthropic-ai/sandbox-runtime";
-import { normalizeCaseForComparison, stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
+import type { FilesystemPathEntry } from "./sandbox-config-types.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY, aveHome, aveHomeConfigurationDirectory } from "../shared/ave-home.js";
 import { inspectPhysicalFilesystemPath, resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
@@ -222,12 +221,6 @@ function nativeWriteDenyPath(path: string): string {
   // The runtime preserves the original separators of absent deny targets.
   if (process.platform === "win32") return path.replaceAll("/", "\\");
   return process.platform === "darwin" && sep === "\\" ? path.replaceAll("\\", "/") : path;
-}
-
-export function windowsDenyOperandKey(path: string): string {
-  // A drive letter is a case-insensitive namespace. Keep the exact name and
-  // directory hint because the caller uses this key to combine stamp targets.
-  return nativeWriteDenyPath(stripExtendedPathPrefix(path)).replace(/^[A-Za-z]:/u, normalizeCaseForComparison);
 }
 
 function nativeWriteDenyEntries(entries: readonly FilesystemPathEntry[]): FilesystemPathEntry[] {
@@ -729,11 +722,27 @@ function addGitDirectoryControls(
   return true;
 }
 
+export class SandboxGitWriteRootChangedError extends Error {
+  constructor() {
+    super("Sandbox Git cleanup write root identity changed during invocation");
+    this.name = "SandboxGitWriteRootChangedError";
+  }
+}
+
 // Capture the bounded Linux control set without creating missing mount targets. A post-command pass uses only pre-resolved stores: newly introduced routing bytes and marker links never choose a host path for quarantine.
 export function snapshotSandboxGitControls(
   writeRoots: readonly string[], previous?: SandboxGitControlSnapshot,
 ): SandboxGitControlSnapshot {
-  if (previous) previous = restrictSandboxGitControlSnapshot(previous, writeRoots);
+  return previous
+    ? rescanSandboxGitControls(restrictSandboxGitControlSnapshot(previous, writeRoots))
+    : scanSandboxGitControls(writeRoots);
+}
+
+export function rescanSandboxGitControls(previous: SandboxGitControlSnapshot): SandboxGitControlSnapshot {
+  return scanSandboxGitControls([...previous.roots.keys()], previous);
+}
+
+function scanSandboxGitControls(writeRoots: readonly string[], previous?: SandboxGitControlSnapshot): SandboxGitControlSnapshot {
   const roots = previous ? new Map(previous.roots) : new Map(
     [...new Set(writeRoots.map(root => resolvePolicyPath(root, process.cwd())))].map(root => [root, gitEntryIdentity(root)] as const),
   );
@@ -757,7 +766,7 @@ export function snapshotSandboxGitControls(
     if (isPhysicalPathWithin(resolvePolicyPath(sandboxQuarantineRoot(), process.cwd()), root)) continue;
     const current = gitEntryIdentity(root);
     if (identity !== undefined && !sameGitEntry(identity, current)) {
-      throw new Error("Sandbox Git cleanup write root identity changed during invocation");
+      throw new SandboxGitWriteRootChangedError();
     }
     if (current === undefined) continue;
     if (current.kind !== "directory" || realpathSync.native(root) !== root) {
@@ -782,6 +791,7 @@ export function snapshotSandboxGitControls(
 export function restrictSandboxGitControlSnapshot(
   snapshot: SandboxGitControlSnapshot, effectiveWriteRoots: readonly string[],
   isPathExcluded?: (path: string, includesChildren?: boolean) => boolean,
+  options: { readonly includeInboundStores?: boolean } = {},
 ): SandboxGitControlSnapshot {
   const effective = new Set(effectiveWriteRoots.map(root => resolve(root)));
   const excluded = snapshot.isPathExcluded && isPathExcluded
@@ -789,8 +799,11 @@ export function restrictSandboxGitControlSnapshot(
     : isPathExcluded ?? snapshot.isPathExcluded;
   const roots = new Map([...snapshot.roots].filter(([root]) => effective.has(root) && !excluded?.(root)));
   const withinRoots = (path: string): boolean => !excluded?.(path) && [...roots.keys()].some(root => isPhysicalPathWithin(root, path));
-  const markerStores = new Map([...snapshot.markerStores].filter(([marker]) =>
-    [...roots.keys()].some(root => isPhysicalPathWithin(root, marker))));
+  // A physical sweep also owns captured stores reached from markers in other grants.
+  const markerStores = new Map([...snapshot.markerStores].filter(([marker, stores]) =>
+    [...roots.keys()].some(root => isPhysicalPathWithin(root, marker)
+      || (options.includeInboundStores && stores.some(store => !excluded?.(store)
+        && (isPhysicalPathWithin(root, store) || isPhysicalPathWithin(store, root)))))));
   const referencedStores = new Set([...markerStores.values()].flat());
   return {
     roots,
