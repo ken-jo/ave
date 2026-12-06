@@ -28,7 +28,7 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { getWindowsProfileReadDenyWarnings } from "../../permissions/asrt-sandbox.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
@@ -662,6 +662,20 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
     return homeTrustAction("home_content_removed", () => {
       removeAveHomeTrustItem(body.snapshotId as string, body.key as string);
+      return { ok: true as const, detail: { key: body.key } };
+    });
+  });
+
+  ipcMain.handle(PERMISSIONS.homeTrustRepairAccess, async (e, payload: unknown) => {
+    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustRepairAccess)) return UNAUTHORIZED_FRAME;
+    const body = payloadRecord(payload);
+    const intent = requireUserKeyboardIntent(body.intent);
+    if (!intent.ok) return intent;
+    if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
+      return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
+    }
+    return homeTrustAction("home_content_access_repaired", () => {
+      repairAveHomeTrustItemAccess(body.snapshotId as string, body.key as string);
       return { ok: true as const, detail: { key: body.key } };
     });
   });

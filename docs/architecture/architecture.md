@@ -4513,9 +4513,17 @@ On Windows, home privacy checks still recognize legacy sandbox deny entries.
   NtSetSecurityObject, which reaches no child. SetSecurityInfo, used before,
   also propagated into existing children. In native run 4 that propagation
   turned the workspace's stale inherited SYSTEM and Administrators entries
-  into explicit ones, before any other writer ran. Existing children keep
-  any stale grants from either repaired shape. A tree walk would cost boot
-  time in proportion to the home's size. The boundary subdirectories are
+  into explicit ones, before any other writer ran. The boot that repaired
+  the root then re-inherits the descendants itself (ReinheritHome): it
+  drops each inherited Allow the repaired parent no longer passes down and
+  keeps explicit entries and every Deny, so it only narrows. It does not
+  follow links, skips protected children, and stops at an 8 s budget; a
+  stopped walk is reported in the diagnostics. Only a boot that repaired
+  the root walks. Content review offers the same repair for one item
+  (RepairAccess, which also strips that item's explicit foreign Allows)
+  instead of deletion when the item's only problem is foreign access, and
+  it labels a read-only foreign Allow as read access. The repair only
+  narrows: trust withdrawn in a session stays withdrawn. The boundary subdirectories are
   protected and checked on every boot by Repair and OwnerOnly. The one
   exception is `workspace`: the cwd, the default workspace root and the
   in-project auto-write scope.

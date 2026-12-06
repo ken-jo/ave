@@ -514,6 +514,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:permissions:get-conversation-shell-route",
         "ave:permissions:home-trust-approve",
         "ave:permissions:home-trust-remove",
+        "ave:permissions:home-trust-repair-access",
         "ave:permissions:home-trust-review",
         "ave:permissions:hook-trust-list",
         "ave:permissions:hook-trust-review",

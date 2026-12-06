@@ -678,6 +678,9 @@ export function buildInternalApiSurface() {
     /** MUTATING: delete one reviewed item without following links, after the user confirmed. */
     homeTrustRemove: async (snapshotId: string, key: string) =>
       ipcRenderer.invoke(PERMISSIONS.homeTrustRemove, { snapshotId, key, intent: ipcUserKeyboardIntent() }),
+    /** MUTATING: remove other accounts' access from one reviewed item whose only problem is its permissions. */
+    homeTrustRepairAccess: async (snapshotId: string, key: string) =>
+      ipcRenderer.invoke(PERMISSIONS.homeTrustRepairAccess, { snapshotId, key, intent: ipcUserKeyboardIntent() }),
     listRules: async () => ipcRenderer.invoke(PERMISSIONS.listRules),
     listScopedRules: async () => ipcRenderer.invoke(PERMISSIONS.listScopedRules),
     removeScopedRule: async (rule: import("../shared/permissions-events.js").ScopedPermissionRule) =>

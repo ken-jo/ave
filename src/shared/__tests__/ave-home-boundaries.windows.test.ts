@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useScratchLinks, useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
+import { repairWindowsItemAccess } from "../ave-home.js";
 import { assertAveHomeAcceptsInstalls, createAveHomeIfAbsent, ensureAveHomePrivate, getAveHomePrivacyDiagnostic, getAveHomePrivacyFailure, readWindowsDirectoryDacls, win32SystemBinary, setAveHomePrivacyAtBoot, assertAveHomePrivacyForConfinement, _resetAveHomePrivacyForTest } from "../ave-home.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
 import { NotificationService } from "../../main/notification-service.js";
@@ -192,7 +193,7 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     if (!entry?.ownerSid) throw new Error("Fixture owner is unavailable");
     execFileSync(win32SystemBinary("icacls"), [path, "/grant", `*${entry.ownerSid}:R`, "/q"], { windowsHide: true, stdio: "pipe" });
   }
-  it("repairs protected root grants without rewriting the descendant DACL", () => {
+  it("repairs protected root grants and re-inherits the descendants from the repaired root", () => {
     const dir = fixture();
     native("$s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:P(D;OICI;0x40;;;BG)(A;OICI;FA;;;'+$u.Value+')(A;OICI;0x1200a9;;;WD)(A;;FR;;;AU)(A;OICI;FA;;;SY)(A;;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", dir);
     const child = join(dir, "logs");
@@ -204,7 +205,10 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     const [after, childAfter] = readWindowsDirectoryDacls([dir, child]);
     expect(after).toMatchObject({ ownerSid: before.ownerSid, protected: true,
       rules: before.rules.filter(rule => rule.accessControlType === 1 || rule.sid === before.ownerSid) });
-    expect(childAfter).toEqual(childBefore);
+    // The child keeps only what the repaired root passes down: the user's grant and the inherited deny.
+    expect(childAfter?.rules?.filter((rule) => rule.accessControlType === 0).map((rule) => `${rule.sid}:${rule.isInherited}`)).toEqual([`${before.ownerSid}:true`]);
+    expect(childAfter?.rules?.filter((rule) => rule.accessControlType === 1)).toEqual(childBefore?.rules?.filter((rule) => rule.accessControlType === 1));
+    expect(result).toMatchObject({ diagnostics: expect.arrayContaining([expect.stringContaining("Ave folder entries re-inherited from the protected root: ")]) });
     expect(ensureAveHomePrivate(dir)).not.toHaveProperty("repairs");
     const noWrite = WINDOWS_HOME_BOUNDARY_SOURCE.replace('Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");', 'if (bytes.Length > 0) throw new InvalidOperationException("Unexpected root write");');
     expect(noWrite).not.toBe(WINDOWS_HOME_BOUNDARY_SOURCE);
@@ -977,6 +981,82 @@ public static class NativeShortPath {
       expect(existsSync(target)).toBe(true);
     } finally { rmdirSync(aside); }
   });
+  describe("re-inheritance below a repaired root (real-home round 2, N1)", () => {
+    // Guests (S-1-5-32-546) stands in for the foreign principal of the real home (a sandbox group with inherited read).
+    const GUESTS = "S-1-5-32-546";
+    const icacls = (path: string, ...args: string[]) => execFileSync(win32SystemBinary("icacls"), [path, ...args], { encoding: "utf8", windowsHide: true, stdio: "pipe" });
+    const sidsOf = (path: string) => command("@((Get-Acl -LiteralPath $env:AVE_TEST_TARGET).Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value + ':' + $_.IsInherited })", path).split(/\r?\n/).filter(Boolean);
+    const guests = (path: string) => sidsOf(path).filter((entry) => entry.startsWith(`${GUESTS}:`));
+    /** A protected home whose children inherited an object and container inheritable Guests read from the root. */
+    function staleHome(): { dir: string; files: string[]; outside: string } {
+      const dir = fixture();
+      const files = [join(dir, "memories", "MEMORY.md"), join(dir, "plugins", "registry.json"), join(dir, "AGENTS.md")];
+      for (const file of files) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, "user data"); }
+      // A link below the home is never followed: its target outside keeps its own entries.
+      const outside = join(dirname(dir), "outside-target");
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, "keep.txt"), "keep");
+      icacls(outside, "/grant", `*${GUESTS}:(OI)(CI)(RX)`, "/q");
+      icacls(dir, "/grant", `*${GUESTS}:(OI)(CI)(RX)`, "/q");
+      makeLink(outside, join(dir, "plugins", "linked"));
+      for (const file of files) expect(guests(file)).toEqual([`${GUESTS}:True`]);
+      return { dir, files, outside };
+    }
+
+    it("clears the inherited foreign entry from every child in the boot that repairs the root, never through a link", () => {
+      const { dir, files, outside } = staleHome();
+      const privacy = ensureAveHomePrivate(dir);
+      expect(privacy, JSON.stringify(privacy)).toMatchObject({ enforcement: "win32-dacl", removedRootAces: 1 });
+      expect(guests(dir)).toEqual([]);
+      for (const path of [...files, dirname(files[0]!), dirname(files[1]!)]) expect(guests(path), path).toEqual([]);
+      const user = readWindowsDirectoryDacls([dir])[0]!.currentUserSid!;
+      for (const file of files) expect(sidsOf(file)).toEqual([`${user}:True`]);
+      expect(guests(outside)).toEqual([`${GUESTS}:False`]);
+      expect(guests(join(outside, "keep.txt"))).toEqual([`${GUESTS}:True`]);
+      const diagnostics = "diagnostics" in privacy ? privacy.diagnostics ?? [] : [];
+      expect(diagnostics.filter((line) => line.includes("could not be re-inherited") || line.includes("time budget"))).toEqual([]);
+    });
+
+    it("repairs one reviewed item below an already clean root, explicit foreign entries included, and leaves the rest", () => {
+      // The reported state: an earlier boot repaired the root alone, so the root is clean and the children are stale.
+      const { dir, files } = staleHome();
+      expect(native("$id=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $removed=-2; [HomeDirectoryDacl]::OpenBootHome($env:AVE_TEST_TARGET,$id,[ref]$removed).Dispose(); $removed", dir)).toBe("1");
+      const [memory, registry] = files as [string, string];
+      expect(guests(memory)).toEqual([`${GUESTS}:True`]);
+      icacls(memory, "/grant", `*${GUESTS}:(W)`, "/q");
+      expect(guests(memory).sort()).toEqual([`${GUESTS}:False`, `${GUESTS}:True`]);
+      expect(repairWindowsItemAccess(dir, ["memories", "MEMORY.md"])).toEqual({ rewritten: 2, left: 0, unfinished: false });
+      expect(guests(memory)).toEqual([]);
+      expect(guests(dirname(memory))).toEqual([]);
+      expect(guests(registry)).toEqual([`${GUESTS}:True`]);
+      expect(repairWindowsItemAccess(dir, ["memories", "MEMORY.md"])).toEqual({ rewritten: 0, left: 0, unfinished: false });
+    });
+
+    it("drops only the inherited allows the parent no longer passes down", () => {
+      const decide = (child: string, parent: string, directory: boolean, strip = false) => native(
+        `$c=[System.Security.AccessControl.RawSecurityDescriptor]::new('${child}'.Replace('USER',$u.Value)); $p=[System.Security.AccessControl.RawSecurityDescriptor]::new('${parent}'.Replace('USER',$u.Value)); $d=0;` +
+        ` $acl=[HomeDirectoryDacl]::Reinherited($c.DiscretionaryAcl,$p.DiscretionaryAcl,$${directory},$c.Owner,$u,$${strip},[ref]$d);` +
+        ` [System.Security.AccessControl.RawSecurityDescriptor]::new([System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent,$null,$null,$null,$acl).GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access).Replace($u.Value,'USER') + ' ' + $d`, home());
+      const OWNER_ONLY = "D:P(A;OICI;FA;;;USER)";
+      expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;ID;0x1200a9;;;BG)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIID;FA;;;USER)(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 2");
+      // A deny is never stale, inherited or not.
+      expect(decide("O:USERD:AI(D;ID;0x40;;;BG)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(D;ID;DT;;;BG)(A;ID;FA;;;USER) 0");
+      // Explicit entries stay unless the user asked to strip foreign ones; SYSTEM and Administrators are never foreign.
+      expect(decide("O:USERD:AI(A;;FR;;;BG)(A;;FA;;;SY)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(A;;FR;;;BG)(A;;FA;;;SY)(A;ID;FA;;;USER) 0");
+      expect(decide("O:USERD:AI(A;;FR;;;BG)(A;;FA;;;SY)(A;ID;FA;;;USER)", OWNER_ONLY, false, true)).toBe("D:(A;;FA;;;SY)(A;ID;FA;;;USER) 1");
+      // Still passed down: kept. Rights wider than the parent's inheritable grant: dropped. Generic rights compare mapped.
+      expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;OICI;0x1200a9;;;BG)", false)).toBe("D:(A;ID;0x1200a9;;;BG) 0");
+      expect(decide("O:USERD:AI(A;ID;FA;;;BG)", "D:P(A;OICI;0x1200a9;;;BG)", false)).toBe("D: 1");
+      expect(decide("O:USERD:AI(A;ID;FR;;;BG)", "D:P(A;OICI;GR;;;BG)", false)).toBe("D:(A;ID;FR;;;BG) 0");
+      // A container-inherit-only grant reaches directories, not files.
+      expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;CI;0x1200a9;;;BG)", true)).toBe("D:(A;ID;0x1200a9;;;BG) 0");
+      expect(decide("O:USERD:AI(A;ID;0x1200a9;;;BG)", "D:P(A;CI;0x1200a9;;;BG)", false)).toBe("D: 1");
+      // CREATOR OWNER passes down as the owner, and as itself to a directory.
+      expect(decide("O:USERD:AI(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 0");
+    });
+  });
+
   describe("narrow root repair (owner decision 2026-11-02)", () => {
     // A home made by a plain mkdir under a user profile: owned by the user, unprotected, every entry inherited from the parent.
     // The parent is given its own protected DACL of exactly SYSTEM, Administrators and the user, so the home's inherited shape
@@ -1017,7 +1097,7 @@ public static class NativeShortPath {
       });
       expectBoundary(dir);
     });
-    it("re-inherits the workspace from the repaired root, keeping its explicit entries; other children keep their stale entries", () => {
+    it("re-inherits the workspace and the other children from the repaired root, keeping their explicit entries", () => {
       // Native run 3: SetSecurityInfo on the pinned root did not reach existing children, and the workspace (created before the
       // lock under the old root) later showed explicit SYSTEM and Administrators entries. Only the workspace is rewritten.
       const dir = inheritedHome();
@@ -1042,10 +1122,8 @@ public static class NativeShortPath {
       ensureAveHomePrivate(dir);
       expect(rootOf(workspace).rules?.map((rule) => `${rule.sid}:${rule.isInherited}`).sort())
         .toEqual([`${user}:true`, "S-1-5-32-546:false"].sort());
-      // The documented limit: no tree re-propagation. Whatever other children keep is at most the old SYSTEM/Administrators/user set.
-      for (const rule of rootOf(logs).rules?.filter((entry) => entry.isInherited) ?? []) {
-        expect(["S-1-5-18", "S-1-5-32-544", user]).toContain(rule.sid);
-      }
+      // The other children keep only what the repaired root passes down.
+      expect(rootOf(logs).rules?.filter((entry) => entry.isInherited).map((entry) => entry.sid)).toEqual([user]);
     });
     it("treats an inherited deny on the workspace as passed down, not stale", () => {
       // srt-win's (D;OICI;FILE_DELETE_CHILD) on a RootSafe root flows into the workspace; the rewrite keeps it and never runs for it.

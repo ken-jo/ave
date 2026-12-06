@@ -309,6 +309,7 @@ describe("preload contextBridge world shape lock", () => {
             "getMode",
             "homeTrustApprove",
             "homeTrustRemove",
+            "homeTrustRepairAccess",
             "homeTrustReview",
             "hookTrustList",
             "hookTrustReview",

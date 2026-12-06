@@ -1481,6 +1481,7 @@ export type AvePermissionApi = {
   homeTrustReview: () => Promise<import("../../shared/ave-home-trust.js").AveHomeTrustReviewView | null | IpcErrorResult>;
   homeTrustApprove: (snapshotId: string, keys?: readonly string[]) => Promise<{ ok: true; approved: number } | IpcErrorResult>;
   homeTrustRemove: (snapshotId: string, key: string) => Promise<{ ok: true } | IpcErrorResult>;
+  homeTrustRepairAccess: (snapshotId: string, key: string) => Promise<{ ok: true } | IpcErrorResult>;
   /** Subscribe to default-mode repeated-approval hints for LLM permission review. */
   onReviewSuggestion: (cb: (payload: PermissionReviewSuggestionPayload) => void) => () => void;
   /** Permission policy — `/permission reviewer ...` slash dispatch. */
