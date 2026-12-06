@@ -1224,6 +1224,24 @@ describe("stale inherited access across the home", () => {
     expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ scope: "home", summary: "notes" });
   }, 120_000);
 
+  it.runIf(process.platform === "win32")("scans past a file closed to reading its data without reading it", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const sid = readWindowsDacls([root])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
+    const closed = put(root, "notes/closed.txt", "x");
+    // Read control, read attributes and synchronize: the permissions are readable, the data is not.
+    execFileSync(win32SystemBinary("icacls"), [closed, "/inheritance:r", "/grant:r", `*${sid}:(RC,RA,S)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    try {
+      bootWithScan(dir, { stop: "budget" });
+      await finishAveHomeInheritanceScan();
+      expect(getAveHomeTrustReview()?.rows.some((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    } finally {
+      rmSync(closed, { force: true });
+    }
+  }, 120_000);
+
   /** A temp home holding a moved-in tree that keeps the Users group's inherited read; the boot reports it as stale. */
   function staleFixture(): { dir: string; root: string } {
     const dir = home();

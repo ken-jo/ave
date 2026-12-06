@@ -898,7 +898,9 @@ public static class HomeDirectoryDacl {
     foreach (string name in names) {
       if (DateTime.UtcNow > deadline) { state[1] = Math.Max(state[1], 1); return; }
       try {
-        using (var child = OpenRelative(directory, name, user, 1u, false, false, false, false, 7u, 0x00120081u)) {
+        // READ_CONTROL, FILE_READ_ATTRIBUTES and SYNCHRONIZE only: a file is never opened for its data, which antivirus would scan
+        // and a file closed to reading would refuse. A directory is reopened to list it.
+        using (var child = OpenRelative(directory, name, user, 1u, false, false, false, false, 7u, 0x00120080u)) {
           if (child == null) continue;
           long attributes = Attributes(child);
           if ((attributes & 0x400) != 0) continue;
@@ -912,7 +914,7 @@ public static class HomeDirectoryDacl {
             if (stale == 2) state[2] = 1;
             if (found.Count < 12) found.Add(path);
           }
-          if (isDirectory) StaleBelow(child, path, raw.DiscretionaryAcl, user, deadline, 0, state, found);
+          if (isDirectory) using (var listing = Reopen(child, 0x00120081u)) StaleBelow(listing, path, raw.DiscretionaryAcl, user, deadline, 0, state, found);
         }
       } catch (Exception) { state[1] = 2; }
     }
