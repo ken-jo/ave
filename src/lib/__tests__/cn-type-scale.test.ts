@@ -29,7 +29,8 @@ describe("cn — theme type scale vs colour", () => {
 });
 
 describe("cn — elevation steps are shadows", () => {
-  for (const step of ["shadow-e1", "shadow-e2", "shadow-e3", "shadow-e4"]) {
+  for (const step of ["shadow-e1", "shadow-e2", "shadow-e3", "shadow-e4",
+    "shadow-depth-plane", "shadow-depth-raise", "shadow-depth-sink", "shadow-depth-sink-soft", "shadow-depth-primary"]) {
     it(`lets shadow-none replace ${step}`, () => {
       expect(cn(step, "shadow-none")).toBe("shadow-none");
       expect(cn("shadow-none", step)).toBe(step);
@@ -47,6 +48,12 @@ describe("cn — elevation steps are shadows", () => {
     expect(cn("shadow-e3", "shadow-(--elevation-pane)")).toBe("shadow-(--elevation-pane)");
     expect(cn("shadow-(--elevation-pane)", "shadow-[var(--elevation-raised)]")).toBe("shadow-[var(--elevation-raised)]");
     expect(cn("shadow-[var(--elevation-raised)]", "shadow-black/20")).toBe("shadow-[var(--elevation-raised)] shadow-black/20");
+  });
+
+  it("lets a pressed sink replace the raise, and keeps the focus ring beside either", () => {
+    expect(cn("shadow-depth-raise", "active:shadow-depth-sink")).toBe("shadow-depth-raise active:shadow-depth-sink");
+    expect(cn("shadow-depth-raise", "shadow-(--depth-sink)")).toBe("shadow-(--depth-sink)");
+    expect(cn("shadow-depth-raise", "focus-visible:ring-2", "ring-ring")).toBe("shadow-depth-raise focus-visible:ring-2 ring-ring");
   });
 
   it("collapses two elevation steps down to the last one", () => {

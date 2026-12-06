@@ -6,6 +6,7 @@
     "CLAUDE.md",
     "README.md",
     "THIRD-PARTY-NOTICES.md",
+    "docs/DESIGN.md",
     "docs/architecture/architecture.md",
     "docs/architecture/document-observation-engine.md",
     "docs/architecture/openai-provider-integration.md",
@@ -34,7 +35,6 @@
     "resources/skills/xlsx-edit/SKILL.md"
   ],
   "referencedOnly": [
-    "docs/DESIGN.md",
     "docs/README.md",
     "docs/architecture/hook-runtime-expansion-design.md",
     "docs/architecture/mcp-alignment-design.md",

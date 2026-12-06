@@ -3,8 +3,11 @@ import { extendTailwindMerge } from "tailwind-merge";
 
 /** Register theme size utilities in the font-size conflict group so they cannot remove text colors. */
 const TYPE_SCALE = ["body", "body-sm", "caption", "micro", "dense", "tiny"];
-/** The elevation steps are shadows, not shadow colours: `shadow-none` must replace them and a shadow colour must not. */
-const ELEVATION = ["e1", "e2", "e3", "e4"];
+/**
+ * The elevation steps and the depth tokens are shadows, not shadow colours: `shadow-none` must replace them and a
+ * shadow colour must not.
+ */
+const ELEVATION = ["e1", "e2", "e3", "e4", "depth-plane", "depth-raise", "depth-sink", "depth-sink-soft", "depth-primary"];
 /**
  * `shadow-[var(--elevation-*)]` reads a whole shadow token; by default it would be taken for a shadow colour and kept
  * beside a later step. `shadow-(--x)` is already a shadow. Shadow colours here are named (`shadow-black/20`), so a bare

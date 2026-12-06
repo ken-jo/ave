@@ -12,10 +12,13 @@ const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1
 const linearToSrgb = (c: number) =>
   c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
 
-export function hexToOklch(hex: string): Oklch {
-  const r = srgbToLinear(Number.parseInt(hex.slice(1, 3), 16) / 255);
-  const g = srgbToLinear(Number.parseInt(hex.slice(3, 5), 16) / 255);
-  const b = srgbToLinear(Number.parseInt(hex.slice(5, 7), 16) / 255);
+/** Linear-light sRGB channels of a `#rrggbb` colour. */
+export function hexToLinear(hex: string): [number, number, number] {
+  return [1, 3, 5].map((offset) => srgbToLinear(Number.parseInt(hex.slice(offset, offset + 2), 16) / 255)) as [number, number, number];
+}
+
+/** OKLCH of linear-light sRGB channels; out-of-gamut input (a simulated colour) is accepted as is. */
+export function linearToOklch([r, g, b]: readonly [number, number, number]): Oklch {
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
@@ -25,6 +28,10 @@ export function hexToOklch(hex: string): Oklch {
   const c = Math.hypot(a, bb);
   const h = c < 1e-6 ? 0 : ((Math.atan2(bb, a) * 180) / Math.PI + 360) % 360;
   return { l: L, c, h };
+}
+
+export function hexToOklch(hex: string): Oklch {
+  return linearToOklch(hexToLinear(hex));
 }
 
 function oklchToSrgb({ l: L, c, h }: Oklch): [number, number, number] {
