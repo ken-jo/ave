@@ -107,6 +107,7 @@
   - Floating auxiliary surfaces may use 12px radius when they need clear separation.
   - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating`, or the
     `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`.
+    Material depth (plane, raise, sink) is a separate axis with its own roles: see [Depth](#depth).
   - Radii come from the scale (`rounded-sm`/`md`/`lg`, `rounded-xl` for floating surfaces) or a
     `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`. An
     arbitrary radius is built from tokens alone: a token mixed with a length
@@ -158,6 +159,139 @@
   - Numeric columns and counters use `tabular-nums` so digits align and layouts stay stable while values tick.
   - Truncation is intentional: single-line cells use `truncate`; multi-line summaries clamp at 1–2 lines (`line-clamp-1/2`). Paths and identifiers truncate with a tooltip carrying the full value; prefer keeping the tail (filename) visible.
   - Timestamps are compact and locale-aware; relative time may be used in activity feeds but absolute time must be recoverable (tooltip or detail).
+
+## Depth
+
+Depth is used sparingly and by role. One question decides each element, and every element gets
+one of four planes. Depth is the **material** axis; the `shadow-e1`…`shadow-e4` ladder stays the
+**overlay** axis (menus, dialogs, popovers, the drag overlay), so the two never compete.
+
+| Depth | When | Question | Token |
+|---|---|---|---|
+| **Concave** | The user puts something in it, or it holds a value or a turn: inputs, the composer, segmented and other value tracks, run-value tracks, board columns, pending slots, and the momentary `:active` press. | Does this hold something that is not here yet, or that will move? | `sink`; `sink-soft` for board columns and pending slots |
+| **Convex** | The user acts on it now: the pressable, the selected item of a nav set or track, and the one decision. | Is this the thing my finger goes to, or the one that is chosen? | `raise`; `primary` for the one command |
+| **Plane** | Cards and panels: a sheet on the canvas. Shadow only, no border, no bevel. | Is this a sheet of content? | `plane` |
+| **Flat** | Everything else: numbers, pills, badges, code, record chips, message text, legends, keycap hints, unselected nav rows, the page body. | The default when the other answers are no. | none, or `hairline` |
+
+Rules that follow from it:
+
+1. **A selection is always convex, never concave.** The rail, the sidebar and a segmented
+   control agree. "Pressed" means only the momentary `:active` state, never a latched one.
+2. **No recess without a reason to put something in it.** A group of buttons is not a track; a
+   record of past tool calls is not a slot.
+3. **No convex without a press.** A status pill that looks like a button is an affordance lie.
+4. **Navigation lists stay flat until hover or selection.** Secondary links stay ghost, so convex
+   stays rare enough to mean something.
+5. **Two depths per element at most**, such as a raised thumb in a recessed track. No recess
+   inside a recess.
+6. **The signal is a colour layer, not a depth.** It rides on a plane or a convex item that needs
+   you. It never replaces the focus outline and never looks like one.
+
+**The main session panel is not recessed.** It is flat on `surface-main` with a light inner edge
+(`--depth-frost-edge`), between the plane and the canvas.
+
+### Grounds
+
+Every ground is an opaque colour derived per scheme in `src/ui/renderer/theme/resolve-theme.ts`
+(`DEPTH_STEPS`); none takes an alpha, because the contrast solver measures text against opaque
+grounds. Each one joins the solver's surface set, so every text and graphic role clears it.
+
+| Token | Light | Dark |
+|---|---|---|
+| `card` (the plane) | the scheme background, the brightest step | a step above the canvas |
+| `canvas` (the window ground) | a step below the plane | the scheme background |
+| `surface-main` (the session panel) | between the plane and the canvas | between the canvas and the plane |
+| `sink`, `sink-soft` | below the main panel | below the canvas |
+| `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
+| `primary-top` → `primary` | the command button's gradient | the same |
+
+The steps are bounded on both sides and both are tested in `schemes.test.ts`. Neighbouring grounds
+stay at least 1.06:1 apart (`sink`/`surface-main`, `card`/`canvas`, `sink-soft`/`surface-main`).
+No ground may re-solve the danger and approval colours, which are pinned per scheme; so the steps
+stop at the existing ground ladder of the lowest-contrast scheme in each shell. When a new ground
+would push a scheme under a contrast floor, the shell's depth step changes, never the floor.
+
+### Shadows: eleven kinds, one ink
+
+Every depth shadow draws with one ink (`--shadow-ink`), the bevel highlight (`--depth-lip`) and,
+for "needs you", the signal. The shells differ only in the `--depth-a-*` alphas and in which colour
+the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The recipes live in the
+`depth-recipes` block of `src/styles.css`.
+
+| Token | What it is |
+|---|---|
+| `--depth-plane` | contact plus ambient drop; a light 1px edge in dark |
+| `--depth-raise` | lip, 1px edge, tight drop, soft drop |
+| `--depth-sink` | inner top blur plus a 1px inner hairline; also the `:active` press |
+| `--depth-sink-soft` | the shallower well for board columns and pending slots |
+| `--depth-primary` | the command button: lip plus a deeper drop |
+| `--depth-hairline` | the flat edge of a record, a chip or a done card (`--hairline`) |
+| `--depth-frost-edge` | the main session panel's light inner edge |
+| `--signal-halo` | a soft glow in the signal colour plus the plane's drop; no ring edge |
+| `--signal-dot-ring` | a 3px wash around a signal dot |
+| `--mark-queued` | a 1px outline for a queued run mark |
+| `--mark-scheduled` | a 1.2px outline for a scheduled run mark |
+
+The five depth tokens (`plane`, `raise`, `sink`, `sink-soft`, `primary`) share one layer layout:
+three outer layers, then two inset layers, with unused slots transparent. `box-shadow` interpolates
+layer by layer only when each pair matches, so a press (raise to sink) or a selection can animate
+instead of cutting. `schemes.test.ts` asserts the shared layout.
+
+### Focus composes with depth
+
+Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)` or
+`shadow-depth-*`) or a cva variant that uses them, never through a raw CSS `box-shadow` on a
+focusable element. Tailwind composes `ring-*` and `shadow-*` into one `box-shadow`, so
+`focus-visible:ring-2 ring-ring` stays a 2px foreground ring on top of any depth, and a raw element
+keeps the global 2px focus outline. A raw `box-shadow: var(--depth-*)` would silently replace the
+ring. `.ave-surface-raised` sets `box-shadow` directly from the components layer; on the two
+jump-to-latest buttons that carry it, the utilities-layer focus ring replaces it while focused.
+New code uses the depth utilities instead.
+
+### Depth roles
+
+`scripts/check-depth-roles.mjs` (run by `bun run build`) allows each concave and convex token only
+in the files that own one of its roles below, and refuses a depth token inside a raw `box-shadow`.
+`plane` and `hairline` are free. In `button.tsx`, `sink` may appear only under `active:`. Adding a
+file to the gate needs its role row here in the same change.
+
+<!-- depth-roles:start -->
+| Role | Depth | Tokens | Where |
+|---|---|---|---|
+| `input` | concave | `sink` | text inputs, textareas, native selects, the select trigger |
+| `composer` | concave | `sink` | the chat composer well |
+| `value-track` | concave | `sink` | segmented, toggle, slider and progress tracks |
+| `run-track` | concave | `sink` | run-value tracks (the recent-runs strip) |
+| `board-column` | concave | `sink-soft` | work board columns, which are drop zones |
+| `pending-slot` | concave | `sink-soft` | queued approvals waiting their turn |
+| `pressed` | concave | `sink` | the momentary `:active` press of a button |
+| `pressable` | convex | `raise`, `primary` | buttons and toggle thumbs; `primary` for the one command |
+| `selected` | convex | `raise` | the selected rail item, sidebar row, tree row or segmented thumb |
+| `decision` | convex | `signal-halo` | the one item that needs you, on its plane |
+| `card` | plane | `plane` | cards and panels |
+<!-- depth-roles:end -->
+
+### Signal: "needs you"
+
+- **Magenta, for "needs you" only.** The source is `#A3159E` (`SIGNAL_SOURCE`). It marks an item
+  waiting on the user, and nothing else in any scheme takes the palette's magenta: the third chart
+  mark, the view action and session files take a cyan turned from the scheme's blue.
+- **Never colour alone.** Every signal carries a non-colour cue: the halo's shape, the dot ring, a
+  filled badge with text, or a pill with text and a dot.
+- **Never a ring.** The halo is a glow with no edge, so it cannot be mistaken for the focus outline.
+- **Never themed.** The hue is fixed. Only the lightness is solved per scheme (the chroma follows
+  the sRGB gamut at that lightness), for 4.5:1 on every ground and to stay apart from danger,
+  approval, running and success in normal and red-green deficient vision. A scheme cannot supply a `signal` role, and the signal is not
+  projected to plugins: "needs you" is the host's.
+- **Danger, approval and focus are not touched by depth or signal.** `destructive` and `warning`
+  are pinned per scheme in a test, and the focus ring stays the 2px foreground outline.
+
+| Token | Use |
+|---|---|
+| `signal` | the dot, the halo base and signal text |
+| `signal-fill` / `signal-foreground` | a filled badge and its ink |
+| `signal-wash` | a tinted pill, with `foreground` text |
+| `--glass-signal` | the same signal on the glass sidebar, as text, dot and badge fill |
 
 ## Workbench model
 
