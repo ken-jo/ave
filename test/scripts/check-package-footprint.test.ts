@@ -1,14 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { asarCliPath, writeFixtureFile } from "./gate-script-runner.js";
 
 const require = createRequire(import.meta.url);
 const { resolveBuildAssets } = require("../../scripts/lib/build-assets.mjs") as {
   resolveBuildAssets(root: string, category: string): Array<{ out: string }>;
+};
+const { assertPackagedUv } = require("../../scripts/lib/packaged-uv.cjs") as {
+  assertPackagedUv(resourcesDir: string, expected?: string): string;
 };
 const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
 const roots: string[] = [];
@@ -86,5 +91,42 @@ describe("package footprint CLI native target validation", () => {
     // Reaching the next resource check proves the requested binding was accepted.
     expect(found.stderr).toContain("packaged uv resource missing:");
     expect(found.stderr).not.toContain("native binding missing");
+  });
+});
+
+describe("packaged uv inspector", () => {
+  function uvResources(target: string, binary = "uv-binary") {
+    const resources = mkdtempSync(join(tmpdir(), "packaged-uv-"));
+    roots.push(resources);
+    const dir = join(resources, "uv", target);
+    const bin = target.startsWith("win32-") ? "uv.exe" : "uv";
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${bin}.gz`), gzipSync(binary));
+    writeFixtureFile(dir, "uv.meta.json", JSON.stringify({ binarySha256: createHash("sha256").update("uv-binary").digest("hex") }));
+    writeFixtureFile(join(resources, "licenses", "uv"), "LICENSE-MIT", "MIT");
+    return { resources, dir, bin };
+  }
+
+  it("accepts one consistent target and binds the expected target exactly", () => {
+    const { resources } = uvResources("linux-arm64");
+    expect(assertPackagedUv(resources)).toBe("linux-arm64");
+    expect(assertPackagedUv(resources, "linux-arm64")).toBe("linux-arm64");
+    expect(() => assertPackagedUv(resources, "win32-x64")).toThrow("packaged uv target linux-arm64 does not match win32-x64");
+  });
+
+  it("rejects a target built for the wrong arch", () => {
+    const { resources } = uvResources("linux-arm64");
+    expect(() => assertPackagedUv(resources, "linux-x64")).toThrow("packaged uv target linux-arm64 does not match linux-x64");
+    expect(() => assertPackagedUv(resources, "linux")).toThrow("packaged uv target linux-arm64 does not match linux");
+  });
+
+  it("rejects a damaged binary, a raw binary and a missing notice", () => {
+    expect(() => assertPackagedUv(uvResources("win32-x64", "tampered").resources)).toThrow("packaged uv binary SHA mismatch");
+    const raw = uvResources("win32-x64");
+    writeFixtureFile(raw.dir, raw.bin, "raw");
+    expect(() => assertPackagedUv(raw.resources)).toThrow("raw uv binary leaked into package");
+    const unlicensed = uvResources("darwin-arm64");
+    rmSync(join(unlicensed.resources, "licenses"), { recursive: true });
+    expect(() => assertPackagedUv(unlicensed.resources)).toThrow("uv license notice missing");
   });
 });

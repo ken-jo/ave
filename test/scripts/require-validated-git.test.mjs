@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -7,6 +7,11 @@ import { firstPathGit, gitVersionError, validatedRelease } from "../../.github/s
 
 describe("the CI git floor", () => {
   const floor = validatedRelease("export const HOOK_EVENTS_VALIDATED = [2, 56] as const;");
+
+  it("runs the version check during Vitest sandbox preparation", () => {
+    const action = readFileSync(new URL("../../.github/actions/prepare-vitest-sandbox/action.yml", import.meta.url), "utf8");
+    assert.match(action, /^ {6}run: node ave\/\.github\/scripts\/require-validated-git\.mjs$/mu);
+  });
 
   it("passes the validated release and every newer one", () => {
     for (const reported of ["git version 2.56.0", "git version 2.56.3.windows.1", "git version 2.57.0", "git version 3.0.0"]) {

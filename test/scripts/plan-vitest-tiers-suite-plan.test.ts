@@ -1,9 +1,7 @@
 import type * as ChildProcess from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { planCiSuite } from "../../scripts/run-ci-suite.mjs";
-import { planVitestTiers, SUITE_PLAN_RULES, TRACED_AFFECTED_REASON } from "../../scripts/plan-vitest-tiers.mjs";
+import { planVitestTiers } from "../../scripts/plan-vitest-tiers.mjs";
 
 // planCiSuite reads the diff through git; the scenario supplies the merge commit, its changed paths and, when set, the related-test discovery result.
 type Discovery = { status: number; stdout: string } | undefined;
@@ -23,7 +21,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, spawnSync, default: { ...actual, spawnSync } };
 });
 
-const root = resolve(import.meta.dirname, "../..");
 const UNRELATED_TEST = "src/ui/renderer/hooks/__tests__/use-send-message-resource.test.tsx";
 const MAIN_PUSH = { eventName: "push", ref: "refs/heads/main" };
 const PULL_REQUEST = { eventName: "pull_request", ref: "refs/pull/1/merge" };
@@ -63,6 +60,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
   it("selects only the native tier for a comparable main push", () => {
     const { written, tiers } = suitePlan([UNRELATED_TEST], MAIN_PUSH, {});
     expect(written.reason).toMatch(/^main push: trusted selection over before\.\.HEAD; /u);
+    expect(written.tracedEvent).toBe("push");
     expect(tiers()).toMatchObject({ census: false, native: true });
   }, 120_000);
 
@@ -74,12 +72,14 @@ describe("Vitest tiers for written planCiSuite plans", () => {
       { status: 0, stdout: JSON.stringify([{ source, tests: [importer] }]) });
     expect(written.reason).toMatch(/^pull request into main; 1 changed module\(s\) reach 1 test file\(s\); /u);
     expect(written.tests).toContain(importer);
+    expect(written.tracedEvent).toBe("pull_request");
     expect(tiers()).toEqual({ census: false, native: true, reason: `census: no shell rule change; native: the plan selects ${importer}` });
   }, 120_000);
 
   it("selects both tiers for an integration plan that carries a fallback warning", () => {
     const { written, tiers } = suitePlan(["src/shared/shell-filesystem-path.ts"], PULL_REQUEST, { headRef: "fix/paths", baseRef: "integration/permissions" }, { status: 1, stdout: "" });
     expect(written).toMatchObject({ mode: "affected", reason: expect.stringContaining("related test discovery failed; ") });
+    expect(written).not.toHaveProperty("tracedEvent");
     expect(tiers()).toMatchObject({ census: true, native: true });
   }, 120_000);
 
@@ -88,6 +88,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
     const { written, tiers } = suitePlan([UNRELATED_TEST, path], PULL_REQUEST, { headRef: "fix/paths", baseRef: "integration/renderer" }, { status: 0, stdout: "[]" });
     expect(written).toMatchObject({ mode: "affected", reason: expect.stringMatching(/^pull request into integration\/renderer; 1 changed module\(s\) reach 1 test file\(s\); a\.ts is not a safe command-line path; /u) });
     expect(written.tests.length).toBeGreaterThan(0);
+    expect(written).not.toHaveProperty("tracedEvent");
     expect(tiers()).toMatchObject({ census: true, native: true });
   }, 120_000);
 
@@ -107,29 +108,13 @@ describe("Vitest tiers for written planCiSuite plans", () => {
     }
   }, 120_000);
 
-  it("knows every rule planCiSuite prefixes to an affected plan's reason", () => {
-    const source = readFileSync(resolve(root, "scripts/run-ci-suite.mjs"), "utf8");
-    const statements = [...source.matchAll(/const rule = ([\s\S]*?);\n/gu)].map(match => match[1]);
-    expect(statements).toHaveLength(1);
-    const rule = statements[0].replace(/\s+/gu, " ");
-    const literals = [...rule.matchAll(/"([^"]*)"|`([^`]*)`/gu)].map(match => match[1] ?? match[2].replace(/\$\{baseRef\}$/u, ""));
-    expect(rule.replace(/"[^"]*"|`[^`]*`/gu, "")).toBe("mainPush ?  : isCategoryMergeToMain(headRef, baseRef) ? (isTestOnlyDiff(changes.entries) ?  : ) : ");
-    expect(literals).toEqual([...SUITE_PLAN_RULES.push, ...SUITE_PLAN_RULES.pull_request]);
-    expect(source.match(/reason: `\$\{rule\}; \$\{plan\.reason\}`/gu)).toHaveLength(1);
-  });
-
-  it("matches the selectCiTests summary template to the traced grammar", () => {
-    const source = readFileSync(resolve(root, "scripts/run-ci-suite.mjs"), "utf8");
-    const templates = [...source.matchAll(/reason:\s*warnings \+ selectionRule \+([\s\S]*?),\n\s*tests,/gu)].map(match => match[1]);
-    expect(templates).toHaveLength(1);
-    const pieces = templates[0].split("+").map(piece => piece.trim());
-    expect(pieces.every(piece => /^`[^`]*`$/u.test(piece))).toBe(true);
-    const summary = pieces.map(piece => piece.slice(1, -1).replace(/\$\{[^}]*\}/gu, "0")).join("");
-    const rules = [...(source.match(/const selectionRule = ([\s\S]*?);\n/u)?.[1] ?? "").matchAll(/"([^"]*)"/gu)].map(match => match[1]);
-    expect(rules).toEqual(["test-only diff: affected tests on every base; ", "integration base: traced selection, strict fallback at the main boundary; ", ""]);
-    for (const rule of rules) {
-      expect(TRACED_AFFECTED_REASON.test(`${rule}${summary}`), rule).toBe(true);
-      expect(TRACED_AFFECTED_REASON.test(`a.ts is a global test or build input; ${rule}${summary}`), rule).toBe(false);
+  it("trusts traced evidence only for the event that wrote it", () => {
+    const source = "src/lib/confined-process-phase.ts";
+    const { written, tiers } = suitePlan([source], PULL_REQUEST, { headRef: "fix/phase", baseRef: "main" },
+      { status: 0, stdout: JSON.stringify([{ source, tests: ["src/permissions/__tests__/asrt-mxc-egress.test.ts"] }]) });
+    const { tracedEvent: _, ...untraced } = written;
+    for (const plan of [untraced, { ...written, tracedEvent: "push" }, { ...written, tracedEvent: "schedule" }]) {
+      expect(tiers(plan)).toMatchObject({ census: true, native: true });
     }
-  });
+  }, 120_000);
 });

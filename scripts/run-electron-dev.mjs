@@ -20,128 +20,93 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import electronPath from "electron";
 
-function escapePowerShellSingleQuoted(value) {
-  return String(value).replace(/'/g, "''");
-}
+const psQuote = (value) => `'${String(value).replace(/'/g, "''")}'`;
 
-function cleanupStaleWindowsDevProcesses(userDataDir) {
-  if (process.platform !== "win32") return;
-  // Allow concurrent sessions to opt out of stale-process cleanup.
-  if (
-    process.env.AVE_DEV_NO_CLEANUP === "1" ||
-    process.env.AVE_DEV_NO_CLEANUP === "true"
-  ) {
-    log("electron", "stale process cleanup skipped (AVE_DEV_NO_CLEANUP)");
-    return;
-  }
-  const normalizedUserDataDir = String(userDataDir || "").trim();
-  const localIndexerWorkspace = resolve(repoRoot, ".local-indexer-workspace");
-  const launcherScriptPath = resolve(repoRoot, "scripts", "run-electron-dev.mjs");
-  const mainEntryPath = mainOutput;
-  if (!normalizedUserDataDir) return;
+const devElectronVars = (userDataDir) => [
+  `$userDataDir = ${psQuote(userDataDir)}`,
+  `$mainEntryPath = ${psQuote(mainOutput)}`,
+];
+// Electron main processes of this checkout and profile; callers add their own PID filter.
+const devElectronTargets = (pidFilter = "") =>
+  `$targets = @(Get-CimInstance Win32_Process -Filter "Name = 'electron.exe'" | Where-Object { ${pidFilter}$_.CommandLine -like "*$mainEntryPath*" -and $_.CommandLine -like "*$userDataDir*" })`;
 
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `$currentPid = ${process.pid}`,
-    `$userDataDir = '${escapePowerShellSingleQuoted(normalizedUserDataDir)}'`,
-    `$localIndexerWorkspace = '${escapePowerShellSingleQuoted(localIndexerWorkspace)}'`,
-    `$launcherScriptPath = '${escapePowerShellSingleQuoted(launcherScriptPath)}'`,
-    `$mainEntryPath = '${escapePowerShellSingleQuoted(mainEntryPath)}'`,
-    "$killedPids = @()",
-    // Match launcher processes by absolute script path; checkout basenames can collide.
-    "$staleLaunchers = @(Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" | Where-Object { $_.ProcessId -ne $currentPid -and $_.CommandLine -like \"*$launcherScriptPath*\" })",
-    "foreach ($launcher in $staleLaunchers) {",
-    "  taskkill /PID $launcher.ProcessId /T /F | Out-Null",
-    "  $killedPids += \"node:$($launcher.ProcessId)\"",
-    "}",
-    "$targets = @()",
-    // Match child processes by full resolved profile and workspace paths, never shared substrings.
-    "if ($userDataDir.Length -gt 0) {",
-    "  $targets += Get-CimInstance Win32_Process -Filter \"Name = 'electron.exe'\" | Where-Object { $_.CommandLine -like \"*$mainEntryPath*\" -and $_.CommandLine -like \"*$userDataDir*\" }",
-    "}",
-    "if ($localIndexerWorkspace.Length -gt 0) {",
-    "  $targets += Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*local_indexer_worker.py*' -and $_.CommandLine -like \"*$localIndexerWorkspace*\" }",
-    "}",
-    "$targets = @($targets | Group-Object ProcessId | ForEach-Object { $_.Group[0] })",
-    "foreach ($target in $targets) {",
-    // Kill the process tree so stale children cannot survive the launcher.
-    "  taskkill /PID $target.ProcessId /T /F | Out-Null",
-    "  $killedPids += \"$($target.Name):$($target.ProcessId)\"",
-    "}",
-    "Write-Output (\"killed=\" + $killedPids.Count + \" pids=\" + ($killedPids -join ','))",
-  ].join("; ");
-
+// Runs one cleanup script and logs its "<key>=<count> pids=..." result unless nothing was killed.
+function runWindowsDevCleanup(name, reported, script) {
   try {
     const result = spawnSync(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ["$ErrorActionPreference = 'SilentlyContinue'", ...script].join("; ")],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv() },
     );
-    // Check process status before parsing output; error text must not be logged as successful cleanup.
+    // Error text must not be logged as a successful cleanup.
     if (result.error) {
-      log("electron", `stale process cleanup skipped: ${result.error.message}`);
+      log("electron", `${name} skipped: ${result.error.message}`);
       return;
     }
     if (typeof result.status === "number" && result.status !== 0) {
       const detail = (`${result.stderr ?? ""}` || `${result.stdout ?? ""}`).trim()
         || `exit code ${result.status}`;
-      log("electron", `stale process cleanup failed: ${detail}`);
+      log("electron", `${name} failed: ${detail}`);
       return;
     }
     const output = `${result.stdout ?? ""}`.trim();
-    // Log removed process identities so unexpected session shutdowns can be traced.
-    if (output && !/^killed=0\b/.test(output)) {
-      log("electron", `cleaned stale dev processes (${output})`);
-    }
+    if (output && !/^\w+=0\b/.test(output)) log("electron", `${reported} (${output})`);
   } catch (err) {
-    log("electron", `stale process cleanup skipped: ${err.message}`);
+    log("electron", `${name} skipped: ${err.message}`);
   }
 }
 
-function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
+// Concurrent sessions opt out of both the stale cleanup and the duplicate prune.
+const devCleanupDisabled = () => process.env.AVE_DEV_NO_CLEANUP === "1" || process.env.AVE_DEV_NO_CLEANUP === "true";
+
+function cleanupStaleWindowsDevProcesses(userDataDir) {
   if (process.platform !== "win32") return;
+  if (devCleanupDisabled()) {
+    log("electron", "stale process cleanup skipped (AVE_DEV_NO_CLEANUP)");
+    return;
+  }
+  const normalizedUserDataDir = String(userDataDir || "").trim();
+  if (!normalizedUserDataDir) return;
+  runWindowsDevCleanup("stale process cleanup", "cleaned stale dev processes", [
+    `$currentPid = ${process.pid}`,
+    ...devElectronVars(normalizedUserDataDir),
+    `$localIndexerWorkspace = ${psQuote(resolve(repoRoot, ".local-indexer-workspace"))}`,
+    `$launcherScriptPath = ${psQuote(resolve(repoRoot, "scripts", "run-electron-dev.mjs"))}`,
+    "$killedPids = @()",
+    // Match launchers by absolute script path; checkout basenames can collide.
+    "$staleLaunchers = @(Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" | Where-Object { $_.ProcessId -ne $currentPid -and $_.CommandLine -like \"*$launcherScriptPath*\" })",
+    "foreach ($launcher in $staleLaunchers) {",
+    "  taskkill /PID $launcher.ProcessId /T /F | Out-Null",
+    "  $killedPids += \"node:$($launcher.ProcessId)\"",
+    "}",
+    devElectronTargets(),
+    "$targets += Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*local_indexer_worker.py*' -and $_.CommandLine -like \"*$localIndexerWorkspace*\" }",
+    "$targets = @($targets | Group-Object ProcessId | ForEach-Object { $_.Group[0] })",
+    "foreach ($target in $targets) {",
+    // Kill the tree so stale children cannot survive the launcher.
+    "  taskkill /PID $target.ProcessId /T /F | Out-Null",
+    "  $killedPids += \"$($target.Name):$($target.ProcessId)\"",
+    "}",
+    "Write-Output (\"killed=\" + $killedPids.Count + \" pids=\" + ($killedPids -join ','))",
+  ]);
+}
+
+function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
+  if (process.platform !== "win32" || devCleanupDisabled()) return;
   const normalizedUserDataDir = String(userDataDir || "").trim();
   const keep = Number(keepPid || 0);
   if (!normalizedUserDataDir || !Number.isFinite(keep) || keep <= 0) return;
-
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+  runWindowsDevCleanup("duplicate main prune", "pruned duplicate electron main instances", [
     `$keepPid = ${keep}`,
-    `$userDataDir = '${escapePowerShellSingleQuoted(normalizedUserDataDir)}'`,
-    `$mainEntryPath = '${escapePowerShellSingleQuoted(mainOutput)}'`,
-    "$targets = @(Get-CimInstance Win32_Process -Filter \"Name = 'electron.exe'\" | Where-Object { $_.ProcessId -ne $keepPid -and $_.CommandLine -like \"*$mainEntryPath*\" -and $_.CommandLine -like \"*$userDataDir*\" })",
+    ...devElectronVars(normalizedUserDataDir),
+    devElectronTargets("$_.ProcessId -ne $keepPid -and "),
     "$prunedPids = @()",
     "foreach ($target in $targets) {",
     "  taskkill /PID $target.ProcessId /T /F | Out-Null",
     "  $prunedPids += $target.ProcessId",
     "}",
     "Write-Output (\"pruned=\" + $prunedPids.Count + \" pids=\" + ($prunedPids -join ','))",
-  ].join("; ");
-
-  try {
-    const result = spawnSync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv() },
-    );
-    // Check process errors before interpreting pruning output as success.
-    if (result.error) {
-      log("electron", `duplicate main prune skipped: ${result.error.message}`);
-      return;
-    }
-    if (typeof result.status === "number" && result.status !== 0) {
-      const detail = (`${result.stderr ?? ""}` || `${result.stdout ?? ""}`).trim()
-        || `exit code ${result.status}`;
-      log("electron", `duplicate main prune failed: ${detail}`);
-      return;
-    }
-    const output = `${result.stdout ?? ""}`.trim();
-    if (output && !/^pruned=0\b/.test(output)) {
-      log("electron", `pruned duplicate electron main instances (${output})`);
-    }
-  } catch (err) {
-    log("electron", `duplicate main prune skipped: ${err.message}`);
-  }
+  ]);
 }
 
 function parseMsEnv(name, fallbackMs) {
@@ -166,8 +131,6 @@ function hashFile(filePath) {
   }
 }
 
-// Set the code page in the same console as the launched process.
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 // Hash the absolute checkout path into the profile name to prevent sibling cleanup collisions.
@@ -175,11 +138,21 @@ const repoRootHash = createHash("sha256").update(repoRoot).digest("hex").slice(0
 const DEV_PROFILE_NAME = process.env.AVE_DEV_PROFILE_NAME || `Electron-Ave-Dev-${basename(repoRoot)}-${repoRootHash}`;
 const binDir = resolve(repoRoot, "node_modules/.bin");
 const mainOutput = resolve(repoRoot, "dist/src/main/main.js");
-const [indexHtmlAsset] = resolveBuildAssets(repoRoot, "app-shell");
-const htmlSrc = indexHtmlAsset.src;
-const htmlOut = indexHtmlAsset.out;
-// Dev and shipped builds share the runtime-asset registry.
-const runtimeScriptAssets = resolveBuildAssets(repoRoot, "runtime-script");
+// Dev and shipped builds share the asset registry and the preload table.
+const copyAssets = resolveBuildAssets(repoRoot).map((asset) => ({
+  ...asset,
+  tag: asset.category === "app-shell" ? "html" : asset.category,
+}));
+const preloads = JSON.parse(readFileSync(resolve(repoRoot, "src/shared/preload-bundles.json"), "utf8"));
+const preloadBundle = (bundle) => ({ entry: bundle.entry, out: `dist/src/${bundle.file}`, platform: "node" });
+// esbuild watchers, in readiness order after main.
+const devBundles = [
+  { tag: "preload", label: "Preload (esbuild)", ...preloadBundle(preloads.preload) },
+  { tag: "mcp-app-preload", label: "App preload (esbuild)", ...preloadBundle(preloads.mcpAppPreload) },
+  { tag: "dock-preload", label: "Dock preload (esbuild)", ...preloadBundle(preloads.floatingDockPreload) },
+  { tag: "dock", label: "Floating dock (esbuild)", entry: "src/floating-dock-window.tsx", out: "dist/src/floating-dock-window.js", platform: "browser" },
+  { tag: "renderer", label: "Renderer (esbuild)", entry: "src/renderer.tsx", out: "dist/src/renderer.js", platform: "browser" },
+];
 
 const RESTART_DELAY_MS = parseMsEnv("AVE_DEV_RESTART_DELAY_MS", 2500);
 const RESTART_FORCE_KILL_MS = parseMsEnv("AVE_DEV_RESTART_FORCE_KILL_MS", 3000);
@@ -394,50 +367,14 @@ function spawnWatcher(tag, cmd, args, opts = {}) {
   return child;
 }
 
-function runStep(tag, cmd, args, options = {}) {
-  // Merge environment defaults before caller overrides and keep the working-directory default outside rest options.
-  const { env: callerEnv, cwd: callerCwd, ...rest } = options;
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      stdio: "inherit",
-      shell: process.platform === "win32" && cmd.toLowerCase().endsWith(".cmd"),
-      ...rest,
-      cwd: callerCwd ?? repoRoot,
-      env: { ...process.env, AVE_DEV: "1", ...(callerEnv ?? {}) },
-    });
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`${tag} failed (exit=${code ?? "null"})`));
-      }
-    });
-  });
-}
-
-function copyHtml() {
-  try {
-    mkdirSync(dirname(htmlOut), { recursive: true });
-    copyFileSync(htmlSrc, htmlOut);
-    log("html", "copied index.html");
-  } catch (err) {
-    log("html", `copy failed: ${err.message}`);
-  }
-}
-
-function copyRuntimeScriptAsset(asset) {
+function copyAsset(asset) {
   try {
     mkdirSync(dirname(asset.out), { recursive: true });
     copyFileSync(asset.src, asset.out);
-    log("runtime-script", `copied ${asset.label}`);
+    log(asset.tag, `copied ${asset.label}`);
   } catch (err) {
-    log("runtime-script", `copy failed (${asset.label}): ${err.message}`);
+    log(asset.tag, `copy failed (${asset.label}): ${err.message}`);
   }
-}
-
-function copyAllRuntimeScriptAssets() {
-  for (const asset of runtimeScriptAssets) copyRuntimeScriptAsset(asset);
 }
 
 async function stopChildProcess(proc, { forceTree = false } = {}) {
@@ -494,21 +431,7 @@ function launchElectron() {
   const userDataDir = extractUserDataDir(electronArgs);
   cleanupStaleWindowsDevProcesses(userDataDir);
   log("electron", `launching ${mainOutput}`);
-  const env = launchEnv;
-  if (process.platform === "win32") {
-    electronProc = spawn(electronPath, electronArgs, {
-      cwd: repoRoot,
-      stdio: "inherit",
-      env,
-      windowsHide: false,
-    });
-  } else {
-    electronProc = spawn(electronPath, electronArgs, {
-      cwd: repoRoot,
-      stdio: "inherit",
-      env,
-    });
-  }
+  electronProc = spawn(electronPath, electronArgs, { cwd: repoRoot, stdio: "inherit", env: launchEnv });
   if (electronProc?.pid) {
     setTimeout(() => {
       pruneDuplicateMainElectronProcesses(userDataDir, electronProc?.pid ?? 0);
@@ -564,12 +487,9 @@ function makeWatcherList() {
     );
   }
   return [
-    { tag: "main",           label: "Main process (esbuild)",  output: resolve(repoRoot, "dist/src/main/main.js") },
-    { tag: "preload",        label: "Preload (esbuild)",       output: resolve(repoRoot, "dist/src/preload.cjs") },
-    { tag: "mcp-app-preload", label: "App preload (esbuild)", output: resolve(repoRoot, "dist/src/mcp-app-preload.cjs") },
-    { tag: "dock", label: "Floating dock (esbuild)", output: resolve(repoRoot, "dist/src/floating-dock-window.js") },
-    { tag: "renderer",       label: "Renderer (esbuild)",      output: resolve(repoRoot, "dist/src/renderer.js") },
-    { tag: "styles",         label: "Styles (Tailwind)",       readyPromise: watcherReady.get("styles")?.promise },
+    { tag: "main", label: "Main process (esbuild)", output: mainOutput },
+    ...devBundles.map(({ tag, label, out }) => ({ tag, label, output: resolve(repoRoot, out) })),
+    { tag: "styles", label: "Styles (Tailwind)", readyPromise: watcherReady.get("styles")?.promise },
   ];
 }
 
@@ -631,58 +551,27 @@ async function main() {
   const launcherStartedAt = Date.now();
   // Build the watcher list after spawning so all readiness promises exist.
 
-  copyHtml();
-  fsWatchDisposers.push(startResilientWatch("html", htmlSrc, () => copyHtml()));
-
-  copyAllRuntimeScriptAssets();
-  for (const asset of runtimeScriptAssets) {
-    fsWatchDisposers.push(
-      startResilientWatch("runtime-script", asset.src, () => copyRuntimeScriptAsset(asset)),
-    );
+  for (const asset of copyAssets) {
+    copyAsset(asset);
+    fsWatchDisposers.push(startResilientWatch(asset.tag, asset.src, () => copyAsset(asset)));
   }
 
   // The first main bundle builds and pins the Windows path helper before launch.
   if (process.platform === "win32") pathKindSource = windowsPathKindSourceDigest(repoRoot);
   spawnWatcher("main", process.execPath, [resolve(repoRoot, "scripts/build-main-esbuild.mjs"), "--watch"]);
 
-  // Emit the exact .cjs filename the runtime loads or development can retain a stale preload.
-  spawnWatcher("preload", resolveLocalBin("esbuild"), [
-    "src/preload.ts",
-    "--bundle",
-    "--platform=node",
-    "--format=cjs",
-    "--external:electron",
-    "--outfile=dist/src/preload.cjs",
-    "--watch=forever",
-  ]);
-
-  spawnWatcher("mcp-app-preload", resolveLocalBin("esbuild"), [
-    "src/mcp-app-preload.ts",
-    "--bundle",
-    "--platform=node",
-    "--format=cjs",
-    "--external:electron",
-    "--outfile=dist/src/mcp-app-preload.cjs",
-    "--watch=forever",
-  ]);
-
-  spawnWatcher("dock", resolveLocalBin("esbuild"), [
-    "src/floating-dock-window.tsx",
-    "--bundle",
-    "--platform=browser",
-    "--format=esm",
-    "--outfile=dist/src/floating-dock-window.js",
-    "--watch=forever",
-  ]);
-
-  spawnWatcher("renderer", resolveLocalBin("esbuild"), [
-    "src/renderer.tsx",
-    "--bundle",
-    "--platform=browser",
-    "--format=esm",
-    "--outfile=dist/src/renderer.js",
-    "--watch=forever",
-  ]);
+  // Preloads emit the exact .cjs filename the runtime loads, or development can retain a stale preload.
+  for (const { tag, entry, out, platform } of devBundles) {
+    spawnWatcher(tag, resolveLocalBin("esbuild"), [
+      entry,
+      "--bundle",
+      `--platform=${platform}`,
+      `--format=${platform === "node" ? "cjs" : "esm"}`,
+      ...(platform === "node" ? ["--external:electron"] : []),
+      `--outfile=${out}`,
+      "--watch=forever",
+    ]);
+  }
 
   // Styles can skip identical writes; use the first completion signal instead of output mtime.
   spawnWatcher("styles", resolveLocalBin("tailwindcss"), [

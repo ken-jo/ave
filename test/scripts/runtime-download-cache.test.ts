@@ -9,7 +9,11 @@ import { describe, expect, it } from "vitest";
 
 import { githubExpression as expr, readRepoFile } from "../../src/__tests__/test-helpers.js";
 const workflow = parse(readRepoFile(".github/workflows/ci.yml"));
-const jobIds = ["build", "vitest", "gate-core", "mxc-pins", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"];
+const jobIds = ["build", "vitest", "vitest-tiers", "gate-core", "mxc-pins", "windows-native-preparation", "windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"];
+const dependencySetup = "./ave/.github/actions/setup-linux-ci-dependencies";
+const dependencySteps = parse(readRepoFile(".github/actions/setup-linux-ci-dependencies/action.yml")).runs.steps;
+const stepsWithDependencies = (steps: { uses?: string }[]) =>
+  steps.flatMap(step => step.uses === dependencySetup ? dependencySteps : [step]);
 const cacheAction = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
 const workspace = expr("github.workspace");
 const uvArchives = `${workspace}/.cache/uv-archives`;
@@ -54,7 +58,7 @@ describe("dependency installer archive cache behavior", () => {
   it.each(installerJobs)("uses the restored directory and verifies cached bytes in $id", async ({ job }) => {
     const root = fs.mkdtempSync(join(tmpdir(), "installer-cache-"));
     try {
-      const restored = job.steps
+      const restored = stepsWithDependencies(job.steps)
         .filter((step: { uses?: string }) => step.uses === cacheAction)
         .flatMap((step: { with: { path: string } }) => step.with.path.trim().split("\n"))
         .find((path: string) => /^\.cache\/electron(?:-mxc)?$/.test(path));
@@ -100,7 +104,19 @@ describe("dependency installer archive cache behavior", () => {
 describe("runtime download cache wiring", () => {
   it.each(jobIds)("restores fetched tools and archive downloads before %s installs dependencies", (id) => {
     const job = workflow.jobs[id];
-    const steps = job.steps;
+    const setup = job.steps.findIndex((step: { uses?: string }) => step.uses === dependencySetup);
+    const consolidated = ["vitest", "vitest-tiers", "gate-core"].includes(id);
+    expect(setup >= 0).toBe(consolidated);
+    const steps = stepsWithDependencies(job.steps);
+    if (consolidated) {
+      expect(job.steps[setup].if).toBeUndefined();
+      const miss = "steps.node-modules-cache.outputs.cache-hit != 'true'";
+      expect(steps).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: "node-modules-cache", with: { path: "ave/node_modules", key: `${expr("runner.os")}-${expr("runner.arch")}-ci-nm-${expr("hashFiles('ave/bun.lock', 'ave/patches/**')")}` } }),
+        expect.objectContaining({ if: miss, with: expect.objectContaining({ path: ".cache/bun" }) }),
+        expect.objectContaining({ if: miss, with: expect.objectContaining({ path: ".cache/electron" }) }),
+      ]));
+    }
     const install = steps.findIndex((step: { run?: string }) => step.run === "bun install --frozen-lockfile");
     const tools = steps.findIndex((step: { uses?: string }) => step.uses === "./ave/.github/actions/cache-runtime-tools");
     expect(tools).toBeGreaterThan(-1);
