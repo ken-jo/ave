@@ -127,6 +127,8 @@ export interface SidebarProps {
    * that unfolds the list again.
    */
   collapsed: boolean;
+  /** The fold state is the saved layout still arriving at launch: a fold now is applied at once, not played. */
+  restoring?: boolean;
   /**
    * The expanded card floats OVER the content instead of the shell reserving
    * room for it when the shell is too narrow to push content. The shell
@@ -721,6 +723,7 @@ export function Sidebar({
   onLaunch,
   onNewChatForProject,
   collapsed,
+  restoring = false,
   overlay = false,
   onToggleCollapse,
   width = SIDEBAR_DEFAULT_WIDTH,
@@ -781,7 +784,7 @@ export function Sidebar({
   const cardRef = useRef<HTMLDivElement | null>(null);
   // Folding the list snaps the layout's width and slides the card's content out (docs/DESIGN.md, Motion row 19); the card
   // stays mounted, inert, only for that exit.
-  const cardMotion = useEnterExit(!collapsed);
+  const cardMotion = useEnterExit(!collapsed, { still: restoring });
   const attachCard = useCallback((node: HTMLDivElement | null) => {
     cardRef.current = node;
     cardMotion.ref(node);

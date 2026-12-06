@@ -245,7 +245,7 @@ export function App() {
   const { isNarrow: sidebarNarrow, width: shellWidth } = useContainerNarrow(shellElement, {
     enter: pushThreshold, exit: pushThreshold + NARROW_DEAD_BAND_PX,
   });
-  const { sidebarState, setSidebarState } = useSidebarState(api, shellWidth, sidebarNarrow);
+  const { sidebarState, setSidebarState, restoring: sidebarRestoring } = useSidebarState(api, shellWidth, sidebarNarrow);
   const sidebarCollapsed = sidebarState === "rail";
   const sidebarHidden = sidebarState === "hidden";
   const sidebarOverlay = sidebarNarrow && sidebarState === "expanded";
@@ -2576,6 +2576,7 @@ export function App() {
                 onRemoveProject={requestRemoveProject}
                 projects={workspaceProjects}
                 collapsed={sidebarCollapsed}
+                restoring={sidebarRestoring}
                 overlay={sidebarOverlay}
                 onToggleCollapse={() => setSidebarState(sidebarCollapsed ? "expanded" : "rail")}
                 width={sidebarWidth}

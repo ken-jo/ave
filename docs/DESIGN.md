@@ -166,7 +166,8 @@
       mount, unmount and loops; never chain one animation's end into the next.
     - No motion on first paint: `:root[data-motion="ready"]` is set two frames after the first commit, and every mount
       enter waits for it. A surface's first population is what was already there: a restored transcript, a session
-      switch or a reopened list does not animate (`EnterScope`, `<Reorder>`). Only arrivals after that enter, once.
+      switch or a reopened list does not animate (`EnterScope`, `<Reorder>`), and neither does a saved layout applied at
+      launch, such as the sidebar's fold (`useEnterExit`'s `still`). Only arrivals after that enter, once.
     - Never block input: nothing entering or present ignores the pointer; an exiting node is `inert`; no state waits
       on an animation.
     - Focus is never animated away: when a focused element leaves, focus moves to its successor before the exit starts.
