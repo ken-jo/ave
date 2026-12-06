@@ -1125,8 +1125,8 @@ describe("model card (status-row model cell)", () => {
       const onOpenModelSettings = vi.fn();
       const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings });
       fireEvent.click(getByTestId("iab-status-model"));
-      const card = await findByTestId("model-quick-picker");
-      fireEvent.click(card.querySelector("[data-testid='model-quick-picker-more']")!);
+      await findByTestId("model-quick-picker");
+      fireEvent.click(getByTestId("model-quick-picker-more"));
       expect(requests).toEqual([{ tab: "llm", section: MODEL_CHOOSER_SECTION }]);
       expect(onOpenModelSettings).not.toHaveBeenCalled();
     } finally {
