@@ -540,8 +540,8 @@ describe("workspace handlers", () => {
 
   it("pickRoot judges an already-listed folder from the roots when it persists, not from what the renderer saw", async () => {
     const picked = mkdtempSync(join(tmpdir(), "ave-ws-listed-"));
-    addAllowedDirectoryPersistMock.mockImplementation(async (dir: string) => {
-      additionalDirectories.value = [...additionalDirectories.value, dir];
+    addAllowedDirectoryPersistMock.mockImplementation(async (...args: unknown[]) => {
+      additionalDirectories.value = [...additionalDirectories.value, String(args[0])];
       return additionalDirectories.value;
     });
     const pick = async () => {
