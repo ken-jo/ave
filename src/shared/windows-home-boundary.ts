@@ -722,6 +722,42 @@ public static class HomeDirectoryDacl {
     }
     return inherited != 1;
   }
+  // The entries one parent entry passes down to a child, as the system computes inheritance: a file takes an OI entry, a
+  // directory a CI entry (with OI and CI kept unless NP) or an OI-only entry as inherit-only (none with NP). CREATOR OWNER and
+  // generic rights take effect as the owner and mapped rights, with an inherit-only copy carrying the original further down.
+  private static void Inherit(RawAcl target, ref int index, CommonAce source, bool directory, SecurityIdentifier owner) {
+    var flags = source.AceFlags;
+    var propagation = flags & (AceFlags.ObjectInherit | AceFlags.ContainerInherit);
+    bool objects = (flags & AceFlags.ObjectInherit) != 0, containers = (flags & AceFlags.ContainerInherit) != 0;
+    bool noPropagate = (flags & AceFlags.NoPropagateInherit) != 0;
+    if (source.IsCallback || (directory ? !(objects || containers) : !objects)) return;
+    bool creator = source.SecurityIdentifier.Value == "S-1-3-0";
+    int mapped = MapFileGenericRights(source.AccessMask);
+    bool effective = !directory || containers;
+    bool propagate = directory && !noPropagate;
+    bool split = creator || mapped != source.AccessMask;
+    var principal = creator ? owner : source.SecurityIdentifier;
+    if (effective && principal != null) {
+      target.InsertAce(index++, new CommonAce(AceFlags.Inherited | (propagate && !split ? propagation : AceFlags.None),
+        source.AceQualifier, mapped, principal, false, null));
+    }
+    if (propagate && (split || !effective)) {
+      target.InsertAce(index++, new CommonAce(AceFlags.Inherited | AceFlags.InheritOnly | propagation,
+        source.AceQualifier, source.AccessMask, source.SecurityIdentifier, false, null));
+    }
+  }
+  // What a child with no DACL of its own inherits from its parent: every allow and deny the parent passes down, in order.
+  public static RawAcl InheritedAcl(RawAcl parent, bool directory, SecurityIdentifier owner) {
+    var acl = new RawAcl(GenericAcl.AclRevision, parent.Count * 2);
+    int index = 0;
+    foreach (GenericAce entry in parent) {
+      var source = entry as CommonAce;
+      if (source != null && (source.AceQualifier == AceQualifier.AccessAllowed || source.AceQualifier == AceQualifier.AccessDenied)) {
+        Inherit(acl, ref index, source, directory, owner);
+      }
+    }
+    return acl;
+  }
   // An inherited allow is still passed down while the parent holds an inheritable allow (OI for a file, OI or CI for a directory)
   // for the same principal, CREATOR OWNER standing for the owner, whose rights cover it. A null parent (a protected DACL)
   // computes no inheritance, so its entries are kept.
@@ -769,12 +805,21 @@ public static class HomeDirectoryDacl {
     var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
     acl = raw.DiscretionaryAcl;
     isProtected = (raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
-    if (acl == null) return false;
-    int dropped;
-    var next = Reinherited(acl, isProtected ? null : parent, directory, raw.Owner, user, stripForeign, out dropped);
-    if (dropped == 0) return false;
-    var flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.SelfRelative |
-      (raw.ControlFlags & (ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited));
+    RawAcl next;
+    ControlFlags flags;
+    if (acl == null) {
+      // No DACL grants everyone everything: the entry takes what its parent passes down, as an unprotected child.
+      if (parent == null) return false;
+      next = InheritedAcl(parent, directory, raw.Owner);
+      flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.SelfRelative;
+      isProtected = false;
+    } else {
+      int dropped;
+      next = Reinherited(acl, isProtected ? null : parent, directory, raw.Owner, user, stripForeign, out dropped);
+      if (dropped == 0) return false;
+      flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.SelfRelative |
+        (raw.ControlFlags & (ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited));
+    }
     var descriptor = new RawSecurityDescriptor(flags, null, null, null, next);
     byte[] bytes = new byte[descriptor.BinaryLength];
     descriptor.GetBinaryForm(bytes, 0);
@@ -859,7 +904,7 @@ public static class HomeDirectoryDacl {
     } catch (Exception error) { counts[1]++; if (log != null) log.Left(".", error); }
     return counts[0] + " " + counts[1] + " " + counts[2];
   }
-  // Read-only: the unprotected entries below the home that keep another account's inherited allow their parent no longer passes
+  // Read-only: the entries below the home with no DACL, and the unprotected ones that keep another account's inherited allow their parent no longer passes
   // down, which ReinheritHome drops. Links and protected directories are not entered. The walk starts at top-level entry start
   // (modulo their count), so budgeted boots do not all spend the budget on the same prefix. "count stop writes" then up to 12
   // home-relative paths, each after a "|" (never in a name); stop is 0 for a whole walk, 1 for the deadline, 2 for a read error.
@@ -906,8 +951,15 @@ public static class HomeDirectoryDacl {
           if ((attributes & 0x400) != 0) continue;
           bool isDirectory = (attributes & 0x10) != 0;
           var raw = new RawSecurityDescriptor(ReadDescriptor(child), 0);
-          if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 || raw.DiscretionaryAcl == null) continue;
           string path = prefix.Length == 0 ? name : prefix + "/" + name;
+          // No DACL grants every account everything; what lies below it is reached through it, so the walk stops there.
+          if (raw.DiscretionaryAcl == null) {
+            state[0]++;
+            state[2] = 1;
+            if (found.Count < 12) found.Add(path);
+            continue;
+          }
+          if ((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) continue;
           int stale = StaleForeign(raw.DiscretionaryAcl, acl, isDirectory, raw.Owner, user);
           if (stale > 0) {
             state[0]++;

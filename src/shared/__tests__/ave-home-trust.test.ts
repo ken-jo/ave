@@ -1103,11 +1103,13 @@ describe("workflow run file", () => {
 describe("stale inherited access across the home", () => {
   const users = "S-1-5-32-545";
   /** A staging parent that owns its inheritance: only the user's full control and the Users group's read pass down, whatever the temp volume grants. */
+  function powershellAt(script: string, target: string): void {
+    execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${script}`],
+      { windowsHide: true, stdio: "pipe", env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: target }) });
+  }
   function ownStaging(staging: string): void {
     // The whole DACL in one write: `icacls /inheritance:r /grant:r` has left a runner's inherited entries in place.
-    execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
-      `$ErrorActionPreference='Stop'; $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;'+$u+')(A;OICI;0x1200a9;;;${users})', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)`],
-      { windowsHide: true, stdio: "pipe", env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: staging }) });
+    powershellAt(`$u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;'+$u+')(A;OICI;0x1200a9;;;${users})', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)`, staging);
     const facts = readWindowsDacls([staging])[0];
     expect(facts?.dacl?.protected).toBe(true);
     expect(new Set(facts?.dacl?.aces.map((ace) => ace.sid))).toEqual(new Set([facts?.currentUserSid, users]));
@@ -1251,6 +1253,27 @@ describe("stale inherited access across the home", () => {
     } finally {
       rmSync(closed, { force: true });
     }
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("reports an entry with no DACL as open to every account, and the repair gives it what its folder passes down", async () => {
+    const dir = home();
+    const root = resolve(dir);
+    expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
+    const open = put(root, "notes/open.txt", "x");
+    powershellAt("$s=[System.Security.AccessControl.FileSecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.File]::SetAccessControl($env:AVE_TEST_TARGET, $s)", open);
+    expect(readWindowsDacls([open])[0]?.dacl?.nullDacl).toBe(true);
+    bootWithScan(dir, { stop: "budget" });
+    await finishAveHomeInheritanceScan();
+    const review = getAveHomeTrustReview();
+    if (!review) throw new Error("The review is unavailable");
+    expect(review.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "foreign-access" });
+    await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+    expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    const [file, folder] = readWindowsDacls([open, dirname(open)]);
+    expect(file?.dacl?.nullDacl).toBe(false);
+    expect(file?.dacl?.aces.length).toBeGreaterThan(0);
+    expect(file?.dacl?.aces.every((ace) => (ace.flags & 0x10) !== 0)).toBe(true);
+    expect(new Set(file?.dacl?.aces.map((ace) => ace.sid))).toEqual(new Set(folder?.dacl?.aces.filter((ace) => (ace.flags & 0x01) !== 0).map((ace) => ace.sid)));
   }, 120_000);
 
   /** A temp home holding a moved-in tree that keeps the Users group's inherited read; the boot reports it as stale. */
