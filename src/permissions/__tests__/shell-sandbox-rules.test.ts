@@ -310,7 +310,7 @@ describe("shell confinement and escape rules", () => {
   describe("definite PowerShell recursion on every host route", () => {
     const routes = {
       mxc: () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }),
-      os-sandbox: () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
+      "os-sandbox": () => buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
       "approved host": () => buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: windowsProxyOnlyCapability() }),
     };
     const forms = (operand: string) => [
@@ -343,7 +343,7 @@ describe("shell confinement and escape rules", () => {
   it("keeps ordinary commands and wildcard allows unchanged on the MXC route", () => {
     const plans = {
       mxc: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }),
-      os-sandbox: buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
+      "os-sandbox": buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "fixture full shell containment", confines: { filesystem: true, process: true, network: true } } }),
     };
     const checkOn = (route: keyof typeof plans, command: string) => manager.checkDetailed("bash", "builtin", "shell", null, {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd: dir },
