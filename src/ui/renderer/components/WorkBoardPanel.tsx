@@ -505,7 +505,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
       }`}
       data-testid="work-board-card"
