@@ -1479,6 +1479,8 @@ export type AvePermissionApi = {
   egressGrantRevoke: (grant: RevocableEgressGrant) => Promise<{ ok: boolean; error?: string; message?: string; durabilitySyncFailed?: true } | IpcErrorResult>;
   /** The pending home content review, or null when this boot evaluated nothing. */
   homeTrustReview: () => Promise<import("../../shared/ave-home-trust.js").AveHomeTrustReviewView | null | IpcErrorResult>;
+  /** Hint event: the home content review changed in main without a review action. Re-read `homeTrustReview`. */
+  onHomeTrustReviewChanged: (cb: () => void) => () => void;
   homeTrustApprove: (snapshotId: string, keys?: readonly string[]) => Promise<{ ok: true; approved: number } | IpcErrorResult>;
   homeTrustRemove: (snapshotId: string, key: string) => Promise<{ ok: true } | IpcErrorResult>;
   homeTrustRepairAccess: (snapshotId: string, key: string) => Promise<{ ok: true } | IpcErrorResult>;

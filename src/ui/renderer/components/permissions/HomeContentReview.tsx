@@ -48,6 +48,8 @@ export function HomeContentReview() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  // A whole-home scan that finishes after boot can add a row while the review is open.
+  useEffect(() => window.ave.permission.onHomeTrustReviewChanged(() => { void load(); }), [load]);
 
   const act = async (run: () => Promise<{ ok: true } | { ok: false; error: string; message?: string }>, approved: boolean) => {
     if (busy) return;

@@ -28,7 +28,7 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, setAveHomeTrustReviewChangeListener, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
@@ -287,6 +287,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { conversationLoop, approvalGate } = deps;
   // The status snapshot can change after the first renderer read (the Windows MXC start probe settles seconds after boot); push a hint on every change.
   setSandboxStatusChangeListener(() => broadcastSandboxCapabilityChanged(deps));
+  // A whole-home scan that finishes after boot can add a row; an open review re-reads it.
+  setAveHomeTrustReviewChangeListener(() => {
+    for (const win of deps.getAppWindows?.() ?? [deps.getMainWindow()]) sendToWindow(win, PERMISSIONS.homeTrustReviewChanged, {});
+  });
   const reviewSuggestionTracker = createPermissionReviewSuggestionTracker();
   const isNativeApprovalFrame = (event: IpcMainInvokeEvent): boolean => {
     if (!event.sender || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) return false;

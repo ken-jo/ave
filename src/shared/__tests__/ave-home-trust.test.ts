@@ -48,6 +48,7 @@ import {
   recordAveHomeInputWriteSync,
   removeAveHomeTrustItem,
   repairAveHomeTrustItemAccess,
+  setAveHomeTrustReviewChangeListener,
   summarizeAveHomeInput,
 } from "../ave-home-trust.js";
 import * as aveHome from "../ave-home.js";
@@ -1170,6 +1171,29 @@ describe("stale inherited access across the home", () => {
     const clean = getAveHomeTrustReview();
     expect(clean?.rows.some((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
     expect(clean?.approveAllOffered).toBe(true);
+  });
+
+  it("tells the host the review changed when a late scan finishes, and drops a finding about a review a later boot replaced", async () => {
+    const dir = legacyHome();
+    const changed = vi.fn();
+    setAveHomeTrustReviewChangeListener(changed);
+    try {
+      bootWithScan(dir, { stop: "budget" });
+      await finishAveHomeInheritanceScan(async () => ({ stale: { reason: "foreign-read", count: 1, paths: ["sessions"] } }));
+      expect(changed).toHaveBeenCalledTimes(1);
+
+      bootWithScan(dir, { stop: "budget" });
+      let release: (scan: { stale: { reason: "foreign-read"; count: number; paths: string[] } }) => void = () => undefined;
+      const late = finishAveHomeInheritanceScan(() => new Promise((resolveScan) => { release = resolveScan; }));
+      // Another evaluation of the same home replaces the review while the scan runs.
+      bootWithScan(dir, {});
+      release({ stale: { reason: "foreign-read", count: 1, paths: ["sessions"] } });
+      await late;
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(getAveHomeTrustReview()?.rows.some((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toBe(false);
+    } finally {
+      setAveHomeTrustReviewChangeListener();
+    }
   });
 
   it("does not repeat the whole-home scan when the boot scan finished", async () => {

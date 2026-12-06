@@ -1021,13 +1021,22 @@ export async function finishAveHomeInheritanceScan(scan: (home: string) => Promi
   let result: StaleHomeScan;
   try { result = await scan(trust.home); }
   catch { result = { stop: "error" }; }
-  const current = active;
-  if (current === undefined || current.home !== trust.home) return;
-  delete current.inheritanceScanOpen;
-  if (result.stale !== undefined) current.staleInheritance = result.stale;
-  if (result.stop !== undefined) current.inheritanceUnchecked = true;
-  if (result.stale !== undefined || result.stop !== undefined) current.evidenceClean = false;
+  // A later evaluation (another boot in this process) owns the review now; this scan's finding is not about it.
+  if (active !== trust) return;
+  delete trust.inheritanceScanOpen;
+  if (result.stale !== undefined) trust.staleInheritance = result.stale;
+  if (result.stop !== undefined) trust.inheritanceUnchecked = true;
+  if (result.stale !== undefined || result.stop !== undefined) trust.evidenceClean = false;
   reviewSnapshot = undefined;
+  try { reviewChangeListener?.(); }
+  catch { /* the hint is best effort; the review is re-read when it is next opened */ }
+}
+
+let reviewChangeListener: (() => void) | undefined;
+
+/** The host's hint that the content review changed without a review action (a scan that finished after boot); listeners re-read it. */
+export function setAveHomeTrustReviewChangeListener(listener?: () => void): void {
+  reviewChangeListener = listener;
 }
 
 function reviewTarget(snapshotId: string): { trust: ActiveTrust; rows: readonly AveHomeTrustRow[] } {

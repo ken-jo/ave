@@ -1118,6 +1118,7 @@ export function makeMockAveNamespace(overrides: AveNamespaceOverrides = {}) {
         onUserApprovalHit: vi.fn(() => () => undefined),
         onReviewSuggestion: vi.fn(() => () => undefined),
         homeTrustReview: vi.fn(async () => null),
+        onHomeTrustReviewChanged: vi.fn(() => () => undefined),
         homeTrustApprove: vi.fn(async () => ({ ok: true, approved: 0 })),
         homeTrustRemove: vi.fn(async () => ({ ok: true })),
         homeTrustRepairAccess: vi.fn(async () => ({ ok: true })),

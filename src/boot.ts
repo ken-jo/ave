@@ -245,8 +245,6 @@ export async function bootstrap(
   // Before any loader or boot-time writer: which home inputs Ave can vouch for this run. A pending verdict forces confinement.
   const homeTrust = evaluateAveHomeTrustAtBoot(homePrivacy.home, homePrivacy.enforcement === "win32-dacl" ? homePrivacy.staleScan : undefined);
   recordBootPhase("home-trust");
-  // A stale-inheritance scan stopped at its boot time limit finishes in the background and feeds the content review.
-  void finishAveHomeInheritanceScan().catch((error: unknown) => log.warn(`boot: the Ave folder inheritance scan failed: ${String(error)}`));
 
   // The application-owned scratch directory the agent may stage work in
   // without an approval. It is offered to the model and to the Layer 1
@@ -881,6 +879,8 @@ export async function bootstrap(
     pluginRuntime.listPluginIds().length,
     ctx.mcpManager.listServers().filter((s) => s.status === "connected").length,
   );
+  // A stale-inheritance scan stopped at its boot time limit finishes once boot is done, off its path, and feeds the content review.
+  void finishAveHomeInheritanceScan().catch((error: unknown) => log.warn(`boot: the Ave folder inheritance scan failed: ${String(error)}`));
 
   // Watcher telemetry consumer — plugin-emitted watcher poll events are
   // appended to ~/.ave/logs/watcher-poll.jsonl. This is the pre-metrics
