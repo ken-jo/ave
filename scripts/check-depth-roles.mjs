@@ -28,6 +28,7 @@ const ROLE_MAP = {
     [`${UI}/slider.tsx`]: "value-track",
     [`${RENDERER}/chat-surface.ts`]: "composer",
     [`${UI}/button.tsx`]: "pressed",
+    "src/styles.css": "pressed",
   },
   "sink-soft": {
     [`${RENDERER}/WorkBoardPanel.tsx`]: "board-column",
@@ -40,6 +41,7 @@ const ROLE_MAP = {
     [`${RENDERER}/sidebar/SurfaceRow.tsx`]: "selected",
     [`${RENDERER}/sidebar/ProjectTree.tsx`]: "selected",
     [`${RENDERER}/Sidebar.tsx`]: "selected",
+    "src/styles.css": "pressable",
   },
   primary: {
     [`${UI}/button.tsx`]: "pressable",
@@ -64,6 +66,9 @@ const ROLE_MAP = {
 const PRESS_ONLY = { file: `${UI}/button.tsx`, token: "sink" };
 // The token source: its custom-property definitions and @theme aliases are not uses.
 const TOKEN_SOURCE = "src/styles.css";
+// Outside its token blocks, the token source draws raise and sink only for the press-depth utility: raise on `.ave-press`
+// (and its ghost's hover), sink only while it is held.
+const PRESS_UTILITY = { raise: /\.ave-press\b/, sink: /\.ave-press\b[^,{]*:active\b/ };
 
 // Every gated name and the ROLE_MAP key it belongs to; `ink` has no key and is read only by the token source.
 const NAMES = {
@@ -95,13 +100,16 @@ const keyOf = (name) => NAMES[name] ?? (name.startsWith("depth-a-") ? "ink" : un
 // A raw box-shadow in any spelling: a declaration, `boxShadow:` (quoted or not), `[box-shadow:…]`, `setProperty("box-shadow", …)`.
 const RAW_SHADOW = /(?:^|[;{\s"'`([])["'`]?(?:box-shadow|boxShadow)["'`]?\s*[:,]\s*([^;}\n]*)/g;
 const DEPTH_IN_VALUE = /--depth-|shadow-depth-|--signal|--shadow-ink/;
-// A depth or signal name assembled at run time.
+// A depth or signal name assembled at run time: a token or utility prefix (`--`, `shadow-`, `bg-` …) then the name, then an
+// interpolation or a concatenation. A word that only ends in the name (`accessibility-signal-${id}`, `p + "-signal"`) is
+// not a token.
+const SIGNAL_PREFIX = String.raw`(?<![A-Za-z0-9_-])(?:--|(?:shadow|${UTILITY})-)signal`;
 const DYNAMIC = [
   /(?:--|shadow-)depth-?\$\{/,
-  /-signal-?\$\{/,
+  new RegExp(String.raw`${SIGNAL_PREFIX}-?\$\{`),
   /(?:--|shadow-)depth-?["'`]\s*\+/,
-  /-signal-?["'`]\s*\+/,
-  /\+\s*["'`](?:-{0,2}depth-|-?signal\b)/,
+  new RegExp(String.raw`${SIGNAL_PREFIX}-?["'` + "`" + String.raw`]\s*\+`),
+  /\+\s*["'`]--(?:depth-|signal\b)/,
   /(?:--|\b(?:bg|text|border|ring|fill|stroke|from|via|to|shadow)-)["'`]\s*\+\s*["'`]?(?:depth|signal|sink|canvas|raise|surface-main)/,
 ];
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
@@ -187,10 +195,82 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-// In the token source, a custom-property declaration (to its closing `;`, across lines) defines or aliases a token;
-// it is not a use. Blank those declarations out, keeping line numbers, and scan the rest.
+// In the token source, a custom-property declaration inside a token block (`:root`, `@theme`, `.ave-glass-tint`) defines or
+// aliases a token; it is not a use. Blank those declarations out, keeping line numbers, and scan the rest. Anywhere else a
+// custom property is a carrier (`--x: var(--depth-sink); box-shadow: var(--x)`), so it is read like any other use.
+const TOKEN_BLOCK = (preludes) => preludes.some((prelude) => /^@theme\b/.test(prelude))
+  || /^:root\b/.test(preludes.at(-1) ?? "") || /\.ave-glass-tint\b/.test(preludes.at(-1) ?? "");
+/** For each line, the innermost rule prelude open at each column. */
+function preludesByLine(text) {
+  const lines = [[]];
+  const stack = [];
+  let mark = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "{") {
+      stack.push(text.slice(mark, i).trim());
+      mark = i + 1;
+    } else if (ch === "}") {
+      stack.pop();
+      mark = i + 1;
+    } else if (ch === ";") {
+      mark = i + 1;
+    }
+    if (ch === "\n") lines.push([]);
+    else lines.at(-1).push(stack.at(-1) ?? "");
+  }
+  return lines;
+}
 function blankDeclarations(text) {
-  return text.replace(/(^|[;{\s])(--[A-Za-z0-9-]+\s*:[^;{}]*;)/g, (_m, lead, declaration) => lead + declaration.replace(/[^\n]/g, " "));
+  const out = text.split("");
+  const stack = [];
+  let mark = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "{") {
+      stack.push(text.slice(mark, i).trim());
+      mark = i + 1;
+    } else if (ch === "}" || ch === ";") {
+      const declaration = text.slice(mark, ch === ";" ? i + 1 : i);
+      if (/^\s*--[A-Za-z0-9-]+\s*:/.test(declaration) && TOKEN_BLOCK(stack)) {
+        for (let j = mark; j < mark + declaration.length; j += 1) if (out[j] !== "\n") out[j] = " ";
+      }
+      if (ch === "}") stack.pop();
+      mark = i + 1;
+    }
+  }
+  return out.join("");
+}
+// Script comments are prose, not uses: blank them, keeping strings (a `//` inside a URL string stays) and line numbers.
+function stripScriptComments(text) {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    const next = text[i + 1];
+    if (c === "/" && (next === "/" || next === "*")) {
+      const end = next === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2);
+      const stop = end === -1 ? text.length : next === "/" ? end : end + 2;
+      out += text.slice(i, stop).replace(/[^\n]/g, " ");
+      i = stop;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && !(c !== "`" && text[j] === "\n")) j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+// A test id is a name, not a class: the string literal right after `data-testid=`, `testId:`/`testid:` or
+// `getByTestId(`, and every value in the shared test-id table.
+const TEST_ID_FILE = "src/shared/test-ids.ts";
+const TEST_ID_LITERAL = /(?:data-testid\s*=\s*\{?\s*|\btest[iI]d\s*[:=]\s*\{?\s*|ByTestId\(\s*)(["'`])[^"'`\n]*\1/g;
+function blankTestIds(line) {
+  return line.replace(TEST_ID_LITERAL, (m) => m.replace(/(["'`])([^"'`\n]*)\1/, (_q, quote, body) => quote + " ".repeat(body.length) + quote));
 }
 const pressVariant = (classToken) => classToken.split(":").slice(0, -1).includes("active");
 
@@ -198,9 +278,12 @@ for (const p of files) {
   const rel = toPosix(relative(root, p));
   const css = p.endsWith(".css");
   const raw = readFileSync(p, "utf8");
-  const uncommented = css ? stripCssComments(raw) : raw;
+  if (rel === TEST_ID_FILE) continue;
+  const uncommented = css ? stripCssComments(raw) : p.endsWith(".html") ? raw : stripScriptComments(raw);
   const text = rel === TOKEN_SOURCE ? blankDeclarations(uncommented) : uncommented;
-  text.split("\n").forEach((line, i) => {
+  const preludes = rel === TOKEN_SOURCE ? preludesByLine(uncommented) : [];
+  text.split("\n").forEach((rawLine, i) => {
+    const line = css ? rawLine : blankTestIds(rawLine);
     const at = `${rel}:${i + 1}`;
     for (const m of line.matchAll(RAW_SHADOW)) {
       if (DEPTH_IN_VALUE.test(m[1])) violations.push(`${at}  raw box-shadow with a depth or signal token (use a shadow-(--depth-*) utility so the focus ring composes)`);
@@ -219,6 +302,9 @@ for (const p of files) {
         const roles = [...new Set(Object.values(ROLE_MAP[token] ?? {}))];
         violations.push(`${at}  ${m.text} outside its roles (${roles.length ? roles.join(", ") : "no file has this role yet"})`);
         continue;
+      }
+      if (rel === TOKEN_SOURCE && !PRESS_UTILITY[token]?.test(preludes[i]?.[m.index] ?? "")) {
+        violations.push(`${at}  ${m.text} in ${rel} is only the press-depth utility (\`.ave-press\`${token === "sink" ? " while held" : ""})`);
       }
       if (rel === PRESS_ONLY.file && token === PRESS_ONLY.token && !pressVariant(classTokenAt(line, m.index))) {
         violations.push(`${at}  ${m.text} in ${rel} is only the momentary press: use it under \`active:\``);

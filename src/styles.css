@@ -442,13 +442,15 @@
      ground); `:active` swaps in the front-loaded press-down timing. A release
      mid-press retargets from the current value, as transitions do. The five
      depth recipes share one layer layout, so the shadow interpolates rather
-     than cuts. Focus on a pressable must be an `outline`, never a box-shadow
-     ring, so the indicator never rides this transition. */
+     than cuts. The depth rides Tailwind's own shadow slot, so a ring utility
+     still composes with it; focus on a pressable is an `outline` all the same,
+     so the indicator never rides this transition. */
   .ave-press {
     --plate-top: hsl(var(--raise-top));
     --plate-bottom: hsl(var(--raise-bottom));
+    --tw-shadow: var(--depth-raise);
     background-image: linear-gradient(to bottom, var(--plate-top), var(--plate-bottom));
-    box-shadow: var(--depth-raise);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
     transition-property: box-shadow, --plate-top, --plate-bottom, transform;
     transition-duration: var(--motion-base);
     transition-timing-function: var(--motion-ease-standard), var(--motion-ease-standard), var(--motion-ease-standard), var(--motion-ease-spring);
@@ -456,7 +458,7 @@
   .ave-press:active:not(:disabled, [aria-disabled="true"]) {
     --plate-top: hsl(var(--sink));
     --plate-bottom: hsl(var(--sink));
-    box-shadow: var(--depth-sink);
+    --tw-shadow: var(--depth-sink);
     transform: translateY(0.5px);
     transition-duration: var(--motion-fast);
     transition-timing-function: var(--motion-ease-out);
@@ -466,12 +468,12 @@
     --plate-top: transparent;
     --plate-bottom: transparent;
     /* The depth recipes' five-layer layout, every slot empty, so hover interpolates into the raise. */
-    box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent, 0 0 0 0 transparent, inset 0 0 0 0 transparent, inset 0 0 0 0 transparent;
+    --tw-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent, 0 0 0 0 transparent, inset 0 0 0 0 transparent, inset 0 0 0 0 transparent;
   }
   .ave-press-ghost:hover {
     --plate-top: hsl(var(--raise-top));
     --plate-bottom: hsl(var(--raise-bottom));
-    box-shadow: var(--depth-raise);
+    --tw-shadow: var(--depth-raise);
   }
 
   /* Arrival ring for a settings deep link. Scrolling the section into view and
