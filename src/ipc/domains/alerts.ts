@@ -1,6 +1,6 @@
 // Renderer calls may answer or dismiss staged alerts but cannot raise plugin alerts.
 import { ipcMain } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { ALERTS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import type { AlertCard, AlertCardClosedReason, AlertKindRow, SetAlertKindResult, SetAlertOsNotificationsResult } from "../../shared/alerts-types.js";
@@ -18,56 +18,38 @@ export function registerAlertsHandlers(deps: IpcDeps, marketplace: () => Promise
   const predecessors = new AlertPredecessorAccess(deps, marketplace);
 
   ipcMain.handle(ALERTS.removePredecessor, (e, kindKey: unknown, ...extra: unknown[]) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ALERTS.removePredecessor);
-      return { ...UNAUTHORIZED_FRAME, ok: false };
-    }
+    if (!admitHostRendererSender(e, ALERTS.removePredecessor)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (extra.length > 0) return { ok: false, error: "invalid-arguments" };
     return predecessors.remove(kindKey);
   });
 
   ipcMain.handle(ALERTS.listKinds, async (e): Promise<AlertKindRow[] | typeof UNAUTHORIZED_FRAME> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ALERTS.listKinds);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ALERTS.listKinds)) return UNAUTHORIZED_FRAME;
     return predecessors.present(await alertsService?.listKinds() ?? []);
   });
 
   ipcMain.handle(ALERTS.setKind, async (e, kindKey: unknown, patch: unknown): Promise<SetAlertKindResult> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ALERTS.setKind);
-      return { ...UNAUTHORIZED_FRAME, ok: false };
-    }
+    if (!admitHostRendererSender(e, ALERTS.setKind)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (!alertsService) return { ok: false, error: "no-alerts-service" };
     const result = await alertsService.setKind(kindKey, patch);
     return "error" in result ? result : (await predecessors.present([result]))[0]!;
   });
 
   ipcMain.handle(ALERTS.setOsNotificationsEnabled, async (e, enabled: unknown): Promise<SetAlertOsNotificationsResult> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ALERTS.setOsNotificationsEnabled);
-      return { ...UNAUTHORIZED_FRAME, ok: false };
-    }
+    if (!admitHostRendererSender(e, ALERTS.setOsNotificationsEnabled)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (!alertsService) return { ok: false, error: "no-alerts-service" };
     return alertsService.setOsNotificationsEnabled(enabled);
   });
 
   ipcMain.handle(ALERTS.cardClosed, (e, alertId: unknown, reason: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ALERTS.cardClosed);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ALERTS.cardClosed)) return UNAUTHORIZED_FRAME;
     if (typeof alertId !== "string" || !isClosedReason(reason)) return { ok: false, error: "invalid-arguments" };
     if (!alertsService) return { ok: false, error: "no-alerts-service" };
     return { ok: alertsService.cardClosed(alertId, reason) };
   });
 
   ipcMain.handle(ALERTS.listOpen, (e): AlertCard[] | typeof UNAUTHORIZED_FRAME => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(ALERTS.listOpen);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, ALERTS.listOpen)) return UNAUTHORIZED_FRAME;
     const cards = alertsService?.listOpen() ?? [];
     // Ensure the Suggestions conversation exists before returning cards addressed to it.
     if (cards.length > 0) ensureSuggestionsSession(deps.memoryManager);

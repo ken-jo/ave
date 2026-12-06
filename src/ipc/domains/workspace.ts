@@ -6,7 +6,7 @@ import { t } from "../../i18n/index.js";
 import { promises as fs, type Dirent } from "node:fs";
 import { isAbsolute as isAbsolutePath, dirname, join, resolve as resolvePath } from "node:path";
 import { randomBytes } from "node:crypto";
-import { validateHostRendererSender, auditUnauthorized } from "../gated.js";
+import { auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { createLogger } from "../../lib/logger.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
@@ -910,10 +910,7 @@ export function registerWorkspaceHandlers(
   }
 
   ipcMain.handle(CHANNELS.workspace.listRoots, async (e): Promise<WorkspaceListRootsResult> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.workspace.listRoots);
-      return { ok: false, error: "unauthorized" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.workspace.listRoots)) return { ok: false, error: "unauthorized" };
     const reconciliation = await reconcileWorkspaceRoots({
       source: "list-roots",
       permissionManager: deps.conversationLoop?.permissionManager,
@@ -960,10 +957,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.pickRoot,
     async (e, opts?: { ackToken?: string }): Promise<WorkspacePickRootResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.pickRoot);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.pickRoot)) return { ok: false, error: "unauthorized" };
       // Consume the acknowledgment token before validation and persist only its main-owned bound path.
       const ackToken =
         typeof opts?.ackToken === "string" && opts.ackToken.length > 0 ? opts.ackToken : null;
@@ -1021,10 +1015,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.listDir,
     async (e, rawPath: string): Promise<WorkspaceListDirResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.listDir);
-        return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.listDir)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "not-a-dir", message: "path must be a non-empty string" };
       }
@@ -1141,10 +1132,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.searchFiles,
     async (e, rawQuery: unknown, rawOptions?: unknown): Promise<WorkspaceSearchFilesResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.searchFiles);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.searchFiles)) return { ok: false, error: "unauthorized" };
       if (typeof rawQuery !== "string" || rawQuery.length > WORKSPACE_FILE_QUERY_MAX_CHARS) {
         return { ok: false, error: "invalid-query" };
       }
@@ -1219,10 +1207,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.previewRemoveRoot,
     async (e, rawPath: unknown): Promise<WorkspacePreviewRemoveRootResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.previewRemoveRoot);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.previewRemoveRoot)) return { ok: false, error: "unauthorized" };
       if (typeof rawPath !== "string" || rawPath.length === 0) return { ok: false, error: "invalid-path" };
       const target = withLocalityDecision(() => {
         const canonicalRoot = (value: string) => canonicalizePathForMatch(resolvePath(value));
@@ -1289,10 +1274,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.removeRoot,
     async (e, rawPath: string): Promise<WorkspaceRemoveRootResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.removeRoot);
-        return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.removeRoot)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "invalid-path", message: "path must be a non-empty string" };
       }
@@ -1520,10 +1502,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.reveal,
     async (e, rawPath: string): Promise<WorkspaceRevealResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.reveal);
-        return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.reveal)) return { ok: false, error: "unauthorized", message: "sender frame not authorized" };
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "not-found", message: "path must be a non-empty string" };
       }
@@ -1548,10 +1527,7 @@ export function registerWorkspaceHandlers(
   ipcMain.handle(
     CHANNELS.workspace.dropPrepare,
     async (e, rawPath: string): Promise<WorkspaceDropPrepareResult> => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.workspace.dropPrepare);
-        return { ok: false, error: "unauthorized" };
-      }
+      if (!admitHostRendererSender(e, CHANNELS.workspace.dropPrepare)) return { ok: false, error: "unauthorized" };
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { ok: false, error: "invalid-path" };
       }

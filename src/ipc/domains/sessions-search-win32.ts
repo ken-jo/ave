@@ -4,8 +4,8 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
 import { commitUnderAdmission } from "../../shared/admission-commit.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
-import type { MemoryMapScopeResolver } from "./memory-map.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import type { MemoryMapScopeResolver } from "./memory-map-entry.js";
 
 export function createWindowsSessionsSearchHandler(sessions: SessionRepository, parseMemoryProjectOptions: MemoryMapScopeResolver) {
   return async (e: IpcMainInvokeEvent, query: string, opts?: unknown) => {
@@ -14,7 +14,7 @@ export function createWindowsSessionsSearchHandler(sessions: SessionRepository, 
     if (!(sessions instanceof WindowsSessionRepository)) return [];
     let assertReply: (() => void) | undefined;
     const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; });
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.memory.sessionsSearch); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.memory.sessionsSearch)) return UNAUTHORIZED_FRAME;
     const latest = parseMemoryProjectOptions(opts);
     if (!latest.ok || !isDeepStrictEqual(latest.options, project.options) || !assertReply) return [];
     try { return commitUnderAdmission(assertReply, () => matches); } catch { return []; }

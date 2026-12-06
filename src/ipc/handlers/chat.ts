@@ -16,6 +16,7 @@ import { PERSONA_PROMPT_ID_ALLOWLIST } from "../../main/persona-prompt-store.js"
 import { redactForLLM } from "../../audit/dlp-filter.js";
 import type { GenericMessage, UserContentPart } from "../../engine/llm/types.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
+import type { LiveChatHistory, RestoredSubAgentRow, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { TurnResult } from "../../engine/conversation-loop.js";
 import type { ParentMailboxEntry } from "../../engine/subagent-message-mailbox.js";
 import { wrapChildReportForParentJudgment } from "../../engine/a2a-subagent-message-codec.js";
@@ -915,9 +916,9 @@ function sideChatRows(
 }
 
 // Read child sessions through the runner's namespace; the main session directory holds none.
-function restoredSubAgentRows(deps: IpcDeps, originSessionId: string) {
+function restoredSubAgentRows(deps: IpcDeps, originSessionId: string): RestoredSubAgentRow[] {
   const runner = deps.getSubAgentRunner?.() as
-    | { listPersistedSpawnsForOrigin?: (id: string) => Array<{ modifiedAt: Date }> }
+    | { listPersistedSpawnsForOrigin?: (id: string) => Array<Omit<RestoredSubAgentRow, "modifiedAt"> & { modifiedAt: Date }> }
     | undefined;
   if (typeof runner?.listPersistedSpawnsForOrigin !== "function") return [];
   return runner
@@ -925,7 +926,7 @@ function restoredSubAgentRows(deps: IpcDeps, originSessionId: string) {
     .map((entry) => ({ ...entry, modifiedAt: entry.modifiedAt.toISOString() }));
 }
 
-export function handleChatGetHistory(deps: IpcDeps) {
+export function handleChatGetHistory(deps: IpcDeps): LiveChatHistory {
   const { conversationLoop, memoryManager } = deps;
   const messages = conversationLoop.getHistory().getMessages() as GenericMessage[];
   const currentListEntry = memoryManager.sessions
@@ -948,7 +949,7 @@ export function handleChatGetHistory(deps: IpcDeps) {
 }
 
 // Session-history previews may read non-active sessions without switching them; missing sessions return the stable empty shape.
-export function handleChatSessionHistory(deps: IpcDeps, sessionId: string) {
+export function handleChatSessionHistory(deps: IpcDeps, sessionId: string): SavedChatHistory {
   const { memoryManager } = deps;
   if (!isValidSessionId(sessionId)) {
     return { ok: false, messages: [] };

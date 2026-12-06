@@ -4,7 +4,7 @@ import { logPermissionEvent } from "../../lib/permission-log.js";
 import { ipcMain } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import type { AppRelaunchError, AppRelaunchResult } from "../../shared/app-relaunch.js";
@@ -52,10 +52,7 @@ export function registerAppHandlers(deps: IpcDeps): void {
     }
   });
   ipcMain.handle(CHANNELS.app.info, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.app.info);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.app.info)) return UNAUTHORIZED_FRAME;
     const { app } = await import("electron");
     return {
       version: getAveAppVersion(),

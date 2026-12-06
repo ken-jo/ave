@@ -19,7 +19,7 @@ import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from 
 import { commitContentProjections, type ContentProjectionCommit, type PreparedContentProjection } from "../../marketplace/content/projection-turn.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
@@ -429,10 +429,7 @@ export function registerMarketplaceContentHandlers(
   });
 
   ipcMain.handle(CHANNELS.marketplaceContent.installed, async (event): Promise<InstalledContentResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.marketplaceContent.installed);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.marketplaceContent.installed)) return UNAUTHORIZED_FRAME;
     const runtime = await loaded();
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");

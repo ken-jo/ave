@@ -6,7 +6,7 @@ import {
   parseTailnetObserverConfigView,
   parseTailnetObserverSnapshot,
 } from "../../shared/tailnet-observer-config.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { isRecord } from "../../shared/is-record.js";
 
@@ -36,10 +36,7 @@ export function registerTailnetObserverHandlers(deps: IpcDeps): void {
   const service = deps.tailnetObserverConfigService;
 
   ipcMain.handle(CHANNELS.tailnetObserver.snapshot, async (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetObserver.snapshot);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.snapshot)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     try {
       const snapshot = parseTailnetObserverSnapshot(await service.snapshot());
@@ -50,10 +47,7 @@ export function registerTailnetObserverHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.tailnetObserver.apply, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetObserver.apply);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.apply)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     const config = isRecord(payload) ? parseTailnetObserverConfigView(payload.config) : null;
@@ -68,10 +62,7 @@ export function registerTailnetObserverHandlers(deps: IpcDeps): void {
 
   // Derive executable and port from host probes; renderer targets must never publish arbitrary listeners.
   ipcMain.handle(CHANNELS.tailnetObserver.configureServe, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetObserver.configureServe);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.configureServe)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     try {
@@ -83,10 +74,7 @@ export function registerTailnetObserverHandlers(deps: IpcDeps): void {
 
   // Quick setup requires both apply and command authority and derives all configuration in the host.
   ipcMain.handle(CHANNELS.tailnetObserver.guidedSetup, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetObserver.guidedSetup);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.guidedSetup)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     try {
@@ -98,10 +86,7 @@ export function registerTailnetObserverHandlers(deps: IpcDeps): void {
 
   // Accept only the boolean choice; derive own-account identity from the desktop probe.
   ipcMain.handle(CHANNELS.tailnetObserver.setOwnDeviceAdmission, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.tailnetObserver.setOwnDeviceAdmission);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.tailnetObserver.setOwnDeviceAdmission)) return UNAUTHORIZED_FRAME;
     if (!service) return DISABLED;
     if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
     if (!isRecord(payload) || typeof payload.enabled !== "boolean") return INPUT_INVALID;

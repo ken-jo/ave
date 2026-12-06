@@ -3,7 +3,7 @@ import { workBoardProjectAllows } from "../work-board-project-scope.js";
 // (boot/steps/work-approvals-wiring.ts). Every action (accept or dismiss a proposal,
 // open or acknowledge a routine) stays on that source's own channel; this domain only lists and signals.
 import { ipcMain } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { WORK_APPROVALS } from "../../shared/ipc-channels.js";
 import { hasOnlyKeys } from "../../shared/is-record.js";
@@ -118,10 +118,7 @@ export function registerWorkApprovalsHandlers(deps: IpcDeps): void {
   const { workBoardStore, workBoardEngine, routinesStore } = deps;
 
   ipcMain.handle(WORK_APPROVALS.list, async (e, raw?: unknown): Promise<WorkApprovalListResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(WORK_APPROVALS.list);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, WORK_APPROVALS.list)) return UNAUTHORIZED_FRAME;
     const request = parseListRequest(raw);
     if (!request.ok) return { ok: false, error: "invalid-input" };
     let homeRoot: string | null = null;

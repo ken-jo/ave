@@ -5,7 +5,7 @@ import { ipcMain } from "electron";
 import { controlShellTask, listShellTasks } from "../../tools/shell-tools.js";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { sendToWebContents } from "../safe-send.js";
 import { mainWindowForContents, setSideChatOwnerContents } from "../../main/app-state.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
@@ -48,12 +48,12 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
       ? expectedSessionId : null;
   };
   ipcMain.handle(CHANNELS.sidechat.listShellTasks, (e, expectedSessionId: unknown, outputFor: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.listShellTasks); return []; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.listShellTasks)) return [];
     const sessionId = shellTaskSession(e.sender, expectedSessionId);
     return sessionId === null ? [] : listShellTasks(sessionId, shellTaskOutputTarget(outputFor));
   });
   ipcMain.handle(CHANNELS.sidechat.controlShellTask, (e, expectedSessionId: unknown, action: unknown, shellId?: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.controlShellTask); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.controlShellTask)) return UNAUTHORIZED_FRAME;
     if ((action !== "background" && action !== "stop") ||
         (shellId !== undefined && (typeof shellId !== "string" || shellId.length === 0 || shellId.length > 128))) return { ok: false, error: "invalid-shell-action" };
     const sessionId = shellTaskSession(e.sender, expectedSessionId);
@@ -64,10 +64,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.sidechat.getSubAgentTranscript, (e, payload: unknown): SubAgentTranscriptResult => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.sidechat.getSubAgentTranscript);
-      return { ok: false, error: "unauthorized-frame" };
-    }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.getSubAgentTranscript)) return { ok: false, error: "unauthorized-frame" };
     // Resolve the origin's current session holder on every read.
     const railLoop = deps.sideChatConversationLoop;
     if (!railLoop) return { ok: false, error: "side-chat-unavailable" };
@@ -102,27 +99,27 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   if (!sideChatConversationLoop || !paneChatLoops) {
     const unavailable = () => ({ ok: false as const, error: "side-chat-unavailable" });
     ipcMain.handle(CHANNELS.sidechat.send, (e) => {
-      if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.send); return UNAUTHORIZED_FRAME; }
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
     ipcMain.handle(CHANNELS.sidechat.new, (e) => {
-      if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.new); return UNAUTHORIZED_FRAME; }
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.new)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
     ipcMain.handle(CHANNELS.sidechat.load, (e) => {
-      if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.load); return UNAUTHORIZED_FRAME; }
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.load)) return UNAUTHORIZED_FRAME;
       return { ok: false as const, error: "side-chat-unavailable", messages: [] };
     });
     ipcMain.handle(CHANNELS.sidechat.abort, (e) => {
-      if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.abort); return UNAUTHORIZED_FRAME; }
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.abort)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
     ipcMain.handle(CHANNELS.sidechat.paneHistory, (e) => {
-      if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.paneHistory); return UNAUTHORIZED_FRAME; }
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.paneHistory)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
     ipcMain.handle(CHANNELS.sidechat.endPaneChat, (e) => {
-      if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.endPaneChat); return UNAUTHORIZED_FRAME; }
+      if (!admitHostRendererSender(e, CHANNELS.sidechat.endPaneChat)) return UNAUTHORIZED_FRAME;
       return unavailable();
     });
     return;
@@ -241,7 +238,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   };
 
   ipcMain.handle(CHANNELS.sidechat.send, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.send); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.send)) return UNAUTHORIZED_FRAME;
     const senderWindow = approvalOwnerWindow(e);
     if (!senderWindow) { auditUnauthorized(CHANNELS.sidechat.send); return UNAUTHORIZED_FRAME; }
     const p = (payload ?? {}) as { input?: unknown; attachments?: unknown; originSessionId?: unknown; sendRequestId?: unknown; surface?: unknown; sessionId?: unknown; inputOrigin?: unknown; userActivation?: unknown };
@@ -430,7 +427,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   };
 
   ipcMain.handle(CHANNELS.sidechat.paneHistory, (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.paneHistory); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.paneHistory)) return UNAUTHORIZED_FRAME;
     const tabId = paneTabId(payload);
     const senderWindow = mainWindowForContents(e.sender);
     if (tabId === undefined || !senderWindow) return { ok: false as const, error: "invalid-surface" };
@@ -447,7 +444,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.sidechat.endPaneChat, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.endPaneChat); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.endPaneChat)) return UNAUTHORIZED_FRAME;
     const tabId = paneTabId(payload);
     const reason = payload && typeof payload === "object" ? (payload as Record<string, unknown>).reason : undefined;
     const senderWindow = approvalOwnerWindow(e);
@@ -485,7 +482,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.sidechat.new, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.new); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.new)) return UNAUTHORIZED_FRAME;
     const senderWindow = approvalOwnerWindow(e);
     if (!senderWindow) { auditUnauthorized(CHANNELS.sidechat.new); return UNAUTHORIZED_FRAME; }
     if (railLoop.isSessionTransitioning()) return { ok: false as const, error: "streaming-active" };
@@ -498,7 +495,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.sidechat.load, async (e, sessionId: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.load); return { ok: false as const, error: "unauthorized-frame", messages: [] }; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.load)) return { ok: false as const, error: "unauthorized-frame", messages: [] };
     const senderWindow = approvalOwnerWindow(e);
     if (!senderWindow) { auditUnauthorized(CHANNELS.sidechat.load); return { ...UNAUTHORIZED_FRAME, messages: [] }; }
     if (!isValidSessionId(sessionId)) {
@@ -524,7 +521,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.sidechat.abort, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.sidechat.abort); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.sidechat.abort)) return UNAUTHORIZED_FRAME;
     const sendRequestId = payload && typeof payload === "object" && !Array.isArray(payload)
       ? (payload as Record<string, unknown>).sendRequestId
       : undefined;

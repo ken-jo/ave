@@ -37,6 +37,15 @@ export function hasNonWhitespaceControlChars(value: string): boolean {
   return NON_WHITESPACE_CONTROL_CHAR_RE.test(value);
 }
 
+/** Non-blank prose of at most maxChars with no non-whitespace control characters. */
+export function isBoundedSafeText(value: unknown, maxChars: number): value is string {
+  return typeof value === "string"
+    && value.length > 0
+    && value.length <= maxChars
+    && value.trim().length > 0
+    && !hasNonWhitespaceControlChars(value);
+}
+
 /** Return empty for non-string or all-invisible input so callers can show a visible fallback. */
 export function displaySafeLabel(value: unknown, maxChars: number): string {
   if (typeof value !== "string") return "";

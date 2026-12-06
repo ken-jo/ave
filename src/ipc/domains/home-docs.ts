@@ -1,7 +1,7 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 // Expose pending packaged-document updates as explicit keep, apply, or merge actions.
 import { ipcMain } from "electron";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
   discardAveHomeDocUpgradeMarker,
@@ -50,10 +50,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   const keepLatest = (): boolean => settingsService.get("homeDocs").keepLatest;
 
   ipcMain.handle(CHANNELS.homeDocs.upgradeMarkersList, (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.upgradeMarkersList);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.upgradeMarkersList)) return UNAUTHORIZED_FRAME;
     // Re-scan markers on each request; the user may have resolved offers since boot.
     const status: HomeDocsStatus = {
       agentsDisplayPath: displayPath(AGENTS_DOC_NAME),
@@ -71,10 +68,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.markerRead, (event, markerPath: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.markerRead);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.markerRead)) return UNAUTHORIZED_FRAME;
     if (typeof markerPath !== "string") {
       return { ok: false, error: "invalid-marker-path" } as const;
     }
@@ -88,10 +82,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.packagedApply, async (event, markerPath: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.packagedApply);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.packagedApply)) return UNAUTHORIZED_FRAME;
     if (typeof markerPath !== "string") {
       return { ok: false, error: "invalid-marker-path" } as const;
     }
@@ -127,10 +118,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.markerKeepMine, (event, markerPath: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.markerKeepMine);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.markerKeepMine)) return UNAUTHORIZED_FRAME;
     if (typeof markerPath !== "string") {
       return { ok: false, error: "invalid-marker-path" } as const;
     }
@@ -141,18 +129,12 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.customGet, (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.customGet);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.customGet)) return UNAUTHORIZED_FRAME;
     return memoryManager.getAgentsCustomMd();
   });
 
   ipcMain.handle(CHANNELS.homeDocs.customUpdate, async (event, content: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.customUpdate);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.customUpdate)) return UNAUTHORIZED_FRAME;
     if (typeof content !== "string") {
       return { ok: false, error: "invalid-content" } as const;
     }
@@ -161,10 +143,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.mergeRun, async (event, markerPath: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.mergeRun);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.mergeRun)) return UNAUTHORIZED_FRAME;
     const mergeService = deps.agentsDocMergeService;
     if (!mergeService) return { ok: false, error: "agents-doc-merge-unavailable" } as const;
     if (markerPath !== undefined && typeof markerPath !== "string") {
@@ -205,10 +184,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.mergeApply, async (event, expectedContent: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.mergeApply);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.mergeApply)) return UNAUTHORIZED_FRAME;
     const mergeService = deps.agentsDocMergeService;
     if (!mergeService) return { ok: false, error: "agents-doc-merge-unavailable" } as const;
     if (typeof expectedContent !== "string") {
@@ -229,10 +205,7 @@ export function registerHomeDocsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CHANNELS.homeDocs.mergeDiscard, (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.homeDocs.mergeDiscard);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.homeDocs.mergeDiscard)) return UNAUTHORIZED_FRAME;
     deps.agentsDocMergeService?.discardMerged();
     return { ok: true } as const;
   });

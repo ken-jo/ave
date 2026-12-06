@@ -45,6 +45,7 @@ import {
   validateHostRendererSender,
   UNAUTHORIZED_FRAME,
   auditUnauthorized,
+  admitHostRendererSender,
 } from "../gated.js";
 import { buildApprovalScopeOptions } from "../../permissions/approval-scope-options.js";
 import type { ApprovalRequestFacts } from "../../permissions/reviewer/approval-sentence-selector.js";
@@ -334,7 +335,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.getMode, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.getMode); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.getMode)) return UNAUTHORIZED_FRAME;
     return handleGetMode(deps);
   });
 
@@ -428,7 +429,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.windowsExtensionTrustRevoke, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.windowsExtensionTrustRevoke); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.windowsExtensionTrustRevoke)) return UNAUTHORIZED_FRAME;
     const intent = requireUserKeyboardIntent(payloadRecord(payload).intent);
     if (!intent.ok) return intent;
     if (process.platform !== "win32") return { ok: false, error: "windows-extension-trust-unavailable" };
@@ -443,7 +444,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // read-only, sender-frame-guarded; the shell egress grants that outlive a call (conversation, terminal tab, workspace, always), for Settings → Permissions → Network.
   ipcMain.handle(PERMISSIONS.egressGrantsList, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.egressGrantsList); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.egressGrantsList)) return UNAUTHORIZED_FRAME;
     const { listEgressGrants } = await import("../../permissions/egress-runtime.js");
     try {
       return { ok: true as const, grants: await listEgressGrants() };
@@ -454,7 +455,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // MUTATING (sender-frame-guarded + user-keyboard intent): revoke one shell egress grant. The payload names it exactly; anything else is refused.
   ipcMain.handle(PERMISSIONS.egressGrantRevoke, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.egressGrantRevoke); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.egressGrantRevoke)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -516,14 +517,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   };
 
   ipcMain.handle(PERMISSIONS.watchedQuarantineList, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.watchedQuarantineList); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.watchedQuarantineList)) return UNAUTHORIZED_FRAME;
     const { listWatchedQuarantine } = await import("../../permissions/windows-watched-rows.js");
     try { return { ok: true as const, entries: listWatchedQuarantine() }; }
     catch (error) { return { ok: false as const, error: "watched-quarantine-unreadable", message: errorMessage(error) }; }
   });
 
   ipcMain.handle(PERMISSIONS.watchedQuarantineRestore, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.watchedQuarantineRestore); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.watchedQuarantineRestore)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -542,7 +543,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.upstreamProxyGet, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.upstreamProxyGet); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.upstreamProxyGet)) return UNAUTHORIZED_FRAME;
     return upstreamProxyView();
   });
 
@@ -627,7 +628,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.homeTrustReview, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.homeTrustReview); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustReview)) return UNAUTHORIZED_FRAME;
     const review = getAveHomeTrustReview();
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
@@ -636,7 +637,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.homeTrustApprove, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.homeTrustApprove); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustApprove)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -652,7 +653,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.homeTrustRemove, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.homeTrustRemove); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustRemove)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -701,7 +702,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.setMode, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.setMode); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.setMode)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -713,20 +714,20 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.listRules, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.listRules); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.listRules)) return UNAUTHORIZED_FRAME;
     const pm = conversationLoop.permissionManager;
     if (!pm) return [];
     return pm.listPersistedRules();
   });
 
   ipcMain.handle(PERMISSIONS.listScopedRules, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.listScopedRules); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.listScopedRules)) return UNAUTHORIZED_FRAME;
     const pm = conversationLoop.permissionManager;
     return pm ? pm.listScopedRules() : { rules: [], errors: [] };
   });
 
   ipcMain.handle(PERMISSIONS.removeScopedRule, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.removeScopedRule); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.removeScopedRule)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -749,7 +750,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.addRule, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.addRule); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.addRule)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -790,7 +791,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.removeRule, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.removeRule); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.removeRule)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -936,7 +937,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.policyGet, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.policyGet); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.policyGet)) return UNAUTHORIZED_FRAME;
     const policy = await loadPolicy();
     // `editable` is host-derived, never re-derived in the renderer: it is the same predicate that decides whether `savePolicy` will accept a write.
     return { ...policy, editable: isPolicyUserEditable(policy) };
@@ -945,10 +946,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     PERMISSIONS.dirDispatch,
     async (e, args: { rawArgs: string }) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(PERMISSIONS.dirDispatch);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, PERMISSIONS.dirDispatch)) return UNAUTHORIZED_FRAME;
       const { parsePermissionDirCommand, dispatchPermissionDirCommand } =
         await import("../../permissions/permission-slash.js");
       const parsed = parsePermissionDirCommand(args?.rawArgs ?? "");
@@ -980,10 +978,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   ipcMain.handle(
     PERMISSIONS.reviewerDispatch,
     async (e, args: { rawArgs: string }) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(PERMISSIONS.reviewerDispatch);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, PERMISSIONS.reviewerDispatch)) return UNAUTHORIZED_FRAME;
       const { parsePermissionReviewerCommand, dispatchPermissionReviewerCommandWithRewire } =
         await import("../../permissions/permission-slash.js");
       const parsed = parsePermissionReviewerCommand(args?.rawArgs ?? "");
@@ -1013,19 +1008,13 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // Denial history is host-only display data; reruns require a fresh user gesture and executor admission.
   ipcMain.handle(PERMISSIONS.recentlyDeniedList, async (event) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(PERMISSIONS.recentlyDeniedList);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, PERMISSIONS.recentlyDeniedList)) return UNAUTHORIZED_FRAME;
     const entries = await conversationLoop.permissionManager?.getRecentlyDenied()?.list() ?? [];
     return { ok: true, entries };
   });
 
   ipcMain.handle(PERMISSIONS.recentlyDeniedRerun, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(PERMISSIONS.recentlyDeniedRerun);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, PERMISSIONS.recentlyDeniedRerun)) return UNAUTHORIZED_FRAME;
     if (!isNativeApprovalFrame(event)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
@@ -1041,10 +1030,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.hookTrustList, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(PERMISSIONS.hookTrustList);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, PERMISSIONS.hookTrustList)) return UNAUTHORIZED_FRAME;
     const state = deps.scriptHookManager
       ? (await import("../../hooks/hook-source-controller.js")).listRuntimeHookTrustState(deps.scriptHookManager,
         conversationLoop.getSessionProjectRoot?.() ?? undefined)
@@ -1093,7 +1079,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
 
   ipcMain.handle(PERMISSIONS.policySet, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.policySet); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.policySet)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     const intent = requireUserKeyboardIntent(body.intent);
     if (!intent.ok) return intent;
@@ -1347,7 +1333,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.userApprovalRevoke, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.userApprovalRevoke); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.userApprovalRevoke)) return UNAUTHORIZED_FRAME;
     // revoke is destructive (forces re-approval). Gate on user-keyboard intent for parity with peer mutating handlers. Payload contract: object `{ key, intent
     // }`. The preload bridge auto-injects `intent`; untrusted callers that submit a raw string key will fail the `payloadRecord` narrow and return `invalid-key`.
     const body = payloadRecord(payload);
@@ -1368,7 +1354,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   ipcMain.handle(PERMISSIONS.userApprovalList, async (e, payload?: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(PERMISSIONS.userApprovalList); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, PERMISSIONS.userApprovalList)) return UNAUTHORIZED_FRAME;
     if (payloadRecord(payload).scope === "session") return listSessionApprovals();
     return listApprovals();
   });

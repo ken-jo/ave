@@ -1091,6 +1091,21 @@ describe("ave:chat:* across several main windows", () => {
     expect(resolveChatGroupLoop).not.toHaveBeenCalled();
   });
 
+  it("answers a foreign-origin history read with the refusal and no history data", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const appState = await import("../../../main/app-state.js");
+    const primary = fakeMainWindow(1);
+    appState.registerMainWindow(primary.window as never, "primary");
+    await registerWithGroups(primary.window);
+    const owner = primary.window.webContents;
+    const reply = handlers.get(CHANNELS.chat.getHistory)?.({ sender: owner, senderFrame: { url: "https://evil.example/" } }, MAIN_CHAT_GROUP_ID);
+    expect(reply).toEqual({ ok: false, error: "unauthorized-frame" });
+    expect(reply).not.toHaveProperty("messages");
+    expect(reply).not.toHaveProperty("sessionId");
+    expect(capture.events).toEqual([{ event: "ipc_sender_refused", channel: CHANNELS.chat.getHistory }]);
+  });
+
   it.each(["subframe", "unregistered window"] as const)("refuses %s group reads and mutations before they can assign approval ownership", async (kind) => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
@@ -1107,7 +1122,7 @@ describe("ave:chat:* across several main windows", () => {
     const registration = vi.spyOn(await import("../../../permissions/approval-surface-registry.js"), "updateApprovalSurface");
     try {
       expect(await handlers.get(CHANNELS.chat.hasProvider)!(invalid, "new-group")).toBe(false);
-      expect(handlers.get(CHANNELS.chat.getHistory)!(invalid, "new-group")).toEqual([]);
+      expect(handlers.get(CHANNELS.chat.getHistory)!(invalid, "new-group")).toEqual({ ok: false, error: "unauthorized-frame" });
       await expect(handlers.get(CHANNELS.chat.new)!(invalid, undefined, MAIN_CHAT_GROUP_ID)).rejects.toThrow("unauthorized-frame");
       await expect(handlers.get(CHANNELS.chat.sessionResume)!(invalid, main.getSessionId(), MAIN_CHAT_GROUP_ID)).rejects.toThrow("unauthorized-frame");
       await expect(handlers.get(CHANNELS.chat.groupRelease)!(invalid, MAIN_CHAT_GROUP_ID)).resolves.toEqual({ ok: false, error: "unauthorized-frame" });

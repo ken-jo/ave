@@ -201,16 +201,11 @@ export interface ConversationDeps {
   ) => LLMProvider | null;
 }
 
-/** Each routine owns history and prompt state while sharing normal approval and pre-tool gates. */
-export type RoutineConversationLoopDeps = Pick<
-  ConversationDeps,
+export type CommonConversationServices = Pick<ConversationDeps,
   | "settingsService"
-  | "systemPromptBuilder"
   | "toolRegistry"
-  | "memoryManager"
   | "memoryReviewer"
   | "permissionManager"
-  | "skillMemory"
   | "approvalGate"
   | "hookRunner"
   | "scriptHookManager"
@@ -220,13 +215,43 @@ export type RoutineConversationLoopDeps = Pick<
   | "pluginOperationIdentityProvider"
   | "llmFetch"
   | "networkFetch"
-  | "tracer"
-  | "isDefaultProjectRoot"
-  | "getDefaultProject"
-  | "authorizeProject"
   | "subscriptionProviderFactory"
   | "broadcastPermissionConfigChanged"
   | "approvalSurface"
+  | "tracer"
+>;
+
+function projectCommonConversationServices(deps: CommonConversationServices): CommonConversationServices {
+  return {
+    settingsService: deps.settingsService,
+    toolRegistry: deps.toolRegistry,
+    memoryReviewer: deps.memoryReviewer,
+    permissionManager: deps.permissionManager,
+    approvalGate: deps.approvalGate,
+    hookRunner: deps.hookRunner,
+    scriptHookManager: deps.scriptHookManager,
+    bashAstValidator: deps.bashAstValidator,
+    pluginRuntime: deps.pluginRuntime,
+    pluginOperationGrants: deps.pluginOperationGrants,
+    pluginOperationIdentityProvider: deps.pluginOperationIdentityProvider,
+    llmFetch: deps.llmFetch,
+    networkFetch: deps.networkFetch,
+    subscriptionProviderFactory: deps.subscriptionProviderFactory,
+    broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
+    approvalSurface: deps.approvalSurface,
+    ...(deps.tracer ? { tracer: deps.tracer } : {}),
+  };
+}
+
+/** Each routine owns history and prompt state while sharing normal approval and pre-tool gates. */
+export type RoutineConversationLoopDeps = CommonConversationServices & Pick<
+  ConversationDeps,
+  | "systemPromptBuilder"
+  | "memoryManager"
+  | "skillMemory"
+  | "isDefaultProjectRoot"
+  | "getDefaultProject"
+  | "authorizeProject"
   | "sessionHeldElsewhere"
 >;
 
@@ -250,30 +275,14 @@ export function createRoutineConversationLoop(
   });
   routineSystemPromptBuilder.setRoutineMode(true);
   return new ConversationLoop({
-    settingsService: deps.settingsService,
+    ...projectCommonConversationServices(deps),
     systemPromptBuilder: routineSystemPromptBuilder,
-    toolRegistry: deps.toolRegistry,
     memoryManager: deps.memoryManager,
-    memoryReviewer: deps.memoryReviewer,
-    permissionManager: deps.permissionManager,
-    approvalGate: deps.approvalGate,
-    hookRunner: deps.hookRunner,
-    scriptHookManager: deps.scriptHookManager,
-    bashAstValidator: deps.bashAstValidator,
-    pluginRuntime: deps.pluginRuntime,
-    pluginOperationGrants: deps.pluginOperationGrants,
-    pluginOperationIdentityProvider: deps.pluginOperationIdentityProvider,
-    llmFetch: deps.llmFetch,
-    networkFetch: deps.networkFetch,
-    ...(deps.tracer ? { tracer: deps.tracer } : {}),
     isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
     getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
     authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,
     ...pluginScope,
     additionalDirectories: scope?.directories ?? [],
-    subscriptionProviderFactory: deps.subscriptionProviderFactory,
-    broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
-    approvalSurface: deps.approvalSurface,
     // Routine mode asks for a closing <summary> block: the result card reads it from the turn's return, history stores the answer without it.
     stripRoutineSummary: true,
     // A connected schedule loads its chat; that load is refused while another loop holds the chat.
@@ -285,27 +294,10 @@ export function createRoutineConversationLoop(
 }
 
 /** Side chat owns history, storage, and prompt state while sharing the main chat’s model and permission policy. */
-export type SideChatConversationLoopDeps = Pick<
+export type SideChatConversationLoopDeps = CommonConversationServices & Pick<
   ConversationDeps,
-  | "settingsService"
-  | "toolRegistry"
-  | "permissionManager"
-  | "approvalGate"
-  | "memoryReviewer"
-  | "hookRunner"
-  | "scriptHookManager"
-  | "bashAstValidator"
-  | "pluginRuntime"
-  | "pluginOperationGrants"
-  | "pluginOperationIdentityProvider"
-  | "llmFetch"
-  | "networkFetch"
-  | "tracer"
   | "rationaleCoordinatorFactory"
   | "closeRationaleSession"
-  | "subscriptionProviderFactory"
-  | "broadcastPermissionConfigChanged"
-  | "approvalSurface"
   | "sessionHeldElsewhere"
 > & {
   /** Isolated MemoryManager rooted at `~/.ave/side-chat/`. */
@@ -342,19 +334,9 @@ export function createSideChatConversationLoop(
     settingsService: deps.settingsService,
   });
   return new ConversationLoop({
-    settingsService: deps.settingsService,
+    ...projectCommonConversationServices(deps),
     systemPromptBuilder: sideChatSystemPromptBuilder,
-    toolRegistry: deps.toolRegistry,
     memoryManager: deps.sideChatMemoryManager,
-    memoryReviewer: deps.memoryReviewer,
-    permissionManager: deps.permissionManager,
-    approvalGate: deps.approvalGate,
-    hookRunner: deps.hookRunner,
-    scriptHookManager: deps.scriptHookManager,
-    bashAstValidator: deps.bashAstValidator,
-    pluginRuntime: deps.pluginRuntime,
-    pluginOperationGrants: deps.pluginOperationGrants,
-    pluginOperationIdentityProvider: deps.pluginOperationIdentityProvider,
     postTurnHookChain,
     ...(deps.rationaleCoordinatorFactory
       ? { rationaleCoordinatorFactory: deps.rationaleCoordinatorFactory }
@@ -362,12 +344,6 @@ export function createSideChatConversationLoop(
     ...(deps.closeRationaleSession
       ? { closeRationaleSession: deps.closeRationaleSession }
       : {}),
-    llmFetch: deps.llmFetch,
-    networkFetch: deps.networkFetch,
-    ...(deps.tracer ? { tracer: deps.tracer } : {}),
-    subscriptionProviderFactory: deps.subscriptionProviderFactory,
-    broadcastPermissionConfigChanged: deps.broadcastPermissionConfigChanged,
-    approvalSurface: deps.approvalSurface,
     isDefaultProjectRoot: deps.isDefaultProjectRoot ?? isDefaultWorkspaceRoot,
     getDefaultProject: deps.getDefaultProject ?? defaultWorkspaceProject,
     authorizeProject: deps.authorizeProject ?? authorizeWorkspaceProjectRoot,

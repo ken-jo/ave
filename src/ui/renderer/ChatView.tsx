@@ -3,6 +3,7 @@ import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
 import { chatSurface } from "./components/chat-surface.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import type { RewindMode } from "../../shared/code-rewind.js";
+import type { SessionKind } from "../../shared/session-lookup.js";
 import { RewindDialog } from "./dialogs/RewindDialog.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/react.js";
@@ -129,7 +130,7 @@ export interface ChatViewProps {
   onSelectPlugin: (viewKey: string) => void;
   /** Opens the deferred approval queue dialog from the footer approval count. */
   onOpenApprovalQueue?: () => void;
-  currentSessionKind?: "main" | "routine";
+  currentSessionKind?: SessionKind;
   currentSessionTitle?: string;
   onLoadSession?: (sessionId: string) => void | boolean | Promise<void | boolean>;
 

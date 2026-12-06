@@ -1,15 +1,14 @@
-import { lstat } from 'node:fs/promises';
-import { StoredMemoryGraphSchema } from '../../shared/memory-map-validation.js';
 import { retrieveMatches } from './retrieval.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { GraphSnapshot, MemoryMapProgress, MemoryMapFilters, RetrievalAnswer, EmbeddingNamespace, MemoryMapRecord } from '../../shared/memory-map.js';
 import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from '../storage/feature-namespace.js';
-import { catalogRevision, LOCAL_NAMESPACE, vectorKey, type VectorCache } from './graph.js';
+import { catalogRevision, describeProjection, LOCAL_NAMESPACE, vectorKey, type VectorCache } from './graph.js';
 import { runMemoryWorker, type MemoryWorkerRunner } from './worker-client.js';
 import type { MemoryMapCatalog, ReadMemoryMapCatalog } from './catalog.js';
 import { MemoryMapHostError } from './errors.js';
-import { MAX_INFERENCE_TASK_BYTES } from './inference-request.js';
+import { MAX_INFERENCE_TASK_BYTES, planLocalEmbeddingBatch } from './inference-request.js';
+import { readStoredGraph, readStoredVectorCache, validateStoredGraph } from './stored-graph.js';
 import { registerModelBuild } from './model-manager.js';
 export { MemoryMapHostError } from './errors.js';
 import type { ProviderEmbeddings } from './provider-embeddings.js';
@@ -50,41 +49,11 @@ export class MemoryMapHost {
   protected activate(catalog: MemoryMapCatalog): void {
     if (this.scopeId !== catalog.authorizationScopeId) { this.cancel(); this.snapshot = null; this.cache = {}; this.scopeId = catalog.authorizationScopeId; this.hydrated = false; }
   }
-  private async readSaved() {
-    const absent = { cache: {}, snapshot: null };
-    const raw = await this.namespace.readJson<unknown>('snapshot.json', absent);
-    if (raw === absent) {
-      try { await lstat(join(this.namespace.dir, 'snapshot.json')); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return absent; throw error; }
-      throw new Error('Stored memory graph is unreadable');
-    }
-    const parsed = StoredMemoryGraphSchema.safeParse(raw);
-    if (!parsed.success) throw new Error('Invalid stored memory graph');
-    return parsed.data;
-  }
-  private validateSnapshot(snapshot: GraphSnapshot, catalog: MemoryMapCatalog): void {
-    const records = new Map(catalog.records.map(record => [record.memoryId, record]));
-    const ids = new Set<string>();
-    if (snapshot.points.length !== records.size) throw new Error('Stored graph coverage differs from the catalog');
-    for (const point of snapshot.points) {
-      const record = records.get(point.memoryId);
-      if (!record || ids.has(point.memoryId) || record.contentRevision !== point.contentRevision) throw new Error('Stored graph memory identity is invalid');
-      ids.add(point.memoryId);
-      point.title = record.title; point.sourceKind = record.sourceKind; point.projectId = record.projectId; point.projectName = record.projectName;
-    }
-    const pairs = new Set<string>(); const degrees = new Map<string, number>();
-    for (const edge of snapshot.edges) {
-      const pair = JSON.stringify([edge.a, edge.b]);
-      if (!ids.has(edge.a) || !ids.has(edge.b) || edge.a >= edge.b || pairs.has(pair)) throw new Error('Stored graph edge identity is invalid');
-      pairs.add(pair);
-      for (const id of [edge.a, edge.b]) { const degree = (degrees.get(id) ?? 0) + 1; if (degree > 6) throw new Error('Stored graph degree exceeds its limit'); degrees.set(id, degree); }
-    }
-  }
   async get(readCatalog: ReadMemoryMapCatalog): Promise<GraphSnapshot | null> {
     const catalog = readCatalog(); this.activate(catalog);
     if (!this.hydrated) {
       const generation = this.generation;
-      const saved = await this.readSaved();
+      const saved = await readStoredGraph(this.namespace);
       if (generation !== this.generation) throw new MemoryMapHostError('request-stale');
       this.hydrated = true;
       if (saved.snapshot) { this.snapshot = saved.snapshot; this.cache = saved.cache; }
@@ -94,7 +63,7 @@ export class MemoryMapHost {
       await this.namespace.childDir('');
       await writeFileAtomicAtPathIf(join(this.namespace.dir, 'snapshot.json'), JSON.stringify({ cache: {}, snapshot: null }), () => this.snapshot === null);
     }
-    if (this.snapshot) this.validateSnapshot(this.snapshot, catalog);
+    if (this.snapshot) validateStoredGraph(this.snapshot, catalog);
     return this.pending ?? this.snapshot;
   }
   private async buildLocal(catalog: MemoryMapCatalog, folder: string, savedCache: VectorCache, signal: AbortSignal, report: (progress: MemoryMapProgress) => void, assertCurrent: () => void): Promise<GraphBuildResult> {
@@ -112,18 +81,8 @@ export class MemoryMapHost {
     if (cached) report({ jobId, phase: 'embedding', completed: cached, total });
     for (let offset = 0; offset < missing.length;) {
       const start = offset;
-      const texts: string[] = [];
-      const task = { kind: 'embed-batch' as const, texts, jobId };
-      let taskBytes = Buffer.byteLength(JSON.stringify(task));
-      for (let index = start; index < missing.length; index++) {
-        const { record } = missing[index];
-        const text = `${record.title}\n${record.text}`;
-        const bytes = Buffer.byteLength(JSON.stringify(text)) + (texts.length ? 1 : 0);
-        if (taskBytes + bytes > MAX_INFERENCE_TASK_BYTES) break;
-        taskBytes += bytes;
-        texts.push(text);
-      }
-      if (!texts.length) throw new MemoryMapHostError('catalog-too-large');
+      const task = planLocalEmbeddingBatch(missing, start, jobId, MAX_INFERENCE_TASK_BYTES);
+      const { texts } = task;
 
       assertCurrent();
       const vectors = await this.runWorker<number[][]>(folder, task, signal, progress => {
@@ -167,7 +126,7 @@ export class MemoryMapHost {
     this.pending = {
       snapshotId: randomUUID(), catalogRevision: revision, authorizationScopeId: catalog.authorizationScopeId,
       model: { id: selected.modelId, revision: selected.modelRevision, dimensions: selected.dimensions, preprocessingRevision: selected.preprocessingRevision, namespace: selected },
-      projection: { algorithm: 'umap', dimensions: 2, version: '1.4.0', seed: 42, parameters: { nNeighbors: Math.min(12, Math.max(0, catalog.records.length - 1)), minDist: 0.1, nEpochs: 200 } },
+      projection: describeProjection(catalog.records.length),
       status: 'building', coverage: { eligible: catalog.records.length, embedded: 0, pending: catalog.records.length, excluded: catalog.excluded }, points: [], edges: [],
     };
     try {
@@ -177,12 +136,8 @@ export class MemoryMapHost {
       releaseModel = registerModelBuild(folder);
     }
     if (!current()) throw new MemoryMapHostError('request-stale');
-    const saved = await this.readSaved();
-    const cache: VectorCache = {};
-    for (const [key, vector] of Object.entries(saved?.cache ?? {})) {
-      if (!/^[a-f0-9]{64}$/.test(key) || !Array.isArray(vector) || vector.length !== saved.snapshot?.model.namespace.dimensions || vector.some(n => typeof n !== 'number' || !Number.isFinite(n))) throw new Error('Invalid stored vector cache');
-      cache[key] = vector;
-    }
+    const saved = await readStoredGraph(this.namespace);
+    const cache = readStoredVectorCache(saved);
     const report = (progress: MemoryMapProgress) => { if (generation === this.generation) { if (this.pending && progress.phase === 'embedding') this.pending.coverage = { ...this.pending.coverage, embedded: progress.completed, pending: progress.total - progress.completed }; this.options.onProgress?.(progress); } };
     if (selected.source === 'provider') stopWatching = this.options.watchAuthority?.(() => { if (active()) this.cancel(); });
     const result = selected.source === 'provider'
@@ -191,7 +146,7 @@ export class MemoryMapHost {
         if (!current()) throw new MemoryMapHostError('request-stale');
       });
     if (!current()) throw new MemoryMapHostError('request-stale');
-    this.validateSnapshot(result.snapshot, catalog);
+    validateStoredGraph(result.snapshot, catalog);
     await this.namespace.childDir('');
     const committed = await writeFileAtomicAtPathIf(join(this.namespace.dir, 'snapshot.json'), JSON.stringify(result), current);
     if (!committed || !current()) throw new MemoryMapHostError('request-stale');

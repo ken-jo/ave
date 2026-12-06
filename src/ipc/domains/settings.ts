@@ -15,7 +15,7 @@ import type { OpenOAuthLogin } from "../../main/oauth-login.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { SETTINGS } from "../../shared/ipc-channels.js";
 import { envForcedSettingsPaths } from "../../shared/env-backed-settings.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { normalizeLocale, setLocale, tryLoadLocaleMessages } from "../../i18n/index.js";
@@ -678,7 +678,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   };
 
   ipcMain.handle(SETTINGS.defaults, (event) => {
-    if (!validateHostRendererSender(event)) { auditUnauthorized(SETTINGS.defaults); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(event, SETTINGS.defaults)) return UNAUTHORIZED_FRAME;
     return rendererSettingsSnapshot(settingsService, DEFAULT_SETTINGS);
   });
 
@@ -699,19 +699,19 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.settings.get, (event) => {
-    if (!validateHostRendererSender(event)) { auditUnauthorized(CHANNELS.settings.get); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(event, CHANNELS.settings.get)) return UNAUTHORIZED_FRAME;
     return rendererSettingsSnapshot(settingsService, undefined, deps.isSubscriptionConnected);
   });
 
   // Read-only, and presence only: the answer is a list of settings paths the environment is forcing ON, never the value of any variable. A control that
   // showed the saved value alone would be describing a state the running app is not in, since every one of these gates resolves as `settings || env`.
   ipcMain.handle(CHANNELS.settings.envForcedSettings, (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.envForcedSettings); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.envForcedSettings)) return UNAUTHORIZED_FRAME;
     return envForcedSettingsPaths();
   });
 
   ipcMain.handle(CHANNELS.settings.update, async (e, partial) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.update); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.update)) return UNAUTHORIZED_FRAME;
     if (partial?.chat?.subAgentMaxRounds !== undefined && !isSubAgentMaxRounds(partial.chat.subAgentMaxRounds)) return { ok: false, error: "invalid-subagent-max-rounds" };
     if (partial?.telemetry !== undefined) {
       const error = telemetryPatchError(partial.telemetry, { isPackaged: app.isPackaged, allowlistEnv: process.env.AVE_TELEMETRY_ALLOWLIST });
@@ -959,7 +959,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.settings.setApiKey, async (e, vendor: string, apiKey: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.setApiKey); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.setApiKey)) return UNAUTHORIZED_FRAME;
     const secretKey = llmSecretKeyForInput(deps, vendor);
     if (!secretKey) {
       return {
@@ -988,7 +988,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.settings.deleteApiKey, async (e, vendor: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.deleteApiKey); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.deleteApiKey)) return UNAUTHORIZED_FRAME;
     const secretKey = llmSecretKeyForDeleteInput(deps, vendor);
     if (!secretKey) {
       return {
@@ -1008,7 +1008,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.settings.listLlmModels, async (e, request: LlmModelListRequest) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.listLlmModels); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.listLlmModels)) return UNAUTHORIZED_FRAME;
     const vendor = request && typeof request.vendor === "string"
       ? request.vendor
       : settingsService.get("llm").provider;
@@ -1081,10 +1081,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   // All providers pass through this host-only boundary. The renderer can name only a static provider
   // id; executable paths, verification URLs, credentials, and raw runtime output remain main-owned.
   ipcMain.handle(CHANNELS.settings.subscriptionRuntimeStatus, async (e, providerValue: unknown, optionsValue?: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionRuntimeStatus);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionRuntimeStatus)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
     }
@@ -1101,10 +1098,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return reply;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionChooseRuntime, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionChooseRuntime);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionChooseRuntime)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("choose-runtime", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1134,10 +1128,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionForgetRuntime, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionForgetRuntime);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionForgetRuntime)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("forget-runtime", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1151,10 +1142,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionVerifyRuntime, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionVerifyRuntime);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionVerifyRuntime)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("verify-runtime", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1166,10 +1154,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   ipcMain.handle(
     CHANNELS.settings.subscriptionStartLogin,
     async (e, providerValue: unknown, methodValue: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.settings.subscriptionStartLogin);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionStartLogin)) return UNAUTHORIZED_FRAME;
       if (!isSubscriptionRuntimeId(providerValue)) {
         auditSubscriptionMutation("start-login", "invalid", "rejected", "subscription-provider-not-supported");
         return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1188,10 +1173,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     },
   );
   ipcMain.handle(CHANNELS.settings.subscriptionOpenLoginBrowser, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionOpenLoginBrowser);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionOpenLoginBrowser)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("open-login-browser", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1204,10 +1186,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionCancelLogin, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionCancelLogin);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionCancelLogin)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("cancel-login", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1217,10 +1196,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionAcknowledgeNotice, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionAcknowledgeNotice);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionAcknowledgeNotice)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
     }
@@ -1228,10 +1204,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return runSubscriptionMutation(providerValue, (runtime, provider) => runtime.acknowledgeNotice(provider));
   });
   ipcMain.handle(CHANNELS.settings.subscriptionLogout, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionLogout);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionLogout)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       auditSubscriptionMutation("logout", "invalid", "rejected", "subscription-provider-not-supported");
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1260,10 +1233,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     return result;
   });
   ipcMain.handle(CHANNELS.settings.subscriptionListModels, async (e, providerValue: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionListModels);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionListModels)) return UNAUTHORIZED_FRAME;
     if (!isSubscriptionRuntimeId(providerValue)) {
       return { ok: false as const, error: "subscription-provider-not-supported" as const };
     }
@@ -1272,10 +1242,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   ipcMain.handle(
     CHANNELS.settings.subscriptionUseForChat,
     async (e, providerValue: unknown, modelValue: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(CHANNELS.settings.subscriptionUseForChat);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionUseForChat)) return UNAUTHORIZED_FRAME;
       if (!isSubscriptionRuntimeId(providerValue)) {
         auditSubscriptionMutation("use-for-chat", "invalid", "rejected", "subscription-provider-not-supported");
         return { ok: false as const, error: "subscription-provider-not-supported" as const };
@@ -1358,10 +1325,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     },
   );
   ipcMain.handle(CHANNELS.settings.subscriptionUseApiForChat, async (e) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.settings.subscriptionUseApiForChat);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.settings.subscriptionUseApiForChat)) return UNAUTHORIZED_FRAME;
     // API and subscription selections share one handler-start intent order.
     ++activeChatRuntimeSelectionIntentRevision;
     try {
@@ -1376,7 +1340,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.shell.openExternal, async (e, url: unknown) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.shell.openExternal); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.shell.openExternal)) return UNAUTHORIZED_FRAME;
     const { shell } = await import("electron");
     const validated = validateExternalUrl(url);
     if (!validated.ok) return validated;
@@ -1389,7 +1353,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.settings.setWebApiKey, async (e, provider: string, apiKey: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.setWebApiKey); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.setWebApiKey)) return UNAUTHORIZED_FRAME;
     if (!isWebSearchProvider(provider) || typeof apiKey !== "string" || apiKey.trim() === "") {
       return { ok: false, error: "invalid-input" };
     }
@@ -1399,13 +1363,13 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
 
   ipcMain.handle(CHANNELS.settings.hasWebApiKey, async (e, provider: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.hasWebApiKey); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.hasWebApiKey)) return UNAUTHORIZED_FRAME;
     if (!isWebSearchProvider(provider)) throw new Error("Unsupported web search provider.");
     return settingsService.hasStoredSecret(`web.apiKey.${provider}`);
   });
 
   ipcMain.handle(CHANNELS.settings.deleteWebApiKey, async (e, provider: string) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.settings.deleteWebApiKey); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(e, CHANNELS.settings.deleteWebApiKey)) return UNAUTHORIZED_FRAME;
     if (!isWebSearchProvider(provider)) return { ok: false, error: "invalid-input" };
     await settingsService.deleteSecret(`web.apiKey.${provider}`);
     await broadcastSettingsSnapshot(deps);
@@ -1415,7 +1379,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   // Read-only. The allowlist bounds `telemetry.endpoint`, which the renderer can already write; so it is shown, never set: a
   // control the same party could widen is not a bound. Host names only, which is exactly what the endpoint field needs the user to know.
   ipcMain.handle(CHANNELS.telemetry.allowedHosts, (event) => {
-    if (!validateHostRendererSender(event)) { auditUnauthorized(CHANNELS.telemetry.allowedHosts); return UNAUTHORIZED_FRAME; }
+    if (!admitHostRendererSender(event, CHANNELS.telemetry.allowedHosts)) return UNAUTHORIZED_FRAME;
     return telemetryAllowedHosts(process.env, app.isPackaged);
   });
 

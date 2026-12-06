@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import { type Readable, Writable } from "node:stream";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { parse, resolve, sep } from "node:path";
 import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { findHostProgram } from "../shared/host-program-path.js";
@@ -700,36 +700,6 @@ export async function abandonManagedLaunch(resources: ManagedResources): Promise
   if (state.released) return;
   if (state.generation !== 0) throw new ManagedExitUnconfirmedError();
   await runRecordedRelease(state);
-}
-
-export function observeManagedWindowsJobExit(child: ChildProcess, receiptPath: string, resources: ManagedResources) {
-  const recordExit = acquireManagedExit<ConfirmedExit>(resources, "confirmed");
-  // The native owner bounds the job-empty query and publishes the receipt before it exits.
-  const completion = new Promise<ConfirmedExit | undefined>(resolve => {
-    const removeListeners = (): void => {
-      child.off("exit", onExit);
-      child.off("close", onExit);
-      child.off("error", onError);
-    };
-    const onExit = (): void => {
-      removeListeners();
-      void readFile(receiptPath, "utf8").then(receipt => resolve(receipt === "0" ? recordExit() : undefined), () => resolve(undefined));
-    };
-    const onError = (): void => {
-      removeListeners();
-      resolve(child.pid === undefined ? recordExit() : undefined);
-    };
-    child.once("exit", onExit);
-    child.once("close", onExit);
-    child.once("error", onError);
-  });
-  return {
-    completion,
-    stop: () => {
-      child.stdin?.destroy();
-      return completion;
-    },
-  };
 }
 
 async function waitForManagedProcessGroupExit(child: ChildProcess, closed: Promise<unknown>, stopReason?: string): Promise<boolean> {

@@ -6,6 +6,7 @@ import {
   validateHostRendererSender,
   UNAUTHORIZED_FRAME,
   auditUnauthorized,
+  admitHostRendererSender,
 } from "../gated.js";
 import { foreignFrameEvent } from "../../__tests__/test-helpers.js";
 
@@ -89,6 +90,28 @@ describe("sender refusal logging", () => {
     const capture = collectPermissionEvents();
     try {
       auditUnauthorized("ave:test:channel");
+      expect(capture.events).toEqual([{ event: "ipc_sender_refused", channel: "ave:test:channel" }]);
+    } finally {
+      capture.restore();
+    }
+  });
+});
+
+describe("admitHostRendererSender", () => {
+  it("admits a host renderer without auditing", () => {
+    const capture = collectPermissionEvents();
+    try {
+      expect(admitHostRendererSender(foreignFrameEvent("file:///Applications/Ave.app/dist/index.html"), "ave:test:channel")).toBe(true);
+      expect(capture.events).toEqual([]);
+    } finally {
+      capture.restore();
+    }
+  });
+
+  it("refuses a foreign sender and audits its channel once", () => {
+    const capture = collectPermissionEvents();
+    try {
+      expect(admitHostRendererSender(foreignFrameEvent("https://evil.example.com/"), "ave:test:channel")).toBe(false);
       expect(capture.events).toEqual([{ event: "ipc_sender_refused", channel: "ave:test:channel" }]);
     } finally {
       capture.restore();

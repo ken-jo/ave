@@ -36,6 +36,7 @@ vi.mock("electron", () => {
 
 vi.mock("../../gated.js", () => ({
   validateHostRendererSender: () => true,
+  admitHostRendererSender: () => true,
   UNAUTHORIZED_FRAME: { ok: false, error: "unauthorized-frame" },
   auditUnauthorized: vi.fn(),
 }));

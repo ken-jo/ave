@@ -77,13 +77,26 @@ const CHANNEL_MANIFEST: Record<string, "mutating" | "sensitive" | "public-read">
   "ave:routines:add": "mutating",
   "ave:routines:remove": "mutating",
   "ave:routines:trigger-now": "mutating",
+  // Tour and plugin onboarding proposals
+  "ave:tour:get-state": "sensitive",
+  "ave:tour:mark-complete": "mutating",
+  "ave:tour:dismiss": "mutating",
+  "ave:tour:start": "mutating",
+  "ave:onboarding:proposals:list-pending": "sensitive",
+  "ave:onboarding:proposals:answer": "mutating",
+};
+
+/** Channels registered through a shared helper whose own `ipcMain.handle(channel, …)` carries the guard. */
+const SHARED_REGISTRARS: Record<string, string> = {
+  "ave:tour:mark-complete": "handleScenarioMutation",
+  "ave:tour:dismiss": "handleScenarioMutation",
 };
 
 describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", () => {
   // ipc-bridge.ts is now a thin re-export shim; all handler source lives in src/ipc/domains/*. Aggregate
   // the full source so the channel + guard checks remain valid against the actual implementation files.
   const domainDir = join(__dirname, "../../src/ipc/domains");
-  const domainFiles = ["settings.ts", "chat.ts", "plugins.ts", "usage.ts", "permissions.ts", "permission-judge.ts", "window.ts", "routines.ts", "session-tasks.ts"];
+  const domainFiles = ["settings.ts", "chat.ts", "plugins.ts", "usage.ts", "permissions.ts", "permission-judge.ts", "window.ts", "routines.ts", "session-tasks.ts", "tour.ts"];
   // Inline IPC channel SoT constants (`shared/ipc-channels.ts`) into the aggregated source so handlers written as `ipcMain.handle(ROUTINES.list, ...)` are matched by the same
   // `ipcMain.handle("ave:routines:list"` pattern the test runs for the other channels. Without this, routine + Overlay V1 channels read as "not found in source" even though their handlers live in `routines.ts`.
   const constInlinePairs: Array<[string, string]> = [];
@@ -159,24 +172,48 @@ describe("ipc-bridge.ts — mutating/sensitive channels have a sender guard", ()
     return new RegExp(`ipcMain\\.handle\\(\\s*${target}\\s*,`);
   };
 
+  // Source from this channel's registration to the next ipcMain.handle (or 1000 chars), or null if unregistered.
+  // A helper-registered channel must be passed to the helper, and the helper's own handle block is checked.
+  const handlerSnippet = (src: string, channel: string): string | null => {
+    const registrar = SHARED_REGISTRARS[channel];
+    if (registrar) {
+      if (!new RegExp(`\\b${registrar}\\(\\s*"${escapeRegex(channel)}"\\s*,`).test(src)) return null;
+      const helperIdx = src.indexOf(`const ${registrar} = `);
+      if (helperIdx < 0) return null;
+      const handleIdx = src.slice(helperIdx).search(/ipcMain\.handle\(\s*channel\s*,/);
+      if (handleIdx < 0) return null;
+      const afterHandle = src.slice(helperIdx + handleIdx);
+      const next = afterHandle.indexOf("ipcMain.handle(", 10);
+      return next > 0 ? afterHandle.slice(0, next) : afterHandle.slice(0, 1000);
+    }
+    const channelIdx = src.search(handlePatternFor(channel));
+    if (channelIdx < 0) return null;
+    const afterChannel = src.slice(channelIdx);
+    const nextHandleRealIdx = afterChannel.indexOf("ipcMain.handle(", 10); // skip self
+    return nextHandleRealIdx > 0 ? afterChannel.slice(0, nextHandleRealIdx) : afterChannel.slice(0, 1000);
+  };
+  // admitHostRendererSender validates the sender and audits the refusal in one call.
+  const SENDER_GUARD = /\b(?:validate(?:HostRenderer)?Sender|admitHostRendererSender)\(/;
+
+  it("rejects a handler without a sender guard even when the next handler has one", () => {
+    const fixture = [
+      'ipcMain.handle("ave:chat:send", async (e, text) => { return run(text); });',
+      'ipcMain.handle("ave:chat:new", (e) => { if (!admitHostRendererSender(e, "ave:chat:new")) return UNAUTHORIZED_FRAME; });',
+    ].join("\n");
+    expect(handlerSnippet(fixture, "ave:chat:send")).not.toMatch(SENDER_GUARD);
+    expect(handlerSnippet(fixture, "ave:chat:new")).toMatch(SENDER_GUARD);
+    expect(handlerSnippet('ipcMain.handle("ave:chat:fork", (e) => { if (!validateHostRendererSender(e)) return null; });', "ave:chat:fork")).toMatch(SENDER_GUARD);
+  });
+
   for (const channel of gatedChannels) {
     it(`${channel} has sender guard`, () => {
-      // Find the ipcMain.handle block for this channel and check that a trusted-frame sender guard appears between this channel registration and the next.
-      const channelPattern = handlePatternFor(channel);
-      const channelIdx = source.search(channelPattern);
-      expect(channelIdx, `channel "${channel}" not found in ipc-bridge.ts`).toBeGreaterThan(-1);
-
-      // Grab the source from channel declaration to the next ipcMain.handle or end of registerIpcHandlers
-      const afterChannel = source.slice(channelIdx);
-      const nextHandleRealIdx = afterChannel.indexOf("ipcMain.handle(", 10); // skip self
-      const snippet = nextHandleRealIdx > 0
-        ? afterChannel.slice(0, nextHandleRealIdx)
-        : afterChannel.slice(0, 1000);
-
+      // A trusted-frame sender guard must appear between this channel registration and the next.
+      const snippet = handlerSnippet(source, channel);
+      expect(snippet, `channel "${channel}" not found in ipc-bridge.ts`).not.toBeNull();
       expect(
         snippet,
         `channel "${channel}" (${CHANNEL_MANIFEST[channel]}) is missing sender guard`,
-      ).toMatch(/\bvalidate(?:HostRenderer)?Sender\(/);
+      ).toMatch(SENDER_GUARD);
     });
   }
 

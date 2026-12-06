@@ -3,7 +3,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { mainWindowForContents, getMainWindows } from "../../main/app-state.js";
 import type { BrowserWorkspaceService } from "../../main/browser/browser-workspace.js";
 import { BROWSER_WORKSPACE_ERRORS, parseBrowserWorkspaceRequest, type BrowserWorkspaceError, type BrowserWorkspaceRequests, type BrowserWorkspaceResult } from "../../shared/browser-workspace.js";
-import { validateHostRendererSender, auditUnauthorized } from "../gated.js";
+import { admitHostRendererSender } from "../gated.js";
 import { sendToWindow } from "../safe-send.js";
 import type { IpcDeps } from "../types.js";
 import { createLogger } from "../../lib/logger.js";
@@ -27,7 +27,7 @@ export function registerBrowserWorkspaceHandlers(deps: IpcDeps, service: Browser
   function register<K extends keyof BrowserWorkspaceRequests>(operation: K, execute: (windowId: number, request: BrowserWorkspaceRequests[K]) => unknown | Promise<unknown>): void {
     const channel = CHANNELS.browserWorkspace[operation];
     ipcMain.handle(channel, async (event: IpcMainInvokeEvent, payload: unknown): Promise<BrowserWorkspaceResult<unknown>> => {
-      if (!validateHostRendererSender(event)) { auditUnauthorized(channel); return { ok: false, error: "unauthorized-frame" }; }
+      if (!admitHostRendererSender(event, channel)) return { ok: false, error: "unauthorized-frame" };
       const window = mainWindowForContents(event.sender);
       if (!window || window.isDestroyed()) return { ok: false, error: "unauthorized-frame" };
       const request = parseBrowserWorkspaceRequest(operation, payload);

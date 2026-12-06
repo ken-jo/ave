@@ -10,7 +10,8 @@ import type {
 } from "./platform-bridge-inbound.js";
 import type { PlatformBridgeBinding, PlatformBridgeGuard } from "../shared/chat-origin.js";
 import { isTelegramConversationId, isTelegramOwnerUserId } from "../shared/telegram-connection.js";
-import { hasNonWhitespaceControlChars } from "../shared/display-safe-text.js";
+import { isBoundedSafeText } from "../shared/display-safe-text.js";
+import { exactDataRecord } from "../shared/is-record.js";
 import { isPositiveSafeInteger } from "../shared/safe-integer.js";
 import { ACTOR_SECRET_BYTES, ACTOR_SECRET_PATTERN } from "./tailnet-paired-share-authorizer.js";
 
@@ -321,12 +322,12 @@ function isRouteAuthority(value: unknown): value is TelegramPairedRouteAuthority
 
 function normalizeTelegramEnvelope(value: unknown): PlatformBridgeVerifiedEnvelope | null {
   const record = exactDataRecord(value, ["provider", "deliveryId", "channelId", "senderId", "text"]);
-  if (record === null
+  if (record === undefined
     || record.provider !== "telegram"
-    || !isOpaqueIdentifier(record.deliveryId)
+    || !isBoundedSafeText(record.deliveryId, MAX_DELIVERY_ID_CHARS)
     || !isTelegramOwnerUserId(record.channelId)
     || !isTelegramOwnerUserId(record.senderId)
-    || !isSafeText(record.text)) {
+    || !isBoundedSafeText(record.text, MAX_TEXT_CHARS)) {
     return null;
   }
   return Object.freeze({
@@ -336,49 +337,6 @@ function normalizeTelegramEnvelope(value: unknown): PlatformBridgeVerifiedEnvelo
     senderId: record.senderId,
     text: record.text,
   });
-}
-
-function exactDataRecord(
-  value: unknown,
-  expectedKeys: readonly string[],
-): Readonly<Record<string, unknown>> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  try {
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return null;
-    const ownKeys = Reflect.ownKeys(value);
-    if (ownKeys.length !== expectedKeys.length || !expectedKeys.every((key) => ownKeys.includes(key))) {
-      return null;
-    }
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    const normalized: Record<string, unknown> = {};
-    for (const key of expectedKeys) {
-      const descriptor = descriptors[key];
-      if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) {
-        return null;
-      }
-      normalized[key] = descriptor.value;
-    }
-    return Object.freeze(normalized);
-  } catch {
-    return null;
-  }
-}
-
-function isOpaqueIdentifier(value: unknown): value is string {
-  return typeof value === "string"
-    && value.length > 0
-    && value.length <= MAX_DELIVERY_ID_CHARS
-    && value.trim().length > 0
-    && !hasNonWhitespaceControlChars(value);
-}
-
-function isSafeText(value: unknown): value is string {
-  return typeof value === "string"
-    && value.length > 0
-    && value.length <= MAX_TEXT_CHARS
-    && value.trim().length > 0
-    && !hasNonWhitespaceControlChars(value);
 }
 
 // Name the actor key with a fixed-domain HMAC under itself; domain separation must prevent collisions with actor and binding derivations.

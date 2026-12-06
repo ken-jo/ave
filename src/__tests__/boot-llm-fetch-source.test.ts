@@ -37,8 +37,18 @@ describe("boot LLM fetch wiring regression guards", () => {
   it("keeps routine and interactive loops on the shared guarded fetch path", async () => {
     const bootSource = await readBootWiring();
 
-    expect(bootSource).toMatch(/const routineLoopDeps = \{[\s\S]*?llmFetch,/);
-    expect(bootSource).toMatch(/createConversationLoop\(\{[\s\S]*?llmFetch,/);
+    // Routine, chat and side-chat loops all spread the one services object that carries the guarded llmFetch.
+    const commonServices = bootSource.match(/const commonLoopServices: CommonConversationServices = \{[\s\S]*?\n {2}\};/)?.[0];
+    expect(commonServices).toMatch(/\n {4}llmFetch,\n/);
+    expect(bootSource).toMatch(/createRoutineConversationLoop\(\s*\{\s*\.\.\.commonLoopServices,/);
+    expect(bootSource).toMatch(/const chatLoopDeps = \{\s*\.\.\.commonLoopServices,/);
+    expect(bootSource).toMatch(/conversationLoop = createConversationLoop\(\{\s*\.\.\.chatLoopDeps,/);
+    expect(bootSource).toMatch(/const sideChatLoopDeps = \{ \.\.\.commonLoopServices,/);
+    // Each loop factory forwards that llmFetch to its provider.
+    const projection = bootSource.match(/function projectCommonConversationServices\([\s\S]*?\n\}/)?.[0];
+    expect(projection).toContain("llmFetch: deps.llmFetch,");
+    expect(bootSource).toMatch(/export function createRoutineConversationLoop\([\s\S]*?\.\.\.projectCommonConversationServices\(deps\),/);
+    expect(bootSource).toMatch(/export function createConversationLoop\([\s\S]*?llmFetch: deps\.llmFetch,/);
     expect(bootSource).toMatch(/parentDeps: \{[\s\S]*?llmFetch,/);
   });
 

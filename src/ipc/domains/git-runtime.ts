@@ -5,7 +5,7 @@ import { scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { installerGitRoot } from "../../shared/host-git-executable.js";
 import { detectGitRuntime, gitRuntimeStatus } from "../../marketplace/git/detect.js";
 import type { GitRuntimeResult, GitRuntimeStatus } from "../../shared/git-runtime.js";
-import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 
 type ReadGitRuntimeStatus = () => Promise<GitRuntimeStatus>;
@@ -17,10 +17,7 @@ async function readGitRuntimeStatus(): Promise<GitRuntimeStatus> {
 
 export function registerGitRuntimeHandlers(_deps: IpcDeps, readStatus: ReadGitRuntimeStatus = readGitRuntimeStatus): void {
   ipcMain.handle(CHANNELS.gitRuntime.status, async (event): Promise<GitRuntimeResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!validateHostRendererSender(event)) {
-      auditUnauthorized(CHANNELS.gitRuntime.status);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(event, CHANNELS.gitRuntime.status)) return UNAUTHORIZED_FRAME;
     return { ok: true, status: scrubMarketplaceStrings(await readStatus()) };
   });
 }

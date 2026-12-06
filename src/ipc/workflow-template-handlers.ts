@@ -5,7 +5,7 @@ import { parseTemplateConfirmInput } from "../work-board/work-decision-input.js"
 import { mintHostDecisionProof } from "../main/workflow-template-decision.js";
 import { createToolEffectResolver } from "../permissions/tool-effect-evidence.js";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "./gated.js";
+import { UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "./gated.js";
 import { broadcastToAppWindows } from "./window-fanout.js";
 import type { IpcDeps } from "./types.js";
 import { WORK_BOARD } from "../shared/ipc-channels.js";
@@ -45,7 +45,7 @@ export function registerWorkflowTemplateHandlers(
   };
   const handle = <T>(channel: string, action: (store: NonNullable<IpcDeps["workflowTemplateStore"]>, event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T>) => {
     ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<WorkflowTemplateIpcResult<T>> => {
-      if (!validateHostRendererSender(event)) { auditUnauthorized(channel); return { ...UNAUTHORIZED_FRAME, ok: false }; }
+      if (!admitHostRendererSender(event, channel)) return { ...UNAUTHORIZED_FRAME, ok: false };
       if (!store) return { ok: false, error: "no-store" };
       try { return { ok: true, value: await action(store, event, ...args) }; }
       catch (error) { return { ok: false, ...(error instanceof WorkflowTemplateError && error.refusals ? { refusals: error.refusals } : {}), error: error instanceof WorkflowTemplateError || error instanceof TemplateGestureError || error instanceof TemplateFrameError || error instanceof TemplateStoreUnavailableError ? error.code : "storage-error" }; }

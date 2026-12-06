@@ -208,6 +208,38 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(api.chatNew).not.toHaveBeenCalled();
   });
 
+  it("a refused history read on mount applies nothing and is never read as a history", async () => {
+    const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "loop-fresh", messages: [] } });
+    api.chatGetHistory.mockResolvedValue({ ok: false, error: "unauthorized-frame" });
+    const applyInitialSession = vi.fn();
+    const onSessionsChanged = vi.fn(async () => {});
+    const { result } = renderHook(() => useCurrentSession(api as unknown as AveApi, { applyInitialSession, onSessionsChanged }));
+    const initialSessionId = result.current.currentSessionId;
+    await waitFor(() => expect(onSessionsChanged).toHaveBeenCalled());
+    await act(async () => {});
+    expect(result.current.currentSessionId).toBe(initialSessionId);
+    expect(applyInitialSession).not.toHaveBeenCalled();
+    expect(api.chatMainActiveState).not.toHaveBeenCalled();
+    expect(api.chatNew).not.toHaveBeenCalled();
+  });
+
+  it("a refused read after creating the fresh conversation leaves the tile as it is", async () => {
+    const project = { projectRoot: "/work/ave", projectName: "ave" };
+    const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "loop-fresh", messages: [] } });
+    api.chatGetHistory
+      .mockResolvedValueOnce({ sessionId: "loop-fresh", messages: [] })
+      .mockResolvedValue({ ok: false, error: "unauthorized-frame" });
+    const applyInitialSession = vi.fn();
+    const { result } = renderHook(() =>
+      useCurrentSession(api as unknown as AveApi, { resumeWindowActiveSession: false, freshProject: project, applyInitialSession }));
+    const initialSessionId = result.current.currentSessionId;
+    await waitFor(() => expect(api.chatGetHistory).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(api.chatNew).toHaveBeenCalledWith(project);
+    expect(result.current.currentSessionId).toBe(initialSessionId);
+    expect(applyInitialSession).not.toHaveBeenCalled();
+  });
+
   it("an empty tile already filed under the requested project is the fresh state — re-hydration makes no new session", async () => {
     const project = { projectRoot: "/work/a", projectName: "a" };
     const { api } = makeMockAveApi({

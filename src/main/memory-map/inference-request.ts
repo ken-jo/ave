@@ -1,3 +1,4 @@
+import type { MemoryMapRecord } from '../../shared/memory-map.js';
 import { MemoryMapHostError } from './errors.js';
 import { MODEL_FILES } from './model-manifest.js';
 
@@ -27,4 +28,20 @@ export function checkedInferenceFrameBytes(lengths: readonly number[]): number {
   }
   if (taskBytes > MAX_INFERENCE_TASK_BYTES || total > MAX_FRAME_BYTES) throw new MemoryMapHostError('catalog-too-large');
   return total;
+}
+
+export function planLocalEmbeddingBatch(missing: readonly { record: MemoryMapRecord }[], start: number, jobId: string, maxTaskBytes: number) {
+  const texts: string[] = [];
+  const task = { kind: 'embed-batch' as const, texts, jobId };
+  let taskBytes = Buffer.byteLength(JSON.stringify(task));
+  for (let index = start; index < missing.length; index++) {
+    const { record } = missing[index];
+    const text = `${record.title}\n${record.text}`;
+    const bytes = Buffer.byteLength(JSON.stringify(text)) + (texts.length ? 1 : 0);
+    if (taskBytes + bytes > maxTaskBytes) break;
+    taskBytes += bytes;
+    texts.push(text);
+  }
+  if (!texts.length) throw new MemoryMapHostError('catalog-too-large');
+  return task;
 }

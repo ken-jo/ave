@@ -10,6 +10,7 @@ import {
   createSideChatConversationLoop,
   createCallLlm,
   createCallLlmForPlugin,
+  type CommonConversationServices,
 } from "../conversation.js";
 import { MemoryManager, type MemoryManagerOptions } from "../../memory/memory-manager.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -235,13 +236,10 @@ export async function wireConversation(
   });
   skillMemory.setReviewer(memoryReviewer);
 
-  const routineLoopDeps = {
-    skillMemory,
+  const commonLoopServices: CommonConversationServices = {
     settingsService,
-    systemPromptBuilder,
     ...(ctx.tracing.enabled ? { tracer: ctx.tracing.tracer } : {}),
     toolRegistry,
-    memoryManager,
     memoryReviewer,
     permissionManager,
     approvalGate,
@@ -261,7 +259,13 @@ export async function wireConversation(
     createConversationLoop: (input) => {
       let routineLoop!: ConversationLoop;
       routineLoop = createRoutineConversationLoop(
-        { ...routineLoopDeps, sessionHeldElsewhere: sessionHeldElsewhereFor(() => routineLoop) },
+        {
+          ...commonLoopServices,
+          skillMemory,
+          systemPromptBuilder,
+          memoryManager,
+          sessionHeldElsewhere: sessionHeldElsewhereFor(() => routineLoop),
+        },
         { scope: input.scope });
       return routineLoop;
     },
@@ -293,89 +297,49 @@ export async function wireConversation(
     return (sessionId: string, includeSelf?: boolean): boolean =>
       memoryManager.sessions.isSessionDeletionActive(sessionId) || heldByOtherLoop(sessionId, includeSelf);
   };
-  const rationaleBindings = createLoopRationaleBindings({
+  const rationaleBindingsFor = (getLoop: () => ConversationLoop) => createLoopRationaleBindings({
     service: rationaleHostService,
     permissionManager,
     hookRunner,
     scriptHookManager,
-    getLoop: () => conversationLoop,
+    getLoop,
   });
-  conversationLoop = createConversationLoop({
-    settingsService,
+  const getAdditionalDirectories = () => readPermissionSettings().permissions.additionalDirectories;
+  const chatLoopDeps = {
+    ...commonLoopServices,
     systemPromptBuilder,
-    toolRegistry,
     supportsA2AParentDelivery: true,
     memoryManager,
-    memoryCaptureService,
-    memoryReviewer,
-    permissionManager,
     routineEngine,
-    idleScheduler,
-    postTurnHookChain,
-    sessionGoalStore: ctx.sessionGoalStore,
-    bashAstValidator,
-    approvalGate,
-    approvalSurface,
-    hookRunner,
-    scriptHookManager,
-    getAdditionalDirectories: () => readPermissionSettings().permissions.additionalDirectories,
-    // Every loop shares the permission-mutation broadcast callback without importing IPC.
-    broadcastPermissionConfigChanged: () => broadcastPermissionConfigChangedFromHost(ctx.host.desktop?.getAppWindows() ?? []),
-    pluginRuntime,
-    pluginOperationGrants,
-    pluginOperationIdentityProvider,
+    getAdditionalDirectories,
     skillOverlay,
     skillMemory,
     isSkillName,
     notificationService,
     rewireReviewerAgent,
-    llmFetch,
-    networkFetch: singleHopNetworkFetch,
-    subscriptionProviderFactory,
+  };
+  conversationLoop = createConversationLoop({
+    ...chatLoopDeps,
+    memoryCaptureService,
+    idleScheduler,
+    postTurnHookChain,
+    sessionGoalStore: ctx.sessionGoalStore,
     sessionHeldElsewhere: sessionHeldElsewhereFor(() => conversationLoop),
-    ...(ctx.tracing.enabled ? { tracer: ctx.tracing.tracer } : {}),
-    ...rationaleBindings,
+    ...rationaleBindingsFor(() => conversationLoop),
   });
   updateApprovalSurface({ kind: "attach", sessionId: conversationLoop.getSessionId(), surface: mainWindow?.webContents ?? null });
 
   // Side chat uses its own feature namespace while sharing main-chat model and permission policy.
   let sideChatConversationLoop!: ConversationLoop;
-  const sideChatRationaleBindings = createLoopRationaleBindings({
-    service: rationaleHostService,
-    permissionManager,
-    hookRunner,
-    scriptHookManager,
-    getLoop: () => sideChatConversationLoop,
-  });
   // Declare pane loops before the rail so both can check held sessions in their shared store.
   const paneLoops = new Map<string, { windowId: number; tabId: string; loop: ConversationLoop }>();
   const sideSessionHeldElsewhereFor = (self: () => ConversationLoop) =>
     sessionHeldByOtherLoop(() => [sideChatConversationLoop, ...[...paneLoops.values()].map((entry) => entry.loop)], self);
-  const sideChatLoopDeps = {
-    settingsService,
-    ...(ctx.tracing.enabled ? { tracer: ctx.tracing.tracer } : {}),
-    toolRegistry,
-    permissionManager,
-    memoryReviewer,
-    approvalGate,
-    approvalSurface,
-    hookRunner,
-    scriptHookManager,
-    bashAstValidator,
-    pluginRuntime,
-    pluginOperationGrants,
-    pluginOperationIdentityProvider,
-    llmFetch,
-    networkFetch: singleHopNetworkFetch,
-    sideChatMemoryManager,
-    getAdditionalDirectories: () => readPermissionSettings().permissions.additionalDirectories,
-    subscriptionProviderFactory,
-    broadcastPermissionConfigChanged: () => broadcastPermissionConfigChangedFromHost(ctx.host.desktop?.getAppWindows() ?? []),
-  };
+  const sideChatLoopDeps = { ...commonLoopServices, sideChatMemoryManager, getAdditionalDirectories };
   sideChatConversationLoop = createSideChatConversationLoop({
     ...sideChatLoopDeps,
     sessionHeldElsewhere: sideSessionHeldElsewhereFor(() => sideChatConversationLoop),
-    ...sideChatRationaleBindings,
+    ...rationaleBindingsFor(() => sideChatConversationLoop),
   });
   ctx.sideChatConversationLoop = sideChatConversationLoop;
 
@@ -390,13 +354,7 @@ export async function wireConversation(
         ...sideChatLoopDeps,
         paneWindowId: windowId,
         sessionHeldElsewhere: sideSessionHeldElsewhereFor(() => paneLoop),
-        ...createLoopRationaleBindings({
-          service: rationaleHostService,
-          permissionManager,
-          hookRunner,
-          scriptHookManager,
-          getLoop: () => paneLoop,
-        }),
+        ...rationaleBindingsFor(() => paneLoop),
       });
       const owner = ctx.host.desktop?.getAppWindows().find((window) => window.id === windowId);
       updateApprovalSurface({ kind: "attach", sessionId: paneLoop.getSessionId(), surface: owner?.webContents ?? null });
@@ -431,50 +389,17 @@ export async function wireConversation(
       throw new Error("chat-group-limit-reached");
     }
     let groupLoop!: ConversationLoop;
-    const groupRationaleBindings = createLoopRationaleBindings({
-      service: rationaleHostService,
-      permissionManager,
-      hookRunner,
-      scriptHookManager,
-      getLoop: () => groupLoop,
-    });
     // Each group needs its own post-turn chain to attribute persistence to the right session.
     const { postTurnHookChain: groupPostTurnHookChain } = createPostTurnHookChain({
       memoryManager,
       settingsService,
     });
     groupLoop = createConversationLoop({
-      settingsService,
-      systemPromptBuilder,
-      toolRegistry,
-      supportsA2AParentDelivery: true,
-      memoryManager,
-      memoryReviewer,
-      permissionManager,
-      routineEngine,
+      ...chatLoopDeps,
       postTurnHookChain: groupPostTurnHookChain,
       sessionGoalStore: ctx.sessionGoalStore,
-      bashAstValidator,
-      approvalGate,
-      approvalSurface,
-      hookRunner,
-      scriptHookManager,
-      getAdditionalDirectories: () => readPermissionSettings().permissions.additionalDirectories,
-      broadcastPermissionConfigChanged: () => broadcastPermissionConfigChangedFromHost(ctx.host.desktop?.getAppWindows() ?? []),
-      pluginRuntime,
-      pluginOperationGrants,
-      pluginOperationIdentityProvider,
-      skillOverlay,
-      skillMemory,
-      isSkillName,
-      notificationService,
-      rewireReviewerAgent,
-      llmFetch,
-      networkFetch: singleHopNetworkFetch,
-      subscriptionProviderFactory,
       sessionHeldElsewhere: sessionHeldElsewhereFor(() => groupLoop),
-      ...(ctx.tracing.enabled ? { tracer: ctx.tracing.tracer } : {}),
-      ...groupRationaleBindings,
+      ...rationaleBindingsFor(() => groupLoop),
     });
     groupLoops.set(chatGroupId, groupLoop);
     return groupLoop;

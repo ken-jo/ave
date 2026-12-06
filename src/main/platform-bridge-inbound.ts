@@ -7,7 +7,8 @@ import {
 } from "./conversation-command-port.js";
 import type { TailnetControllerReceiptStore } from "../api/tailnet-controller-receipt-store.js";
 import type { PlatformBridgeBinding, PlatformBridgeGuard } from "../shared/chat-origin.js";
-import { hasNonWhitespaceControlChars } from "../shared/display-safe-text.js";
+import { isBoundedSafeText } from "../shared/display-safe-text.js";
+import { exactDataRecord } from "../shared/is-record.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
 import { requirePositiveInteger } from "../shared/safe-integer.js";
@@ -414,10 +415,10 @@ function normalizeVerifiedEnvelope(
     typeof provider !== "string"
     || !/^[a-z][a-z0-9-]{0,63}$/.test(provider)
     || provider.length > MAX_PROVIDER_CHARS
-    || !isOpaqueIdentifier(deliveryId)
-    || !isOpaqueIdentifier(channelId)
-    || !isOpaqueIdentifier(senderId)
-    || !isSafeText(text, maxTextChars)
+    || !isBoundedSafeText(deliveryId, MAX_IDENTIFIER_CHARS)
+    || !isBoundedSafeText(channelId, MAX_IDENTIFIER_CHARS)
+    || !isBoundedSafeText(senderId, MAX_IDENTIFIER_CHARS)
+    || !isBoundedSafeText(text, maxTextChars)
   ) {
     return undefined;
   }
@@ -459,56 +460,6 @@ function isAuthorizationCurrent(authorization: PlatformBridgeInboundAuthorizatio
   } catch {
     return false;
   }
-}
-
-function exactDataRecord(
-  value: unknown,
-  expectedKeys: readonly string[],
-): Readonly<Record<string, unknown>> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  try {
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return undefined;
-    const ownKeys = Reflect.ownKeys(value);
-    if (
-      ownKeys.length !== expectedKeys.length
-      || !expectedKeys.every((key) => ownKeys.includes(key))
-    ) {
-      return undefined;
-    }
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    const normalized: Record<string, unknown> = {};
-    for (const key of expectedKeys) {
-      const descriptor = descriptors[key];
-      if (
-        descriptor === undefined
-        || !("value" in descriptor)
-        || descriptor.enumerable !== true
-      ) {
-        return undefined;
-      }
-      normalized[key] = descriptor.value;
-    }
-    return Object.freeze(normalized);
-  } catch {
-    return undefined;
-  }
-}
-
-function isOpaqueIdentifier(value: unknown): value is string {
-  return typeof value === "string"
-    && value.length > 0
-    && value.length <= MAX_IDENTIFIER_CHARS
-    && value.trim().length > 0
-    && !hasNonWhitespaceControlChars(value);
-}
-
-function isSafeText(value: unknown, maxTextChars: number): value is string {
-  return typeof value === "string"
-    && value.length > 0
-    && value.length <= maxTextChars
-    && value.trim().length > 0
-    && !hasNonWhitespaceControlChars(value);
 }
 
 function receiptKeyDigest(

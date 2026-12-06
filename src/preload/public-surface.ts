@@ -15,7 +15,7 @@ import type {
   ContinueAuthority,
   UserKeyboardIntentSnapshot,
 } from "../shared/chat-origin.js";
-import type { SerializedHistoryMessage } from "../shared/chat-history.js";
+import type { LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
@@ -82,26 +82,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
   chatGetHistory: async () =>
-    ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<{
-      sessionId: string;
-      sessionTitle?: string;
-      sessionKind: "main" | "routine";
-      routineId?: string;
-      routineTitle?: string;
-      projectRoot?: string;
-      projectName?: string;
-      projectIsDefault?: boolean;
-      /** Rebuild child rows from persisted metadata because live events do not survive restart. */
-      restoredSubAgents?: Array<{
-        spawnId: string;
-        childSessionId: string;
-        title: string;
-        modifiedAt: string;
-        taskState?: string;
-        toolUseId?: string;
-      }>;
-      messages: SerializedHistoryMessage[];
-    }>,
+    ipcRenderer.invoke(CHANNELS.chat.getHistory, chatGroupId) as Promise<LiveChatHistoryReply>,
   chatMainActiveState: async () =>
     ipcRenderer.invoke(CHANNELS.chat.mainActiveState) as Promise<{
       mainActiveSessionId: string | null;
@@ -109,27 +90,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       updatedAt: string;
     } | null>,
   chatSessionHistory: async (sessionId: string) =>
-    ipcRenderer.invoke(CHANNELS.chat.sessionHistory, sessionId) as Promise<{
-      ok: boolean;
-      sessionTitle?: string;
-      sessionKind?: "main" | "routine";
-      routineId?: string;
-      routineTitle?: string;
-      routineFiredAt?: string;
-      projectRoot?: string;
-      projectName?: string;
-      /** Rebuild child rows from persisted metadata because live events do not survive restart. */
-      restoredSubAgents?: Array<{
-        spawnId: string;
-        childSessionId: string;
-        title: string;
-        modifiedAt: string;
-        taskState?: string;
-        toolUseId?: string;
-      }>;
-      messages: SerializedHistoryMessage[];
-      preambleChars?: number;
-    }>,
+    ipcRenderer.invoke(CHANNELS.chat.sessionHistory, sessionId) as Promise<SavedChatHistory>,
   // Replays re-run the user's own request, so each carries the click's single-use gesture intent; main refuses one without it.
   chatEditResend: async (messageId: string, newText: string, userIntent?: UserKeyboardIntentSnapshot) =>
     ipcRenderer.invoke(CHANNELS.chat.editResend, messageId, newText, chatGroupId, {

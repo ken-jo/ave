@@ -1,6 +1,6 @@
 // Require a session id; goal controls must not resolve an ambiguous default conversation.
 import { ipcMain } from "electron";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized } from "../gated.js";
+import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { fanOutToAllWindows } from "../window-fanout.js";
@@ -20,10 +20,7 @@ export function registerSessionGoalHandlers(deps: IpcDeps): void {
   const { sessionGoalStore, getMainWindow } = deps;
 
   ipcMain.handle(CHANNELS.sessionGoal.get, (e, sessionId: unknown) => {
-    if (!validateHostRendererSender(e)) {
-      auditUnauthorized(CHANNELS.sessionGoal.get);
-      return UNAUTHORIZED_FRAME;
-    }
+    if (!admitHostRendererSender(e, CHANNELS.sessionGoal.get)) return UNAUTHORIZED_FRAME;
     const sid = namedSession(sessionId);
     if (sid === null) {
       log.warn("session-goal get without a session id");
@@ -38,10 +35,7 @@ export function registerSessionGoalHandlers(deps: IpcDeps): void {
     apply: (store: SessionGoalStore, sessionId: string) => Promise<unknown>,
   ): void => {
     ipcMain.handle(channel, async (e, sessionId: unknown) => {
-      if (!validateHostRendererSender(e)) {
-        auditUnauthorized(channel);
-        return UNAUTHORIZED_FRAME;
-      }
+      if (!admitHostRendererSender(e, channel)) return UNAUTHORIZED_FRAME;
       const sid = namedSession(sessionId);
       if (sid === null) return { ok: false, error: "session-id-required" };
       if (!sessionGoalStore) return { ok: false, error: "no-session-goal-store" };
