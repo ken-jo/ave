@@ -13,7 +13,7 @@ import {
   openFeatureNamespace,
   type FeatureNamespaceHandle,
 } from "./storage/feature-namespace.js";
-import { UUID_PATTERN } from "../shared/uuid.js";
+import { hasValidBindingValues, isUuid, sameBinding } from "./tailnet-pairing-binding.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { hasExactKeys, isRecord } from "../shared/is-record.js";
 import { isNonNegativeSafeInteger, isPositiveSafeInteger } from "../shared/safe-integer.js";
@@ -141,10 +141,6 @@ function initialState(): StoreState {
   return { version: STORE_VERSION, invitations: [], pairings: [], shares: [] };
 }
 
-function uuid(value: unknown): value is string {
-  return typeof value === "string" && UUID_PATTERN.test(value);
-}
-
 // Whether a value is an actor id this store would accept. Exported because the own-device admission record persists one of these ids and has to validate
 // the bytes it reads back. A second pattern kept beside that record would be a second opinion on what an actor id is.
 export function isTailnetShareActorId(value: unknown): value is TailnetShareActorId {
@@ -158,14 +154,14 @@ function digest(value: unknown): value is string {
 function validInvitation(value: unknown): value is StoredInvitation {
   return isRecord(value)
     && hasExactKeys(value, ["id", "codeDigest", "createdAt", "expiresAt", "state", "pairingId"])
-    && uuid(value.id)
+    && isUuid(value.id)
     && digest(value.codeDigest)
     && isNonNegativeSafeInteger(value.createdAt)
     && isNonNegativeSafeInteger(value.expiresAt)
     && value.expiresAt > value.createdAt
     && (value.state === "open" || value.state === "claimed")
     && ((value.state === "open" && value.pairingId === null)
-      || (value.state === "claimed" && uuid(value.pairingId)));
+      || (value.state === "claimed" && isUuid(value.pairingId)));
 }
 
 function validPairing(value: unknown): value is StoredPairing {
@@ -175,9 +171,9 @@ function validPairing(value: unknown): value is StoredPairing {
       "id", "actorId", "invitationId", "createdAt", "state", "epoch",
       "expiresAt", "activatedAt", "terminalAt",
     ])
-    || !uuid(value.id)
+    || !isUuid(value.id)
     || !isTailnetShareActorId(value.actorId)
-    || !uuid(value.invitationId)
+    || !isUuid(value.invitationId)
     || !isNonNegativeSafeInteger(value.createdAt)
     || !isPositiveSafeInteger(value.epoch)
     || !["pending", "active", "revoked", "expired"].includes(String(value.state))
@@ -212,12 +208,12 @@ function validShare(value: unknown): value is StoredShare {
       "id", "pairingId", "actorId", "pairingEpoch", "conversationDigest",
       "scope", "permission", "createdAt", "expiresAt", "state", "epoch", "terminalAt",
     ])
-    || !uuid(value.id)
-    || !uuid(value.pairingId)
+    || !isUuid(value.id)
+    || !isUuid(value.pairingId)
     || !isTailnetShareActorId(value.actorId)
     || !isPositiveSafeInteger(value.pairingEpoch)
     || !digest(value.conversationDigest)
-    || !uuid(value.scope)
+    || !isUuid(value.scope)
     || (value.permission !== "observe" && value.permission !== "control")
     || !isNonNegativeSafeInteger(value.createdAt)
     || !isNonNegativeSafeInteger(value.expiresAt)
@@ -338,19 +334,7 @@ function binding(pairing: StoredPairing, share: StoredShare): TailnetPairingShar
 function validBinding(value: unknown): value is TailnetPairingShareBinding {
   return isRecord(value)
     && hasExactKeys(value, ["pairingId", "pairingEpoch", "shareId", "shareEpoch", "scope"])
-    && uuid(value.pairingId)
-    && isPositiveSafeInteger(value.pairingEpoch)
-    && uuid(value.shareId)
-    && isPositiveSafeInteger(value.shareEpoch)
-    && uuid(value.scope);
-}
-
-function sameBinding(left: TailnetPairingShareBinding, right: TailnetPairingShareBinding): boolean {
-  return left.pairingId === right.pairingId
-    && left.pairingEpoch === right.pairingEpoch
-    && left.shareId === right.shareId
-    && left.shareEpoch === right.shareEpoch
-    && left.scope === right.scope;
+    && hasValidBindingValues(value);
 }
 
 function fingerprint(value: TailnetShareActorId): string {
@@ -634,7 +618,7 @@ export class TailnetPairingShareStore {
   }
 
   async activatePairing(pairingId: string): Promise<boolean> {
-    if (!uuid(pairingId)) return false;
+    if (!isUuid(pairingId)) return false;
     return await this.mutate((state, now) => {
       const index = state.pairings.findIndex((entry) => entry.id === pairingId);
       const pairing = state.pairings[index];
@@ -668,7 +652,7 @@ export class TailnetPairingShareStore {
     const permission = input.permission ?? "observe";
     const ttlMs = input.ttlMs ?? this.shareTtlMs;
     if (
-      !uuid(input.pairingId)
+      !isUuid(input.pairingId)
       || !conversationId(input.conversationId)
       || (permission !== "observe" && permission !== "control")
       || !validDuration(ttlMs, MAX_SHARE_TTL_MS)
@@ -723,7 +707,7 @@ export class TailnetPairingShareStore {
   }
 
   async revokeShare(shareId: string): Promise<boolean> {
-    if (!uuid(shareId)) return false;
+    if (!isUuid(shareId)) return false;
     return await this.mutate((state, now) => {
       const index = state.shares.findIndex((entry) => entry.id === shareId);
       const share = state.shares[index];
@@ -740,7 +724,7 @@ export class TailnetPairingShareStore {
   }
 
   async revokePairing(pairingId: string): Promise<boolean> {
-    if (!uuid(pairingId)) return false;
+    if (!isUuid(pairingId)) return false;
     return await this.mutate((state, now) => {
       const index = state.pairings.findIndex((entry) => entry.id === pairingId);
       const pairing = state.pairings[index];
@@ -918,7 +902,7 @@ export class TailnetPairingShareStore {
 
   private nextUuid(): string {
     const value = this.randomUuid();
-    if (!uuid(value)) throw fail();
+    if (!isUuid(value)) throw fail();
     return value;
   }
 

@@ -7,13 +7,14 @@ import type {
   TailnetPairedShareGuard,
   TailnetPairingShareBinding,
 } from "../shared/chat-origin.js";
-import type {
-  TailnetPairingShareAuthority,
-  TailnetShareActorId,
-  TailnetSharePermission,
+import {
+  isTailnetShareActorId,
+  type TailnetPairingShareAuthority,
+  type TailnetShareActorId,
+  type TailnetSharePermission,
 } from "./tailnet-pairing-share-store.js";
-import { UUID_PATTERN } from "../shared/uuid.js";
-import { isPositiveSafeInteger } from "../shared/safe-integer.js";
+import { hasValidBindingValues, sameBinding } from "./tailnet-pairing-binding.js";
+import { isRecord } from "../shared/is-record.js";
 
 export const TAILNET_PAIRED_SHARE_ACTOR_SECRET_NAME = "tailnet-paired-share-actor-v1.key";
 
@@ -189,31 +190,13 @@ function permission(value: unknown): value is TailnetSharePermission {
   return value === "observe" || value === "control";
 }
 
+// Extra keys pass here; the production store enforces the exact persisted shape.
 function validBinding(value: unknown): value is TailnetPairingShareBinding {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const candidate = value as Partial<TailnetPairingShareBinding>;
-  return uuid(candidate.pairingId)
-    && isPositiveSafeInteger(candidate.pairingEpoch)
-    && uuid(candidate.shareId)
-    && isPositiveSafeInteger(candidate.shareEpoch)
-    && uuid(candidate.scope);
-}
-
-function sameBinding(left: TailnetPairingShareBinding, right: TailnetPairingShareBinding): boolean {
-  return left.pairingId === right.pairingId
-    && left.pairingEpoch === right.pairingEpoch
-    && left.shareId === right.shareId
-    && left.shareEpoch === right.shareEpoch
-    && left.scope === right.scope;
+  return isRecord(value) && hasValidBindingValues(value);
 }
 
 function sameActor(left: TailnetShareActorId, right: TailnetShareActorId): boolean {
-  return left === right && /^tailnet:[a-f0-9]{64}$/.test(left);
-}
-
-function uuid(value: unknown): value is string {
-  return typeof value === "string"
-    && UUID_PATTERN.test(value);
+  return left === right && isTailnetShareActorId(left);
 }
 
 function isPairedShareStore(value: unknown): value is TailnetPairedShareStore {
