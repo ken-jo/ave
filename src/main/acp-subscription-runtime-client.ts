@@ -4,7 +4,6 @@ import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import { isAbsolute, join, resolve, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-path.js";
 import {
   acpSubscriptionPromptCapabilitiesFromInitialize,
   acpSubscriptionStatus,
@@ -25,6 +24,7 @@ import { isRecord } from "../shared/is-record.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
 import { platformFor } from "../shared/platform.js";
+import { platformHostFor } from "./platform-host.js";
 
 const PROBE_TIMEOUT_MS = 10_000;
 const ACP_REQUEST_TIMEOUT_MS = 15_000;
@@ -267,23 +267,11 @@ export function sanitizedAcpSubscriptionEnvironment(
   }
   const isolatedHome = normalizedRuntimeDirectory(runtimeHome, platform);
   const isolatedTemp = normalizedRuntimeDirectory(runtimeTempDir, platform);
-  if (platform === "win32") {
-    const systemRoot = windowsSystemRoot(parentEnv);
-    env.SYSTEMROOT = systemRoot;
-    env.WINDIR = systemRoot;
-    env.COMSPEC = win32SystemBinary("cmd", parentEnv);
-    env.PATH = `${win32SystemBinary("", parentEnv)};${systemRoot}`;
-    env.PATHEXT = ".EXE";
-    env.USERPROFILE = isolatedHome;
-    env.APPDATA = win32.join(isolatedHome, "appdata");
-    env.LOCALAPPDATA = win32.join(isolatedHome, "localappdata");
-  } else {
-    env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
-    env.HOME = isolatedHome;
-    env.XDG_CONFIG_HOME = join(isolatedHome, "config");
-    env.XDG_DATA_HOME = join(isolatedHome, "data");
-    env.XDG_CACHE_HOME = join(isolatedHome, "cache");
-  }
+  Object.assign(env, platformHostFor(platform).isolatedCliEnv({
+    home: isolatedHome,
+    layout: "nested",
+    system: { env: parentEnv, pathExt: ".EXE", posixPath: "/usr/bin:/bin:/usr/sbin:/sbin" },
+  }));
   env.TEMP = isolatedTemp;
   env.TMP = isolatedTemp;
   env.TMPDIR = isolatedTemp;
