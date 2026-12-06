@@ -1,3 +1,4 @@
+import type { TourApi } from "../../shared/tour-contract.js";
 import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
 import type { OpenJoinIpcResult } from "../../shared/work-board-types.js";
 import type { MemoryMapApi } from '../../shared/memory-map.js';
@@ -584,52 +585,7 @@ export type AvePreloadApi = {
     onStream: (handler: (event: ChatStreamEvent) => void) => () => void;
     onFallback: (handler: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   };
-  /**
-   * Tutorial-C — SpotlightTour state + broadcast bridge. The host persists
-   * the tour state under `~/.ave/onboarding/tour-state.json` (Storage
-   * Namespace per Feature). `tour.start` fans out to every open window
-   * so any renderer surface can launch the tour without owning tour state.
-   */
-  tour: {
-    getState: () => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    markComplete: (scenarioId: string) => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    dismiss: (scenarioId: string) => Promise<
-      | {
-          ok: true;
-          state: {
-            lastSeenScenario: string | null;
-            completedScenarios: string[];
-            dismissedAt: string | null;
-          };
-        }
-      | { ok: false; error: string; message: string }
-    >;
-    start: (scenarioId: string) => Promise<
-      | { ok: true; scenarioId: string }
-      | { ok: false; error: string; message: string }
-    >;
-    onStart: (handler: (payload: { scenarioId: string }) => void) => () => void;
-  };
+  tour: TourApi;
   /**
    * Plugin onboarding proposals — the host asks each declared proposal once and
    * remembers the answer under `~/.ave/onboarding/proposals.json`. Both calls
