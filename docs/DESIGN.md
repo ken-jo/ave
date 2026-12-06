@@ -125,6 +125,9 @@
     skeletons and activity dots stop the same way (`motion-reduce:animate-none`).
   - Pane-local notices fade on `--motion-fast` without changing layout, using opacity and
     transform above conversation docks. Each stays mounted through its exit.
+- Keycaps: every shortcut shown as keys is the `Kbd` primitive (`src/components/ui/kbd.tsx`) —
+  `sm` inline in hints, menus and buttons, `md` in shortcut lists and the tour; `tone="inherit"` inside a
+  tinted button or pill, `tone="plain"` for a bare chord at the end of a row. No local `<kbd>` recipes.
 - Imagery/iconography:
   - Use lucide icons for actions and categories when available.
   - Icon sizes (de-facto standard): 14px (`h-3.5 w-3.5`) is the default in dense chrome and buttons; 12px (`h-3 w-3`) inline beside captions/metadata; 16px (`h-4 w-4`) in comfortable rows and dialogs. Larger sizes are reserved for identity marks (plugin/app icons), not actions.

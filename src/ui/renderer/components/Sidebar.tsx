@@ -1,4 +1,5 @@
 import { SidebarPreviewProvider, SidebarPreviewTrigger, type SidebarPreviewData } from "./SidebarPreview.js";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { EdgeResizeBar } from "./EdgeResizeBar.js";
 import { AgentStatusGlyph } from "./AgentStatusGlyph.js";
@@ -1307,7 +1308,7 @@ export function Sidebar({
           >
             <House className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate text-left">{t("sidebar.projectHomeRow", { name: shownName })}</span>
-            <kbd className="shrink-0 text-dense font-normal text-muted-foreground">{homeChord}</kbd>
+            <Kbd size="md" tone="plain">{homeChord}</Kbd>
           </button>
         </div>
         <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />

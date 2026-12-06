@@ -1,4 +1,5 @@
 import { chatSurface } from "./chat-surface.js";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { isComposingKeyEvent } from "../utils/ime-key-event.js";
 import { Button } from "../../../components/ui/button.js";
@@ -466,25 +467,25 @@ function KeyboardHint({
       className="flex items-center gap-1.5 text-tiny text-muted-foreground/(--opacity-stronger)"
       data-testid="ask-keyboard-hint"
     >
-      <kbd className="rounded border bg-muted/(--opacity-half) px-1 py-[1px] font-mono text-tiny">
+      <Kbd>
         Enter
-      </kbd>
+      </Kbd>
       <span>{enterLabel}</span>
       {hasAnswerNavigation && (
         <>
           <span aria-hidden="true">·</span>
-          <kbd className="rounded border bg-muted/(--opacity-half) px-1 py-[1px] font-mono text-tiny">
+          <Kbd>
             ↑↓
-          </kbd>
+          </Kbd>
           <span>{t("askUserQuestionCard.answerNavHint")}</span>
         </>
       )}
       {isMulti && (
         <>
           <span aria-hidden="true">·</span>
-          <kbd className="rounded border bg-muted/(--opacity-half) px-1 py-[1px] font-mono text-tiny">
+          <Kbd>
             ←→
-          </kbd>
+          </Kbd>
           <span>{t("askUserQuestionCard.questionNavHint")}</span>
         </>
       )}

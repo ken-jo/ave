@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { Lock, RotateCcw } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
@@ -38,9 +39,9 @@ function Keycaps({ accelerator, platform }: { accelerator: string; platform: "da
     <span className="flex shrink-0 items-center gap-1" aria-hidden="true">
       {acceleratorKeycaps(accelerator, platform).map((cap, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: keycaps are positional and may repeat
-        <kbd key={index} className="rounded border border-border bg-muted/(--opacity-muted) px-1.5 py-0.5 font-mono text-tiny text-muted-foreground">
+        <Kbd key={index} size="md">
           {cap}
-        </kbd>
+        </Kbd>
       ))}
     </span>
   );

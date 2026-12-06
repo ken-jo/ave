@@ -1,4 +1,5 @@
 import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Kbd } from "../../../../components/ui/kbd.js";
 import { Search } from "lucide-react";
 import { useTranslation } from "../../../../i18n/react.js";
 import { isComposingKeyEvent } from "../../utils/ime-key-event.js";
@@ -114,9 +115,9 @@ export function ProjectCombobox({ ariaLabel, placeholder, sectionsFor, initialAc
         ))}
       </div>
       <p className="mt-1 flex items-center gap-2 border-t border-border px-2 pt-1.5 text-dense text-muted-foreground" aria-hidden="true">
-        <kbd className="rounded border border-border px-1">↑↓</kbd>{t("sidebar.menuKeyMove")}
-        <kbd className="rounded border border-border px-1">Enter</kbd>{t("sidebar.menuKeyOpen")}
-        <kbd className="rounded border border-border px-1">Esc</kbd>{t("sidebar.menuKeyClose")}
+        <Kbd>↑↓</Kbd>{t("sidebar.menuKeyMove")}
+        <Kbd>Enter</Kbd>{t("sidebar.menuKeyOpen")}
+        <Kbd>Esc</Kbd>{t("sidebar.menuKeyClose")}
       </p>
     </div>
   );

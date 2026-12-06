@@ -16,6 +16,7 @@ import {
   PopoverContent,
 } from "../../../components/ui/popover.js";
 import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
+import { Kbd } from "../../../components/ui/kbd.js";
 
 /** markComplete/dismiss results stay opaque: test fixtures supply none. */
 export interface SpotlightTourApi {
@@ -440,20 +441,9 @@ export function SpotlightTour({
           style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
         >
           {currentStep.keyHint.map((id) => shortcutHint(id)).filter((label): label is string => label !== null).map((label) => (
-            <kbd
-              key={label}
-              aria-label={t("spotlightTour.shortcutAriaLabel", { label })}
-              className="font-mono text-dense"
-              style={{
-                background: "hsl(var(--kbd-bg))",
-                border: "1px solid hsl(var(--kbd-border))",
-                borderRadius: "var(--radius-sm)",
-                padding: "1px 6px",
-                color: "hsl(var(--popover-foreground))",
-              }}
-            >
+            <Kbd key={label} size="md" aria-label={t("spotlightTour.shortcutAriaLabel", { label })}>
               {label}
-            </kbd>
+            </Kbd>
           ))}
         </div>
       ) : null}

@@ -1,5 +1,6 @@
 /** Main composer actions and session controls share one line. */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { ArrowUp, Brain, Check, ChevronRight, HelpCircle, Lightbulb, Paperclip, Square } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { useApprovalSurfaceNotice } from "../hooks/use-approval.js";
@@ -1104,13 +1105,5 @@ function ShortcutRow({ id, label }: { id: ShortcutId; label: string }) {
         ))}
       </span>
     </div>
-  );
-}
-
-function Kbd({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="inline-flex h-4 min-w-[16px] items-center justify-center rounded border border-border border-b-2 bg-muted px-1 font-mono text-micro tracking-(--type-tracking-wide) text-muted-foreground">
-      {children}
-    </kbd>
   );
 }

@@ -110,6 +110,9 @@
    * --background and --input-bar-bg so controls remain visible regardless of skin.
    */
   --color-ui-line: hsl(var(--ui-line));
+  /* Keycap surface for the `Kbd` primitive (src/components/ui/kbd.tsx). */
+  --color-kbd: hsl(var(--kbd-bg));
+  --color-kbd-border: hsl(var(--kbd-border));
 
   /* ─── Depth: surface ladder ────────────────────────────────────────────
    * Scheme-derived surface elevation ladder. Each rung is a distinct lightness so

@@ -1,4 +1,5 @@
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Kbd } from "../../../../components/ui/kbd.js";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import type { UserOwnedSurfaceChoice } from "../../../../shared/permissions-events.js";
@@ -121,7 +122,7 @@ export function UserOwnedSurfaceApprovalCard({ request, conversationLabel, inter
           <Button type="submit" disabled={disabled} data-testid="user-owned-surface-confirm" aria-keyshortcuts={darwin ? "Meta+Enter" : "Control+Enter"}
             title={t("toolApprovalDialog.surfaceAcceptHint", { keys: acceptKeys })}>
             {selection === "auto" ? t("toolApprovalDialog.surfaceReview") : t("toolApprovalDialog.surfaceConfirm")}
-            <kbd className="ml-1.5 rounded border border-current/(--opacity-soft) px-1 font-sans text-tiny opacity-80" data-testid="user-owned-surface-accept-keys">{acceptKeys}</kbd>
+            <Kbd tone="inherit" className="ml-1.5 opacity-80" data-testid="user-owned-surface-accept-keys">{acceptKeys}</Kbd>
           </Button>
         </div>
       </form>

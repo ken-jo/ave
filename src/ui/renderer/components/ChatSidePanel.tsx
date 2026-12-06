@@ -1,4 +1,5 @@
 import { EmptyState } from "../../../components/ui/empty-state.js";
+import { Kbd } from "../../../components/ui/kbd.js";
 import { BrowserAddressRow, SIDE_PANEL_ADDRESS_ROW_TEST_IDS } from "./BrowserAddressRow.js";
 import { TerminalFileReviewBadge } from "./TerminalFileReviewBadge.js";
 import { forgetTerminalFileReview } from "../preview/terminal-file-review.js";
@@ -623,9 +624,7 @@ function LauncherItems({
             <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{label}</span>
             {hint ? (
-              <kbd className="shrink-0 rounded bg-muted/(--opacity-muted) px-1.5 py-0.5 font-mono text-tiny text-muted-foreground">
-                {hint}
-              </kbd>
+              <Kbd>{hint}</Kbd>
             ) : null}
           </>
         );
