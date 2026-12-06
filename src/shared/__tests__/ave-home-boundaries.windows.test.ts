@@ -1046,6 +1046,12 @@ public static class NativeShortPath {
       // A tree moved in reached the user only through a group entry: the user's grant the parent passes down is inherited again.
       expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;OICIID;FA;;;USER) 1");
       expect(decide("O:USERD:AI(A;ID;0x1301bf;;;AU)", OWNER_ONLY, false)).toBe("D:(A;ID;FA;;;USER) 1");
+      // The entry inherited again carries the parent's rights and propagation, not a fixed FullControl to every descendant.
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICINP;0x1200a9;;;USER)", true)).toBe("D:(A;ID;0x1200a9;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OI;FA;;;USER)", true)).toBe("D:(A;OIIOID;FA;;;USER) 1");
+      expect(decide("O:USERD:AI(A;OICIID;0x1301bf;;;AU)", "D:P(A;OICIIO;FA;;;CO)", true)).toBe("D:(A;ID;FA;;;USER)(A;OICIIOID;FA;;;CO) 1");
+      // An explicit allow for the user already reaches it: nothing is inherited again.
+      expect(decide("O:USERD:AI(A;;FR;;;USER)(A;OICIID;0x1301bf;;;AU)", OWNER_ONLY, true)).toBe("D:(A;;FR;;;USER) 1");
       // A deny is never stale, inherited or not.
       expect(decide("O:USERD:AI(D;ID;0x40;;;BG)(A;ID;FA;;;USER)", OWNER_ONLY, false)).toBe("D:(D;ID;DT;;;BG)(A;ID;FA;;;USER) 0");
       // Explicit entries stay unless the user asked to strip foreign ones; SYSTEM and Administrators are never foreign.

@@ -775,13 +775,14 @@ public static class HomeDirectoryDacl {
   }
   // The child's entries without the inherited allows its parent no longer passes down and, with stripForeign, without explicit
   // allows for a principal other than the user, SYSTEM or Administrators. Denies and the order are kept. When something was dropped
-  // and no inherited allow for the user is left, the user's FullControl the parent passes down is inherited again (a tree moved in
-  // reached the user only through a dropped group entry), so the result grants no one but the user anything the input did not.
+  // and no allow for the user is left, the user's entries the parent passes down (its own, or CREATOR OWNER's when the user owns
+  // the child) are inherited again with the parent's rights and propagation (a tree moved in reached the user only through a dropped
+  // group entry), so the result grants no one but the user anything the input did not.
   public static RawAcl Reinherited(RawAcl current, RawAcl parent, bool directory, SecurityIdentifier owner, SecurityIdentifier user, bool stripForeign, out int dropped) {
-    var acl = new RawAcl(current.Revision, current.Count + 1);
+    var acl = new RawAcl(current.Revision, current.Count + 2);
     int index = 0;
     dropped = 0;
-    bool userInherited = false;
+    bool userAllowed = false;
     foreach (GenericAce entry in current) {
       var ace = entry as CommonAce;
       bool allow = ace != null && ace.AceQualifier == AceQualifier.AccessAllowed;
@@ -789,13 +790,16 @@ public static class HomeDirectoryDacl {
       if (allow && inherited && !PassedDown(parent, ace, directory, owner)) { dropped++; continue; }
       if (allow && !inherited && stripForeign && ace.SecurityIdentifier != user &&
           ace.SecurityIdentifier.Value != "S-1-5-18" && ace.SecurityIdentifier.Value != "${WINDOWS_ADMINISTRATORS_SID}") { dropped++; continue; }
-      if (allow && inherited && ace.SecurityIdentifier == user) userInherited = true;
+      if (allow && ace.SecurityIdentifier == user) userAllowed = true;
       acl.InsertAce(index++, entry.Copy());
     }
-    if (dropped > 0 && !userInherited && parent != null) {
-      var full = new CommonAce(directory ? AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited : AceFlags.Inherited,
-        AceQualifier.AccessAllowed, 0x1f01ff, user, false, null);
-      if (PassedDown(parent, full, directory, owner)) acl.InsertAce(index, full);
+    if (dropped > 0 && !userAllowed && parent != null) {
+      foreach (GenericAce entry in parent) {
+        var source = entry as CommonAce;
+        if (source == null || source.AceQualifier != AceQualifier.AccessAllowed) continue;
+        bool forUser = source.SecurityIdentifier == user || (source.SecurityIdentifier.Value == "S-1-3-0" && owner != null && owner == user);
+        if (forUser) Inherit(acl, ref index, source, directory, owner);
+      }
     }
     return acl;
   }
