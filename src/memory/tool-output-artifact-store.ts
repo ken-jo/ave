@@ -11,6 +11,7 @@ import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import { isValidToolUseId } from "../shared/tool-use-id.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { hostPlatform } from "../shared/platform.js";
 import {
   MAX_SESSION_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_PENDING_BYTES, MAX_TOOL_RESULT_ARTIFACT_BYTES,
   normalizeToolOutputArtifactInfo, type ToolOutputArtifactInfo, type ToolOutputCapture,
@@ -38,7 +39,7 @@ function ownedByHost(stat: BigIntStats): boolean {
 
 function safeFile(stat: BigIntStats): boolean {
   return stat.isFile() && stat.nlink === 1n && ownedByHost(stat)
-    && (process.platform === "win32" || (stat.mode & 0o777n) === BigInt(PRIVATE_FILE_MODE));
+    && hostPlatform.mode.is(stat.mode, 0o777, PRIVATE_FILE_MODE);
 }
 
 function ensureDirectory(path: string, create: boolean, privateMode: boolean): OwnedPath {
@@ -61,7 +62,7 @@ function verifyDirectories(directories: readonly OwnedPath[]): void {
     const stat = lstatSync(directory.path, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink() || !ownedByHost(stat)
       || !sameFile(stat, directory.stat) || realpathSync(directory.path) !== directory.realPath
-      || (process.platform !== "win32" && (stat.mode & 0o777n) !== (directory.stat.mode & 0o777n))) {
+      || !hostPlatform.mode.is(stat.mode, 0o777, directory.stat.mode & 0o777n)) {
       throw new Error("tool-output-directory-changed");
     }
   }
@@ -137,7 +138,7 @@ function recoverPublishedTemporaries(directories: readonly OwnedPath[]): void {
       const target = lstatSync(published, { bigint: true });
       if (!source.isFile() || !target.isFile() || source.nlink !== 2n || target.nlink !== 2n
         || !ownedByHost(source) || !sameFile(source, target)
-        || (process.platform !== "win32" && (source.mode & 0o777n) !== BigInt(PRIVATE_FILE_MODE))) continue;
+        || !hostPlatform.mode.is(source.mode, 0o777, PRIVATE_FILE_MODE)) continue;
       verifyDirectories(directories);
       if (!sameFile(lstatSync(temporary, { bigint: true }), source)
         || !sameFile(lstatSync(published, { bigint: true }), target)) continue;

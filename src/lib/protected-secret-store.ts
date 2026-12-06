@@ -20,6 +20,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { isMissingPathError, PRIVATE_FILE_MODE, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "./atomic-file.js";
 import { readStableRegularFileUtf8 } from "./stable-regular-file.js";
 import { renameFileOnceSync } from "./transient-fs-lock-retry.js";
+import { platformHostFor } from "../main/platform-host.js";
 
 // `safe:v1:` stores OS-protected ciphertext.
 const SAFE_STORAGE_SECRET_PREFIX = "safe:v1:";
@@ -42,7 +43,7 @@ function envelopeAad(name: string): Buffer {
 
 function hardenSecretDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (platform !== "win32") chmodSync(dir, 0o700);
+  platformHostFor(platform).chmodPrivate(dir, 0o700);
 }
 
 /** Atomic secret replacement uses exclusive 0600 staging, fsync, retried rename, and directory fsync; no post-rename chmod. */
