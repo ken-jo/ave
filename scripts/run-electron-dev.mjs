@@ -56,13 +56,12 @@ function runWindowsDevCleanup(name, reported, script) {
   }
 }
 
+// Concurrent sessions opt out of both the stale cleanup and the duplicate prune.
+const devCleanupDisabled = () => process.env.AVE_DEV_NO_CLEANUP === "1" || process.env.AVE_DEV_NO_CLEANUP === "true";
+
 function cleanupStaleWindowsDevProcesses(userDataDir) {
   if (process.platform !== "win32") return;
-  // Allow concurrent sessions to opt out of stale-process cleanup.
-  if (
-    process.env.AVE_DEV_NO_CLEANUP === "1" ||
-    process.env.AVE_DEV_NO_CLEANUP === "true"
-  ) {
+  if (devCleanupDisabled()) {
     log("electron", "stale process cleanup skipped (AVE_DEV_NO_CLEANUP)");
     return;
   }
@@ -93,7 +92,7 @@ function cleanupStaleWindowsDevProcesses(userDataDir) {
 }
 
 function pruneDuplicateMainElectronProcesses(userDataDir, keepPid) {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32" || devCleanupDisabled()) return;
   const normalizedUserDataDir = String(userDataDir || "").trim();
   const keep = Number(keepPid || 0);
   if (!normalizedUserDataDir || !Number.isFinite(keep) || keep <= 0) return;
