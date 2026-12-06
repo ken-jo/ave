@@ -1628,10 +1628,16 @@ function parseArgs(args: unknown): ParsedSummary | null {
   return args as ParsedSummary;
 }
 
+/** Built-in reads the host performs itself; no OS isolation row applies to them. grep_files runs the pinned ripgrep with host-built arguments. */
+const IN_PROCESS_READ_TOOLS: ReadonlySet<string> = new Set([
+  "read_file", "view_image", "read_document", "list_files", "glob_files", "grep_files",
+]);
+
 function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null {
   const plan = request.executionPlan;
   const cap = plan?.capability ?? request.sandboxCapability;
   if (!cap && !request.commandRoute) return null;
+  if (!plan && !request.commandRoute && request.source === "builtin" && IN_PROCESS_READ_TOOLS.has(request.toolName)) return null;
 
   let value: string;
   if (request.commandRoute) {
