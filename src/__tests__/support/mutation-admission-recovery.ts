@@ -1,11 +1,12 @@
 import { contentInstallRecords } from "../../marketplace/app/ports.js";
 import { readdir, rm } from "node:fs/promises";
-import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { existsSync, promises as fs, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as storeModule from "../../marketplace/content/store.js";
 import * as ledgerModule from "../../marketplace/content/ledger.js";
+import * as removalModule from "../../marketplace/content/removal.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
 import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
 import { unavailableSecretEncryption } from "./host-runtime.js";
@@ -20,7 +21,7 @@ import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stage
 
 const { ContentStore } = storeModule;
 
-const RECOVERY_INVARIANT = "an absent ledger with a retained payload is never stuck: either the content is selected, or a keyed recovery notice appears and remove and reinstall both work";
+export const RECOVERY_INVARIANT = "an absent ledger with a retained payload is never stuck: either the content is selected, or a keyed recovery notice appears and remove and reinstall both work";
 // U-late produces U when the final protected readback declines, covered by the pending exact removal fixture.
 const RECOVERY_SOURCES = [
   { source: "R0", marker: "absent" }, { source: "RT", marker: "true" },
@@ -31,9 +32,9 @@ const RECOVERY_SOURCES = [
 const RECOVERY_SELECTORS = ["absent", "null", "current UUID", "older UUID", "unreadable"] as const;
 const RECOVERY_PAYLOADS = ["absent", "valid name", "invalid name"] as const;
 const RECOVERY_RECORDS = ["absent", "present", "unreadable"] as const;
-const BOOT_ONLY_RESTART = "clear payload + restart without an intervening save";
+export const BOOT_ONLY_RESTART = "clear payload + restart without an intervening save";
 const RECOVERY_STEPS = ["boot", "save", "clear payload + restart", "remove", "reinstall", BOOT_ONLY_RESTART] as const;
-const recoverySeeds = RECOVERY_SOURCES.filter(({ source }) => source === "R0" || source === "RT" || source === "RK").flatMap(({ marker }) =>
+export const recoverySeeds = RECOVERY_SOURCES.filter(({ source }) => source === "R0" || source === "RT" || source === "RK").flatMap(({ marker }) =>
   RECOVERY_SELECTORS.filter((selector) => selector !== "unreadable").flatMap((selector) =>
     RECOVERY_PAYLOADS.map((payload) => {
       const review = marker === "absent" && selector === "absent" && payload === "valid name" ? "review13 P1-a"
@@ -43,7 +44,7 @@ const recoverySeeds = RECOVERY_SOURCES.filter(({ source }) => source === "R0" ||
     }),
   ),
 );
-const recoveryCells = RECOVERY_SOURCES.flatMap(({ source, marker }) =>
+export const recoveryCells = RECOVERY_SOURCES.flatMap(({ source, marker }) =>
   RECOVERY_SELECTORS.flatMap((selector) => RECOVERY_PAYLOADS.flatMap((payload) =>
     RECOVERY_STEPS.flatMap((step) => RECOVERY_RECORDS.map((record) => {
       const excluded = source === "U" && selector !== "unreadable" ? "the settings input yields no selector"
@@ -61,13 +62,13 @@ const recoveryCells = RECOVERY_SOURCES.flatMap(({ source, marker }) =>
 );
 
 
-type MutationAdmissionFixture = ReturnType<typeof registerMutationAdmissionFixture>;
+export type MutationAdmissionFixture = ReturnType<typeof registerMutationAdmissionFixture>;
 type RecoverySource = typeof RECOVERY_SOURCES[number]["source"];
 type RecoveryRecord = typeof RECOVERY_RECORDS[number];
 type RecoveryPhase = "boot" | "write";
 type RecoverySelectors = "uuid" | "without-uuid";
 
-async function checkRecoverySource(
+export async function checkRecoverySource(
   fixture: MutationAdmissionFixture,
   { source, selector, payload, record, step }: typeof recoveryCells[number],
   variant?: { marker: unknown },
@@ -118,12 +119,23 @@ async function checkRecoverySource(
   const release = deferred<void>();
   const entered = deferred<void>();
   const holdDirectory = windowsPathFacts.holdWindowsDirectory;
-  const startupHold = source === "A" ? vi.spyOn(windowsPathFacts, "holdWindowsDirectory")
-    .mockImplementationOnce(async (dir) => {
+  const replaceDocument = removalModule.replaceContentDocumentIf;
+  let raced = false;
+  const startupHold = source !== "A" ? undefined : process.platform === "win32"
+    ? vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockImplementationOnce(async (dir) => {
       entered.resolve();
       await release.promise;
       return holdDirectory(dir);
-    }) : undefined;
+    })
+    // POSIX holds no settings directory, so the concurrent write lands just before the guarded settings replacement.
+    : vi.spyOn(removalModule, "replaceContentDocumentIf").mockImplementation((...args) => {
+      if (args[0] === path && !raced) {
+        raced = true;
+        writeFileSync(path, readable);
+        entered.resolve();
+      }
+      return replaceDocument(...args);
+    });
   const commit = vi.spyOn(SettingsService.prototype as unknown as { commit(): Promise<void> }, "commit");
   let first: Awaited<ReturnType<typeof reopenRecovery>>;
   try {
@@ -138,9 +150,11 @@ async function checkRecoverySource(
       const attempted = payload === "absent" ? first.settings.patch({ features: { onboardingCompleted: true } })
         : commit.mock.results[0]?.value;
       await entered.promise;
-      expect(startupHold).toHaveBeenCalledWith(root);
-      await fs.writeFile(path, readable);
-      release.resolve();
+      if (process.platform === "win32") {
+        expect(startupHold).toHaveBeenCalledWith(root);
+        await fs.writeFile(path, readable);
+        release.resolve();
+      }
       await expect(attempted).rejects.toThrow("Settings changed during recovery");
       expect(readFileSync(path)).toEqual(readable);
     } else {
@@ -233,7 +247,7 @@ async function checkRecoverySource(
   if (source === "U" && repair && keys.includes(targetKey)) expect(readFileSync(`${path}.retained`)).toEqual(corrupt);
 }
 
-async function checkRecoveryMatrix(
+export async function checkRecoveryMatrix(
   fixture: MutationAdmissionFixture,
   { marker, selector, payload, review }: typeof recoverySeeds[number],
   step: typeof RECOVERY_STEPS[number],
@@ -247,7 +261,9 @@ async function checkRecoveryMatrix(
   const ledgerPath = join(packageRoot, "ledger.json");
   const path = settingsFilePath(root);
   const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
-  const initial = new SettingsService(options);
+  // Windows always manages marketplace settings. POSIX manages them only when sealed, as the app boots, which the
+  // UUID fixture install needs; its sealed ledger moves away with the setup packages below.
+  const initial = new SettingsService({ ...options, sealLegacyMarketplace: process.platform !== "win32" && selector.endsWith("UUID") });
   const provider = stagedProvider();
   const chat = stagedMessaging();
   const other = stagedProvider({ ...PROVIDER_PRESET, providerId: "marker-router" });
@@ -512,7 +528,9 @@ async function checkRecoveryMatrix(
     const repaired = ready === first ? await reopenRecovery(options, packageRoot)
       : await recoveryRuntime(ready.settings, packageRoot);
     const settled = JSON.parse(readFileSync(ledgerPath, "utf8"));
-    expect(settled).toMatchObject({ version: 3, selectionPublication: "write-through", settingsRevisions });
+    // The ledger records its selection publication mode on Windows only.
+    if (process.platform === "win32") expect(settled).toMatchObject({ version: 3, selectionPublication: "write-through", settingsRevisions });
+    else expect(settled).toMatchObject({ version: 3, settingsRevisions });
     expect(settled).not.toHaveProperty("settingsRepairs");
     expect(repaired.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [targetKey]: freshId } });
     const remaining = keys.filter((key) => key !== targetKey);
@@ -527,54 +545,48 @@ async function checkRecoveryMatrix(
   }
 }
 
+type RecoveryCell = typeof recoveryCells[number];
+
+function registerRecoveryCells(cells: readonly RecoveryCell[]): void {
+  const fixture = registerMutationAdmissionFixture();
+  for (const cell of cells) {
+    describe(`${cell.review} ${cell.id}${cell.excluded ? ` excluded: ${cell.excluded}` : ""}`, () => {
+      const { original, step, excluded } = cell;
+      it.skipIf(excluded !== undefined)(RECOVERY_INVARIANT,
+        () => original ? checkRecoveryMatrix(fixture, original, step) : checkRecoverySource(fixture, cell), 60_000);
+    });
+  }
+}
+
+/** One slice of the full recovery matrix. It runs on Linux and macOS; Windows runs only `WINDOWS_RECOVERY_CELLS`. */
 export function registerRecoveryMatrix(
   source: RecoverySource,
   record?: RecoveryRecord,
   phase?: RecoveryPhase,
   selectors?: RecoverySelectors,
 ): void {
-  describe("installed content mutation admission", () => {
-    const fixture = registerMutationAdmissionFixture();
-    for (const cell of recoveryCells) {
-      if (cell.source !== source || (record !== undefined && cell.record !== record)) continue;
+  describe.skipIf(process.platform === "win32")("installed content mutation admission", () => {
+    registerRecoveryCells(recoveryCells.filter((cell) => {
+      if (cell.source !== source || (record !== undefined && cell.record !== record)) return false;
       const writes = cell.step === "save" || cell.step === "remove" || cell.step === "reinstall";
-      if (phase !== undefined && (phase === "write") !== writes) continue;
-      if (selectors !== undefined && (selectors === "uuid") !== cell.selector.endsWith("UUID")) continue;
-      describe(`${cell.review} ${cell.id}${cell.excluded ? ` excluded: ${cell.excluded}` : ""}`, () => {
-        const { original, step, excluded } = cell;
-        it.runIf(process.platform === "win32" && !excluded)(RECOVERY_INVARIANT,
-          () => original ? checkRecoveryMatrix(fixture, original, step) : checkRecoverySource(fixture, cell), 60_000);
-      });
-    }
+      if (phase !== undefined && (phase === "write") !== writes) return false;
+      return selectors === undefined || (selectors === "uuid") === cell.selector.endsWith("UUID");
+    }));
   });
 }
 
-export function registerSupplementalRecoveryTests(fixture: MutationAdmissionFixture): void {
-  it.runIf(process.platform === "win32").each([false, null, [], {}, { "provider:marker-router": "invalid" }].map((marker) => ({ marker })))(
-    "retains an independently derived recovery key with invalid settings marker %j", async (variant) => {
-      const cell = recoveryCells.find((candidate) => candidate.source === "RI" && candidate.selector === "absent"
-        && candidate.payload === "valid name" && candidate.record === "absent" && candidate.step === BOOT_ONLY_RESTART);
-      if (!cell) throw new Error("Expected invalid marker restart fixture");
-      await checkRecoverySource(fixture, cell, variant);
-    },
-  );
-  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
-    "settings file absent, selector absent, valid provider payload, clear payload + boot-only restart: %s",
-    (action) => checkRecoveryMatrix(
-      fixture,
-      { marker: "absent", selector: "absent", payload: "valid name", review: "review13 P1-a" },
-      BOOT_ONLY_RESTART, false, false, action,
-    ), 60_000,
-  );
+/**
+ * The Windows representatives: one live cell per source and step, with the record state rotating across the steps.
+ * They keep the settings directory hold, the DACL home and the source A startup race on a real Windows filesystem.
+ */
+export const WINDOWS_RECOVERY_CELLS = RECOVERY_SOURCES.flatMap(({ source }) => RECOVERY_STEPS.map((step, index) => {
+  const live = recoveryCells.filter((cell) => cell.source === source && cell.step === step
+    && cell.record === RECOVERY_RECORDS[index % RECOVERY_RECORDS.length] && cell.excluded === undefined);
+  const cell = live[(index * 7) % live.length];
+  if (!cell) throw new Error(`Expected a live recovery cell for source ${source} step ${step}`);
+  return cell;
+}));
 
-  describe.each(recoverySeeds.filter(({ review }) => review !== "matrix").flatMap((seed) =>
-    (["remove", "reinstall"] as const).map((step) => ({ ...seed, step }))))(
-    "$review same boot step=$step",
-    ({ step, ...seed }) => {
-      it.runIf(process.platform === "win32")(RECOVERY_INVARIANT, () => checkRecoveryMatrix(fixture, seed, step, true), 60_000);
-    },
-  );
-
-  it.runIf(process.platform === "win32")("unions legacy declaration keys across repeated ordinary saves", () =>
-    checkRecoveryMatrix(fixture, { marker: "absent", selector: "absent", payload: "valid name", review: "matrix" }, "clear payload + restart", false, true));
+export function registerWindowsRecoveryCells(): void {
+  registerRecoveryCells(WINDOWS_RECOVERY_CELLS);
 }
