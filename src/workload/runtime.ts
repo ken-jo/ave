@@ -147,7 +147,7 @@ export function issueWorkloadBackgroundParent(
   return parent;
 }
 
-export function createWorkloadToolCorrelation(
+function createWorkloadToolCorrelation(
   authority: WorkloadToolCorrelationAuthority,
   operation: Exclude<WorkloadToolOperation, "shell.read" | "shell.kill">,
   payload: WorkloadOperationPayloads[typeof operation],
@@ -172,7 +172,7 @@ export function createWorkloadToolCorrelation(
   return correlation;
 }
 
-export function createWorkloadBackgroundCorrelation(
+function createWorkloadBackgroundCorrelation(
   parent: WorkloadBackgroundParent,
   actor: WorkloadBackgroundActor,
   operation: "shell.read" | "shell.kill",
@@ -386,15 +386,6 @@ export async function acquireBrokeredWorkloadCapability(
   if (!state) throw new WorkloadBrokerTransportError("not-configured");
   await performHandshake(state, signal);
   return issueCapability(state);
-}
-
-export async function revalidateBrokeredWorkloadCapability(
-  capability: BrokeredWorkloadCapability,
-  signal?: AbortSignal,
-): Promise<BrokeredWorkloadProjection> {
-  const state = requireCapabilityState(capability);
-  await performHandshake(state, signal);
-  return projectionFor(state.document);
 }
 
 function errorResult(error: unknown): ToolExecutionResult {
