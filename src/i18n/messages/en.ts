@@ -2830,6 +2830,7 @@ export const en = {
   "gitMarketplace.state.revoked": "Revoked",
   "gitMarketplace.state.unavailable": "Unavailable",
   "gitMarketplace.contentRecovery": "Some marketplace content was withheld because its installed version could not be verified. Reinstall or remove the affected packages in Marketplace.",
+  "gitMarketplace.contentInventoryHeld": "Ave cannot confirm which marketplace content is installed, so marketplace installs are paused.",
   "gitMarketplace.state.installedFrom": "Installed from {source}",
   "gitMarketplace.state.installedWithoutSource": "Installed without a source",
   "gitMarketplace.state.sourceRemoved": "Source removed",
