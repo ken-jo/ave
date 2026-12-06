@@ -63,6 +63,7 @@ import { storedFileRulesLocation, updateProjectRulesFile } from "../../permissio
 import { VerdictCache } from "../../permissions/reviewer/verdict-cache.js";
 import { readWindowsDacls, type WindowsDaclFacts } from "../windows-path-facts.js";
 import { win32SystemBinary } from "../windows-system-path.js";
+import { windowsPowerShellEnv } from "../windows-powershell-env.js";
 import type { WorkflowRunRecord } from "../workflow-template-types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
@@ -1103,9 +1104,13 @@ describe("stale inherited access across the home", () => {
   const users = "S-1-5-32-545";
   /** A staging parent that owns its inheritance: only the user's full control and the Users group's read pass down, whatever the temp volume grants. */
   function ownStaging(staging: string): void {
-    const sid = readWindowsDacls([dirname(staging)])[0]?.currentUserSid;
-    if (!sid) throw new Error("no current user SID");
-    execFileSync(win32SystemBinary("icacls"), [staging, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`, `*${users}:(OI)(CI)(RX)`, "/q"], { windowsHide: true, stdio: "pipe" });
+    // The whole DACL in one write: `icacls /inheritance:r /grant:r` has left a runner's inherited entries in place.
+    execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command",
+      `$ErrorActionPreference='Stop'; $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $s=[System.Security.AccessControl.DirectorySecurity]::new(); $s.SetSecurityDescriptorSddlForm('D:PAI(A;OICI;FA;;;'+$u+')(A;OICI;0x1200a9;;;${users})', [System.Security.AccessControl.AccessControlSections]::Access); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)`],
+      { windowsHide: true, stdio: "pipe", env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: staging }) });
+    const facts = readWindowsDacls([staging])[0];
+    expect(facts?.dacl?.protected).toBe(true);
+    expect(new Set(facts?.dacl?.aces.map((ace) => ace.sid))).toEqual(new Set([facts?.currentUserSid, users]));
   }
 
   it("reads the boundary's scan result", () => {
