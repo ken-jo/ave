@@ -133,7 +133,12 @@
   - One loader: every in-progress spin is the `Loader` primitive (`src/components/ui/loader.tsx`),
     at the 12/14/16 icon steps, never a raw `animate-spin`. Under `prefers-reduced-motion` it
     stands still and the adjacent label or disabled control carries the busy state; pulses on
-    skeletons and activity dots stop the same way (`motion-reduce:animate-none`).
+    skeletons and activity dots stop the same way (`motion-reduce:animate-none`, a `motion-safe:`
+    prefix, or a choice made in code from the preference); `loader.test.tsx` fails on any other.
+  - A loading state that usually resolves at once (a local folder listing, a cached file) takes
+    `ave-loading-reveal`: it stays hidden for `--loading-reveal-delay` (100ms) and then appears, in
+    place, so a fast load never flashes a spinner. It is an appearance delay, not motion, so it
+    applies under reduced motion too. Waits that are known to be slow show at once.
   - Pane-local notices fade on `--motion-fast` without changing layout, using opacity and
     transform above conversation docks. Each stays mounted through its exit.
 - Keycaps: every shortcut shown as keys is the `Kbd` primitive (`src/components/ui/kbd.tsx`) —

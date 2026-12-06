@@ -269,7 +269,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
     </div>
   ) : null;
   const body = state.phase === "loading" ? (
-    <div className="p-4 text-micro text-muted-foreground" data-testid="folder-viewer-loading">{t("folderView.loading")}</div>
+    <div className="ave-loading-reveal p-4 text-micro text-muted-foreground" data-testid="folder-viewer-loading">{t("folderView.loading")}</div>
   ) : state.phase === "error" ? (
     <div role="alert" className="p-4 text-micro text-destructive" data-testid="folder-viewer-error">{t(readFailureKey(state.code))}</div>
   ) : state.phase === "image" ? (

@@ -54,4 +54,28 @@ describe("Loader", () => {
       .map((path) => relative(root, path));
     expect(offenders).toEqual([]);
   });
+
+  it("leaves no other continuous animation running under reduced motion", () => {
+    // A pulsing placeholder or dot is the same endless motion as a spin: each one is gated by `motion-safe:`, carries
+    // `motion-reduce:animate-none`, or is chosen in code from the reduced-motion preference on the same line.
+    const root = join(__dirname, "../../..");
+    const offenders = sourceFiles(root).flatMap((path) => readFileSync(path, "utf8").split("\n").flatMap((line, i) => {
+      const loops = [...line.matchAll(/(^|[\s"'`])((?:[a-z-]+:)*)animate-(pulse|ping|bounce)\b/g)];
+      return loops
+        .filter((m) => !(m[2] ?? "").includes("motion-safe:") && !line.includes("motion-reduce:animate-none") && !/reduceMotion|prefersReducedMotion/.test(line))
+        .map(() => `${relative(root, path)}:${i + 1}`);
+    }));
+    expect(offenders).toEqual([]);
+  });
+
+  it("holds a usually-instant loading state back for the reveal delay", () => {
+    const css = readFileSync(join(__dirname, "../../../styles.css"), "utf8");
+    expect(css).toMatch(/--loading-reveal-delay: 100ms;/);
+    expect(css).toMatch(/\.ave-loading-reveal \{ animation: ave-loading-reveal 1ms linear var\(--loading-reveal-delay\) both; \}/);
+    const root = join(__dirname, "../../..");
+    for (const [rel, testId] of [["ui/renderer/components/folder-view/FolderColumn.tsx", "folder-column-loading"], ["ui/renderer/components/folder-view/FileViewer.tsx", "folder-viewer-loading"]] as const) {
+      const line = readFileSync(join(root, rel), "utf8").split("\n").find((l) => l.includes(`data-testid="${testId}"`));
+      expect(line, rel).toContain("ave-loading-reveal");
+    }
+  });
 });

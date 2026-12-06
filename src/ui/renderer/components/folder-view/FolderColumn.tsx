@@ -64,7 +64,7 @@ export const FolderColumn = forwardRef<HTMLDivElement, FolderColumnProps>(functi
   const name = column.dir.split(/[\\/]/).filter(Boolean).pop() ?? column.dir;
   const body = (() => {
     if (column.status === "loading") {
-      return <EmptyState align="center" className="flex-1 py-6" icon={<Loader size={16} />} title={t("folderView.loading")} data-testid="folder-column-loading" />;
+      return <EmptyState align="center" className="ave-loading-reveal flex-1 py-6" icon={<Loader size={16} />} title={t("folderView.loading")} data-testid="folder-column-loading" />;
     }
     if (column.status === "error") {
       const lockedOut = column.error === "permission-denied";

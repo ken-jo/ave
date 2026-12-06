@@ -292,6 +292,16 @@
   .browser-loading-line { animation: none; width: 100%; opacity: 0.6; }
 }
 
+/* A loading state that usually resolves at once (a local folder listing, a cached file) waits before it shows, so a
+   fast load never flashes a spinner and a label for a frame. It holds its place in the layout while hidden. This is
+   an appearance delay, not motion: it applies under reduced motion too. */
+:root { --loading-reveal-delay: 100ms; }
+@keyframes ave-loading-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ave-loading-reveal { animation: ave-loading-reveal 1ms linear var(--loading-reveal-delay) both; }
+
 @keyframes ave-slide-down {
   from { opacity: 0; transform: translateY(-8px); }
   to   { opacity: 1; transform: translateY(0); }
