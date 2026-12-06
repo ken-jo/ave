@@ -3,7 +3,7 @@ import { DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT, glassTintAlpha, type Appearance
 import { FONT_SIZE_SCALE_DEFAULT } from "../../../shared/appearance-font.js";
 import { THEME_TOKEN_NAMES, THEME_SURFACE_NAMES } from "../../../shared/theme-tokens.js";
 import type { ThemeTokens, ThemeSurfaces } from "../../../shared/theme-tokens.js";
-import { hexToOklch, mixOklch, oklchToHex } from "./oklch.js";
+import { hexToLinear, hexToOklch, linearToOklch, mixOklch, oklchToHex } from "./oklch.js";
 import { requireScheme } from "./schemes/index.js";
 import { STATIC_DESIGN_TOKENS } from "./design-tokens.js";
 import type { ColorScheme, GlassStatusTokens, ResolvedTheme } from "./types.js";
@@ -66,6 +66,58 @@ export function oklabDistance(a: string, b: string): number {
   };
   const [p, q] = [lab(a), lab(b)];
   return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/**
+ * The one "needs you" colour. It is not a scheme role: a scheme cannot theme it, and only its lightness is solved per
+ * scheme, so its hue never drifts toward danger, approval, running or success.
+ */
+export const SIGNAL_SOURCE = "#a3159e";
+
+/**
+ * Dichromat simulation (Machado, Oliveira & Fernandes 2009, full severity, linear sRGB): the two red-green deficiencies
+ * that fold magenta toward blue and red.
+ */
+const CVD_MATRICES = {
+  protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+} as const;
+
+/** OKLab distance between two colours as a protanope or deuteranope sees them. */
+export function cvdDistance(a: string, b: string, kind: keyof typeof CVD_MATRICES): number {
+  const lab = (hex: string) => {
+    const linear = hexToLinear(hex);
+    const { l, c, h } = linearToOklch(CVD_MATRICES[kind].map((row) =>
+      Math.min(1, Math.max(0, row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2]))) as [number, number, number]);
+    return [l, c * Math.cos(h * Math.PI / 180), c * Math.sin(h * Math.PI / 180)] as const;
+  };
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/**
+ * How far the "needs you" signal stays from danger, approval, running and success: about six just-noticeable steps in
+ * normal vision, and the palette validator's floor for adjacent marks under protan and deutan simulation.
+ */
+export const SIGNAL_MIN_DISTANCE = 0.12;
+export const SIGNAL_MIN_CVD_DISTANCE = 0.06;
+
+/**
+ * The signal is solved like a status colour (4.5:1 on every surface, hue fixed), then moved further from the surface,
+ * still at its own hue, until it is apart from every status colour in normal and in red-green deficient vision.
+ */
+function signalColor(surfaces: readonly string[], statuses: readonly string[], towardLight: boolean, label: string): string {
+  let color = readableColor(SIGNAL_SOURCE, surfaces, 4.5, towardLight, label);
+  const source = hexToOklch(color);
+  const apart = (candidate: string) => statuses.every((status) => oklabDistance(candidate, status) >= SIGNAL_MIN_DISTANCE
+    && cvdDistance(candidate, status, "protan") >= SIGNAL_MIN_CVD_DISTANCE
+    && cvdDistance(candidate, status, "deutan") >= SIGNAL_MIN_CVD_DISTANCE);
+  for (let l = source.l; !apart(color); ) {
+    l += towardLight ? 0.005 : -0.005;
+    if (l < 0 || l > 1) throw new Error(`Signal cannot be told apart from the status colours: ${label}`);
+    color = oklchToHex({ ...source, l });
+  }
+  return color;
 }
 
 /**
@@ -188,7 +240,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
     + material * (1 - DEFAULT_GLASS_TINT / 100),
   ).toString(16).padStart(2, "0")).join("")}`;
-  const glassStatus = Object.fromEntries(Object.entries(status).flatMap(([key, color]) => {
+  const glassStatus = Object.fromEntries(Object.entries({ ...status, signal: SIGNAL_SOURCE }).flatMap(([key, color]) => {
     // Status text shares these colours with icons, so require body-text contrast too.
     const safe = readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`);
     return [
@@ -226,12 +278,20 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "shadow-ink": dark ? "#000000" : oklchToHex({ l: 0.2, c: Math.min(fg.c, 0.03), h: fg.h }),
     "depth-lip": dark ? foreground : surfaceHex.card,
   };
+  // Signal: text-capable on every surface, a filled badge whose ink is readable on it, and a quiet tinted pill.
+  const signal = signalColor(surfaces, Object.values(status), dark, `${scheme.id}/signal`);
+  colors.signal = signal;
+  colors["signal-fill"] = signal;
+  colors["signal-foreground"] = readableOn(signal);
+  if (contrastRatio(colors["signal-foreground"], signal) < 4.5) throw new Error(`Unreadable signal badge: ${scheme.id}`);
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
   // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.
   const washOver = (color: string, amount: number) => `#${[1, 3, 5].map((offset) => Math.round(
     Number.parseInt(color.slice(offset, offset + 2), 16) * amount
     + Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * (1 - amount),
   ).toString(16).padStart(2, "0")).join("")}`;
+  colors["signal-wash"] = washOver(signal, 0.10);
+  if (contrastRatio(foreground, colors["signal-wash"]) < 4.5) throw new Error(`Unreadable signal pill: ${scheme.id}`);
   // The selected row is computed first: its change counts are drawn straight on it, so every mark must clear it too.
   const fileSelection = washOver(palette.blue, 0.16);
   colors["file-selection-bg"] = fileSelection;

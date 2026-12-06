@@ -30,6 +30,7 @@ export const THEME_TOKEN_NAMES = [
   "file-session-fg", "file-session-bg",
   "file-reference-fg", "file-reference-bg",
   "file-selection-bg",
+  "signal", "signal-fill", "signal-foreground", "signal-wash",
 ] as const;
 
 type ThemeTokenName = (typeof THEME_TOKEN_NAMES)[number];
