@@ -1034,8 +1034,10 @@ public static class NativeShortPath {
     });
 
     it("drops only the inherited allows the parent no longer passes down", () => {
+      // Reinherited is pure over ACLs. A fixed user outside the machine domain keeps GetSddlForm from printing an alias for it
+      // (the built-in Administrator, which a CI runner account can be, prints as LA).
       const decide = (child: string, parent: string, directory: boolean, strip = false) => native(
-        `$c=[System.Security.AccessControl.RawSecurityDescriptor]::new('${child}'.Replace('USER',$u.Value)); $p=[System.Security.AccessControl.RawSecurityDescriptor]::new('${parent}'.Replace('USER',$u.Value)); $d=0;` +
+        `$u=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-21-1-2-3-1001'); $c=[System.Security.AccessControl.RawSecurityDescriptor]::new('${child}'.Replace('USER',$u.Value)); $p=[System.Security.AccessControl.RawSecurityDescriptor]::new('${parent}'.Replace('USER',$u.Value)); $d=0;` +
         ` $acl=[HomeDirectoryDacl]::Reinherited($c.DiscretionaryAcl,$p.DiscretionaryAcl,$${directory},$c.Owner,$u,$${strip},[ref]$d);` +
         ` [System.Security.AccessControl.RawSecurityDescriptor]::new([System.Security.AccessControl.ControlFlags]::DiscretionaryAclPresent,$null,$null,$null,$acl).GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access).Replace($u.Value,'USER') + ' ' + $d`, home());
       const OWNER_ONLY = "D:P(A;OICI;FA;;;USER)";
