@@ -2512,6 +2512,7 @@ export function App() {
                     status: bootstrapStatus,
                     onDismiss: dismissBootstrapStatus,
                     onRetry: () => void retryBootstrap(),
+                    onOpenPermissions: (section) => navigateToSettingsPath({ tab: "permissions", ...(section ? { section } : {}) }),
                   }}
                   workApprovals={{
                     api,

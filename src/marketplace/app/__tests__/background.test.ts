@@ -233,6 +233,24 @@ describe("the boot pass", () => {
     expect(h.lastStatus().discovery).toMatchObject({ result: "error", lastAttemptAt: new Date(T0).toISOString(), lastSuccessAt: null });
   });
 
+  it("marks a boot pass stopped by a file held for review so the renderer leads to the review", async () => {
+    const h = harness({
+      service: {
+        discover: vi.fn(async () => {
+          throw new MarketplaceError("SOURCE_LOCAL_DATA_DAMAGED", "state.json of source ave is waiting for review", {
+            detail: { reason: "pending-review", sourceId: "ave" },
+          });
+        }),
+      },
+    });
+
+    await startMarketplaceBackground(h.input).started;
+
+    expect(h.input.publishStatus).toHaveBeenLastCalledWith({
+      phase: "error", message: "state.json of source ave is waiting for review", reason: "pending-review",
+    });
+  });
+
   it("publishes what enforcement removed as a notice of its own", async () => {
     const revoked = {
       forYou: [],

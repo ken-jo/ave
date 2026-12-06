@@ -163,8 +163,13 @@ function statusFrom(report: BootInstallReport): AppBootstrapStatus {
   return {
     phase: "complete",
     installed: report.installed.map((key) => key.name),
-    failed: report.failed.map((item) => ({ id: item.key.name, error: item.message })),
+    failed: report.failed.map((item) => ({ id: item.key.name, error: item.message, ...(item.consentRequired ? { consentRequired: true as const } : {}) })),
   };
+}
+
+function errorStatus(error: unknown): AppBootstrapStatus {
+  const pendingReview = isMarketplaceError(error) && error.detail?.reason === "pending-review";
+  return { phase: "error", message: errorMessage(error), ...(pendingReview ? { reason: "pending-review" as const } : {}) };
 }
 
 function describe(keys: readonly PackageKey[]): string {
@@ -739,7 +744,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       } catch (error) {
         if (!(error instanceof SchedulerStopped)) {
           log.warn(`marketplace boot pass failed: ${errorMessage(error)}`);
-          gate.emit(() => input.publishStatus({ phase: "error", message: errorMessage(error) }));
+          gate.emit(() => input.publishStatus(errorStatus(error)));
         }
       }
       await applied;
@@ -776,7 +781,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     (error: unknown) => {
       // Reading the history failed outside a file problem: a bug. Nothing is scheduled.
       log.warn(`marketplace update scheduler could not start: ${errorMessage(error)}`);
-      gate.emit(() => input.publishStatus({ phase: "error", message: errorMessage(error) }));
+      gate.emit(() => input.publishStatus(errorStatus(error)));
     },
   );
 

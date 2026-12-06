@@ -10,6 +10,8 @@ export interface BootstrapStatusPillProps {
   status: AppBootstrapStatus | null;
   onDismiss: () => void;
   onRetry: () => void;
+  /** Opens Settings > Permissions: its top reviews held files, its OS sandbox section installs isolation. */
+  onOpenPermissions: (section?: "permissions-os-sandbox") => void;
 }
 
 /** Long error strings (multi-line tarball failures) stay hover-sized. */
@@ -21,6 +23,7 @@ export function BootstrapStatusPill({
   status,
   onDismiss,
   onRetry,
+  onOpenPermissions,
 }: BootstrapStatusPillProps): React.ReactElement | null {
   const { t } = useTranslation();
   if (!status) return null;
@@ -36,6 +39,26 @@ export function BootstrapStatusPill({
         ariaLabel={t("bootstrapStatusPill.installing")}
         disabled
         testId="bootstrap-status-pill"
+      />
+    );
+  }
+
+  if (status.phase === "error" && status.reason === "pending-review") {
+    // A retry fails again until the file is reviewed, so the pill leads to the review instead.
+    const title = t("bootstrapStatusPill.pendingReview", {
+      tabPermissions: t("settingsContent.tabPermissions"),
+      homeTrustTitle: t("permissionsTab.homeTrustTitle"),
+    });
+    return (
+      <ToolbarStatusPill
+        tone="destructive"
+        icon={AlertTriangle}
+        label={t("bootstrapStatusPill.pillPendingReview")}
+        title={title}
+        ariaLabel={title}
+        onClick={() => onOpenPermissions()}
+        testId="bootstrap-status-pill"
+        secondaryAction={dismissAction(t, onDismiss)}
       />
     );
   }
@@ -64,6 +87,26 @@ export function BootstrapStatusPill({
         ariaLabel={`${t("bootstrapStatusPill.dismissNotification")} ${skippedTitle}`}
         onClick={onDismiss}
         testId="bootstrap-status-pill"
+      />
+    );
+  }
+
+  if (status.failed.length > 0 && status.failed.every((item) => item.consentRequired)) {
+    // Retrying cannot supply the approval; the fix is OS isolation, set up under Settings > Permissions.
+    const title = t("bootstrapStatusPill.consentRequired", {
+      names: status.failed.map((item) => item.id).join(", "),
+      tabPermissions: t("settingsContent.tabPermissions"),
+    });
+    return (
+      <ToolbarStatusPill
+        tone="destructive"
+        icon={AlertTriangle}
+        label={t("bootstrapStatusPill.pillConsentRequired")}
+        title={title}
+        ariaLabel={title}
+        onClick={() => onOpenPermissions("permissions-os-sandbox")}
+        testId="bootstrap-status-pill"
+        secondaryAction={dismissAction(t, onDismiss)}
       />
     );
   }
@@ -118,13 +161,17 @@ function FailurePill({
       ariaLabel={`${t("bootstrapStatusPill.pillRetryAriaLabel")} ${title}`}
       onClick={onRetry}
       testId="bootstrap-status-pill"
-      secondaryAction={{
-        icon: X,
-        title: t("bootstrapStatusPill.dismissNotification"),
-        ariaLabel: t("bootstrapStatusPill.dismissNotification"),
-        onClick: onDismiss,
-        testId: "bootstrap-status-dismiss",
-      }}
+      secondaryAction={dismissAction(t, onDismiss)}
     />
   );
+}
+
+function dismissAction(t: (key: string) => string, onDismiss: () => void) {
+  return {
+    icon: X,
+    title: t("bootstrapStatusPill.dismissNotification"),
+    ariaLabel: t("bootstrapStatusPill.dismissNotification"),
+    onClick: onDismiss,
+    testId: "bootstrap-status-dismiss",
+  };
 }

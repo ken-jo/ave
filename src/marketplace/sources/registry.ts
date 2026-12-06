@@ -387,7 +387,7 @@ export async function readSourceState(
   }
   if (input.status === "untrusted" && use === "trusted") {
     throw new MarketplaceError("SOURCE_LOCAL_DATA_DAMAGED", `state.json of source ${id} is waiting for review`, {
-      detail: { reason: "state-unreadable", sourceId: id },
+      detail: { reason: "pending-review", sourceId: id },
     });
   }
   const text = input.bytes.toString("utf8");

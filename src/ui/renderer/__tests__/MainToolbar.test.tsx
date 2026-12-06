@@ -120,6 +120,7 @@ describe("MainToolbar", () => {
         status: { phase: "complete", installed: [], failed: [{ id: "meeting", error: "tarball 404" }] },
         onDismiss: vi.fn(),
         onRetry: vi.fn(),
+        onOpenPermissions: vi.fn(),
       },
     }));
 
@@ -142,7 +143,7 @@ describe("MainToolbar", () => {
         onSkip: vi.fn(),
         onReview: vi.fn(),
       },
-      bootstrapStatus: { status: null, onDismiss: vi.fn(), onRetry: vi.fn() },
+      bootstrapStatus: { status: null, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
     }));
 
     expect(screen.queryByTestId("marketplace-update-action")).toBeNull();

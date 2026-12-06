@@ -8,6 +8,7 @@ import type { IndexVersion, PackageKind } from "../../catalog/types.js";
 import type { InstalledPackage } from "../../resolve/identity.js";
 import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy, type PackageKey } from "../../sources/policy.js";
 import type { SourceOrigin } from "../../sources/registry.js";
+import { ExtensionStartConsentRequiredError } from "../../../permissions/extension-start-consent.js";
 import { AppliedDefaults } from "../applied.js";
 import { DEFAULT_INSTALLS } from "../default-installs.js";
 import {
@@ -55,6 +56,7 @@ describe("runBootInstalls (design §10.2)", () => {
     synced?: Record<string, SourceOrigin>;
     sourceStates?: Record<string, RequirementSourceState>;
     failing?: Set<string>;
+    failure?: () => Error;
     signal?: AbortSignal;
     during?: (name: string) => void;
   } = {}) {
@@ -69,7 +71,7 @@ describe("runBootInstalls (design §10.2)", () => {
       install: async (target, flags) => {
         calls.push({ name: target.name, source: target.sourceId, ...flags });
         options.during?.(target.name);
-        if (options.failing?.has(target.name)) throw new Error("network down");
+        if (options.failing?.has(target.name)) throw options.failure?.() ?? new Error("network down");
         const choice = target.choice as { version: IndexVersion };
         installedState.set(target.name, { kind: target.kind, name: target.name, version: choice.version.version, sourceId: target.sourceId });
       },
@@ -129,6 +131,14 @@ describe("runBootInstalls (design §10.2)", () => {
 
     const retried = await boot({ rows: [row("ave", "meeting"), row("ave", "local-indexer")] });
     expect(retried.installed).toEqual([key("meeting")]);
+  });
+
+  it("marks a failure that needs a person's approval to start unisolated, thrown or relayed as text", async () => {
+    const refused = new ExtensionStartConsentRequiredError("no-backend");
+    const thrown = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => refused });
+    expect(thrown.failed).toEqual([{ key: key("meeting"), message: refused.message, consentRequired: true }]);
+    const relayed = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => new Error(`plugin host: ${refused.message}`) });
+    expect(relayed.failed[0]).toMatchObject({ consentRequired: true });
   });
 
   it("records a default already installed from its source, and skips one the user installed from another source", async () => {

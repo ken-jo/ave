@@ -12,14 +12,18 @@ export const BOOTSTRAP_SKIP_MESSAGE_KEY: Record<BootstrapSkipReason, string> = {
   "e2e-isolated": "bootstrapStatusPill.skippedE2eIsolated",
 };
 
+/** A retry cannot clear a file Ave holds for review; the user approves it in Settings. */
+export type BootstrapErrorReason = "pending-review";
+
 export type AppBootstrapStatus =
   | { phase: "start" }
   /** Installed and failed values are plugin ids; skipped describes an entirely skipped pass. */
   | {
       phase: "complete";
       installed: string[];
-      failed: Array<{ id: string; error: string }>;
+      /** consentRequired: the extension would start without OS isolation and no one approved it. */
+      failed: Array<{ id: string; error: string; consentRequired?: true }>;
       skipped?: BootstrapSkip;
     }
-  /** Bootstrap-level failure messages appear verbatim in the renderer banner. */
-  | { phase: "error"; message: string };
+  /** Bootstrap-level failure messages appear verbatim in the renderer banner; pending-review failures are fixed in Settings instead. */
+  | { phase: "error"; message: string; reason?: BootstrapErrorReason };

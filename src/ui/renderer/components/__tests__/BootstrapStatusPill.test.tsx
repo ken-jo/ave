@@ -96,6 +96,43 @@ describe("BootstrapStatusPill", () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
+  it("leads a file held for review to Settings > Permissions instead of a retry that fails again", () => {
+    const onRetry = vi.fn();
+    const onOpenPermissions = vi.fn();
+    renderPill({ phase: "error", message: "state.json of source ave is waiting for review", reason: "pending-review" }, { onRetry, onOpenPermissions });
+
+    const pill = screen.getByTestId("bootstrap-status-pill");
+    expect(pill.textContent).toContain("검토 필요");
+    const title = pill.getAttribute("title") ?? "";
+    expect(title).toContain("설정 > 권한 > Ave 폴더의 내용 검토");
+    expect(title).not.toContain("state.json");
+    expect(pill.getAttribute("aria-label")).toBe(title);
+
+    pill.click();
+    expect(onOpenPermissions).toHaveBeenCalledWith();
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it("leads extensions that need approval to start unisolated to the OS sandbox setting, not a silent retry", () => {
+    const onRetry = vi.fn();
+    const onOpenPermissions = vi.fn();
+    const error = "Extension start needs approval: it would run without OS isolation (no-backend; extension-start-consent-required)";
+    renderPill({ phase: "complete", installed: [], failed: [
+      { id: "meeting", error, consentRequired: true }, { id: "local-indexer", error, consentRequired: true },
+    ] }, { onRetry, onOpenPermissions });
+
+    const pill = screen.getByTestId("bootstrap-status-pill");
+    expect(pill.textContent).toContain("격리 필요");
+    const title = pill.getAttribute("title") ?? "";
+    expect(title).toContain("meeting, local-indexer");
+    expect(title).toContain("설정 > 권한");
+    expect(title).not.toContain("extension-start-consent-required");
+
+    pill.click();
+    expect(onOpenPermissions).toHaveBeenCalledWith("permissions-os-sandbox");
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
   it("retries the bootstrap when a plugin failed to install, and names it on hover", () => {
     const onRetry = vi.fn();
     renderPill(
@@ -154,7 +191,7 @@ describe("BootstrapStatusPill", () => {
 
 function renderPill(
   status: AppBootstrapStatus | null,
-  handlers: { onDismiss?: () => void; onRetry?: () => void } = {},
+  handlers: { onDismiss?: () => void; onRetry?: () => void; onOpenPermissions?: () => void } = {},
 ) {
   return render(
     <TooltipProvider>
@@ -162,6 +199,7 @@ function renderPill(
         status={status}
         onDismiss={handlers.onDismiss ?? vi.fn()}
         onRetry={handlers.onRetry ?? vi.fn()}
+        onOpenPermissions={handlers.onOpenPermissions ?? vi.fn()}
       />
     </TooltipProvider>,
   );

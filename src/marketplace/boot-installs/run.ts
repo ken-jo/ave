@@ -3,6 +3,7 @@
 import { errorMessage } from "../../shared/error-message.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type PackageKeyView, type RevokedPackageView, type UnmetRequirementReason } from "../../shared/git-marketplace.js";
 import { MarketplaceError } from "../errors.js";
+import { EXTENSION_START_CONSENT_REQUIRED_CODE, isExtensionStartConsentRequired } from "../../permissions/extension-start-consent.js";
 import type { CatalogRow } from "../catalog/aggregate.js";
 import type { PackageKind } from "../catalog/types.js";
 
@@ -29,7 +30,8 @@ export interface BootInstallInput {
 export interface BootInstallReport {
   installed: PackageKey[];
   skipped: Array<{ key: PackageKey; reason: string }>;
-  failed: Array<{ key: PackageKey; message: string }>;
+  /** consentRequired: the start needs a person's yes to run without OS isolation; a retry alone fails again. */
+  failed: Array<{ key: PackageKey; message: string; consentRequired?: true }>;
 }
 
 const LISTABLE_ORIGINS = new Set<SourceOrigin>(["official", "managed"]);
@@ -144,8 +146,18 @@ async function required(key: PackageKey, input: BootInstallInput, report: BootIn
     await input.install(row, { switchSource: false, required: true });
     report.installed.push(key);
   } catch (error) {
-    report.failed.push({ key, message: errorMessage(error) });
+    report.failed.push(failure(key, error));
   }
+}
+
+function failure(key: PackageKey, error: unknown): BootInstallReport["failed"][number] {
+  const message = errorMessage(error);
+  // The plugin host relays the refusal across its process boundary as text, which keeps the code.
+  let consentRequired = message.includes(`; ${EXTENSION_START_CONSENT_REQUIRED_CODE})`);
+  for (let cause: unknown = error, depth = 0; !consentRequired && cause instanceof Error && depth < 8; depth++, cause = cause.cause) {
+    consentRequired = isExtensionStartConsentRequired(cause);
+  }
+  return consentRequired ? { key, message, consentRequired: true } : { key, message };
 }
 
 async function byDefault(key: PackageKey, input: BootInstallInput, report: BootInstallReport): Promise<void> {
@@ -178,7 +190,7 @@ async function byDefault(key: PackageKey, input: BootInstallInput, report: BootI
   try {
     await input.install(row, { switchSource: false, required: false });
   } catch (error) {
-    report.failed.push({ key, message: errorMessage(error) });
+    report.failed.push(failure(key, error));
     return;
   }
   await input.applied.record(key, "installed", input.now());

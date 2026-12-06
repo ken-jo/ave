@@ -381,6 +381,13 @@ describe("a damaged copy's sentence says what Repair trusts (§18.8)", () => {
     if (reason !== "snapshot-invalid") expect(english).toContain("the version Ave trusts is kept");
   });
 
+  it("sends a file held for review to the review in Settings, not to Repair", () => {
+    const { en: english, ko: korean } = damaged("pending-review");
+    expect(english).toContain("Settings > Permissions > Review content in the Ave folder");
+    expect(korean).toContain("설정 > 권한 > Ave 폴더의 내용 검토");
+    expect(english).not.toContain("Repair");
+  });
+
   it("tells a failed write of the kept pin from a failed move", () => {
     const write = damaged("repair-write-failed");
     const move = damaged("repair-failed");
