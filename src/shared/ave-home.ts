@@ -973,6 +973,8 @@ async function runWindowsBoundary(call: string, request: { anchor: string }, bud
   }));
   boundaryRuns.add(pending.child);
   try {
+    // A run stopped or failed before it reads its script closes stdin; the run's own result carries that failure.
+    pending.child.stdin?.on("error", () => undefined);
     pending.child.stdin?.end(boundaryScript(call));
     return String((await pending).stdout);
   } finally {
