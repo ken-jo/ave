@@ -42,7 +42,6 @@ import type { RunRecord } from "../work-board/workflow/run-state.js";
 import type { ScheduledRunOutcome } from "../work-board/workflow/schedule-breaker.js";
 import { createStageRunEngine, type StageGateDecider, type StageOutputRetryDecider, type StageRunEngineDeps, type ScheduledTemplateSource, type ScheduledTemplateStart } from "../work-board/workflow/stage-run-engine.js";
 import {
-  MAX_PLAN_NOTE_LENGTH,
   BRIEFING_PROPOSAL_KINDS,
   MAX_PROPOSAL_BLOCKERS,
   MAX_PROPOSAL_EVIDENCE,
@@ -59,7 +58,8 @@ import type { SubAgentActivityUpdate } from "../engine/subagent-runner.js";
 import { toolStepsOf, toolStepsSignature } from "../work-board/tool-steps.js";
 import { errorMessage } from "../shared/error-message.js";
 import { requiredTier } from "../permissions/permission-manager.js";
-import { formatPlanRevisionDirective, hasUnsafeDirectiveControlChars } from "../engine/parent-directive.js";
+import { formatPlanRevisionDirective } from "../engine/parent-directive.js";
+import { noteBoundRefusal } from "../work-board/work-decision-input.js";
 import type { ToolRegistry } from "../tools/registry.js";
 
 const log = createLogger("work-board-engine");
@@ -898,9 +898,7 @@ export function createWorkBoardEngine(
    * control characters. The caller has already applied outgoing PII redaction. */
   function noteRefusal(decision: WorkPlanDecision, note: string | undefined): WorkPlanDecideRefusal | null {
     if (note === undefined || note.trim().length === 0) return decision === "request_changes" ? "note_required" : null;
-    if (note.length > MAX_PLAN_NOTE_LENGTH) return "note_too_long";
-    if (hasUnsafeDirectiveControlChars(note)) return "note_invalid";
-    return null;
+    return noteBoundRefusal(note);
   }
 
   async function decidePlan(itemId: number, input: DecidePlanInput, opts: DecidePlanOptions = {}): Promise<DecidePlanOutcome> {

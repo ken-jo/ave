@@ -3524,14 +3524,13 @@ export class SubAgentRunner {
     );
     if (!meta) return { ok: false, reason: "task-not-found" };
 
+    const notCancelable = (): A2AWireCancelResult => ({
+      ok: false,
+      reason: "task-not-cancelable",
+      run: this.snapshotA2AWireRun(childSessionId, meta),
+    });
     const durableState = meta.subAgentTaskState ?? A2ATaskState.SUBMITTED;
-    if (isA2ATerminalTaskState(durableState)) {
-      return {
-        ok: false,
-        reason: "task-not-cancelable",
-        run: this.snapshotA2AWireRun(childSessionId, meta),
-      };
-    }
+    if (isA2ATerminalTaskState(durableState)) return notCancelable();
 
     const trackedRun = this.inFlight.get(childSessionId)?.run
       ?? this.trackedRuns.get(childSessionId);
@@ -3547,78 +3546,31 @@ export class SubAgentRunner {
       subAgentSuspensionReason: undefined,
       subAgentSuspensionPrompt: undefined,
     };
-    if (trackedRun?.cancellationPersistencePending) {
-      try {
-        await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(
-          childSessionId,
-          canceledMeta,
-        );
-      } catch {
-        return {
-          ok: false,
-          reason: "storage-failed",
-        };
-      }
-      trackedRun.cancellationPersistencePending = false;
-      await this.cleanupTerminalChildSession(
-        childSessionId,
-        A2ATaskState.CANCELED,
-      );
-      return {
-        ok: true,
-        run: this.snapshotA2AWireRun(childSessionId, canceledMeta),
-      };
-    }
-    if (trackedRun?.terminalCommitClaimed) {
-      return {
-        ok: false,
-        reason: "task-not-cancelable",
-        run: this.snapshotA2AWireRun(childSessionId, meta),
-      };
-    }
-    if (trackedRun && isA2ATerminalTaskState(trackedRun.taskState)) {
-      return {
-        ok: false,
-        reason: "task-not-cancelable",
-        run: this.snapshotA2AWireRun(childSessionId, meta),
-      };
-    }
-    if (trackedRun?.abort) {
-      trackedRun.cancellationPersistencePending = true;
-      trackedRun.abort();
-      delete trackedRun.abort;
-      this.updateRun(trackedRun, {
+    const projectCanceled = (run: NonNullable<typeof trackedRun>): void => {
+      delete run.abort;
+      this.updateRun(run, {
         taskState: A2ATaskState.CANCELED,
         stopReason: "interrupted",
         suspension: undefined,
       });
-      try {
-        await this.deps.subAgentMemoryManager.sessions.saveSessionMetadata(
-          childSessionId,
-          canceledMeta,
-        );
-      } catch {
-        return {
-          ok: false,
-          reason: "storage-failed",
-        };
+    };
+    // A pending retry only rewrites; a live child is projected before the write, a waiting one after it.
+    let clearPending = trackedRun?.cancellationPersistencePending === true;
+    if (!clearPending) {
+      if (
+        trackedRun?.terminalCommitClaimed
+        || (trackedRun && isA2ATerminalTaskState(trackedRun.taskState))
+      ) {
+        return notCancelable();
       }
-      trackedRun.cancellationPersistencePending = false;
-      await this.cleanupTerminalChildSession(
-        childSessionId,
-        A2ATaskState.CANCELED,
-      );
-      return {
-        ok: true,
-        run: this.snapshotA2AWireRun(childSessionId, canceledMeta),
-      };
-    }
-    if (trackedRun && trackedRun.taskState !== A2ATaskState.INPUT_REQUIRED) {
-      return {
-        ok: false,
-        reason: "task-not-cancelable",
-        run: this.snapshotA2AWireRun(childSessionId, meta),
-      };
+      if (trackedRun?.abort) {
+        trackedRun.cancellationPersistencePending = true;
+        trackedRun.abort();
+        projectCanceled(trackedRun);
+        clearPending = true;
+      } else if (trackedRun && trackedRun.taskState !== A2ATaskState.INPUT_REQUIRED) {
+        return notCancelable();
+      }
     }
 
     try {
@@ -3627,29 +3579,17 @@ export class SubAgentRunner {
         canceledMeta,
       );
     } catch {
-      return {
-        ok: false,
-        reason: "storage-failed",
-      };
+      return { ok: false, reason: "storage-failed" };
     }
-    if (trackedRun) {
-      delete trackedRun.abort;
-      this.updateRun(trackedRun, {
-        taskState: A2ATaskState.CANCELED,
-        stopReason: "interrupted",
-        suspension: undefined,
-      });
-    }
+    if (trackedRun && clearPending) trackedRun.cancellationPersistencePending = false;
+    else if (trackedRun) projectCanceled(trackedRun);
     await this.cleanupTerminalChildSession(
       childSessionId,
       A2ATaskState.CANCELED,
     );
     return {
       ok: true,
-      run: this.snapshotA2AWireRun(
-        childSessionId,
-        canceledMeta,
-      ),
+      run: this.snapshotA2AWireRun(childSessionId, canceledMeta),
     };
   }
 

@@ -19,12 +19,10 @@ import { type PluginAccessSpec, type PluginRegistryEntryInstallSource } from "./
 import { stripLegacyPluginToolGrants } from "./registry.js";
 import { removePluginTreeNowOrAtBoot, tombstoneAndDeferredRemove } from "./installed-entry-fs.js";
 import {
-  buildInstallReceipt,
   buildLocalCaptureReceipt,
   restoreInstallReceiptRaw,
   verifyInstallReceiptRaw,
   type LocalCaptureReceipt,
-  type PluginInstallReceipt,
 } from "./plugin-install-receipt.js";
 import { createLogger } from "../lib/logger.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
@@ -637,21 +635,6 @@ export class PluginArtifactStore {
       files.push({ path, data: entry.getData() });
     }
     return files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-  }
-
-  /** Local-development receipts have no artifact, signer or admission. */
-  async prepareInstallReceipt(
-    slug: string,
-    pluginRoot: string,
-    input: { version: string; files: string[]; installedAt?: string },
-  ): Promise<{ receipt: PluginInstallReceipt; raw: string }> {
-    return buildInstallReceipt(pluginRoot, {
-      pluginId: assertSafeArtifactSlug(slug),
-      ...input,
-      installSource: "local-dev",
-      artifactSha256: null,
-      signerKeyId: null,
-    });
   }
 
   /** Prepare only captured bytes in an isolated stage. The caller cannot promote it to an install. */

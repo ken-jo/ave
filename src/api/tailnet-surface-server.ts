@@ -2281,7 +2281,7 @@ async function routeTailnetAttachmentUpload(
     return;
   }
 
-  const body = await readTailnetAttachmentBody(req);
+  const body = await readTailnetBodyBytes(req, MAX_TAILNET_ATTACHMENT_BYTES);
   if (!body.ok) {
     sendJson(res, body.status, {
       ok: false,
@@ -2387,7 +2387,7 @@ async function routeTailnetWebAttachmentUpload(
     );
     return;
   }
-  const body = await readTailnetAttachmentBody(req);
+  const body = await readTailnetBodyBytes(req, MAX_TAILNET_ATTACHMENT_BYTES);
   if (!body.ok) {
     sendTailnetWebJson(res, web, body.status, {
       ok: false,
@@ -2624,6 +2624,24 @@ async function readTailnetJsonBody(
     req.resume();
     return { ok: false, status: 415 };
   }
+  const body = await readTailnetBodyBytes(req, maxBytes);
+  if (!body.ok) return body;
+  try {
+    return { ok: true, value: JSON.parse(body.bytes.toString("utf8")) };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+type TailnetBodyBytes =
+  | { readonly ok: true; readonly bytes: Buffer }
+  | { readonly ok: false; readonly status: 400 | 413 };
+
+/** Bound declared and observed bytes, draining on early refusal; empty bodies are refused. */
+async function readTailnetBodyBytes(
+  req: IncomingMessage,
+  maxBytes: number,
+): Promise<TailnetBodyBytes> {
   const declaredLength = parseContentLength(singleHeader(req.headers, "content-length"));
   if (declaredLength === "invalid") {
     req.resume();
@@ -2641,47 +2659,6 @@ async function readTailnetJsonBody(
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       length += bytes.length;
       if (length > maxBytes) {
-        req.resume();
-        return { ok: false, status: 413 };
-      }
-      chunks.push(bytes);
-    }
-  } catch {
-    return { ok: false, status: 400 };
-  }
-  if (length === 0) return { ok: false, status: 400 };
-
-  try {
-    return { ok: true, value: JSON.parse(Buffer.concat(chunks, length).toString("utf8")) };
-  } catch {
-    return { ok: false, status: 400 };
-  }
-}
-
-type DecodedTailnetAttachmentBody =
-  | { readonly ok: true; readonly bytes: Buffer }
-  | { readonly ok: false; readonly status: 400 | 413 };
-
-async function readTailnetAttachmentBody(
-  req: IncomingMessage,
-): Promise<DecodedTailnetAttachmentBody> {
-  const declaredLength = parseContentLength(singleHeader(req.headers, "content-length"));
-  if (declaredLength === "invalid") {
-    req.resume();
-    return { ok: false, status: 400 };
-  }
-  if (declaredLength !== undefined && declaredLength > MAX_TAILNET_ATTACHMENT_BYTES) {
-    req.resume();
-    return { ok: false, status: 413 };
-  }
-
-  const chunks: Buffer[] = [];
-  let length = 0;
-  try {
-    for await (const chunk of req) {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      length += bytes.length;
-      if (length > MAX_TAILNET_ATTACHMENT_BYTES) {
         req.resume();
         return { ok: false, status: 413 };
       }

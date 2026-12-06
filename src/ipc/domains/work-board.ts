@@ -1,5 +1,5 @@
 import { logPermissionEvent } from "../../lib/permission-log.js";
-import { exactRecord, parseDecidePlanInput, parseDecideStageInput, parseJoinBinding, parseTemplateRunTuple, PLAN_HASH_PATTERN, RUN_ID_PATTERN } from "../../work-board/work-decision-input.js";
+import { exactRecord, parseDecidePlanInput, parseDecideStageInput, isStageAttempt, parseJoinBinding, parseTemplateRunTuple, PLAN_HASH_PATTERN, RUN_ID_PATTERN } from "../../work-board/work-decision-input.js";
 import { maskWorkflowText, withoutWorkflowProjection } from "../../work-board/workflow/run-read-projection.js";
 import { isStageId, isTemplateId, WorkflowTemplateError } from "../../work-board/template-graph.js";
 import type { RunAuthoritySource } from "../../shared/workflow-template-types.js";
@@ -686,7 +686,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     if (!binding || !proof || !workBoardEngine) return { ok: false, reason: "invalid-input" };
     const { runId, stageId, attempt, outputId, outputHash } = binding;
     if (typeof runId !== "string" || !RUN_ID_PATTERN.test(runId) || !isStageId(stageId) || !isTemplateId(outputId)
-      || typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1 || attempt > 3
+      || !isStageAttempt(attempt)
       || typeof outputHash !== "string" || !PLAN_HASH_PATTERN.test(outputHash)) return { ok: false, reason: "invalid-input" };
     return workBoardEngine.retryOutput(id as number, { runId, stageId, attempt, outputId, outputHash }, proof);
   });

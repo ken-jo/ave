@@ -1,4 +1,4 @@
-import type { WorkPlanDecision } from "../../shared/work-board-types.js";
+import { MAX_STAGE_ATTEMPTS, type WorkPlanDecision } from "../../shared/work-board-types.js";
 import { resultHashOf } from "../../shared/workflow-template-output.js";
 import type { StageJoin, TemplateGraph, WorkItemStageRun } from "../../shared/workflow-template-types.js";
 import type { JoinConflict, StageFailure } from "./shipped-shapes.js";
@@ -17,7 +17,6 @@ export function issueJoinConflict(join: StageJoin, conflict: JoinConflict): Stag
 }
 
 export const MAX_PARALLEL_STAGES = 3;
-export const MAX_STAGE_ATTEMPTS = 3;
 
 export type StageEnded = {
   type: "stage_ended"; stageId: string; attempt: number; ok: boolean; output?: string; requestedOutputs?: WorkItemStageRun["requestedOutputs"]; taint?: WorkItemStageRun["taint"]; reason?: string;

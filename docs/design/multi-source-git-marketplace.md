@@ -546,7 +546,7 @@ is bounded by the fetch timeout (§9.3).
 
 SVG is excluded from content kinds: it is an active document when rendered
 inline. Links, devices and paths that escape the package directory are
-rejected (reusing `sideload-filter.ts` and `zip-entry-path.ts`). Images and
+rejected. Archive extraction uses `zip-entry-path.ts` to check paths. Images and
 fonts reach the renderer only through a host asset scheme, never by file
 path.
 

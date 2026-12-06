@@ -1,11 +1,24 @@
 import { hasTemplateKeys, isGraphHash, isStageId, isTemplateId, isTemplateVersion } from "./template-graph.js";
 import { hasOnlyKeys, isRecord } from "../shared/is-record.js";
-import type { StageGateDecideInput, StageJoinDecideInput, WorkPlanDecideInput, WorkPlanDecision } from "../shared/work-board-types.js";
+import { hasUnsafeDirectiveControlChars } from "../engine/parent-directive.js";
+import { MAX_PLAN_NOTE_LENGTH, MAX_STAGE_ATTEMPTS, type StageGateDecideInput, type StageJoinDecideInput, type WorkPlanDecideInput, type WorkPlanDecision } from "../shared/work-board-types.js";
 import type { TemplateVersionPin, WorkflowTemplateConfirmInput } from "../shared/workflow-template-types.js";
 
 const PLAN_DECISIONS: readonly WorkPlanDecision[] = ["approve", "reject", "request_changes"];
 export const PLAN_HASH_PATTERN = /^[0-9a-f]{64}$/;
 export const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+const isHash = (value: unknown): value is string => typeof value === "string" && PLAN_HASH_PATTERN.test(value);
+const isRunId = (value: unknown): value is string => typeof value === "string" && RUN_ID_PATTERN.test(value);
+const isDecision = (value: unknown): value is WorkPlanDecision =>
+  typeof value === "string" && PLAN_DECISIONS.includes(value as WorkPlanDecision);
+const isOptionalString = (value: unknown): value is string | undefined => value === undefined || typeof value === "string";
+
+/** Engine-side bound and control check on a supplied decision note; blank-note policy stays with each engine. */
+export function noteBoundRefusal(note: string): "note_too_long" | "note_invalid" | null {
+  if (note.length > MAX_PLAN_NOTE_LENGTH) return "note_too_long";
+  return hasUnsafeDirectiveControlChars(note) ? "note_invalid" : null;
+}
 
 export function exactRecord(raw: unknown, keys: readonly string[]): Record<string, unknown> | null {
   return isRecord(raw) && hasOnlyKeys(raw, keys) ? raw : null;
@@ -22,11 +35,8 @@ export function parseDecidePlanInput(raw: unknown): WorkPlanDecideInput | null {
   const record = exactRecord(raw, ["runId", "planHash", "decision", "note"]);
   if (!record) return null;
   const { runId, planHash, decision, note } = record;
-  if (typeof runId !== "string" || !RUN_ID_PATTERN.test(runId)) return null;
-  if (typeof planHash !== "string" || !PLAN_HASH_PATTERN.test(planHash)) return null;
-  if (typeof decision !== "string" || !PLAN_DECISIONS.includes(decision as WorkPlanDecision)) return null;
-  if (note !== undefined && typeof note !== "string") return null;
-  return { runId, planHash, decision: decision as WorkPlanDecision, ...(note !== undefined ? { note } : {}) };
+  if (!isRunId(runId) || !isHash(planHash) || !isDecision(decision) || !isOptionalString(note)) return null;
+  return { runId, planHash, decision, ...(note !== undefined ? { note } : {}) };
 }
 
 /** Accept exactly `{ runId, stageId, attempt, resultHash, outputHash?, decision, note? }`; never a partial decision. */
@@ -34,21 +44,20 @@ export function parseDecideStageInput(raw: unknown): StageGateDecideInput | null
   const record = exactRecord(raw, ["runId", "stageId", "attempt", "resultHash", "outputHash", "decision", "note"]);
   if (!record) return null;
   const { runId, stageId, attempt, resultHash, outputHash, decision, note } = record;
-  if (typeof runId !== "string" || !RUN_ID_PATTERN.test(runId) || !isStageId(stageId)) return null;
-  if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1 || attempt > 3) return null;
-  if (typeof resultHash !== "string" || !PLAN_HASH_PATTERN.test(resultHash)) return null;
-  if (outputHash !== undefined && (typeof outputHash !== "string" || !PLAN_HASH_PATTERN.test(outputHash))) return null;
-  if (typeof decision !== "string" || !PLAN_DECISIONS.includes(decision as WorkPlanDecision)) return null;
-  if (note !== undefined && typeof note !== "string") return null;
-  return { runId, stageId, attempt, resultHash, decision: decision as WorkPlanDecision, ...(outputHash !== undefined ? { outputHash } : {}), ...(note !== undefined ? { note } : {}) };
+  if (!isRunId(runId) || !isStageId(stageId) || !isStageAttempt(attempt) || !isHash(resultHash)) return null;
+  if ((outputHash !== undefined && !isHash(outputHash)) || !isDecision(decision) || !isOptionalString(note)) return null;
+  return { runId, stageId, attempt, resultHash, decision, ...(outputHash !== undefined ? { outputHash } : {}), ...(note !== undefined ? { note } : {}) };
+}
+
+export function isStageAttempt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_STAGE_ATTEMPTS;
 }
 
 /** The conflict and generation the user saw. */
 export function parseJoinBinding(record: Record<string, unknown> | null): Omit<StageJoinDecideInput, "decision"> | null {
   if (!record) return null;
   const { runId, joinId, conflictHash, generation } = record;
-  if (typeof runId !== "string" || !RUN_ID_PATTERN.test(runId) || !isTemplateId(joinId)
-    || typeof conflictHash !== "string" || !PLAN_HASH_PATTERN.test(conflictHash)
+  if (!isRunId(runId) || !isTemplateId(joinId) || !isHash(conflictHash)
     || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) return null;
   return { runId, joinId, conflictHash, generation };
 }

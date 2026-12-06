@@ -1,10 +1,9 @@
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { forgetAveHomeInputSync } from "../shared/ave-home-trust.js";
-import { readFile, stat as statAsync } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, posix, resolve } from "node:path";
-import { buildSideloadCopyFilter, rejectSideloadSymlinks } from "./sideload-filter.js";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { readPluginRegistry, updatePluginRegistry } from "./registry.js";
 import type { PluginDeploymentGuard } from "./deployment-guard.js";
 import type { CommittedPluginGeneration } from "./plugin-host-generation.js";
@@ -12,12 +11,10 @@ import {
   isCommittedPluginGenerationPublicationError,
 } from "./committed-generation-publication-error.js";
 import { toRegistryRelativeManifestPath, type PluginPaths } from "./plugin-paths.js";
-import { isDevModeUnlocked } from "../boot/dev-flags.js";
 import type { DependencySpec, PluginAccessSpec, PluginManifest, PluginRegistryEntryInstallSource, PluginRegistryEntryOrigin, PluginRegistryTrust } from "./types.js";
 import { MissingDependenciesError, MissingPluginDependenciesError } from "./types.js";
 import { resolveDependencies } from "./dependency-resolver.js";
 import { ArtifactRollbackError, PluginArtifactStore } from "./plugin-artifact-store.js";
-import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import {
   cleanupObsoletePluginBackupPath,
@@ -28,20 +25,10 @@ import {
   restoreSupersededPendingPluginUpdate,
 } from "./marketplace-update-recovery.js";
 import {
-  PLUGIN_RUNTIME_DIR_NAMES,
-  assertPayloadOnlyPluginTree,
-  carryPluginStateDirs,
-  carryPluginSocketDirs,
-  copyPluginPayload,
-  pluginPayloadCopyFilter,
-} from "./plugin-storage-layout.js";
-import { removePluginTreeNowOrAtBoot } from "./installed-entry-fs.js";
-import {
   buildFolderInstallReceipt,
   buildGitInstallReceipt,
   FOLDER_RUNG,
   installReceiptPath,
-  listFilesRecursive,
   restoreInstallReceiptRaw,
   verifyInstallReceiptRaw,
 } from "./plugin-install-receipt.js";
@@ -131,32 +118,6 @@ function normalizeDependencies(
   return result;
 }
 
-type LocalInstallRollbackSnapshot = {
-  kind: "filesystem-snapshot" | "pending-predecessor";
-  installDir: string;
-  backupDir?: string;
-  receiptRaw?: string;
-  registryEntry: PluginRegistryEntry;
-};
-
-/** Carry local replacement state through the registered recovery backup so boot can always find it. */
-async function removeTreeNow(path: string): Promise<void> {
-  await bindAveHomeFiles(path).remove(path, { recursive: true, force: true });
-}
-
-/** Immediate staging deletion requires payload only, with no confined process granted access. */
-async function removePayloadOnlyTree(path: string): Promise<void> {
-  await assertPayloadOnlyPluginTree(path);
-  await bindAveHomeFiles(path).remove(path, { recursive: true, force: true });
-}
-
-function localInstallDataCarrier(snapshot: LocalInstallRollbackSnapshot | null): string | undefined {
-  if (!snapshot) return undefined;
-  return snapshot.kind === "filesystem-snapshot"
-    ? snapshot.backupDir
-    : snapshot.registryEntry.pendingUpdate?.recoveryBackupDir;
-}
-
 type InstallReceiptValidation = {
   ok: boolean;
   reason?: string;
@@ -214,14 +175,12 @@ function assertStagedArtifactPinned(staged: StagedPluginArtifact): void {
 export class PluginMarketplaceService {
   private readonly paths: PluginPaths;
   private readonly registryPath: string;
-  private readonly pluginsRoot: string;
   private readonly deploymentGuard?: PluginDeploymentGuard;
   /** Per-plugin rollback version cache. */
   private readonly cacheRoot: string;
   /** The artifact store owns extraction, history and snapshots; this class coordinates registry commits. */
   private readonly artifactStore: PluginArtifactStore;
   private readonly installReceiptValidationCache = new Map<string, InstallReceiptValidation>();
-  private readonly deferredLifecycleCleanups = new Set<Promise<void>>();
   /** Serialize each plugin mutation across cache breadcrumbs and history writes. */
   private readonly locks = new Map<string, Promise<void>>();
   readonly log?: (message: string, ...args: unknown[]) => void;
@@ -229,7 +188,6 @@ export class PluginMarketplaceService {
   constructor(paths: PluginPaths, deploymentGuard?: PluginDeploymentGuard) {
     this.paths = paths;
     this.registryPath = paths.registryPath;
-    this.pluginsRoot = paths.pluginsRoot;
     this.cacheRoot = paths.cacheRoot;
     this.deploymentGuard = deploymentGuard;
     this.artifactStore = new PluginArtifactStore({
@@ -575,19 +533,6 @@ export class PluginMarketplaceService {
       manifests.push(flattenAgentPluginsManifest(JSON.parse(raw)));
     }
     return manifests;
-  }
-
-  /** Build local receipts against the staged tree after resolving contributions. */
-  private async prepareInstallReceipt(
-    pluginId: string,
-    pluginRoot: string,
-    opts: { version: string; files: string[]; installedAt?: string },
-  ): Promise<string> {
-    const manifestRaw = await readFile(resolve(pluginRoot, "plugin.json"), "utf-8");
-    const manifest = flattenAgentPluginsManifest(JSON.parse(manifestRaw));
-    // Derive the receipt before changing any live payload or durable metadata.
-    await materializePluginContributions(pluginRoot, manifest);
-    return (await this.artifactStore.prepareInstallReceipt(pluginId, pluginRoot, opts)).raw;
   }
 
   /** Install only artifacts already checked against the plan pin and descriptor; preserve the shared transaction pipeline. */
@@ -981,335 +926,6 @@ export class PluginMarketplaceService {
     }
   }
 
-  /** Local install is gated by dev unlock and unavailable in packaged builds. */
-  async resolveLocalInstallPluginId(sourcePath: string): Promise<string> {
-    if (!isDevModeUnlocked()) {
-      throw new Error(
-        "[security] installLocal requires dev mode — enable a supported AVE_DEV* flag in a non-packaged build",
-      );
-    }
-
-    let srcStat: Awaited<ReturnType<typeof statAsync>>;
-    try {
-      srcStat = await statAsync(sourcePath);
-    } catch {
-      throw new Error(`[installLocal] path does not exist: ${sourcePath}`);
-    }
-    if (!srcStat.isDirectory()) {
-      throw new Error(`[installLocal] path is not a directory: ${sourcePath}`);
-    }
-
-    const manifestPath = resolve(sourcePath, "plugin.json");
-    let manifest: { id?: unknown };
-    try {
-      const raw = await readFile(manifestPath, "utf-8");
-      manifest = flattenAgentPluginsManifest(JSON.parse(raw)) as {
-        id?: unknown;
-      };
-    } catch {
-      throw new Error(`[installLocal] could not read plugin.json in ${sourcePath}`);
-    }
-    const pluginId = typeof manifest.id === "string" ? manifest.id.trim() : "";
-    if (!pluginId) {
-      throw new Error("[installLocal] plugin.json must have a non-empty 'id' field");
-    }
-    try {
-      assertSafeArtifactSlug(pluginId);
-    } catch {
-      throw new Error(
-        `[installLocal] unsafe plugin id — must match ^[a-zA-Z0-9._-]+$: ${pluginId}`,
-      );
-    }
-    return pluginId;
-  }
-
-  async installLocal(
-    sourcePath: string,
-    options: { activatePreparedArtifact: PreparedMarketplacePluginActivation },
-  ): Promise<{ pluginId: string; installed: true; unchanged?: true }> {
-    assertAveHomeAcceptsInstalls();
-    const activatePreparedArtifact = requirePreparedMarketplacePluginActivation(
-      options?.activatePreparedArtifact,
-      "local plugin install",
-    );
-    if (!isDevModeUnlocked()) {
-      throw new Error(
-        "[security] installLocal requires dev mode — enable a supported AVE_DEV* flag in a non-packaged build",
-      );
-    }
-
-    let srcStat: Awaited<ReturnType<typeof statAsync>>;
-    try {
-      srcStat = await statAsync(sourcePath);
-    } catch {
-      throw new Error(`[installLocal] path does not exist: ${sourcePath}`);
-    }
-    if (!srcStat.isDirectory()) {
-      throw new Error(`[installLocal] path is not a directory: ${sourcePath}`);
-    }
-
-    const manifestPath = resolve(sourcePath, "plugin.json");
-    let manifest: PluginManifest & { id?: unknown; [key: string]: unknown };
-    // Keep the authored document beside its projection because the registry pins file bytes.
-    let manifestDocument: unknown;
-    try {
-      const raw = await readFile(manifestPath, "utf-8");
-      manifestDocument = JSON.parse(raw) as unknown;
-      manifest = flattenAgentPluginsManifest(manifestDocument) as
-        PluginManifest & { id?: unknown; [key: string]: unknown };
-    } catch {
-      throw new Error(`[installLocal] could not read plugin.json in ${sourcePath}`);
-    }
-    if (hasProcessEntry(manifestDocument)) throw new ProcessEntryRequiresPinnedArtifactError();
-
-    const pluginId = typeof manifest.id === "string" ? manifest.id.trim() : "";
-    if (!pluginId) {
-      throw new Error("[installLocal] plugin.json must have a non-empty 'id' field");
-    }
-
-    try {
-      assertSafeArtifactSlug(pluginId);
-    } catch {
-      throw new Error(
-        `[installLocal] unsafe plugin id — must match ^[a-zA-Z0-9._-]+$: ${pluginId}`,
-      );
-    }
-
-    // Validate version before any filesystem or registry mutation.
-    if (typeof manifest.version !== "string" || !manifest.version) {
-      throw new Error(
-        `[installLocal] plugin.json must declare a non-empty 'version' string: ${pluginId}`,
-      );
-    }
-    const manifestVersion = manifest.version;
-
-    return this.withPluginLock(pluginId, async () => {
-      const userPluginsRoot = this.pluginsRoot;
-      const installDir = resolve(userPluginsRoot, pluginId);
-
-      const existingRegistry = await readPluginRegistry(this.registryPath);
-      const existingEntry = existingRegistry.plugins.find((p) => p.id === pluginId);
-      const rollbackSnapshot = existingEntry
-        ? existingEntry.pendingUpdate
-          ? {
-              kind: "pending-predecessor" as const,
-              installDir,
-              registryEntry: this.cloneRegistryEntry(existingEntry),
-            }
-          : await this.createLocalInstallRollbackSnapshot(pluginId, installDir, existingEntry)
-        : null;
-
-      const stagingDir = resolve(userPluginsRoot, `${pluginId}.tmp-${process.pid}-${Date.now()}`);
-      let durableCommitted = false;
-      let commitAttempt: Promise<string> | undefined;
-      const settleCommittedLocalUpdate = async (
-        committed: CommittedPluginGeneration<string>,
-      ): Promise<void> => {
-        const finalize = async (): Promise<void> => {
-          await committed.retirement;
-          if (rollbackSnapshot) await this.discardLocalInstallRollbackSnapshot(rollbackSnapshot);
-          if (!existingEntry?.pendingUpdate) {
-            await this.discardSupersededPendingBackup(existingEntry ?? null);
-          }
-        };
-        if (committed.retirementDeferred) {
-          const deferredCleanup = finalize();
-          this.deferredLifecycleCleanups.add(deferredCleanup);
-          void deferredCleanup.finally(() => {
-            this.deferredLifecycleCleanups.delete(deferredCleanup);
-          }).catch((error) => {
-            log.warn({ pluginId, err: error }, "local plugin predecessor retirement deferred");
-          });
-          return;
-        }
-        try {
-          await finalize();
-        } catch (error) {
-          log.warn({ pluginId, err: error }, "local plugin predecessor retirement deferred");
-        }
-      };
-      try {
-        // Validate the complete staged candidate before changing live state or pointers.
-        await removePayloadOnlyTree(stagingDir);
-        await copyPluginPayload(sourcePath, stagingDir, buildSideloadCopyFilter(sourcePath));
-        await rejectSideloadSymlinks(stagingDir);
-
-        const validatedManifest = await parsePluginJson(
-          resolve(stagingDir, "plugin.json"),
-          await buildManifestValidator(),
-        );
-
-        // Exclude the same top-level runtime directories the receipt verifier excludes.
-        const receiptFiles = await listFilesRecursive(stagingDir, PLUGIN_RUNTIME_DIR_NAMES);
-        const localReceiptRaw = await this.prepareInstallReceipt(pluginId, stagingDir, {
-          version: manifestVersion,
-          files: receiptFiles,
-        });
-        const registryManifestPath = posix.join(pluginId, "plugin.json");
-        const manifestSha256 = shaOfManifest(manifestDocument);
-        const approvedPluginAccess = validatedManifest.pluginAccess;
-
-        const durableCommit = (): Promise<string> => {
-          if (commitAttempt) return commitAttempt;
-          commitAttempt = (async () => {
-            if (existingEntry) {
-              await preparePendingPluginUpdate(this.paths, existingEntry, {
-                kind: "local-dev",
-                ...(rollbackSnapshot?.backupDir
-                  ? { recoveryBackupDir: rollbackSnapshot.backupDir, recoveryBackupMode: "copy" as const }
-                  : {}),
-              });
-            }
-            // Carry data through the journaled backup before promotion so recovery always knows its owner.
-            const dataCarrier = localInstallDataCarrier(rollbackSnapshot);
-            await retryOnTransientFsLock(
-              () => carryPluginStateDirs(installDir, dataCarrier ?? stagingDir, { onConflict: "reject" }),
-            );
-            // Carry live socket directories through the backup, never a stage deleted before predecessor retirement.
-            await carryPluginSocketDirs(installDir, dataCarrier ?? stagingDir, { onConflict: "reject" });
-            // Both generations may retain confinement access here; deletion must use the runtime-safe path.
-            await removePluginTreeNowOrAtBoot(installDir, this.pluginsRoot, removeTreeNow);
-            await bindAveHomeFiles(installDir).rename(stagingDir, installDir);
-            if (dataCarrier) {
-              await retryOnTransientFsLock(
-                () => carryPluginStateDirs(dataCarrier, installDir, { onConflict: "reject" }),
-              );
-              await carryPluginSocketDirs(dataCarrier, installDir, { onConflict: "reject" });
-            }
-            await this.artifactStore.persistPreparedInstallReceipt(pluginId, localReceiptRaw);
-            await updatePluginRegistry(this.registryPath, (registry) => {
-              const existing = registry.plugins.find((x) => x.id === pluginId);
-              if (existing) {
-                const pendingCleanup = cleanupJournalAfterCommit(existing);
-                existing.manifestPath = registryManifestPath;
-                existing.manifestSha256 = manifestSha256;
-                existing.enabled = true;
-                existing.installSource = "local-dev";
-                existing.approvedPluginAccess = approvedPluginAccess;
-                existing.origin = undefined;
-                existing.installedAt ??= new Date().toISOString();
-                existing.pendingUpdate = undefined;
-                existing.pendingCleanup = pendingCleanup;
-              } else {
-                registry.plugins.push({
-                  id: pluginId,
-                  manifestPath: registryManifestPath,
-                  manifestSha256,
-                  enabled: true,
-                  installSource: "local-dev",
-                  approvedPluginAccess,
-                  installedAt: new Date().toISOString(),
-                });
-              }
-            });
-            durableCommitted = true;
-            this.clearInstallReceiptValidationForPlugin(pluginId);
-            return registryManifestPath;
-          })();
-          return commitAttempt;
-        };
-
-        if (process.platform === "win32") assertAveHomeAcceptsInstalls();
-        const activated = await activatePreparedArtifact({
-          installId: pluginId,
-          pluginRoot: stagingDir,
-          manifest,
-          receiptRaw: localReceiptRaw,
-          registryEntry: {
-            installSource: "local-dev",
-            manifestSha256,
-          },
-          ...(approvedPluginAccess ? { approvedPluginAccess } : {}),
-          durableCommit,
-        });
-        if (!durableCommitted) {
-          throw new Error(`local plugin activation returned before durable commit: ${pluginId}`);
-        }
-        await settleCommittedLocalUpdate(activated);
-        return { pluginId, installed: true as const };
-      } catch (err) {
-        if (err instanceof WindowsAveHomeDaclRefusedError) throw err;
-        // After commit begins, a fresh-install stage may hold candidate-bound runtime directories and is no longer payload-only.
-        await removePluginTreeNowOrAtBoot(stagingDir, this.pluginsRoot, removeTreeNow).catch((cleanupErr) => {
-          log.error(`installLocal staging cleanup failed for ${pluginId}: ${errorMessage(cleanupErr)}`);
-        });
-        // Never compensate after pointer commit; record postcommit health and preserve the committed generation.
-        if (durableCommitted) {
-          if (isCommittedPluginGenerationPublicationError(err) && err.committed) {
-            await settleCommittedLocalUpdate(
-              err.committed as CommittedPluginGeneration<string>,
-            );
-          }
-          throw err;
-        }
-        if (!commitAttempt) {
-          if (rollbackSnapshot) {
-            try {
-              await this.discardLocalInstallRollbackSnapshot(rollbackSnapshot);
-            } catch (cleanupErr) {
-              log.error(`installLocal rollback snapshot cleanup failed for ${pluginId}: ${errorMessage(cleanupErr)}`);
-            }
-          }
-          throw err;
-        }
-        let restored = false;
-        if (rollbackSnapshot) {
-          try {
-            await this.restoreLocalInstallSnapshot(pluginId, rollbackSnapshot);
-            restored = true;
-          } catch (restoreErr) {
-            log.error(`installLocal rollback restore failed for ${pluginId}: ${errorMessage(restoreErr)}`);
-          }
-        } else {
-          try {
-            await this.cleanupFreshInstalledPlugin(pluginId);
-          } catch (cleanupErr) {
-            log.error(`installLocal fresh cleanup failed for ${pluginId}: ${errorMessage(cleanupErr)}`);
-          }
-        }
-        if (restored) {
-          try {
-            await this.discardLocalInstallRollbackSnapshot(rollbackSnapshot);
-          } catch (cleanupErr) {
-            log.error(`installLocal rollback snapshot cleanup failed for ${pluginId}: ${errorMessage(cleanupErr)}`);
-          }
-        }
-        throw err;
-      }
-    });
-  }
-
-  private async createLocalInstallRollbackSnapshot(
-    pluginId: string,
-    installDir: string,
-    existingEntry: PluginRegistryEntry,
-  ): Promise<LocalInstallRollbackSnapshot> {
-    const snapshot: LocalInstallRollbackSnapshot = {
-      kind: "filesystem-snapshot",
-      installDir,
-      registryEntry: this.cloneRegistryEntry(existingEntry),
-    };
-    try {
-      snapshot.receiptRaw = await readFile(installReceiptPath(this.cacheRoot, pluginId), "utf-8");
-    } catch (err) {
-      if (!isMissingPathError(err)) throw err;
-    }
-    try {
-      const current = await statAsync(installDir);
-      if (!current.isDirectory()) return snapshot;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return snapshot;
-      throw err;
-    }
-    const backupRoot = resolve(this.pluginsRoot, ".cache", "local-install-rollback");
-    await bindAveHomeFiles(backupRoot).mkdir(backupRoot, { recursive: true });
-    const backupDir = resolve(backupRoot, `${pluginId}-${process.pid}-${Date.now()}`);
-    await removePayloadOnlyTree(backupDir);
-    await copyPluginPayload(installDir, backupDir, pluginPayloadCopyFilter(installDir));
-    snapshot.backupDir = backupDir;
-    return snapshot;
-  }
-
   private cloneRegistryEntry(entry: PluginRegistryEntry): PluginRegistryEntry {
     return {
       ...entry,
@@ -1319,119 +935,4 @@ export class PluginMarketplaceService {
       pendingCleanup: entry.pendingCleanup?.map((item) => ({ ...item })),
     };
   }
-
-  private async restoreLocalInstallSnapshot(
-    pluginId: string,
-    snapshot: LocalInstallRollbackSnapshot | null,
-  ): Promise<void> {
-    if (!snapshot) return;
-    if (snapshot.kind === "pending-predecessor") {
-      if (!snapshot.registryEntry.pendingUpdate) {
-        throw new Error(`Pending local rollback predecessor metadata missing: ${pluginId}`);
-      }
-      await updatePluginRegistry(this.registryPath, (registry) => {
-        const restoredEntry = this.cloneRegistryEntry(snapshot.registryEntry);
-        const existingIndex = registry.plugins.findIndex((entry) => entry.id === pluginId);
-        if (existingIndex >= 0) registry.plugins[existingIndex] = restoredEntry;
-        else registry.plugins.push(restoredEntry);
-      });
-      const outcome = await recoverPendingPluginUpdate(this.paths, pluginId);
-      if (outcome !== "recovered") {
-        throw new Error(`Pending local rollback predecessor remains unresolved: ${pluginId}`);
-      }
-      this.clearInstallReceiptValidationForPlugin(pluginId);
-      return;
-    }
-    await readPluginRegistry(this.registryPath);
-    const backupDir = snapshot.backupDir;
-    if (backupDir) {
-      // Move the only state copy into the surviving backup before discarding a promoted root.
-      await retryOnTransientFsLock(
-        () => carryPluginStateDirs(snapshot.installDir, backupDir, { onConflict: "reject" }),
-      );
-      // Restore the live predecessor sockets before removing their current root.
-      if (existsSync(snapshot.installDir)) await carryPluginSocketDirs(backupDir, snapshot.installDir, { onConflict: "reject" });
-      await carryPluginSocketDirs(snapshot.installDir, backupDir, { onConflict: "reject" });
-    }
-    // The failed candidate may still be confined to this root.
-    await removePluginTreeNowOrAtBoot(snapshot.installDir, this.pluginsRoot, removeTreeNow);
-    if (backupDir) {
-      const restoreStageDir = `${snapshot.installDir}.restore-${process.pid}-${Date.now()}`;
-      await removePayloadOnlyTree(restoreStageDir);
-      try {
-        await copyPluginPayload(backupDir, restoreStageDir, pluginPayloadCopyFilter(backupDir));
-        await retryOnTransientFsLock(() => bindAveHomeFiles(snapshot.installDir).rename(restoreStageDir, snapshot.installDir), {
-          onRetry: (attempt, code) =>
-            log.warn({ pluginId, attempt, code }, "retrying local rollback directory restore under fs lock"),
-        });
-      } catch (err) {
-        await removePayloadOnlyTree(restoreStageDir).catch(() => undefined);
-        throw err;
-      }
-      await retryOnTransientFsLock(
-        () => carryPluginStateDirs(backupDir, snapshot.installDir, { onConflict: "reject" }),
-      );
-      await carryPluginSocketDirs(backupDir, snapshot.installDir, { onConflict: "reject" });
-    }
-    const receiptPath = installReceiptPath(this.cacheRoot, pluginId);
-    if (snapshot.receiptRaw !== undefined) {
-      await restoreInstallReceiptRaw(this.cacheRoot, pluginId, snapshot.receiptRaw);
-    } else {
-      await bindAveHomeFiles(receiptPath).remove(receiptPath, { force: true });
-    }
-    await updatePluginRegistry(this.registryPath, (registry) => {
-      const restoredEntry = this.cloneRegistryEntry(snapshot.registryEntry);
-      const existingIndex = registry.plugins.findIndex((entry) => entry.id === pluginId);
-      if (existingIndex >= 0) {
-        const currentCleanup = registry.plugins[existingIndex]?.pendingCleanup ?? [];
-        const restoredCleanup = restoredEntry.pendingCleanup ?? [];
-        const mergedCleanup = [...restoredCleanup.map((item) => ({ ...item }))];
-        for (const item of currentCleanup) {
-          if (!mergedCleanup.some((candidate) => resolve(candidate.path) === resolve(item.path))) {
-            mergedCleanup.push({ ...item });
-          }
-        }
-        restoredEntry.pendingCleanup = mergedCleanup.length > 0 ? mergedCleanup : undefined;
-        registry.plugins[existingIndex] = restoredEntry;
-      } else {
-        registry.plugins.push(restoredEntry);
-      }
-    });
-    this.clearInstallReceiptValidationForPlugin(pluginId);
-  }
-
-  private async cleanupFreshInstalledPlugin(pluginId: string): Promise<void> {
-    const installDir = resolve(this.pluginsRoot, pluginId);
-    await updatePluginRegistry(this.registryPath, (registry) => {
-      registry.plugins = registry.plugins.filter((entry) => entry.id !== pluginId);
-    });
-    // The fresh candidate may still be confined to this root.
-    await removePluginTreeNowOrAtBoot(installDir, this.pluginsRoot, removeTreeNow);
-    const receiptPath = installReceiptPath(this.cacheRoot, pluginId);
-    await bindAveHomeFiles(receiptPath).remove(receiptPath, { force: true });
-    // A deleted receipt's hash must not vouch for the same bytes restored later.
-    forgetAveHomeInputSync(installReceiptPath(this.cacheRoot, pluginId));
-    this.clearInstallReceiptValidationForPlugin(pluginId);
-  }
-
-  private async discardLocalInstallRollbackSnapshot(
-    snapshot: LocalInstallRollbackSnapshot | null,
-  ): Promise<void> {
-    if (snapshot?.kind === "pending-predecessor") {
-      const backupDir = snapshot.registryEntry.pendingUpdate?.recoveryBackupDir;
-      if (backupDir) {
-        await cleanupObsoletePluginBackupPath(this.paths, snapshot.registryEntry.id, backupDir);
-      }
-      return;
-    }
-    if (snapshot?.backupDir) {
-      await removePluginTreeNowOrAtBoot(snapshot.backupDir, this.pluginsRoot, removeTreeNow);
-      await clearObsoletePluginBackupOwnership(
-        this.paths,
-        snapshot.registryEntry.id,
-        snapshot.backupDir,
-      );
-    }
-  }
-
 }
