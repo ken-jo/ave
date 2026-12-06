@@ -955,7 +955,6 @@
     "src/marketplace/content/__tests__/mutation-admission-w-present-write.test.ts": 402299,
     "src/marketplace/content/__tests__/mutation-admission-w-unreadable.test.ts": 404416,
     "src/marketplace/content/__tests__/mutation-admission.test.ts": 383537,
-    "src/marketplace/content/__tests__/package-lifecycle-repair.test.ts": 2921873,
     "src/marketplace/content/__tests__/service.test.ts": 11,
     "src/marketplace/content/__tests__/store.test.ts": 25579,
     "src/marketplace/git/__tests__/askpass.test.ts": 74,
