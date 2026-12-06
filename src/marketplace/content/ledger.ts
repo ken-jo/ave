@@ -19,7 +19,9 @@ import { CONTENT_INSTALL_ID as INSTALL_ID, isMarketplaceContentKey, isSettingsCo
 import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
-import { parseSourceState, type SourceOrigin } from "../sources/registry.js";
+import { parseSourceState, SOURCES_FILE, type SourceOrigin } from "../sources/registry.js";
+import { SERVICE_MOVE_RECORD_FILES } from "../service/client.js";
+import { UPDATE_HISTORY_FILE } from "../updates/history.js";
 import { SOURCE_ID_RE } from "../sources/official.js";
 import type { OriginReader } from "../sources/retained.js";
 import { agentPluginStorageName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
@@ -716,10 +718,13 @@ function directoryEntries(path: string) {
   return readdirSync(path, { withFileTypes: true });
 }
 
+/** Host records in the marketplaces root, each read by its own owner: none holds a pin, snapshot or package payload. */
+const HOST_MARKETPLACE_RECORDS: readonly string[] = [SOURCES_FILE, UPDATE_HISTORY_FILE, ...Object.values(SERVICE_MOVE_RECORD_FILES)];
+
 function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean): boolean {
   for (const source of directoryEntries(root)) {
     const dir = join(root, source.name);
-    if (source.name === "sources.json" && source.isFile()) continue;
+    if (HOST_MARKETPLACE_RECORDS.includes(source.name) && source.isFile()) continue;
     // Preview clones are detached from persisted source and package identities.
     if ([".previews", ".work", ".git-env"].includes(source.name) && source.isDirectory()) continue;
     // Interrupted repair can contain the only remaining source evidence. An
