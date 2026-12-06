@@ -4,6 +4,7 @@ import { closeInlineSettings, openInlineSettings } from './inline-settings.js';
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { CHANNELS } from "../../../src/contract/app-contract.js";
 import { llmImageInputKey } from "../../../src/shared/llm-vendor-defaults.js";
+import { llmModelListCacheKey } from "../../../src/shared/llm-model-list.js";
 
 // Long model catalogs need bounded popup geometry rather than selected-row alignment.
 
@@ -20,11 +21,17 @@ const MODEL_IDS = Array.from(
   (_, i) => `${OWNERS[i % OWNERS.length]}/model-family-${i}-${SUFFIXES[i % SUFFIXES.length]}`,
 );
 
-function seededModelListCache() {
-  return {
-    'openai-compatible\n\n': {
+const ENDPOINT = 'https://models.e2e.invalid/v1';
+
+// Main owns the model list cache, so the catalog is seeded as a saved settings file rather than written from the renderer.
+test.use({
+  seedLlmProvider: 'openai-compatible',
+  seedLlmVendors: { 'openai-compatible': { model: MODEL_IDS[0], baseUrl: ENDPOINT } },
+  seedLlmModelListCache: {
+    [llmModelListCacheKey('openai-compatible', ENDPOINT)]: {
       vendor: 'openai-compatible',
-      endpoint: 'https://models.e2e.invalid/v1/models',
+      baseUrl: ENDPOINT,
+      endpoint: `${ENDPOINT}/models`,
       models: MODEL_IDS,
       modelEntries: MODEL_IDS.map((id, index) => ({
         id,
@@ -37,8 +44,8 @@ function seededModelListCache() {
       })),
       fetchedAt: '2026-01-01T00:00:00.000Z',
     },
-  };
-}
+  },
+});
 
 // The popup floor must distinguish a squeezed list while fitting the supported cap.
 const MIN_POPUP_HEIGHT = 320;
@@ -61,23 +68,24 @@ for (const mode of ['dark', 'light'] as const) {
           ok: false, error: 'model-list-fetch-failed', message: 'No remote catalog in this fixture',
         }));
       }, { hasApiKey: CHANNELS.settings.hasApiKey, listLlmModels: CHANNELS.settings.listLlmModels });
-      await mainWindow.evaluate(
-        async ({ cache, mode, language, imageInput }) => {
+      const saved = await mainWindow.evaluate(
+        async ({ mode, language, model, endpoint, imageInput }) => {
           const api = (window as unknown as {
             aveApi: { updateSettings: (patch: unknown) => Promise<unknown> };
           }).aveApi;
-          await api.updateSettings({
+          return api.updateSettings({
             appearance: { mode, language },
             llm: {
-              provider: 'openai-compatible', modelListCache: cache,
-              vendors: { 'openai-compatible': { model: cache['openai-compatible\n\n'].models[0], catalogModel: 'openai/gpt-3.5-turbo', imageInput } },
+              vendors: { 'openai-compatible': { model, baseUrl: endpoint, catalogModel: 'openai/gpt-3.5-turbo', imageInput } },
             },
           });
         },
-        { cache: seededModelListCache(), mode, language: locale,
+        { mode, language: locale, model: MODEL_IDS[0], endpoint: ENDPOINT,
           imageInput: Object.fromEntries(MODEL_IDS.map((model) => [llmImageInputKey(model), true])),
         },
       );
+      // A refused patch applies nothing, so a rejection here must fail the test rather than leave the defaults in place.
+      expect(saved).not.toMatchObject({ ok: false });
 
       const settingsPage = await openInlineSettings(app, mainWindow, 'llm');
       await setWindowSize(app, width, 860);

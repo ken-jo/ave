@@ -70,7 +70,8 @@ test("sidebar overlay and rail tooltip stay above an embedded page", async ({ br
     expect(geometry.hit).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("sidebar-overlay-over-page.png") });
     await action.click();
-    await expect(page.getByTestId("memory-search-panel")).toBeVisible();
+    // The click must reach the sidebar action, which opens Memory on its map view, and not the page beneath it.
+    await expect(page.getByTestId("memory-view")).toBeVisible();
     expect(await pagePresses()).toBe(0);
   } finally {
     if (context) await teardownSeededElectron(context, { terminate: true });
