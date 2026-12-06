@@ -1,7 +1,10 @@
 import "../../../../../test/renderer/setup.js";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentObservationEvent, DocumentObservationEvent } from "../../../../shared/agent-observation.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
+import { PREVIEW_RELOAD_ORDERS } from "../../../../__tests__/support/preview-reload-orders.js";
+import type { PreviewReadDocumentResult } from "../../../../shared/preview-document.js";
 import { emitObservations } from "../../../../__tests__/support/document-observation-events.js";
 import type { PreviewPageDocument } from "../../../../shared/preview-page-document.js";
 import { PageDocumentPreview } from "../PageDocumentPreview.js";
@@ -80,6 +83,35 @@ describe("read-only page observation rendering", () => {
     expect(screen.getByTestId("document-observation-summary")).toHaveTextContent("Paragraph 1, run 1: Old paragraph → New paragraph");
     expect(screen.getByText("New paragraph").getAttribute("data-observation-current")).toBe("true");
     expect(acknowledge).toHaveBeenLastCalledWith({ action: "rendered", targetId: TARGET, sessionId: SESSION, seq: 2 });
+  });
+
+  it.each(PREVIEW_RELOAD_ORDERS)("renders only the latest reload and releases the stale binding (%s)", async (order) => {
+    const stale = deferred<PreviewReadDocumentResult>();
+    const latest = deferred<PreviewReadDocumentResult>();
+    const staleTarget = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    read.mockImplementationOnce(() => stale.promise).mockImplementationOnce(() => latest.promise);
+    const view = render(<PageDocumentPreview path={PATH} sessionId={SESSION} observe reloadToken="0" />);
+    view.rerender(<PageDocumentPreview path={PATH} sessionId={SESSION} observe reloadToken="1" />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+
+    const finishStale = () => act(async () => stale.resolve({ ok: true, path: PATH, bytes: 42,
+      document: { ...OUTLINE, page: { ...OUTLINE.page, paragraphs: ["Stale paragraph"] } },
+      observation: { targetId: staleTarget, sessionId: SESSION, seq: 0 } }));
+    if (order === "stale-first") {
+      await finishStale();
+      expect(screen.queryByText("Stale paragraph")).toBeNull();
+    }
+    await act(async () => latest.resolve({ ok: true, path: PATH, bytes: 42, document: OUTLINE,
+      observation: { targetId: TARGET, sessionId: SESSION, seq: 0 } }));
+    if (order === "latest-first") await finishStale();
+
+    expect(screen.getByText("Old paragraph")).toBeTruthy();
+    expect(screen.queryByText("Stale paragraph")).toBeNull();
+    expect(acknowledge.mock.calls.map(([request]) => request)).toEqual(expect.arrayContaining([
+      { action: "release", targetId: staleTarget, sessionId: SESSION, seq: 0 },
+      { action: "rendered", targetId: TARGET, sessionId: SESSION, seq: 0 },
+    ]));
+    expect(acknowledge).toHaveBeenCalledTimes(2);
   });
 
   it("waits for each rendered image before advancing the snapshot acknowledgement", async () => {

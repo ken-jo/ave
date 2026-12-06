@@ -1043,35 +1043,25 @@ describe("what `done` reports when the staged file cannot be removed", () => {
     expect(readdirSync(prepared.path)).toEqual([basename(item.path)]);
   });
 
-  it.each(faults)("reports a closed dialog's staged file as not removed when %s", async (_case, fault, cleanup) => {
+  it.each(faults.flatMap(([label, fault, cleanup]) => (["cancelled", "completed"] as const).map(state => ({ label, fault, cleanup, state }))))("reports $state with the staged file left behind when $label", async ({ fault, cleanup, state }) => {
     const prepared = prepare();
     const { asked, askSavePath } = dialogs();
     const item = fakeItem();
-    const staged = stageBrowserDownload(item, { root: failingRemoval(prepared, fault()), askSavePath }, Promise.resolve());
+    const saving = state === "completed";
+    const root = failingRemoval(prepared, fault());
+    const staged = stageBrowserDownload(item, { root: saving ? acrossVolumes(root) : root, askSavePath }, Promise.resolve());
     const done = doneOutcome(staged.download);
-    item.write("partial");
+    if (!saving) item.write("partial");
     await settled();
-    asked[0]?.answer(null);
-    expect(await done).toEqual({ state: "cancelled", cleanup });
-    expect(readdirSync(prepared.path)).toEqual([basename(item.path)]);
-    expect(await sweepBrowserDownloadStaging(prepared)).toBe(1);
-    expect(readdirSync(prepared.path)).toEqual([]);
-  });
-
-  it.each(faults)("reports a saved cross-volume copy's staged file as not removed when %s", async (_case, fault, cleanup) => {
-    const prepared = prepare();
-    const { asked, askSavePath } = dialogs();
-    const item = fakeItem();
-    const staged = stageBrowserDownload(item, { root: acrossVolumes(failingRemoval(prepared, fault())), askSavePath }, Promise.resolve());
-    const done = doneOutcome(staged.download);
-    await settled();
-    const chosen = join(home, "chosen");
-    mkdirSync(chosen);
-    asked[0]?.answer(join(chosen, "report.pdf"));
-    await settled();
-    item.complete("across");
-    expect(await done).toEqual({ state: "completed", cleanup });
-    expect(readFileSync(join(chosen, "report.pdf"), "utf8")).toBe("across");
+    const chosen = join(home, "chosen", "report.pdf");
+    if (saving) mkdirSync(join(home, "chosen"));
+    asked[0]?.answer(saving ? chosen : null);
+    if (saving) {
+      await settled();
+      item.complete("across");
+    }
+    expect(await done).toEqual({ state, cleanup });
+    if (saving) expect(readFileSync(chosen, "utf8")).toBe("across");
     expect(readdirSync(prepared.path)).toEqual([basename(item.path)]);
     expect(await sweepBrowserDownloadStaging(prepared)).toBe(1);
     expect(readdirSync(prepared.path)).toEqual([]);
