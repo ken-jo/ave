@@ -10288,11 +10288,6 @@
       "count": 1
     },
     {
-      "file": "src/ui/renderer/components/MarqueeText.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
-    },
-    {
       "file": "src/ui/renderer/components/McpAppPipPanel.tsx",
       "category": "lint/a11y/useSemanticElements",
       "count": 1

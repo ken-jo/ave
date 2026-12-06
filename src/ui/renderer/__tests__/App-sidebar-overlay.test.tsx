@@ -132,6 +132,31 @@ describe("App sidebar overlay", () => {
     expect(document.activeElement).toBe(unfold);
   });
 
+  it("hands focus to the band's toggle, not the one in the card that is still sliding out", async () => {
+    document.documentElement.dataset.motion = "ready";
+    // jsdom resolves no keyframes; in the app the exit class names one, so the folded card stays mounted while it exits.
+    const realStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      if (!(element instanceof HTMLElement) || element.dataset.testid !== "sidebar-card") return style;
+      return new Proxy(style, { get: (target, key) => key === "animationName" ? "ave-exit-start" : Reflect.get(target, key) });
+    });
+    try {
+      const { container } = await renderApp({ hasApiKey: true, shellWidth: 500, canvasWidth: 500, settings: { system: { sidebarState: "expanded" } } });
+      const { aside, band } = await mountShell(container);
+      await waitFor(() => expect(aside.getAttribute("data-sidebar-overlay")).toBe("true"));
+      await act(async () => { fireEvent.keyDown(document, { key: "Escape" }); });
+      await waitFor(() => expect(aside.hasAttribute("data-sidebar-overlay")).toBe(false));
+      // Both toggles exist while the card exits; focus belongs to the live one in the band.
+      expect(container.querySelectorAll('[data-testid="sidebar-collapse-toggle"]')).toHaveLength(2);
+      const live = container.querySelector<HTMLElement>('[data-testid="sidebar-collapse-toggle"]:not([data-motion-exiting] *)');
+      expect(band.contains(live)).toBe(true);
+      expect(document.activeElement).toBe(live);
+    } finally {
+      delete document.documentElement.dataset.motion;
+    }
+  });
+
   it("a pointer down beside the overlay collapses it; one inside the card keeps it open", async () => {
     const { container } = await renderApp({ hasApiKey: true, shellWidth: 500, canvasWidth: 500, settings: { system: { sidebarState: "expanded" } } });
     const { aside, main } = await mountShell(container);

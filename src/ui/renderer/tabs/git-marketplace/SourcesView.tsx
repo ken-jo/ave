@@ -5,7 +5,7 @@ import { Folder } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "../../../../components/ui/badge.js";
 import { Button } from "../../../../components/ui/button.js";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, HoldWhileClosing } from "../../../../components/ui/dialog.js";
 import { Input } from "../../../../components/ui/input.js";
 import { Switch } from "../../../../components/ui/switch.js";
 import { useTranslation } from "../../../../i18n/react.js";
@@ -348,7 +348,8 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
       </div>
       <p className="text-dense text-muted-foreground">{t("gitMarketplace.sources.footnote")}</p>
 
-      <Dialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+      <HoldWhileClosing>{confirm !== null && (
+<Dialog open onOpenChange={(open) => !open && setConfirm(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -397,6 +398,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      )}</HoldWhileClosing>
     </div>
   );
 }

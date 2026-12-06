@@ -40,7 +40,7 @@ export function PlannedScheduleCardView({ card, onOpen }: { card: PlannedSchedul
   return (
     <button
       type="button"
-      className={`w-full rounded-lg border border-dashed border-border bg-background p-3 text-left shadow-e1 transition-shadow hover:shadow-e2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={`w-full rounded-lg border border-dashed border-border bg-background p-3 text-left shadow-e1 transition-shadow hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         card.routine.targetSessionId ? CONNECTED_BAR : ""}`}
       data-testid={`board-schedule-card-${card.routine.id}`}
       data-connected={card.routine.targetSessionId ? "true" : undefined}

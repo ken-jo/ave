@@ -2022,7 +2022,7 @@
     "src/ui/renderer/components/__tests__/InterruptedTurnBanner.test.tsx": 40,
     "src/ui/renderer/components/__tests__/MainSurfacePanels.test.tsx": 1041,
     "src/ui/renderer/components/__tests__/MarketplaceAnnouncementBanner.test.tsx": 50,
-    "src/ui/renderer/components/__tests__/MarqueeText.test.tsx": 23,
+    "src/ui/renderer/components/__tests__/TruncatedText.test.tsx": 23,
     "src/ui/renderer/components/__tests__/McpAppFullscreenPanel.test.tsx": 294,
     "src/ui/renderer/components/__tests__/McpAppPipPanel.test.tsx": 254,
     "src/ui/renderer/components/__tests__/McpAppView.test.tsx": 1193,

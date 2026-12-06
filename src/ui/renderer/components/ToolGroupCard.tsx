@@ -26,6 +26,7 @@ import { useOptionalChatContext } from "../context/ChatContext.js";
 import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
 import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
+import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -418,6 +419,7 @@ export function ToolGroupCard({
 }) {
   // All hooks must be declared before any conditional return (Rules of Hooks)
   const { t } = useTranslation();
+  const enter = useEntersLive(`tool:${group.groupId}`);
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;
   const tools = [...group.tools].sort((a, b) => a.displayOrder - b.displayOrder);
   const [open, setOpen] = useState(false);
@@ -492,7 +494,7 @@ export function ToolGroupCard({
   }
 
   return (
-    <div className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground ave-anim-message-in">
+    <div className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
         onClick={() => setOpen((o) => !o)}

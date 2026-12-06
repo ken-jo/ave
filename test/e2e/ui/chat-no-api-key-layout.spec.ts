@@ -10,6 +10,7 @@ import {
 } from "./seeded-electron.js";
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { readWindowGeometry } from "./window-geometry.js";
+import { liveByTestId } from "./live-locator.js";
 
 // Keep the no-key chip in the reserved strip without moving the empty-conversation composer.
 test.describe("chat no-API-key layout", () => {
@@ -31,7 +32,7 @@ test.describe("chat no-API-key layout", () => {
 
     // A user-created stacked split makes the conversation short while the real window stays above its minimum.
     await setWindowSize(ctx.app, 1200, 700);
-    const sidebarToggle = ctx.page.getByTestId("sidebar-collapse-toggle");
+    const sidebarToggle = liveByTestId(ctx.page, "sidebar-collapse-toggle");
     if (await sidebarToggle.getAttribute("aria-pressed") === "true") await sidebarToggle.click();
     const targetPane = ctx.page.getByTestId("pane").first();
     await targetPane.getByTestId("pane-split").click();

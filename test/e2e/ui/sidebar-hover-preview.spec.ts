@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { buildLlmSettings, builtMainExists, launchSeededElectron, teardownSeededElectron } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 // Exercise the actual entry wiring and portal placement in both sidebar forms.
 test("previews sidebar entries on hover and supports keyboard focus in the collapsed rail", async ({}, testInfo) => {
@@ -54,7 +55,7 @@ test("previews sidebar entries on hover and supports keyboard focus in the colla
     await terminal.click();
     await expect(card).toBeHidden();
     // Folding the list leaves the rail, whose launchers open something new rather than preview what is open.
-    await page.getByTestId("sidebar-collapse-toggle").click();
+    await liveByTestId(page, "sidebar-collapse-toggle").click();
     await expect(page.getByTestId("sidebar-card")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-rail")).toBeVisible();
     await expect(conversation).toHaveCount(0);

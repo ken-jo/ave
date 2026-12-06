@@ -98,7 +98,7 @@ function SessionRow({
   return (
     <button
       type="button"
-      className="group w-full rounded-lg border bg-background px-3 py-3 text-left shadow-e1 transition-shadow hover:shadow-e2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="group w-full rounded-lg border bg-background px-3 py-3 text-left shadow-e1 transition-shadow hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       onClick={() => void handleClick()}
       aria-label={t("memorySearchPanel.openChatAriaLabel", { title: sessionDisplayTitle(session.sessionId, session.title, t) ?? shortSessionId(session.sessionId) })}
     >

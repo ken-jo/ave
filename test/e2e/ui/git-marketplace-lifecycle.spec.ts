@@ -33,6 +33,7 @@ import type { McpGovernancePolicy } from '../../../src/mcp/types.js';
 import type { InstalledContentResult } from '../../../src/shared/installed-content.js';
 import { TEST_IDS, testIdSelector } from '../../../src/shared/test-ids.js';
 import { scrubDiagnosticSecrets } from '../../../src/shared/dlp.js';
+import { liveByTestId } from './live-locator.js';
 
 /** Exercise local marketplace add/install/update/remove through preload and UI, reading results through app surfaces rather than disk.
  * The fixture server runs locally with an isolated governance policy; its shell-script transport excludes Windows. */
@@ -334,7 +335,7 @@ test.describe('git marketplace lifecycle', () => {
       if (key.kind === 'plugin') {
         expect(plan.authority?.filesystem).toEqual([{ access: 'read', target: 'certs', why: READ_GRANT.why }]);
         await settings.getByTestId(`git-marketplace:card:${key.sourceId}:${key.kind}:${key.name}`).getByTestId('git-marketplace:card:state').click();
-        const sheet = await mainWindow.getByTestId('git-marketplace:sheet');
+        const sheet = await liveByTestId(mainWindow, 'git-marketplace:sheet');
         await sheet.getByTestId('git-marketplace:plan').click();
         await expect(sheet.getByTestId('git-marketplace:review')).toContainText(`read: certs — ${READ_GRANT.why}`);
         await sheet.getByTestId('git-marketplace:sheet:close').click();
@@ -347,7 +348,7 @@ test.describe('git marketplace lifecycle', () => {
           hooks: [{ event: 'pre' }],
         });
         await settings.getByTestId(`git-marketplace:card:${key.sourceId}:${key.kind}:${key.name}`).getByTestId('git-marketplace:card:state').click();
-        const sheet = mainWindow.getByTestId('git-marketplace:sheet');
+        const sheet = liveByTestId(mainWindow, 'git-marketplace:sheet');
         await sheet.getByTestId('git-marketplace:plan').click();
         await sheet.getByTestId('git-marketplace:mcp-consent:notes').getByRole('checkbox').click();
         await expect(sheet.getByTestId('git-marketplace:review')).toContainText('On this machine:');
@@ -395,7 +396,7 @@ test.describe('git marketplace lifecycle', () => {
         expect(plan.componentsDelta?.changed).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'mcp', name: 'notes' })]));
         const updateSettings = await openInlineSettings(app, mainWindow, 'marketplace');
         await updateSettings.getByTestId(`git-marketplace:card:${key.sourceId}:${key.kind}:${key.name}`).getByTestId('git-marketplace:card:state').click();
-        const sheet = mainWindow.getByTestId('git-marketplace:sheet');
+        const sheet = liveByTestId(mainWindow, 'git-marketplace:sheet');
         // The package's files changed, its server declaration among them (code), so each component's approval is asked again with the full review (§18.7.3), not the one-row form.
         await expect(sheet.getByTestId('git-marketplace:code-free')).toHaveCount(0);
         await expect(sheet.getByTestId('git-marketplace:consent-row:mcpServer:notes')).toContainText('mcp.json');
@@ -413,7 +414,7 @@ test.describe('git marketplace lifecycle', () => {
         expect(plan.authorityDelta?.added.filesystem).toEqual([{ access: 'write', target: 'config.workspace', why: WRITE_GRANT.why }]);
         const updateSettings = await openInlineSettings(app, mainWindow, 'marketplace');
         await updateSettings.getByTestId(`git-marketplace:card:${key.sourceId}:${key.kind}:${key.name}`).getByTestId('git-marketplace:card:state').click();
-        const sheet = await mainWindow.getByTestId('git-marketplace:sheet');
+        const sheet = await liveByTestId(mainWindow, 'git-marketplace:sheet');
         await expect(sheet.getByTestId('git-marketplace:review')).toContainText(`write: config.workspace — ${WRITE_GRANT.why}`);
         await sheet.getByTestId('git-marketplace:confirm').click();
         await expect(sheet.getByTestId('git-marketplace:done')).toBeVisible({ timeout: 60_000 });
@@ -490,7 +491,7 @@ test.describe('git marketplace excluded installed versions', () => {
       await expect(card.getByTestId('git-marketplace:card:incompatibility')).toHaveText(t('gitMarketplace.version.hostProtocol'));
       await test.info().attach('foreign-protocol-installed-card', { body: await card.screenshot({ path: test.info().outputPath('foreign-protocol-installed-card.png') }), contentType: 'image/png' });
       await card.getByTestId('git-marketplace:card:state').click();
-      const sheet = mainWindow.getByTestId('git-marketplace:sheet');
+      const sheet = liveByTestId(mainWindow, 'git-marketplace:sheet');
       await expect(sheet).toContainText(t('gitMarketplace.version.hostProtocol'));
       await expect(sheet.getByTestId('git-marketplace:plan')).toHaveCount(0);
       await expect(sheet.getByTestId('git-marketplace:delivery-help')).toHaveCount(0);

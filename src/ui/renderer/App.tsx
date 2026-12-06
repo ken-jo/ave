@@ -87,6 +87,7 @@ import { useAppUpdate } from "./hooks/use-app-update.js";
 import { useContainerNarrow } from "./hooks/use-container-narrow.js";
 import { useSidebarState } from "./hooks/use-sidebar-state.js";
 import { Button } from "../../components/ui/button.js";
+import { HoldWhileClosing } from "../../components/ui/dialog.js";
 import { MessageSquareText, PanelLeftOpen } from "lucide-react";
 import { SIDEBAR_WIDTH_PREF, usePanelWidth } from "./hooks/use-panel-width.js";
 import { useActiveView } from "./hooks/use-active-view.js";
@@ -2646,12 +2647,14 @@ export function App() {
                     onToggleLabels={() => setDevLabelsOn((v) => !v)}
                   />
                   {devLabelsOn && <DevComponentLabels />}
-                  <RemoveProjectDialog
-                    prompt={removeProject.prompt}
-                    projectName={removeProject.prompt ? projectDisplayName(removeProject.prompt.project) : ""}
-                    onConfirm={() => void removeProject.confirm()}
-                    onCancel={removeProject.cancel}
-                  />
+                  <HoldWhileClosing>{removeProject.prompt && (
+                    <RemoveProjectDialog
+                      prompt={removeProject.prompt}
+                      projectName={projectDisplayName(removeProject.prompt.project)}
+                      onConfirm={() => void removeProject.confirm()}
+                      onCancel={removeProject.cancel}
+                    />
+                  )}</HoldWhileClosing>
                   {searchOpen && (
                     <UnifiedSearchPanel
                       api={api}
@@ -2908,7 +2911,7 @@ export function App() {
             <ApprovalRequestStatus queue={pendingAnswers.unattributed} />
 
             {/* App-level dialogs that remain available after removing setup flows. */}
-            {openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}
+            <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
             <PluginBackgroundEffectsPrompt />
             <SpotlightTour

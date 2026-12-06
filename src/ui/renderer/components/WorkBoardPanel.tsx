@@ -32,6 +32,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  HoldWhileClosing,
 } from "../../../components/ui/dialog.js";
 import type { AveApi } from "../types.js";
 import type {
@@ -504,7 +505,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
     <article
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
-      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+      className={`w-full rounded-lg border bg-background p-3 text-left shadow-e1 transition-[border-color,box-shadow] hover:border-border hover:shadow-e2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         overdue ? "border-destructive/(--opacity-half) bg-destructive/(--opacity-faint)" : "border-border/(--opacity-strong)"
       }`}
       data-testid="work-board-card"
@@ -2426,7 +2427,7 @@ export function WorkBoardPanel({
 
   return (
     <>
-      {moveRequest && moveItem && <BoardMoveDialog key={`${moveItem.id}:${moveRequest.target ?? "menu"}`} item={moveItem} target={moveRequest.target} api={api} onClose={() => setMoveRequest(null)} onChanged={() => { void refresh(); }} />}
+      <HoldWhileClosing>{moveRequest && moveItem && <BoardMoveDialog key={`${moveItem.id}:${moveRequest.target ?? "menu"}`} item={moveItem} target={moveRequest.target} api={api} onClose={() => setMoveRequest(null)} onChanged={() => { void refresh(); }} />}</HoldWhileClosing>
       <div
         ref={setPanelNode}
         className={`relative mx-auto flex min-h-0 min-w-0 flex-1 w-full overflow-hidden ${stepsOpen ? "" : "max-w-6xl"} ${narrow ? "flex-col" : "flex-row"}`}
@@ -2468,11 +2469,11 @@ export function WorkBoardPanel({
         )}
       </div>
 
-      {workflowDialog?.kind === "library" && (
+      <HoldWhileClosing>{workflowDialog?.kind === "library" && (
         <WorkflowTemplateLibrary api={api} project={project} projects={projects ?? (project ? [project] : [])}
           existingItem={workflowDialog.item} onClose={closeWorkflowDialog} restoreFocus={focusWorkflowTrigger} onLaunch={launchWorkflow} />
-      )}
-      {workflowDialog?.kind === "launch-notice" && (
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{workflowDialog?.kind === "launch-notice" && (
         <Dialog open onOpenChange={open => { if (!open) closeWorkflowDialog(); }}>
           <DialogContent onCloseAutoFocus={event => { event.preventDefault(); focusWorkflowTrigger(); }}>
             <DialogTitle>{t("workflowTemplates.workItemCreatedInProject", { project: workflowDialog.target.projectName })}</DialogTitle>
@@ -2487,8 +2488,8 @@ export function WorkBoardPanel({
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      )}
-      {workflowDialog?.kind === "run" && workflowItem && (
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{workflowDialog?.kind === "run" && workflowItem && (
         <WorkflowRunDialog api={api} item={workflowItem} run={runState[workflowItem.id]} requestedVersion={workflowDialog.requestedVersion}
           approvals={renderApproval(workflowItem.title, workflowApprovals)}
           parkedApprovals={workflowParkedApprovals && renderApproval(workflowItem.title, workflowParkedApprovals)}
@@ -2505,8 +2506,8 @@ export function WorkBoardPanel({
             if (detachedWorkflowId === id) setDetachedWorkflowItem(result.item);
             await refresh();
           }} />
-      )}
-      {showCreate && (
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{showCreate && (
         <WorkItemCreateDialog
           api={api}
           project={project}
@@ -2516,8 +2517,8 @@ export function WorkBoardPanel({
             void refresh();
           }}
         />
-      )}
-      {detailId !== null && (
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{detailId !== null && (
         <WorkItemDetailDialog
           api={api}
           itemId={detailId}
@@ -2534,7 +2535,7 @@ export function WorkBoardPanel({
           }}
           onRun={onRun}
         />
-      )}
+      )}</HoldWhileClosing>
     </>
   );
 }

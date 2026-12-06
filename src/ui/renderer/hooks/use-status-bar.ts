@@ -33,10 +33,11 @@ function samePersistentDisplay(a: PersistentItem, b: PersistentItem): boolean {
  * generous headroom while bounding memory + re-render cost.
  */
 const TOAST_QUEUE_CAP = 50;
-const TOAST_MARQUEE_CHAR_THRESHOLD = 48;
-const TOAST_MARQUEE_BASE_TTL_MS = 4000;
-const TOAST_MARQUEE_MS_PER_CHAR = 280;
-const TOAST_MARQUEE_MAX_TTL_MS = 45_000;
+// A long message shows as one truncated line with the whole text as its tooltip; it stays up long enough to be hovered and read.
+const TOAST_LONG_READ_CHAR_THRESHOLD = 48;
+const TOAST_LONG_READ_BASE_TTL_MS = 4000;
+const TOAST_LONG_READ_MS_PER_CHAR = 280;
+const TOAST_LONG_READ_MAX_TTL_MS = 45_000;
 
 type ToastInput = {
   severity: ToastItem["severity"];
@@ -79,9 +80,9 @@ function appendToast(queue: ToastItem[], item: ToastItem): ToastItem[] {
 
 function resolveToastTtlMs(message: string, requestedTtlMs: number): number {
   const charCount = Array.from(message).length;
-  if (charCount <= TOAST_MARQUEE_CHAR_THRESHOLD) return requestedTtlMs;
-  const scrollTtlMs = TOAST_MARQUEE_BASE_TTL_MS + charCount * TOAST_MARQUEE_MS_PER_CHAR;
-  return Math.max(requestedTtlMs, Math.min(TOAST_MARQUEE_MAX_TTL_MS, scrollTtlMs));
+  if (charCount <= TOAST_LONG_READ_CHAR_THRESHOLD) return requestedTtlMs;
+  const readTtlMs = TOAST_LONG_READ_BASE_TTL_MS + charCount * TOAST_LONG_READ_MS_PER_CHAR;
+  return Math.max(requestedTtlMs, Math.min(TOAST_LONG_READ_MAX_TTL_MS, readTtlMs));
 }
 
 /** Each pane owns its notice queue so a conversation notice cannot repeat in another tile. Window producers use history. */

@@ -4,6 +4,7 @@ import { AVE_LOGO_PATH, AVE_LOGO_VIEW_BOX } from "../shared/ave-logo.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { getMainWindow } from "./app-state.js";
 import { sleep } from "../shared/abortable-deadline.js";
+import { MOTION_EASE, MOTION_MS } from "../ui/renderer/theme/design-tokens.js";
 
 const BOOTSTRAP_STATUS_MESSAGES = [
   t("be_main.bootstrapStatusPreparingRuntime"),
@@ -45,28 +46,24 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
     background:radial-gradient(circle at 62% 34%,rgba(255,255,255,.94),rgba(255,220,228,.74) 34%,rgba(255,180,198,.68) 68%,rgba(255,255,255,.82));
     background-size:cover;
     opacity:0;
-    animation:ave-splash-enter 220ms ease-out 60ms both;
+    animation:ave-splash-enter ${MOTION_MS.base}ms ${MOTION_EASE.enter} both;
   }
   .panel{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
-  /* Logo sits cleanly above the wordmark — no overlap. (The previous
-     translateY(-26px) + margin:-20px combo, and the first cleanup that
-     used margin-bottom:-14px, both produced too much overlap with the
-     "Ave" wordmark passing through the logo's chin area.) */
+  /* The logo sits above the wordmark with no overlap. */
   .logo{
     width:96px;height:auto;
     filter:drop-shadow(0 8px 18px rgba(217,0,255,.18));
-    animation:ave-splash-breathing 2.6s ease-in-out infinite;
-    transform-origin:center;
   }
   .name{margin:0;color:#ef0b4c;font-size:26px;font-weight:650;line-height:1;letter-spacing:0}
-  .status{min-height:18px;margin:8px 0 0;color:rgba(239,11,76,.62);font-size:12px;line-height:18px;text-align:center;transition:opacity .25s ease}
+  .status{min-height:18px;margin:8px 0 0;color:rgba(239,11,76,.62);font-size:12px;line-height:18px;text-align:center;transition:opacity ${MOTION_MS.base}ms ${MOTION_EASE.standard}}
   .dots{display:flex;gap:6px;margin-top:10px}
   .dot{
-    width:6px;height:6px;border-radius:999px;background:#ef0b4c;opacity:.32;
-    animation:ave-splash-bounce 1.1s ease-in-out infinite;
+    width:6px;height:6px;border-radius:999px;background:#ef0b4c;
+    /* The app is working: the one loop it may show, the same pulse as the renderer's working marks, offset per dot. */
+    animation:ave-splash-pulse ${MOTION_MS.loop}ms ${MOTION_EASE.standard} infinite;
   }
-  .dot:nth-child(2){animation-delay:.18s}
-  .dot:nth-child(3){animation-delay:.36s}
+  .dot:nth-child(2){animation-delay:${MOTION_MS.loop / 6}ms}
+  .dot:nth-child(3){animation-delay:${MOTION_MS.loop / 3}ms}
   .version{
     position:fixed;right:14px;bottom:10px;
     color:rgba(44,44,44,.5);font-size:10px;line-height:1.35;
@@ -77,8 +74,7 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
   .version span{display:block}
 
   @keyframes ave-splash-enter{from{opacity:0}to{opacity:1}}
-  @keyframes ave-splash-breathing{0%,100%{transform:scale(1)}50%{transform:scale(1.035)}}
-  @keyframes ave-splash-bounce{0%,100%{opacity:.32;transform:translateY(0)}45%{opacity:1;transform:translateY(-4px)}}
+  @keyframes ave-splash-pulse{0%,100%{opacity:1}50%{opacity:.45}}
 
   /* Dark OS preference — keeps the brand red mark but swaps the gradient
      to a deep plum so the splash doesn't flash bright before a dark
@@ -98,11 +94,11 @@ export const BOOTSTRAP_SPLASH = `<!DOCTYPE html>
   }
   html[data-shell] .status,html[data-shell] .version{color:hsl(var(--muted-foreground))}
 
-  /* Reduced motion — disable scale, breathing, bounce; keep entrance fade only */
+  /* Reduced motion: nothing moves — the splash is simply there, and the dots hold still. */
   @media (prefers-reduced-motion: reduce){
-    .wrap{animation:ave-splash-enter 150ms ease-out both}
-    .logo{animation:none}
-    .dot{animation:none;opacity:.5}
+    .wrap{animation:none;opacity:1}
+    .status{transition:none}
+    .dot{animation:none;opacity:.6}
   }
 </style></head><body>
   <div class="wrap">

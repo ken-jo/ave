@@ -129,7 +129,7 @@ export function PlanUsageComposerControls() {
           data-testid="iab-status-plan-speed"
           data-speed={state.speed}
           aria-label={`${planLabel} · ${title}: ${t(SPEED_LABEL_KEYS[state.speed])}`}
-          className="inline-flex min-w-4 shrink items-center gap-1 transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="inline-flex min-w-4 shrink items-center gap-1 transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         >
           <Gauge className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
           <span className="min-w-0 truncate">

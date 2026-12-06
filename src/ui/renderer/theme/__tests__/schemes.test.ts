@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { SCHEMES, requireScheme } from "../schemes/index.js";
 import {
-  applyAppearance, CHART_MIN_DISTANCE, contrastRatio, cvdDistance, oklabDistance, resolveTheme, resolveAppearanceScheme,
+  apartFrom, applyAppearance, CHART_MIN_DISTANCE, MARK_MIN_DISTANCE, contrastRatio, cvdDistance, oklabDistance, resolveTheme, resolveAppearanceScheme,
   SIGNAL_MIN_CVD_DISTANCE, SIGNAL_MIN_DISTANCE, SIGNAL_SOURCE,
 } from "../resolve-theme.js";
 import { hexToOklch } from "../oklch.js";
@@ -101,7 +101,6 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
 };
 const SIGNAL_HUE = hexToOklch(SIGNAL_SOURCE).h;
 /** The floor for marks that sit side by side but are not chart marks; the solver aims for the chart distance. */
-const MARK_MIN_DISTANCE = 0.06;
 /** Paint `top` at `alpha` over `under`, as a CSS opacity does. */
 function over(top: string, under: string, alpha: number): string {
   return `#${[1, 3, 5].map((offset) => Math.round(Number.parseInt(top.slice(offset, offset + 2), 16) * alpha
@@ -435,13 +434,29 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(glassStatus[glass as keyof typeof glassStatus]), ground), `${scheme.id} ${token} on glass`).toBeGreaterThanOrEqual(floor);
       }
     }
+    // The glass block declares the signal graphics again only so they resolve against the glass fill; the recipe itself
+    // is the depth-recipes one, character for character, so the two never drift apart.
+    const recipes = css.slice(css.indexOf("/* depth-recipes */"), css.indexOf("/* /depth-recipes */"));
+    expect(recipes.length, "depth-recipes block").toBeGreaterThan(0);
+    const declared = (source: string, graphic: string) => {
+      const at = source.indexOf(graphic);
+      return at === -1 ? undefined : source.slice(at + graphic.length, source.indexOf(";", at)).replace(/\s+/g, " ").trim();
+    };
     for (const graphic of ["--signal-halo:", "--signal-dot-ring:"]) {
-      const at = block.indexOf(graphic);
-      expect(at, graphic).toBeGreaterThan(-1);
-      const value = block.slice(at, block.indexOf(";", at));
+      const value = declared(block, graphic);
+      expect(value, graphic).toBeDefined();
       expect(value).toContain("var(--signal-fill)");
       expect(value).not.toContain("var(--signal)");
+      expect(value, `${graphic} on glass is the depth-recipes recipe`).toBe(declared(recipes, graphic));
     }
+  });
+  it("refuses a mark it cannot keep apart, and a neighbour that was never solved", () => {
+    // A mark that cannot reach the floor from its readable start is a scheme defect, not a value to settle for.
+    expect(() => apartFrom("#808080", { twin: "#808080" }, true, "probe/grey")).not.toThrow();
+    expect(() => apartFrom("#ffffff", { twin: "#ffffff" }, true, "probe/white"))
+      .toThrow("probe/white: cannot keep 0.06 from twin");
+    expect(() => apartFrom("#3366cc", { "file-add-fg": undefined }, true, "probe/session"))
+      .toThrow("probe/session: file-add-fg is not solved yet");
   });
   it("keeps the marks that sit together apart", () => {
     // The view action beside the compact action, and session files beside referenced and created files, keep the chart

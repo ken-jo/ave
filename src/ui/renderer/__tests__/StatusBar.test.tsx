@@ -111,7 +111,7 @@ describe("StatusBar", () => {
     expect(screen.getByText("+1")).toBeInTheDocument();
   });
 
-  it("renders toast text through the marquee surface so long messages can flow", () => {
+  it("renders toast text as one truncated line with the whole message as its tooltip", () => {
     const message = "Plugin login failed. code: non-corp-network. Corporate network or VPN is required.";
     render(<StatusBar onToastDismiss={() => {}} persistent={[]} visibleToast={toast({ message })} pendingCount={0} />);
     const text = screen.getByTestId("status-toast-message");

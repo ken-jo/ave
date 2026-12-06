@@ -154,12 +154,20 @@ function chartColors(hues: readonly string[], surfaces: readonly string[], towar
   return placed;
 }
 
+/** The least distance a mark keeps from the marks it sits beside when its hue family cannot reach `CHART_MIN_DISTANCE`. */
+export const MARK_MIN_DISTANCE = 0.06;
+
 /**
  * A mark that shares a row or a badge set with other marks is moved further from the surface (more contrast, same hue)
  * until it is `CHART_MIN_DISTANCE` from each of them. Where its hue family cannot get that far before black or white, it
- * takes the lightness that came closest, so the result is never closer than the readable starting point.
+ * takes the lightness that came closest, which must still clear `MARK_MIN_DISTANCE`; below that the scheme cannot draw
+ * the row and resolving it fails. Every neighbour must already be solved: one that is not is an ordering defect here.
  */
-function apartFrom(color: string, others: readonly string[], towardLight: boolean): string {
+export function apartFrom(color: string, neighbours: Readonly<Record<string, string | undefined>>, towardLight: boolean, label: string): string {
+  const others = Object.entries(neighbours).map(([name, other]) => {
+    if (other === undefined) throw new Error(`${label}: ${name} is not solved yet`);
+    return other;
+  });
   const source = hexToOklch(color);
   const nearest = (candidate: string) => Math.min(...others.map((other) => oklabDistance(candidate, other)));
   let best = color, bestDistance = nearest(color);
@@ -169,6 +177,10 @@ function apartFrom(color: string, others: readonly string[], towardLight: boolea
     const candidate = oklchToHex({ ...source, l });
     const distance = nearest(candidate);
     if (distance > bestDistance) [best, bestDistance] = [candidate, distance];
+  }
+  if (bestDistance < MARK_MIN_DISTANCE) {
+    const closest = Object.entries(neighbours).find(([, other]) => oklabDistance(best, other as string) === bestDistance)?.[0];
+    throw new Error(`${label}: cannot keep ${MARK_MIN_DISTANCE} from ${closest} (best ${bestDistance.toFixed(3)})`);
   }
   return best;
 }
@@ -381,9 +393,8 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "depth-lip": dark ? foreground : surfaceHex.card,
   };
   // The view action sits beside the compact action, whose hue it was turned from; it keeps the chart marks' distance.
-  const actionCompact = colors["action-compact"];
-  if (actionCompact === undefined) throw new Error(`Missing compact action: ${scheme.id}`);
-  colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`), [actionCompact], dark);
+  colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`),
+    { "action-compact": colors["action-compact"] }, dark, `${scheme.id}/action-view`);
   // Signal: text-capable on every surface, a filled badge whose ink is readable on it, and a quiet tinted pill.
   const signal = signalColor(surfaces, Object.values(status), 4.5, dark, `${scheme.id}/signal`);
   colors.signal = signal;
@@ -410,7 +421,8 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     colors[`file-${kind}-bg`] = wash;
     const readable = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
     colors[`file-${kind}-fg`] = kind === "session"
-      ? apartFrom(readable, [colors["file-reference-fg"], colors["file-add-fg"]].filter((mark): mark is string => mark !== undefined), dark)
+      ? apartFrom(readable, { "file-reference-fg": colors["file-reference-fg"], "file-add-fg": colors["file-add-fg"] }, dark,
+        `${scheme.id}/file-session-fg`)
       : readable;
   }
   for (const state of ["success", "destructive"]) {

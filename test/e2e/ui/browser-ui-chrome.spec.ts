@@ -9,6 +9,7 @@ import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { captureOverlay, clickExposedAction, nativePageHole, scrollExposedPage, settleOverlayLayout, typeExposedEditor, type UiLayerFixture } from "./browser-ui-overlay-fixtures.js";
 import { captureNativeWindow, prepareNativeWindowCapture, sampleNativeWindow } from "./native-window-capture.js";
 import { setWindowSize } from "./seeded-electron.js";
+import { liveByTestId } from "./live-locator.js";
 
 async function showMainPage(fixture: UiLayerFixture, width: number) {
   await setWindowSize(fixture.app, 900, 800);
@@ -61,10 +62,10 @@ if (process.platform === "darwin") {
         await fixture.clickFromAgent();
         await fixture.finishTurn();
         await showMainPage(fixture, width);
-        const fold = page.getByTestId("sidebar-collapse-toggle");
+        const fold = liveByTestId(page, "sidebar-collapse-toggle");
         await expect(fold).toHaveAttribute("aria-pressed", "true");
         await fold.click();
-        await expect(page.getByTestId("sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
+        await expect(liveByTestId(page, "sidebar-collapse-toggle")).toHaveAttribute("aria-pressed", "false");
         await settleOverlayLayout(fixture);
         const trigger = page.getByTestId("sidebar-group-plugins");
         await trigger.click();
@@ -118,7 +119,7 @@ if (process.platform === "darwin") {
         await expect(menu).toHaveCount(0);
         await expect(page.getByTestId("web-panel")).toHaveCount(0);
         expect(await inspectBrowserTarget(fixture.app, fixture.host.windowId, fixture.url)).toMatchObject({ id: fixture.targetId, attached: false });
-        await page.getByTestId("sidebar-collapse-toggle").click();
+        await liveByTestId(page, "sidebar-collapse-toggle").click();
         await page.getByTestId(`sidebar-surface-${fixture.rendererTabId}`).click();
         await expect(nativePageHole(fixture)).toBeVisible();
         expect(await fixture.readPage()).toMatchObject({ clicks: 2, value: "FLYOUT", inputTrusted: true });

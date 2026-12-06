@@ -39,7 +39,7 @@ describe("useStatusNotices — toast TTL eviction", () => {
     expect(result.current.toasts).toHaveLength(0);
   });
 
-  it("extends long toast TTL so marquee text can finish flowing", async () => {
+  it("extends long toast TTL so a truncated message can be hovered and read", async () => {
     const { result } = renderHook(() =>
       useStatusNotices({ defaultToastTtlMs: 3000 }),
     );

@@ -435,6 +435,11 @@ describe("main-area terminal and web panels", () => {
       .closest('[data-testid="pane"]')!
       .querySelector<HTMLElement>('[data-testid="pane-header"]')!;
     expect(header.getAttribute("draggable")).toBe("true");
+    // Its only tab moved out, the side panel closed; reopen it to drop the pane back into its tabs.
+    expect(document.querySelector('[data-testid="chat-side-panel-tab-strip"]')).toBeNull();
+    const reopen = container.querySelector<HTMLButtonElement>('[data-testid="pane-panel-toggle"]');
+    expect(reopen).not.toBeNull();
+    await act(async () => { if (reopen) fireEvent.click(reopen); });
     const back = dataTransfer();
     fireEvent.dragStart(header, { dataTransfer: back });
     const strip = await waitFor(() => {

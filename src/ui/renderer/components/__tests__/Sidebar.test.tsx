@@ -8,6 +8,7 @@ import { Sidebar } from "../Sidebar.js";
 import { CoveredConversationApprovalDock } from "../permissions/ApprovalDock.js";
 import { I18nProvider } from "../../../../i18n/react.js";
 import { type Locale } from "../../../../i18n/locale.js";
+import { endAnimation } from "../../../../../test/renderer/helpers.js";
 import { getLocale, setLocale as setRuntimeLocale } from "../../../../i18n/runtime.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../../shared/suggestions-session.js";
 import type { SessionSummary } from "../../hooks/use-sessions.js";
@@ -1272,6 +1273,36 @@ describe("Sidebar conversation row actions", () => {
 const OTHER_APP: ProjectIdentity = { projectRoot: "C:\\Users\\example\\workspace\\ave-project\\other-app", projectName: "other-app" };
 
 describe("Sidebar rail", () => {
+  it("folds the list with the width at once and slides the card's content out, inert, until its exit ends", () => {
+    document.documentElement.dataset.motion = "ready";
+    // jsdom resolves no keyframes; in the app the exit class names one.
+    const realStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element) => {
+      const style = realStyle(element);
+      if (!(element instanceof HTMLElement) || element.dataset.testid !== "sidebar-card") return style;
+      return new Proxy(style, { get: (target, key) => key === "animationName" ? "ave-exit-start" : Reflect.get(target, key) });
+    });
+    const { getByTestId, queryByTestId, rerenderSidebar, restore } = renderSidebar();
+    try {
+      rerenderSidebar({ collapsed: true });
+      const card = getByTestId("sidebar-card");
+      expect(card).toHaveAttribute("data-motion-exiting");
+      expect(card).toHaveAttribute("aria-hidden", "true");
+      expect(card.inert).toBe(true);
+      expect(card.className).toContain("animate-exit-start");
+      expect(card.className).not.toContain("ave-anim-slide-in-start");
+      endAnimation(card);
+      expect(queryByTestId("sidebar-card")).toBeNull();
+      rerenderSidebar({ collapsed: false });
+      expect(getByTestId("sidebar-card").className).toContain("ave-anim-slide-in-start");
+      expect(getByTestId("sidebar-card")).not.toHaveAttribute("data-motion-exiting");
+    } finally {
+      restore();
+      computed.mockRestore();
+      delete document.documentElement.dataset.motion;
+    }
+  });
+
   it("keeps the rail when the list folds, and draws no text on it", () => {
     const { getByTestId, queryByTestId, restore } = renderSidebar({
       collapsed: true,

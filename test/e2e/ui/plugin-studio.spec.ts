@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, expect } from "./fixtures.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { admitFixturePlugins } from "./admit-fixture-plugins.js";
+import { liveByTestId } from "./live-locator.js";
 
 test("form to local draft activation", async ({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome, t }, testInfo) => {
   const mcpDir = join(aveHome, "mcp");
@@ -35,7 +36,7 @@ test("form to local draft activation", async ({ app: seededApp, mainWindow: seed
     await page.screenshot({ path: testInfo.outputPath("plugin-studio-review.png") });
     await page.getByTestId("plugin-studio:run-local").click();
     await expect(page.getByTestId("plugin-studio:reload-local")).toBeVisible();
-    await expect(page.getByTestId("plugin-studio:package-sheet")).toHaveCount(0);
+    await expect(liveByTestId(page, "plugin-studio:package-sheet")).toHaveCount(0);
     await expect(page.getByTestId("plugin-studio:share")).toBeDisabled();
     const payloadDir = join(aveHome, "studio", "team-kit", "package");
     const mcp = await readFile(join(payloadDir, "mcp.json"), "utf8");

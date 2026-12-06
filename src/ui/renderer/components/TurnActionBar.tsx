@@ -1,5 +1,6 @@
 import { Copy, Check, RefreshCw, GitBranch, Pin, ThumbsUp, ThumbsDown } from "lucide-react";
 import { useMemo, useState } from "react";
+import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
@@ -50,6 +51,10 @@ export function TurnActionBar({
   const [showReasonBox, setShowReasonBox] = useState(false);
   const [reasonDraft, setReasonDraft] = useState("");
   const { copied, copy } = useCopyFlash();
+  const copyConfirm = useToggleConfirm(copied);
+  const starConfirm = useToggleConfirm(isStarred === true);
+  const upConfirm = useToggleConfirm(feedbackRating === "up");
+  const downConfirm = useToggleConfirm(feedbackRating === "down");
   const handleCopy = () => copy(copyText ?? "");
 
   // The shared formatter, so this label reads the same clock as every other time in the transcript.
@@ -73,7 +78,7 @@ export function TurnActionBar({
               onClick={handleCopy}
             >
               {copied ? (
-                <Check key="on" className="h-3 w-3 ave-anim-pop" />
+                <Check className={`h-3 w-3 ${copyConfirm ? CONFIRM_CLASS : ""}`} />
               ) : (
                 <Copy key="off" className="h-3 w-3" />
               )}
@@ -126,7 +131,7 @@ export function TurnActionBar({
               className="h-5 w-5 text-muted-foreground hover:text-foreground"
               onClick={actions.onToggleStar}
             >
-              <Pin key={isStarred ? "on" : "off"} className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis ave-anim-star" : ""}`} />
+              <Pin className={`h-3 w-3 ${isStarred ? "fill-emphasis text-emphasis" : ""} ${starConfirm ? CONFIRM_CLASS : ""}`} />
             </Button>
           </TooltipTrigger>
           <TooltipContent>{t("turnActionBar.starButton")}</TooltipContent>
@@ -150,7 +155,7 @@ export function TurnActionBar({
                 }}
                 aria-label={t("turnActionBar.feedbackUp")}
               >
-                <ThumbsUp key={feedbackRating === "up" ? "on" : "off"} className={`h-3 w-3 ${feedbackRating === "up" ? "fill-success ave-anim-pop" : ""}`} />
+                <ThumbsUp className={`h-3 w-3 ${feedbackRating === "up" ? "fill-success" : ""} ${upConfirm ? CONFIRM_CLASS : ""}`} />
               </Button>
             </TooltipTrigger>
             <TooltipContent>{t("turnActionBar.feedbackUp")}</TooltipContent>
@@ -176,7 +181,7 @@ export function TurnActionBar({
                     className={`h-5 w-5 ${feedbackRating === "down" ? "text-destructive" : "text-muted-foreground hover:text-foreground"}`}
                     aria-label={t("turnActionBar.feedbackDown")}
                   >
-                    <ThumbsDown key={feedbackRating === "down" ? "on" : "off"} className={`h-3 w-3 ${feedbackRating === "down" ? "fill-destructive ave-anim-pop" : ""}`} />
+                    <ThumbsDown className={`h-3 w-3 ${feedbackRating === "down" ? "fill-destructive" : ""} ${downConfirm ? CONFIRM_CLASS : ""}`} />
                   </Button>
                 </PopoverTrigger>
               </TooltipTrigger>

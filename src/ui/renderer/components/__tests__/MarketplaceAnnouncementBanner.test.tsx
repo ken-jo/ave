@@ -87,7 +87,7 @@ describe("MarketplaceAnnouncementBanner", () => {
     expect(onDismiss).toHaveBeenCalledWith(42);
   });
 
-  it("renders the body via MarqueeText (truncate fallback in jsdom)", () => {
+  it("renders a long body as one truncated line with the whole text as its tooltip", () => {
     render(
       <MarketplaceAnnouncementBanner
         announcements={[announcement(1, "Title", "info", "a".repeat(400))]}
@@ -96,9 +96,8 @@ describe("MarketplaceAnnouncementBanner", () => {
       />,
     );
     const body = screen.getByTestId("marketplace-announcement-body");
-    // jsdom has no layout → MarqueeText falls back to the static truncate path.
-    expect(body).toHaveAttribute("data-marquee", "static");
     expect(body.className).toContain("truncate");
+    expect(body).toHaveAttribute("title", "a".repeat(400));
   });
 
   it("draws no action buttons when the announcement carries none", () => {

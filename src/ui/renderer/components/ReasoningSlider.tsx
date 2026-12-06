@@ -150,7 +150,7 @@ export function ReasoningLevelControl({
             key={text}
             type="button"
             onClick={() => apply(idx)}
-            className={`shrink-0 cursor-pointer transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:text-foreground motion-reduce:transition-none ${
+            className={`shrink-0 cursor-pointer transition-colors duration-(--motion-fast) ease-standard hover:text-foreground motion-reduce:transition-none ${
               idx === level && !custom ? "font-medium text-primary" : ""
             }`}
           >

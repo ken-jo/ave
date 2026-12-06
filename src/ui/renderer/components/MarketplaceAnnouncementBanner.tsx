@@ -5,7 +5,7 @@ import {
   type MarketplaceAnnouncement,
   type MarketplaceAnnouncementActionTarget,
 } from "../../../shared/marketplace-announcements.js";
-import { MarqueeText } from "./MarqueeText.js";
+import { TruncatedText } from "./TruncatedText.js";
 import { useTranslation } from "../../../i18n/react.js";
 
 export function MarketplaceAnnouncementBanner({
@@ -42,7 +42,7 @@ export function MarketplaceAnnouncementBanner({
       role={announcedByHistory ? undefined : current.level === "critical" ? "alert" : "status"}
     >
       <span className="min-w-0 flex-1">
-        <MarqueeText
+        <TruncatedText
           text={
             moreCount > 0
               ? `${current.title}  ·  ${t("marketplaceAnnouncementBanner.moreCount", { count: moreCount })}`
@@ -51,7 +51,7 @@ export function MarketplaceAnnouncementBanner({
           className="leading-4 font-medium"
           data-testid="marketplace-announcement-title"
         />
-        <MarqueeText
+        <TruncatedText
           text={current.body}
           className={`text-dense leading-3 ${palette.body}`}
           data-testid="marketplace-announcement-body"

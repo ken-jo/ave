@@ -128,12 +128,10 @@ it("summary row reveal selects that file and its detail hunk references the acti
     fireEvent.click(rows[2]!);
     // The reveal refreshes the review, and a hunk becomes referenceable only from that fresh answer.
     const detail = await screen.findByTestId("turn-change-detail", undefined, SUMMARY_SETTLE);
-    expect(screen.getByTestId("chat-side-panel-motion")).toHaveAttribute("aria-hidden", "true");
-    // The detail mounts while the opening panel is inert; complete its scheduled frames before querying accessible rows.
-    await advanceFrame();
-    expect(screen.getByTestId("chat-side-panel-motion")).toHaveAttribute("aria-hidden", "true");
-    await advanceFrame();
+    // The column takes its width in one step and the panel slides in place, so it is reachable from the frame it opens.
     expect(screen.getByTestId("chat-side-panel-motion")).toHaveAttribute("aria-hidden", "false");
+    expect(screen.getByTestId("chat-side-panel-motion")).not.toHaveAttribute("inert");
+    await advanceFrame();
     await waitFor(() => expect(screen.getByRole("treeitem", { name: /source-2.ts/ })).toHaveAttribute("aria-selected", "true"));
     const hunk = () => within(detail).getByRole("button", { name: /Reference hunk|변경 부분 1 참조/ });
     await waitFor(() => expect(hunk()).toBeEnabled(), SUMMARY_SETTLE);

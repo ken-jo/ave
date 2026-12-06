@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { getApi } from "../api-client.js";
+import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import {
   PluginBackgroundEffectsDialog,
   type PluginBackgroundEffectsReview,
@@ -234,14 +235,16 @@ export function PluginBackgroundEffectsPrompt() {
 
   return (
     <>
-      <PluginBackgroundEffectsUpgradeDialog
-        rows={upgrade}
-        allowed={allowed}
-        error={upgradeError}
-        onAllow={(row) => void allowUpgrade(row)}
-        onLater={finishUpgrade}
-      />
-      <PluginBackgroundEffectsDialog review={review} error={error} onDecide={(answer) => void decide(answer)} />
+      <HoldWhileClosing>{upgrade && (
+        <PluginBackgroundEffectsUpgradeDialog
+          rows={upgrade}
+          allowed={allowed}
+          error={upgradeError}
+          onAllow={(row) => void allowUpgrade(row)}
+          onLater={finishUpgrade}
+        />
+      )}</HoldWhileClosing>
+      <HoldWhileClosing>{review && <PluginBackgroundEffectsDialog review={review} error={error} onDecide={(answer) => void decide(answer)} />}</HoldWhileClosing>
     </>
   );
 }

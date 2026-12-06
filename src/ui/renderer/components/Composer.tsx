@@ -17,6 +17,7 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ReactElement } from "react";
 import { Textarea } from "../../../components/ui/textarea.js";
+import { HoldWhileClosing } from "../../../components/ui/dialog.js";
 import {
   AttachmentChip,
   AttachmentChipCollapsed,
@@ -1054,11 +1055,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         them — never a composer draft, which would put the user's own submission between
         the offer and the read. The dialog hands back values only; the URI is main's.
       */}
-      <McpResourceTemplateDialog
-        pending={resourceMention.pendingTemplate}
-        onCancel={resourceMention.cancelTemplate}
-        onSubmit={resourceMention.submitTemplate}
-      />
+      <HoldWhileClosing>{resourceMention.pendingTemplate && (
+        <McpResourceTemplateDialog
+          pending={resourceMention.pendingTemplate}
+          onCancel={resourceMention.cancelTemplate}
+          onSubmit={resourceMention.submitTemplate}
+        />
+      )}</HoldWhileClosing>
     </div>
   );
 });
@@ -1095,7 +1098,7 @@ function SuggestedRepliesGhost({ text, visible }: SuggestedRepliesGhostProps): R
     <div
       data-testid="suggested-replies-ghost"
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 flex items-start px-4 py-2 text-body-sm text-input-bar-placeholder transition-opacity duration-(--motion-fast) ease-(--motion-ease-out) motion-safe:animate-in motion-safe:fade-in motion-reduce:transition-none"
+      className="pointer-events-none absolute inset-0 flex items-start px-4 py-2 text-body-sm text-input-bar-placeholder ave-anim-fade-in"
     >
       <span className="truncate">{text}</span>
       <span className="ml-auto whitespace-nowrap pl-2 text-micro tracking-(--type-tracking-wide) opacity-70">

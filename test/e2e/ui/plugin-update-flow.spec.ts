@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures.js';
 import { closeInlineSettings, forceWideMainWindow } from './inline-settings.js';
 import type { ElectronApplication, Page } from 'playwright';
+import { liveByTestId } from './live-locator.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MAIN_ENTRY = resolve(HERE, '../../..', 'dist/src/main/main.js');
@@ -57,7 +58,7 @@ test.describe('update pill → review (design §15.6)', () => {
 
     await expect(mainWindow.getByTestId('git-marketplace')).toBeVisible({ timeout: 15_000 });
     await expect(mainWindow.getByTestId('git-marketplace:installed')).toHaveAttribute('aria-selected', 'true');
-    await expect(mainWindow.getByTestId('git-marketplace:sheet')).toHaveCount(0);
+    await expect(liveByTestId(mainWindow, 'git-marketplace:sheet')).toHaveCount(0);
     // Opening review does not install or clear the update indicator.
     await expect(pill(mainWindow)).toBeVisible();
 
@@ -71,7 +72,7 @@ test.describe('update pill → review (design §15.6)', () => {
     await forceWideMainWindow(app, mainWindow);
     await pill(mainWindow).click();
 
-    await expect(mainWindow.getByTestId('git-marketplace:sheet')).toBeVisible({ timeout: 15_000 });
+    await expect(liveByTestId(mainWindow, 'git-marketplace:sheet')).toBeVisible({ timeout: 15_000 });
     await mainWindow.getByTestId('git-marketplace:sheet:close').click();
     await closeInlineSettings(app, mainWindow);
   });

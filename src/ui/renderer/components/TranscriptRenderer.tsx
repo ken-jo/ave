@@ -40,6 +40,7 @@ import {
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
+import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -251,7 +252,7 @@ export function TranscriptRenderer({
             data-chat-entry-index={idx}
             className={`min-w-0 w-full max-w-full rounded-md${ringCls ? ` ${ringCls}` : ""}`}
           >
-            <ReasoningCard entry={entry} />
+            <ReasoningCard entry={entry} enterId={`entry:${idx}`} />
           </div>,
         );
       }
@@ -422,7 +423,7 @@ export function TranscriptRenderer({
                 {showHoverActions ? (
                   <div
                     data-testid="user-message-actions"
-                    className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
+                    className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
                     {setEditingEntryIdx ? (
                       <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => setEditingEntryIdx(idx)}>
@@ -585,7 +586,7 @@ export function TranscriptRenderer({
             // The active WorkGroup header is the one live thinking status. Keep its underlying reasoning in the group, but reveal the
             // card only after the turn settles so the transcript does not repeat it.
             if (!groupIsActiveTurn && processingDisplayLevel !== "tools") {
-              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} /> });
+              groupEntries.push({ idx: i, node: <ReasoningCard key={i} entry={e} enterId={`entry:${i}`} /> });
             }
           } else {
             break;
@@ -643,6 +644,7 @@ export function TranscriptRenderer({
                     entry={e}
                     isStarred={starred}
                     isFinal={false}
+                    enterId={`entry:${i}`}
                   />
                 ),
               });
@@ -775,6 +777,7 @@ export function TranscriptRenderer({
                 entry={entry}
                 isStarred={!!isEntryStarred(idx)}
                 isFinal={true}
+                enterId={`entry:${idx}`}
               />
             </div>
           );
@@ -807,6 +810,7 @@ export function TranscriptRenderer({
             entry={entry}
             isStarred={!!isEntryStarred(idx)}
             isFinal={true}
+            enterId={`entry:${idx}`}
           />
           {/* Suppress mutating TurnActionBar actions in view-mode / when the
               source omits the action callbacks. */}
@@ -878,7 +882,15 @@ export function TranscriptRenderer({
     terminalObservation,
   ]);
 
-  return <>{rendered}</>;
+  const enterIds = useMemo(() => transcriptEnterIds(entries), [entries]);
+
+  // A session, and a checkpoint view of it, is its own population: what it shows on arrival is restored, not new. The
+  // scope gets every enter id the entries hold, so an item inside a collapsed group is known before it ever mounts.
+  return (
+    <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds}>
+      {rendered}
+    </EnterScope>
+  );
 }
 
 function renderUserMessageText(text: string, searchHighlight: string, onPreviewTarget?: (target: ChatPreviewTarget) => void): React.ReactNode {
@@ -937,7 +949,7 @@ export function SummaryToast({ summary }: { summary: string }) {
       className="group w-full min-w-0 max-w-full text-foreground"
     >
       <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-lg text-micro font-medium normal-case tracking-normal text-muted-foreground marker:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform duration-(--motion-fast) ease-(--motion-ease-out) group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform duration-(--motion-fast) ease-enter group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
         <span className="inline-block lowercase first-letter:uppercase">{t("summaryToast.previousSummary")}</span>
       </summary>
       <div
@@ -1018,10 +1030,14 @@ function AskUserAnswerBubble({
 /** Keep reasoning collapsed during and after streaming; only user interaction reveals it. */
 export function ReasoningCard({
   entry,
+  enterId,
 }: {
   entry: Extract<ChatEntry, { kind: "reasoning" }>;
+  /** This entry's place in its transcript; it plays the entry animation only when it arrives live (EnterScope). */
+  enterId?: string;
 }) {
   const { locale, t } = useTranslation();
+  const enter = useEntersLive(enterId);
   const streaming = entry.streaming === true;
   // Always collapsed by default — even while streaming. Expands only on click.
   const [open, setOpen] = useState(false);
@@ -1038,7 +1054,7 @@ export function ReasoningCard({
   const bodyVisible = open && hasBody;
 
   return (
-    <div className="min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground ave-anim-message-in">
+    <div className={`min-w-0 w-full max-w-full rounded-md text-body-sm text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
       <button
         type="button"
         className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-dense text-muted-foreground hover:bg-muted/(--opacity-muted)"
@@ -1208,4 +1224,17 @@ export function CheckpointDivider({
       {summary && <SummaryToast summary={summary} />}
     </div>
   );
+}
+
+/**
+ * The enter ids the transcript's cards ask for (`entry:<index>`, a tool group's `tool:<groupId>`, a standalone review's
+ * `review:<toolUseId>`), for every entry whether or not its card is mounted.
+ */
+function transcriptEnterIds(entries: readonly ChatEntry[]): string[] {
+  return entries.flatMap((entry, index) => {
+    const ids = [`entry:${index}`];
+    if (entry.kind === "tool_group") ids.push(`tool:${entry.groupId}`);
+    if (entry.kind === "permission_review") ids.push(`review:${entry.toolUseId}`);
+    return ids;
+  });
 }
