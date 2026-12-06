@@ -114,6 +114,20 @@ without a data-deletion question. Silent uninstall and updates also keep data;
 `/KEEP_APP_DATA` remains accepted for compatibility and has no additional effect.
 Reinstalling Ave can reuse the retained data.
 
+`"Uninstall Ave.exe" /S` returns after starting a worker. To get the worker’s
+exit code, copy the uninstaller to a unique temporary directory outside the
+installation. Pass a raw argument string ending in unquoted
+`_?=<installation directory>`, even if the path contains spaces.
+
+```powershell
+$worker = Start-Process -FilePath 'C:\Temp\Ave uninstall\Uninstall Ave.exe' `
+  -ArgumentList '/S /allusers _?=C:\Program Files\Ave' -Wait -PassThru
+$worker.ExitCode
+```
+
+Remove the copy after it exits. For a direct launch, capture the `Un_*.exe`
+child’s process handle at launch, wait on it, and read its exit code.
+
 Retained data includes credentials and key material. The Ave home defaults to
 `%USERPROFILE%\.ave`, or the folder selected by `AVE_HOME`. Its sensitive
 locations include `secrets\` for secret material, `keys\` for signing and
