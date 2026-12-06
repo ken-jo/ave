@@ -1,5 +1,4 @@
 import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
-import { queryWindowsDocumentsDirectorySync } from "../main/windows-path-kind-launcher.js";
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
@@ -7,7 +6,7 @@ import { assertMxcExtensionFilesystemOwnership, type MxcExtensionFilesystemOwner
 import { linuxPrivateSocketRoots, mxcRuntimeRootFloorPath } from "./mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
 import { heldIssuedContainerHome, liveSandboxProcessHomes, type IssuedContainerHome } from "./sandbox-home-registry.js";
-import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyGrantRow, type PolicyModel } from "./policy-model.js";
+import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { srtWriteFloorRow, toSrtConfig } from "./srt-policy-adapter.js";
 import { isMxcReadPattern } from "./mxc-windows.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
@@ -15,7 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { hostScriptWriteDenyPaths } from "../main/host-script-runtime.js";
 import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, isUncPath, normalizePathForSandbox, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
 import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
-import { expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
+import { windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
@@ -35,9 +34,9 @@ import {
 import { agentPluginDataRoot } from "../marketplace/content/agent-plugin-data.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE, checkSandboxStampTargets, testSandboxPrivateBase } from "../shared/ave-home-test-guard.js";
 import { expandLeadingTilde, leadingTildeHome } from "../shared/home-tilde.js";
-import { projectLocalWindowsFilesystemPath, relativeNativePath, resolvePhysicalFilesystemPath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
+import { projectLocalWindowsFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { admitLocalPath, admitLocalRoute, assertLocalityDecisionUsable, localFs, matcherMemo, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
-import { admitObligations, consumeObligations, ObligationRefusedError, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
+import { admitObligations, consumeObligations, type ObligationSource, POSIX_CRON_DENIES, posixOnlyDenyPaths, requireEnforceable, windowsObligationsApply } from "./admitted-obligation.js";
 import { compileGlobMatcher } from "../lib/glob-matcher.js";
 import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
@@ -50,7 +49,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
-import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin, restrictSandboxGitControlSnapshot, type SandboxGitControlSnapshot } from "./sandbox-write-policy.js";
+import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
 export { isGrantPathWithin } from "./sandbox-write-policy.js";
 import { closeAllEgressRelayConnections, closeEgressRelayConnections, egressRelayViolationLines, startEgressRelayService, stopEgressRelayService, subscribeEgressRelayViolations } from "./egress-relay/relay.js";
 import { noteAsrtUnixSocketPolicy } from "./egress-identity.js";
@@ -75,7 +74,6 @@ import type {
   FilesystemConfig,
   FilesystemPathEntry,
   WindowsConfig,
-  WindowsBinShell,
   SandboxAskCallback,
   ParentProxyRouter,
 } from "./sandbox-config-types.js";
@@ -144,9 +142,9 @@ export interface TrustedSandboxSettings {
   readonly resolveWindowsDocumentsPath?: () => string;
 }
 
-// Per-command config may contain only filesystem scoping, never network or weakening flags. Windows rejects nonempty per-exec allow lists; long-lived workers need dedicated holder grants instead. Map to the exact filesystem slice before calling the runtime.
-export interface PerCommandFilesystem {
-  // Paths the child may write for this command (the derived write-jail).
+// A holder's filesystem request: scoping only, never network or weakening flags.
+export interface HolderFilesystemRequest {
+  // Paths the child may write.
   readonly allowWrite?: readonly string[];
   // Paths the child may read (e.g. cwd re-allowed after a HOME-wide deny).
   readonly allowRead?: readonly string[];
@@ -154,35 +152,8 @@ export interface PerCommandFilesystem {
   readonly denyRead?: readonly string[];
   // Paths the child is denied writing (takes precedence over allowWrite).
   readonly denyWrite?: readonly FilesystemPathEntry[];
-  // The child may write INSIDE each `allowWrite` root but not unlink, rename or replace the root itself. Set by every wrap of PLUGIN-OWNED code — the plugin child, its workers, bundled hooks and MCP stdio servers — whose write roots are directories the host created and keeps resolving, a plugin's data root above all. Never by a wrap of the user's own shell or tools, whose write roots are the user's workspaces. Narrows only: it adds write denies (see PINNED_WRITE_ROOT_MARKER), so it requires `denyWrite` to be restated, since a per-command `denyWrite` replaces the shared floor rather than extending it.
-  readonly pinWriteRoots?: boolean;
   // Reads this wrap may hold inside the protected read floor, each one also named in `allowRead`. Without it every `allowRead` entry under the floor is withheld. Composers set it for an exact user hook script, the builtin shell's configured saved-session root, or a plugin's declared `hostDirectory` that pierces the floor (`certs`). Anything else is refused (see readGrantsOutsideReadDenies).
   readonly floorPierces?: readonly string[];
-  // Every plugin/third-party wrap denies all plugin storage roots, re-allowing only its own generation/data; create roots before wrapping because Linux skips absent denies. Restore writable binds shadowed by read re-allows. Refuse this mode on Windows, where a shared sandbox account cannot isolate neighbouring grants.
-  readonly denyPluginsRoot?: boolean;
-}
-
-export interface WindowsWorkerFilesystemGrant {
-  readonly allowRead: readonly string[];
-  readonly allowWrite: readonly string[];
-  release(): void;
-}
-
-// Per-command wrap options. `filesystem` scopes the per-command read/write jail (the only thing allowed to vary per command — see PerCommandFilesystem).
-export interface WrapOptions {
-  readonly filesystem?: PerCommandFilesystem;
-  readonly abortSignal?: AbortSignal;
-  // Pass bare command text plus a trusted detected shell, never a pre-rendered nested shell or workspace-selected executable. POSIX uses the same resolved dialect; Windows exact {exe,args} supports cmd with delayed expansion disabled rather than registry defaults.
-  readonly binShell?: string | WindowsBinShell;
-  // Refuse Unix sockets for a host shell, regardless of worker socket grants.
-  readonly denyUnixSockets?: boolean;
-}
-
-
-export interface AttributedWrapOptions extends WrapOptions {
-  readonly commandId: string;
-  // The invocation's boundary snapshot, shared with its read policy; a fresh one when absent.
-  readonly boundarySnapshot?: AveHomeBoundarySnapshot;
 }
 
 // `network.allowLocalBinding` opens outbound loopback to every port, which would let any sandboxed process reach any other invocation's proxy listener and be attributed to it. Ave never sets it; a config that does is a bug, refused here (the carried ASRT patch refuses the wrap as well).
@@ -218,8 +189,6 @@ function withTailnetPortDenies(network: NetworkConfig, ownerDenies: readonly str
   return { ...rest, deniedDomains: [...denies], ...(Object.keys(reasons).length > 0 ? { deniedDomainReasons: reasons } : {}) };
 }
 
-// The Windows session policy supplies the baseline for per-command composition.
-let containerOnlyConfig: SandboxRuntimeConfig | undefined;
 const violationSubscriptions = new Set<() => void>();
 
 function sweepWatchedRowsForNextResult(context: { readonly commandId: string; readonly command?: string }): Promise<void> {
@@ -243,11 +212,6 @@ type WindowsDocumentsQuery = (signal?: AbortSignal) => Promise<string>;
 interface AsrtSandboxSession {
   readonly queryWindowsDocumentsPath?: WindowsDocumentsQuery;
 
-}
-
-interface WindowsLiveGrantSnapshot {
-  readonly allowRead?: readonly FilesystemPathEntry[];
-  readonly allowWrite?: readonly FilesystemPathEntry[];
 }
 
 function createSandboxSession(
@@ -286,16 +250,6 @@ export async function runWithSandboxWritePreflight<T>(signal: AbortSignal | unde
   return windowsDocumentsPathScope.run({ session, resolvePath }, compose);
 }
 
-/** Final host-create proof must use a new Documents answer in the same synchronous turn as policy composition. */
-export function runWithSandboxWritePreflightSync<T>(signal: AbortSignal | undefined, compose: () => T): T {
-  signal?.throwIfAborted();
-  const session = sandboxSession;
-  if (session?.queryWindowsDocumentsPath === undefined) return compose();
-  const path = queryWindowsDocumentsDirectorySync();
-  assertWindowsSession(session);
-  return windowsDocumentsPathScope.run({ session, resolvePath: () => path }, compose);
-}
-
 function assertWindowsSession(session: AsrtSandboxSession): void {
   if (sandboxSession !== session || !active) throw new Error("Windows sandbox session was reset");
 }
@@ -310,63 +264,6 @@ function spelledPathEntries(entries: readonly FilesystemPathEntry[], field: stri
 
 function filesystemDenyEntryKey(entry: FilesystemPathEntry): string {
   return typeof entry === "string" ? `pattern:${entry}` : `literal:${entry.path}`;
-}
-
-// A request that passes a generated floor list on unchanged restates the floor: its absent rows are filtered as in the
-// session floor. Any other list is the request's own, kept even where absent. Marked lists are frozen so mark and
-// content cannot diverge.
-const generatedFloorLists = new WeakSet<readonly FilesystemPathEntry[]>();
-function markGeneratedFloor<E extends FilesystemPathEntry>(list: E[]): readonly E[] {
-  generatedFloorLists.add(Object.freeze(list));
-  return list;
-}
-function requestedOwnDenies(requested: readonly FilesystemPathEntry[] | undefined): readonly FilesystemPathEntry[] {
-  return requested === undefined || generatedFloorLists.has(requested) ? [] : requested;
-}
-// Map the trust-safe PerCommandFilesystem to the `customConfig` slice ASRT merges for this command. Only the `filesystem` section is ever produced here: network and weakening flags are intentionally unreachable from a per-command call so the trusted-settings gate cannot be bypassed.
-export function hasPerExecFilesystemAllowGrants(
-  filesystem: PerCommandFilesystem | undefined,
-): boolean {
-  return (
-    (filesystem?.allowRead?.length ?? 0) > 0 ||
-    (filesystem?.allowWrite?.length ?? 0) > 0
-  );
-}
-
-export function assertPerExecFilesystemSupported(
-  filesystem: PerCommandFilesystem | undefined,
-  caller: string,
-): void {
-  if (process.platform !== "win32" || !hasPerExecFilesystemAllowGrants(filesystem)) {
-    return;
-  }
-  throw new Error(
-    `${caller}: ASRT 0.0.80 on Windows does not support per-exec ` +
-      "filesystem.allowRead/allowWrite; only per-exec denyRead/denyWrite " +
-      "are supported. Long-lived plugin workers must use the holder-PID " +
-      "Windows ACL grant path instead.",
-  );
-}
-
-// A denied child marker makes its macOS write root unremovable/unreplaceable through later ancestor-unlink rules while leaving contents writable; do not create the marker. Linux bind mounts already pin roots with EBUSY.
-const PINNED_WRITE_ROOT_MARKER = ".ave-pinned-write-root";
-
-// The marker denies for PerCommandFilesystem.pinWriteRoots. Built here, inside the wrap, after the caller has created every root it grants — the principal's temp directory included (ensureSandboxTempPrincipalDir) — so each one exists when its marker is computed.
-function pinnedWriteRootDenies(writeRoots: readonly string[]): string[] {
-  if (process.platform !== "darwin") return [];
-  const denies: string[] = [];
-  for (const root of writeRoots) {
-    // Canonical, because Seatbelt matches real paths and ASRT canonicalises only paths that exist: the marker never does, so `/var/…` would stay `/var/…` and its derived literal would never match `/private/var/…`. A root that does not exist is dropped from the grant by ASRT, so there is nothing to pin.
-    let real: string;
-    try {
-      real = realpathSync(root);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    denies.push(join(real, PINNED_WRITE_ROOT_MARKER));
-  }
-  return denies;
 }
 
 // Canonicalize macOS private-root denies and spell the last character as a glob class so late deny emission preserves own-directory re-allows under broader grants. Literal denies would override them; other private directories stay denied. Linux keeps literal masks because grants bind back inside them.
@@ -390,13 +287,7 @@ function exactSeatbeltDenyGlob(root: string): string {
   return `${real.slice(0, -1)}[${real.slice(-1)}]`;
 }
 
-// The roots PerCommandFilesystem.denyPluginsRoot refuses, each created (`0o700`) if absent so the deny exists on Linux before anything is installed under it. Their layouts are owned elsewhere: the plugins root by `plugin-paths.ts`; an agent plugin's data by the `agent-plugin-data` feature namespace (`agent-plugin-hook-runtime.ts`, `agent-plugin-mcp-runtime.ts`); its installed versions by the content store's `<packages>/<kind>/<name>/<version>` (`content/store.ts`) under `<AVE_HOME>/packages` (`marketplace-content.ts`). What a wrap owns under them — an agent plugin's generation and data for its hook or bundled server — is re-allowed by the caller, as for the plugins root.
-function ensurePluginOwnedReadRoots(): string[] {
-  const roots = pluginOwnedReadRoots();
-  for (const root of roots) mkdirSync(root, { recursive: true, mode: 0o700 });
-  return roots;
-}
-
+// Plugin storage: the plugins root, agent plugin data, and installed agent plugin packages.
 function pluginOwnedReadRoots(): string[] {
   const home = aveHome();
   return [resolvePluginPaths().pluginsRoot, agentPluginDataRoot(), join(home, "packages", "agent-plugin")];
@@ -419,7 +310,7 @@ export function outermostContainingRoots(paths: readonly string[], roots: readon
   });
 }
 
-// The paths of a Windows plugin grant that would reach past the plugin's own directories into the roots macOS and Linux refuse every plugin-owned wrap (PerCommandFilesystem.denyPluginsRoot). Windows has no such deny, so the grant itself is held to it: a path may lie inside the plugins root only under the plugin's own install (`<plugins>/<id>`) or generation cache (`<plugins>/.cache/<id>`); never inside an agent plugin's roots, which no `entry` plugin owns; and never at or above any of the roots, since an inheriting grant there would cover every plugin under it. Empty when the grant is the plugin's own.
+// The paths of a Windows plugin grant that would reach past the plugin's own directories into plugin storage (pluginOwnedReadRoots). Windows has no deny there, so the grant itself is held to it: a path may lie inside the plugins root only under the plugin's own install (`<plugins>/<id>`) or generation cache (`<plugins>/.cache/<id>`); never inside an agent plugin's roots, which no `entry` plugin owns; and never at or above any of the roots, since an inheriting grant there would cover every plugin under it. Empty when the grant is the plugin's own.
 export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly string[]): string[] {
   const fold = (path: string): string => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
   const within = (path: string, root: string): boolean => {
@@ -437,9 +328,6 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
 const admittedWindowsPolicies = new WeakMap<object, {
   readonly pinned: Partial<FilesystemConfig>;
   readonly requested: WindowsGrantRequests;
-}>();
-const composedShellReadDenies = new WeakMap<readonly string[], {
-  readonly user: readonly string[];
 }>();
 
 interface WindowsDenyLists {
@@ -584,7 +472,7 @@ export function admitMxcExtensionFilesystem(
   return withLocalityDecision(() => inAveHomeBoundarySnapshot(undefined, () => admitMxcExtensionFilesystemInSnapshot(...args)));
 }
 
-function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem, ownership?: MxcExtensionFilesystemOwnership,
+function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemRequest, ownership?: MxcExtensionFilesystemOwnership,
   stagingRoot?: string): {
   /** The holder's admitted policy as rows, every path literal. */
   readonly model: PolicyModel;
@@ -696,296 +584,6 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
     model, assertStillValid,
     get configuredWriteDenies() { return literalDenies(_baseTrustedSettings?.denyWrite ?? [], true); },
   };
-}
-
-export function buildPerCommandSandboxCustomConfig(
-  filesystem: PerCommandFilesystem | undefined,
-  onNotice?: (notice: string) => void,
-  onGitControlSnapshot?: (snapshot: SandboxGitControlSnapshot) => void,
-  readDenyEvidence?: WindowsReadDenySnapshot,
-  liveGrants: WindowsLiveGrantSnapshot = {},
-): Partial<SandboxRuntimeConfig> | undefined {
-  // One boundary snapshot for the whole per-command composition: the enclosing one, else a new one.
-  return inAveHomeBoundarySnapshot(undefined, () => withSandboxWatchPublications(watches => {
-    const hasOverrides = hasConfiguredDenies(filesystem) || hasConfiguredDenies(_baseTrustedSettings);
-    const requestedReadDenies = filesystem?.denyRead;
-    const composedUserDenies = requestedReadDenies === undefined ? undefined : composedShellReadDenies.get(requestedReadDenies)?.user;
-    // Restate Windows denies even without overrides: the session snapshot may no longer exist.
-    if (process.platform === "win32") {
-      if (filesystem !== undefined) assertWindowsPolicyBudget(filesystem, true);
-      filesystem = { ...filesystem, denyRead: filesystem?.denyRead ?? getDefaultSensitiveReadDenyPaths(_baseTrustedSettings?.userDataDir) };
-      readDenyEvidence ??= gatherWindowsReadDenyEvidence(_baseTrustedSettings ?? {}, filesystem.denyRead);
-    }
-    // Shared initialization is not a command snapshot: newly appeared Git metadata must be discovered again even without an explicit override.
-    filesystem ??= {};
-    if (filesystem.pinWriteRoots === true && filesystem.denyWrite === undefined) {
-      throw new Error(
-        "buildPerCommandSandboxCustomConfig: pinWriteRoots needs denyWrite restated; a per-command denyWrite "
-          + "replaces the shared deny floor",
-      );
-    }
-    if (filesystem.denyPluginsRoot === true) {
-      if (process.platform === "win32") {
-        throw new Error(
-          "buildPerCommandSandboxCustomConfig: denyPluginsRoot is refused on Windows; a deny there is an ACE for the "
-            + "one sandbox account every confined process shares, so it would refuse each plugin its own directories",
-        );
-      }
-      if (filesystem.denyRead === undefined) {
-        throw new Error(
-          "buildPerCommandSandboxCustomConfig: denyPluginsRoot needs denyRead restated; a per-command denyRead "
-            + "replaces the shared deny floor",
-        );
-      }
-    }
-    const configured = {
-      allowWrite: filesystem.allowWrite ?? _baseTrustedSettings?.allowWrite ?? [],
-      allowRead: filesystem.allowRead ?? _baseTrustedSettings?.allowRead,
-      denyRead: [...(filesystem.denyRead ?? []), ...(_baseTrustedSettings?.denyRead ?? [])],
-      denyWrite: [...(filesystem.denyWrite ?? []), ...(_baseTrustedSettings?.denyWrite ?? [])],
-    };
-    if (process.platform === "win32") {
-      configured.denyRead = [...new Set(configured.denyRead)];
-      configured.denyWrite = [...new Map(configured.denyWrite.map(entry => [filesystemDenyEntryKey(entry), entry])).values()];
-      assertWindowsPolicyBudget(configured, true);
-    }
-    const grants = admitFilesystemPolicy(configured);
-    const fs: Partial<FilesystemConfig> = {};
-    let noticePierces: readonly string[] = [];
-    // The wrap's policy as rows. Each package list is read off the rows as soon as its own are stated, so every later check and
-    // notice keeps its place in the composition.
-    const floors: PolicyFloorRow[] = [];
-    const launchGrants: PolicyGrantRow[] = [];
-    const lists = () => toSrtConfig(buildPolicyModel({ floors, userGrants: [], extensionManifests: [], launchGrants }));
-    const floor = getProtectedReadDenyPaths();
-    // A per-command deny REPLACES the shared one, so the trusted custom denies are restated here once for every wrap rather than by each composer.
-    // What the wrap may be granted on Windows: per-exec grants are refused there (see above), so the session's and the live worker grants.
-    const requestedWindows = admittedWindowsPolicies.get(grants)?.requested;
-    const requestedWriteSpellings = new Set(requestedWindows?.allowWrite.map(grant => grant.original));
-    const additionalSessionWrites = requestedWindows === undefined ? [] : (_baseTrustedSettings?.allowWrite ?? [])
-      .filter(path => !requestedWriteSpellings.has(path))
-      .map(path => expandWindowsGrantPath(path).entry);
-    const windowsWriteGrants: FilesystemPathEntry[] = [
-      ...(process.platform === "win32" ? containerOnlyConfig?.filesystem.allowWrite ?? [] : []),
-      ...additionalSessionWrites,
-      ...(requestedWindows?.allowWrite.map(grant => grant.entry) ?? []),
-      ...grants.allowWrite,
-      ...(liveGrants.allowWrite ?? []),
-    ];
-    const windowsGrants: FilesystemPathEntry[] = [
-      ...(requestedWindows?.allowRead.map(grant => grant.entry) ?? []),
-      ...(grants.allowRead ?? []),
-      ...(liveGrants.allowRead ?? []),
-      ...windowsWriteGrants,
-    ];
-    if (filesystem.denyRead !== undefined) {
-      const pluginRoots = filesystem.denyPluginsRoot === true ? ensurePluginOwnedReadRoots() : [];
-      const denyRead = [...new Set([...grants.denyRead, ...pluginRoots])];
-      // Each row names the floor its path came from, judged on the spelling the caller gave: the protected read floor, the Ave
-      // home boundary, or anything else the caller restated.
-      const userRows = new Set(getUserReadDenies());
-      const protectedRows = new Set(floor);
-      const boundaryRows = new Set(aveHomeReadBoundaryDenies());
-      const requested = new Map(grants.denyRead.map((path, index) => [path, configured.denyRead[index] ?? path] as const));
-      floors.push(...denyRead.map((path) => {
-        const spelling = requested.get(path) ?? path;
-        return policyFloorRow(path, "denied", userRows.has(spelling) ? "user-deny"
-          : protectedRows.has(spelling) ? "secrets" : boundaryRows.has(spelling) ? "ave-home" : "read-boundary", false);
-      }));
-      fs.denyRead = windowsDenyTargets(
-        watches,
-        asrtReadDenyPaths(
-          lists().denyRead,
-          // The plugin roots are spelled exactly for the reason the private roots are: a wrap whose reads include an ancestor of one (a worker's or a bundled process's host temp directory, above a test `AVE_HOME`) would otherwise lose its own plugin directories to the re-emitted deny.
-          [...appOwnedSandboxReallowableRoots(), ...pluginRoots, ...aveHomeReadBoundaryMasks()],
-        ),
-        _baseTrustedSettings?.userDataDir,
-        windowsGrants,
-        windowsWriteGrants,
-        "read",
-        readDenyEvidence,
-        {
-          user: [...(_baseTrustedSettings?.denyRead ?? []), ...(composedUserDenies ?? [])],
-          product: [...(composedUserDenies === undefined ? requestedOwnDenies(requestedReadDenies) : []), ...pluginRoots],
-        },
-      );
-    }
-    const sensitiveDenyWrite = getDefaultSensitiveWriteDenyEntries(_baseTrustedSettings?.userDataDir);
-    const sensitiveWritePaths = spelledPathEntries(sensitiveDenyWrite, "denyWrite");
-    const mandatory = buildMandatorySandboxWritePolicy(
-      admittedWindowsPolicies.get(grants)?.pinned.allowWrite ?? grants.allowWrite,
-      _baseTrustedSettings?.userDataDir,
-      sensitiveWritePaths,
-      sensitiveWritePaths.filter(path => isAbsolute(path) && !/[*?\[\]]/.test(path)),
-    );
-    launchGrants.push(...(process.platform === "win32" ? [] : writeRootsOutsideReadDenies(mandatory.allowWrite, floor))
-      .map((path) => policyGrantRow(path, "rw", "launch-grant", false)));
-    fs.allowWrite = lists().allowWrite;
-    const reasonKeys = {
-      "entry-budget": "sandboxPolicy.scanEntryBudget",
-      "path-budget": "sandboxPolicy.scanPathBudget",
-      "filesystem-access": "sandboxPolicy.scanInaccessible",
-      "routing-link": "sandboxPolicy.scanRouting",
-    } as const;
-    for (const reason of new Set(mandatory.narrowedWriteRoots.map(entry => entry.reason))) {
-      const notice = t("sandboxPolicy.scanNarrowed", {
-        reason: t(reasonKeys[reason]),
-        roots: fs.allowWrite.length ? fs.allowWrite.map(root => JSON.stringify(root)).join(", ") : t("sandboxPolicy.noWriteRoots"),
-        removed: mandatory.narrowedWriteRoots.filter(entry => entry.reason === reason).map(entry => JSON.stringify(entry.root)).join(", "),
-      });
-      onNotice?.(notice);
-      log.warn(notice);
-    }
-    {
-      const pinnedDenies = filesystem.pinWriteRoots === true ? pinnedWriteRootDenies(filesystem.allowWrite === undefined ? [] : grants.allowWrite) : [];
-      const writeFloor = [...new Set([
-        ...sensitiveDenyWrite,
-        ...mandatory.denyWrite,
-        ...grants.denyWrite,
-        ...pinnedDenies,
-      ])];
-      floors.push(...writeFloor.map(srtWriteFloorRow));
-      fs.denyWrite = windowsDenyTargets(
-        watches,
-        lists().denyWrite,
-        _baseTrustedSettings?.userDataDir,
-        windowsGrants,
-        windowsWriteGrants,
-        "write",
-        undefined,
-        { user: _baseTrustedSettings?.denyWrite, product: [...requestedOwnDenies(filesystem.denyWrite), ...pinnedDenies] },
-      );
-    }
-    if (filesystem.allowRead !== undefined) {
-      // A per-command allowRead REPLACES the shared one, so a wrap that only restates its denies keeps the shared grants alongside the seccomp helper. The helper joins before the floor filter: a protected deny still wins.
-      const readGrants = grants.allowRead ?? [];
-      launchGrants.push(...readGrantsOutsideReadDenies(
-        readGrants,
-        floor,
-        // Restated shared grants keep the shared config's pierces (none, as in buildSandboxConfig); a wrap's own pierces cover only its own grants.
-        filesystem.allowRead !== undefined ? (filesystem.floorPierces ?? []) : [],
-      ).map((path) => policyGrantRow(path, "ro", "launch-grant", false)));
-      noticePierces = filesystem.allowRead !== undefined ? (filesystem.floorPierces ?? []) : [];
-      fs.allowRead = lists().allowRead;
-    }
-    if (Object.keys(fs).length === 0) return undefined;
-    // The runtime and Linux mount replay consume one discovery snapshot. Freeze its lists so neither consumer can change the other's policy mid-wrap.
-    for (const entries of Object.values(fs)) {
-      if (Array.isArray(entries)) {
-        for (const entry of entries) if (typeof entry === "object") Object.freeze(entry);
-        Object.freeze(entries);
-      }
-    }
-    if (mandatory.gitControlSnapshot) {
-      const snapshot = restrictSandboxGitControlSnapshot(
-        mandatory.gitControlSnapshot, spelledPathEntries(fs.allowWrite ?? [], "allowWrite"), gitQuarantineExclusions(fs, floor),
-      );
-      onGitControlSnapshot?.(snapshot);
-    }
-    const finished = Object.freeze(finishFilesystemPolicy(fs, grants, grants.denyWrite, hasOverrides, "per-exec")) as FilesystemConfig;
-    // Named only once the wrap is admitted, so a refused wrap records no notice.
-    for (const notice of userDenyInsidePierceNotices(noticePierces)) {
-      onNotice?.(notice);
-      log.warn(notice);
-    }
-    return {
-      filesystem: finished,
-      ...(windowsObligationsApply() ? { windows: { admittedEntriesOnly: true } } : {}),
-    };
-  }));
-}
-
-// Remembered exclusion answers per invocation; past it, answers are recomputed.
-const MAX_GIT_EXCLUSION_ANSWERS = 65_536;
-
-// Cleanup cannot move host entries hidden or made read-only by this policy.
-function gitQuarantineExclusions(filesystem: Partial<FilesystemConfig>, floor: readonly string[]): (path: string, includesChildren?: boolean) => boolean {
-  // The floor, read masks and write denies repeat many of the same paths; resolve each spelling once for this build.
-  const normalized = new Map<string, string>();
-  const normalize = (path: string): string => {
-    let physical = normalized.get(path);
-    if (physical === undefined) {
-      physical = resolvePhysicalFilesystemPath(expandLeadingTilde(path), process.cwd(), MAX_WALK_UP);
-      normalized.set(path, physical);
-    }
-    return physical;
-  };
-  const protectedReads = floor.map(normalize);
-  const readMasks = spelledPathEntries(filesystem.denyRead ?? [], "denyRead").map(normalize);
-  const writeRoots = spelledPathEntries(filesystem.allowWrite ?? [], "allowWrite").map(normalize);
-  const writeDenies = (filesystem.denyWrite ?? []).map(entry => typeof entry === "string"
-    ? { path: normalize(entry), literal: false }
-    : { path: normalize(entry.path), literal: entry.literal === true });
-  for (const pattern of [...protectedReads, ...readMasks, ...writeDenies.filter(entry => !entry.literal).map(entry => entry.path)]) {
-    if (/[\[\]]/u.test(pattern) || (pattern.includes("\\") && /[*?]/u.test(pattern))) {
-      throw new Error("Linux Git quarantine cannot represent a filesystem deny pattern");
-    }
-  }
-  // The cleanup asks this for every scanned directory and candidate, against every pattern, so each glob compiles once here rather than per ancestor per call (readDenyCoversPath's per-call compile made a few dozen entries cost seconds). Same matches as readDenyCoversPath(pattern, path, true).
-  const globCovers = new Map<string, (path: string) => boolean>();
-  for (const pattern of [...protectedReads, ...readMasks, ...writeDenies.filter(entry => !entry.literal).map(entry => entry.path)]) {
-    if (!/[*?]/u.test(pattern) || globCovers.has(pattern)) continue;
-    const match = compileGlobMatcher(pattern);
-    globCovers.set(pattern, (path) => {
-      for (let candidate = path; ; candidate = dirname(candidate)) {
-        if (match(candidate) || match(`${candidate}/`)) return true;
-        if (dirname(candidate) === candidate) return false;
-      }
-    });
-  }
-  // Every pattern above is an absolute normalized path, so off Windows the grant test is a prefix test; isGrantPathWithin re-resolves both sides.
-  const within = process.platform === "win32" ? isGrantPathWithin : (root: string, path: string): boolean =>
-    path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
-  const covers = (pattern: string, path: string): boolean => {
-    const glob = globCovers.get(pattern);
-    return glob ? glob(path) : within(pattern, path);
-  };
-  const intersects = (pattern: string, path: string): boolean => {
-    if (covers(pattern, path)) return true;
-    const wildcard = pattern.search(/[*?\[\]]/u);
-    if (wildcard < 0) return within(path, pattern);
-    const literalPrefix = pattern.slice(0, wildcard);
-    const prefix = literalPrefix.endsWith("/") ? literalPrefix.replace(/\/+$/u, "") || "/" : dirname(literalPrefix);
-    return within(path, prefix) || within(prefix, path);
-  };
-  const excluded = (path: string, includesChildren: boolean): boolean => {
-    const matches = includesChildren ? intersects : covers;
-    if (protectedReads.some(denied => matches(denied, path))) return true;
-    if (readMasks.some(denied => matches(denied, path)
-      && !writeRoots.some(root => covers(denied, root) && within(root, path)))) return true;
-    return writeDenies.some(denied => denied.literal
-      ? within(denied.path, path) || (includesChildren && within(path, denied.path))
-      : matches(denied.path, path));
-  };
-  // The policy is fixed for the invocation and the answer depends on the path string alone, so the before and after sweeps share one answer per path.
-  const answers = new Map<string, boolean>();
-  return (path, includesChildren = false) => {
-    const normalized = process.platform === "win32" ? path : resolve(path);
-    const key = `${includesChildren ? "1" : "0"}${normalized}`;
-    const cached = answers.get(key);
-    if (cached !== undefined) return cached;
-    const answer = excluded(normalized, includesChildren);
-    if (answers.size < MAX_GIT_EXCLUSION_ANSWERS) answers.set(key, answer);
-    return answer;
-  };
-}
-
-// The host spawns this; ASRT never spawns the workload itself.
-export interface SandboxCleanupOutcome {
-  readonly notice?: string;
-  readonly failure?: string;
-}
-
-export interface SandboxWrapResult {
-  readonly argv: string[];
-  readonly env: NodeJS.ProcessEnv;
-  // Invocation-owned post-exit cleanup outcome; retained by its result owner.
-  readonly cleanupCompleted?: Promise<SandboxCleanupOutcome>;
-  readonly notices?: readonly string[];
-  // The immutable discovery snapshot supplied to this invocation's runtime.
-  readonly filesystemPolicy?: Readonly<Pick<FilesystemConfig, "allowWrite" | "denyWrite">>;
-  // Git identities captured by the same scan that selected the mounted denies.
-  readonly gitControlSnapshot?: SandboxGitControlSnapshot;
 }
 
 let active = false;
@@ -1114,7 +712,7 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
 // The Ave home is one directory deny (aveHomeReadBoundaryRoots), so its file rows are left out here; they stay on the protected floor and the write floor.
 // A profile-child home's top-level children are enumerated once per composition snapshot (AveHomeBoundarySnapshot), never across commands or spawns.
 export function getDefaultSensitiveReadDenyPaths(userDataDir = _baseTrustedSettings?.userDataDir): readonly string[] {
-  return markGeneratedFloor(sensitiveReadFloorRows(userDataDir).map((row) => row.path));
+  return Object.freeze(sensitiveReadFloorRows(userDataDir).map((row) => row.path));
 }
 
 // The same list as policy rows: each path keeps the floor it came from.
@@ -1477,9 +1075,6 @@ function composeBuiltinShellReadPolicy(readPaths: readonly string[], sandboxHome
   });
   // The container can state the full home boundary without the profile-wide side effects of an ACL stamp.
   const denyRead = Object.freeze([...sessions.denyRead, ...privateRoots, ...homeDenies, ...gitDenies, ...(backend === "mxc" ? aveHomeReadBoundaryRoots() : [])]);
-  composedShellReadDenies.set(denyRead, {
-    user: Object.freeze([...(_baseTrustedSettings?.denyRead ?? [])]),
-  });
   return Object.freeze({
     allowRead: Object.freeze(allowRead),
     denyRead,
@@ -1541,7 +1136,7 @@ export function protectedReadDenyMatcher(floor: readonly FilesystemPathEntry[] =
   return (path) => withLocalityDecision(() => covering(canonicalizePathForMatch(path)));
 }
 
-// Keep write roots from reopening reads the floor denies. Seatbelt keeps a write grant write-only, but bubblewrap grants a write by binding the host directory read-write over the deny's tmpfs mask, which exposes everything under it. So on Linux a write root covered by the floor is not granted, for every wrap: the user's shell, plugin children and workers, bundled hooks, MCP stdio servers and the terminal all reach ASRT through buildPerCommandSandboxCustomConfig, and the shared config through buildSandboxConfig. macOS keeps the root, since the grant stays write-only there. Ordinary working trees remain writable.
+// Keep write roots from reopening reads the floor denies. Seatbelt keeps a write grant write-only, but bubblewrap grants a write by binding the host directory read-write over the deny's tmpfs mask, which exposes everything under it. So on Linux a write root covered by the floor is not granted, for every wrap: the user's shell, plugin children and workers, bundled hooks, MCP stdio servers and the terminal all reach ASRT through the shared config that buildSandboxConfig builds. macOS keeps the root, since the grant stays write-only there. Ordinary working trees remain writable.
 function writeRootsOutsideReadDenies(roots: readonly string[], floor: readonly string[]): string[] {
   if (process.platform !== "linux") return [...roots];
   return withholdUnder(roots, floor, [], "write root");
@@ -1835,23 +1430,6 @@ function expandedWindowsDenyGrants(
     // An unresolved pattern can reach its static directory, never every unrelated row.
     return [grant, /[\\/]$/.test(prefix) ? prefix : dirname(prefix)];
   });
-}
-
-// Floor rows are admitted as literals, which a pattern part or short name cannot spell. Such a root is floored at the
-// existing directories it names; floor rows it reaches beyond them are watched. An incomplete expansion refuses.
-function admittedLiveWriteRoots(roots: readonly FilesystemPathEntry[]): FilesystemPathEntry[] {
-  const uncertain = (entry: FilesystemPathEntry): entry is string => typeof entry === "string"
-    && (containsGlobCharsWin(entry) || /~\d+(?:\.|[\\/]|$)/u.test(entry));
-  const spellings = roots.filter(uncertain);
-  if (spellings.length === 0) return [...roots];
-  const set = admitObligations({
-    purpose: "sandbox-config", principal: "srt-sandbox",
-    rows: spellings.map(spelling => ({ spelling, polarity: { effect: "allow" as const, access: "write" as const }, source: "live-grant" as const })),
-  });
-  if (set.unresolved.length > 0) throw new ObligationRefusedError(set.unresolved.map(entry => Object.freeze({ row: entry.origin.row, reason: entry.reason })));
-  const existing = consumeObligations(set, "sandbox-config").filter(entry => entry.kind === "dir")
-    .map(entry => Object.freeze({ path: entry.target, literal: true as const }));
-  return [...roots.filter(entry => !uncertain(entry)), ...existing];
 }
 
 // Stamping changes parent DACLs; never stamp the profile root for a disjoint read deny.
@@ -2227,7 +1805,7 @@ export function getDefaultSensitiveWriteDenyEntries(
 ): readonly FilesystemPathEntry[] {
   const floor = buildSensitiveWriteFloor(userDataDir, resolveDocumentsPath);
   if (!floor.bounded) throw new Error(WINDOWS_PROFILE_WRITE_FLOOR_ERROR);
-  return markGeneratedFloor(floor.entries);
+  return Object.freeze(floor.entries);
 }
 
 function buildSensitiveWriteFloor(userDataDir: string | undefined, resolveDocumentsPath: (() => string) | undefined) {
@@ -2283,21 +1861,12 @@ interface SandboxWatchPublication {
   readonly publish: () => void;
 }
 
-function withSandboxWatchPublications<T>(build: (watches: SandboxWatchPublication[]) => T): T {
-  const watches: SandboxWatchPublication[] = [];
-  const result = withLocalityDecision(() => build(watches));
-  for (const watch of watches) watch.publish();
-  return result;
-}
-
 // Build a fully-resolved SandboxRuntimeConfig from TRUSTED settings. Deny-by-default: when no `allowedDomains` are supplied the network section has an empty allow-list, which ASRT treats as "no egress". Weakening flags default to `false`/absent and are only set when explicitly present in the trusted `weakening` object. @internal Exported for unit tests only (the Windows-logic tests assert the win32 `windows.proxyPortRange` emission with `process.platform` forced). Not part of the module's runtime API — boot uses initializeAsrtSandbox.
 export function buildSandboxConfig(
   trustedSettings: TrustedSandboxSettings,
   readDenyEvidence?: WindowsReadDenySnapshot | typeof gatherWindowsReadDenyEvidence,
-  liveGrants: WindowsLiveGrantSnapshot = {},
-  stagedWatches?: SandboxWatchPublication[],
 ): SandboxRuntimeConfig {
-  const watches = stagedWatches ?? [];
+  const watches: SandboxWatchPublication[] = [];
   const config = withLocalityDecision(() => {
     const evidence = typeof readDenyEvidence === "function" ? readDenyEvidence(trustedSettings) : readDenyEvidence;
     assertWindowsPolicyBudget(trustedSettings, true);
@@ -2346,27 +1915,19 @@ export function buildSandboxConfig(
     // denyWrite floor: same boot-level belt as denyRead for callers that do not supply per-command filesystem.denyWrite. Per-command wraps still restate this SOT because ASRT's customConfig filesystem section replaces the shared arrays, but the session config now has a real persistence-vector floor too.
     const writeFloor = buildSensitiveWriteFloor(trustedSettings.userDataDir, trustedSettings.resolveWindowsDocumentsPath);
     const sensitiveWritePaths = spelledPathEntries(writeFloor.entries, "denyWrite");
-    if (!writeFloor.bounded && liveGrants.allowWrite?.length) throw new Error(WINDOWS_PROFILE_WRITE_FLOOR_ERROR);
     const windowsAdmission = admittedWindowsPolicies.get(trustedSettings);
     const requestedWrite = windowsAdmission?.pinned.allowWrite ?? trustedSettings.allowWrite ?? [];
-    // One floor function for every write root: shared allowWrite and live worker-grant roots get the same rows.
-    const writeRootFloor = (roots: readonly FilesystemPathEntry[]) => buildMandatorySandboxWritePolicy(
-      roots,
+    const mandatory = buildMandatorySandboxWritePolicy(
+      writeFloor.bounded ? requestedWrite : [],
       trustedSettings.userDataDir,
       sensitiveWritePaths,
       sensitiveWritePaths.filter(path => isAbsolute(path) && !/[*?\[\]]/.test(path)),
     );
-    const mandatory = writeRootFloor(writeFloor.bounded ? requestedWrite : []);
-    const liveWriteRoots = windowsObligationsApply() ? admittedLiveWriteRoots(liveGrants.allowWrite ?? []) : liveGrants.allowWrite ?? [];
-    const grantFloor = liveWriteRoots.length ? writeRootFloor(liveWriteRoots) : undefined;
-    const requiredWriteDenies = [...new Set([...mandatory.windowsRequiredWriteDenies, ...(grantFloor?.windowsRequiredWriteDenies ?? [])])];
+    const requiredWriteDenies = [...new Set(mandatory.windowsRequiredWriteDenies)];
     const requiredWriteKeys = requiredWriteDenies.length > 0 ? new Set(requiredWriteDenies.map(windowsReadDenyKey)) : undefined;
-    if (grantFloor !== undefined && grantFloor.narrowedWriteRoots.length > 0) {
-      throw new Error(`Windows worker grant floor could not cover every write root: ${grantFloor.narrowedWriteRoots.map(entry => entry.root).join(", ")}`);
-    }
     const denyWriteUnion: FilesystemPathEntry[] = [];
     const denyWriteSeen = new Set<string>();
-    for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...(grantFloor?.denyWrite ?? []), ...(trustedSettings.denyWrite ?? [])]) {
+    for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...(trustedSettings.denyWrite ?? [])]) {
       const key = filesystemDenyEntryKey(p);
       if (!denyWriteSeen.has(key)) {
         denyWriteSeen.add(key);
@@ -2380,10 +1941,9 @@ export function buildSandboxConfig(
     assertWindowsMachineRootWriteGrants(allowWrite);
     // Deny coverage retains requested envelopes and admitted roots, with write coverage separate from read coverage.
     const windowsWriteGrants: FilesystemPathEntry[] = [...allowWrite, ...(trustedSettings.allowWrite ?? []),
-      ...(windowsAdmission?.requested.allowWrite.map(grant => grant.entry) ?? []),
-      ...(liveGrants.allowWrite ?? [])];
+      ...(windowsAdmission?.requested.allowWrite.map(grant => grant.entry) ?? [])];
     const windowsGrants: FilesystemPathEntry[] = [...windowsWriteGrants, ...(windowsAdmission?.requested.allowRead.map(grant => grant.entry) ?? []),
-      ...(trustedSettings.allowRead ?? []), ...(allowRead ?? []), ...(liveGrants.allowRead ?? [])];
+      ...(trustedSettings.allowRead ?? []), ...(allowRead ?? [])];
     // The session's policy as rows; the package config below is one projection of them.
     const lists = toSrtConfig(buildPolicyModel({
       floors: [...denyReadUnion, ...denyWriteUnion.map(srtWriteFloorRow)],
@@ -2444,15 +2004,12 @@ export function buildSandboxConfig(
     };
     return config;
   });
-  if (stagedWatches === undefined) {
-    for (const watch of watches) watch.publish();
-  }
+  for (const watch of watches) watch.publish();
   return config;
 }
 
 async function discardFailedAsrtInitialization(): Promise<void> {
   active = false;
-  containerOnlyConfig = undefined;
   await stopEgressRelayService().catch((error: unknown) => {
     log.error("discarding a failed initialization: egress relay stop failed: %s", errorMessage(error));
   });
@@ -2593,7 +2150,6 @@ async function initializeSandboxRuntime(
       startEgressRelayService({ ask: askCb, ...(trustedSettings.upstreamRouter ? { router: trustedSettings.upstreamRouter } : {}) });
     }
     checkWindowsSandboxStampTargets(config.filesystem);
-    containerOnlyConfig = config;
     active = true;
     return { isCurrent: () => active && sandboxSession === session };
   } catch (error) {
@@ -2855,7 +2411,6 @@ async function resetSandboxRuntime(): Promise<void> {
   active = false;
   clearPosixRelayCapability();
   for (const unsubscribe of violationSubscriptions) unsubscribe();
-  containerOnlyConfig = undefined;
   // Reset base settings and live socket holders so reinitialization cannot inherit stale allowances.
   _baseTrustedSettings = undefined;
   sandboxSession = undefined;

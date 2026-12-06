@@ -1,4 +1,4 @@
-// Pins the sandbox runtime package config Ave builds, entry for entry. Thirteen inputs are composed for macOS and for a simulated
+// Pins the sandbox runtime package config Ave builds, entry for entry. Four inputs are composed for macOS and for a simulated
 // Linux platform and compared with a recorded file, so a change to how the config is composed fails here even when every
 // narrower assertion still holds.
 //
@@ -29,21 +29,11 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => {
   return { ...actual, policyHomeAnchors: () => [fixture.home] };
 });
 
-// The real module, with the built models observable.
-vi.mock("../policy-model.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../policy-model.js")>();
-  return { ...actual, buildPolicyModel: vi.fn(actual.buildPolicyModel) };
-});
-
 import { initializeRequiredSandbox, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { aveHome } from "../../shared/ave-home.js";
-import { buildPolicyModel, type PolicyRow } from "../policy-model.js";
-import {
-  buildPerCommandSandboxCustomConfig, buildSandboxConfig, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+import { buildSandboxConfig, resetAsrtSandbox } from "../asrt-sandbox.js";
 import { linuxPrivateSocketRoots } from "../mxc-runtime-root.js";
 
 const HOST = process.platform;
@@ -126,7 +116,6 @@ function normalize(value: unknown, roots: [string, string][] = hostRoots()): unk
 type Compose = () => unknown;
 
 function inputs(): Record<string, Compose> {
-  const restated = { denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: getDefaultSensitiveWriteDenyEntries() };
   return {
     "shared: grants and configured denies": () => buildSandboxConfig({
       allowWrite: [ws], allowRead: [ws, ro], denyRead: [custom, "~/.golden-secret"],
@@ -135,25 +124,6 @@ function inputs(): Record<string, Compose> {
     "shared: nothing configured": () => buildSandboxConfig({}).filesystem,
     "shared: two write roots and a user data directory": () => buildSandboxConfig({ allowWrite: [ws, plain], userDataDir: userData }).filesystem,
     "shared: an empty read list": () => buildSandboxConfig({ allowWrite: [plain], allowRead: [] }).filesystem,
-    "wrap: no overrides": () => buildPerCommandSandboxCustomConfig(undefined)?.filesystem,
-    "wrap: pinned write root with the floors restated": () => buildPerCommandSandboxCustomConfig({
-      allowWrite: [ws], allowRead: [ws, ro], ...restated, pinWriteRoots: true,
-    })?.filesystem,
-    "wrap: one read deny": () => buildPerCommandSandboxCustomConfig({ denyRead: [custom] })?.filesystem,
-    "wrap: one read deny and an empty read list": () => buildPerCommandSandboxCustomConfig({ denyRead: [custom], allowRead: [] })?.filesystem,
-    "wrap: a read grant under a restated deny, duplicate literal write denies": () => buildPerCommandSandboxCustomConfig({
-      allowWrite: [plain], allowRead: [plain, join(custom, "inner")], denyRead: [...restated.denyRead, custom],
-      denyWrite: [...restated.denyWrite, { path: join(plain, "x"), literal: true }, { path: join(plain, "x"), literal: true }],
-      floorPierces: [], pinWriteRoots: true,
-    })?.filesystem,
-    "wrap: write roots only": () => buildPerCommandSandboxCustomConfig({ allowWrite: [ws, plain] })?.filesystem,
-    "wrap: read grant only": () => buildPerCommandSandboxCustomConfig({ allowRead: [ro] })?.filesystem,
-    "wrap: other extensions' storage denied": () => buildPerCommandSandboxCustomConfig({
-      allowWrite: [plain], allowRead: [plain], ...restated, denyPluginsRoot: true, pinWriteRoots: true,
-    })?.filesystem,
-    "wrap: grants beneath the protected read floor": () => buildPerCommandSandboxCustomConfig({
-      allowWrite: [ssh], allowRead: [join(ssh, "known_hosts"), ro], ...restated,
-    })?.filesystem,
   };
 }
 
@@ -177,7 +147,7 @@ function compose(): Record<string, unknown> {
 describe.runIf(RECORDED_HOSTS.includes(HOST) || RECORDING)("sandbox runtime package config golden", () => {
   it("composes the recorded config for every input on macOS and on simulated Linux", () => {
     const composed = compose();
-    expect(Object.keys(composed)).toHaveLength(26);
+    expect(Object.keys(composed)).toHaveLength(8);
     if (RECORDING) {
       writeFileSync(GOLDEN, `${JSON.stringify(composed, null, 1)}\n`);
       return;
@@ -205,33 +175,12 @@ describe.runIf(RECORDED_HOSTS.includes(HOST) || RECORDING)("sandbox runtime pack
   });
 });
 
-// The package projection replays grants as stated, so each composer must withhold a grant beneath the protected read floor itself.
-describe.runIf(HOST !== "win32")("package config composers and the protected read floor", () => {
+// The package projection replays grants as stated, so the composer must withhold a grant beneath the protected read floor itself.
+describe.runIf(HOST !== "win32")("package config composer and the protected read floor", () => {
   const floored = join(ssh, "known_hosts");
 
   it("withholds a floored read grant from the shared config", () => {
     expect(buildSandboxConfig({ allowRead: [floored, ro] }).filesystem.allowRead).toEqual([ro]);
-  });
-
-  it("withholds a floored read grant from a per-command config", () => {
-    const filesystem = buildPerCommandSandboxCustomConfig({
-      allowRead: [floored, ro], denyRead: getDefaultSensitiveReadDenyPaths(), denyWrite: getDefaultSensitiveWriteDenyEntries(),
-    })?.filesystem;
-    expect(filesystem?.allowRead).toEqual([ro]);
-  });
-
-  it("names the floor each per-command read deny came from", () => {
-    vi.mocked(buildPolicyModel).mockClear();
-    buildPerCommandSandboxCustomConfig({
-      denyRead: [...getDefaultSensitiveReadDenyPaths(), custom], denyWrite: getDefaultSensitiveWriteDenyEntries(), denyPluginsRoot: true,
-    });
-    const built = vi.mocked(buildPolicyModel).mock.results.at(-1);
-    const rows: readonly PolicyRow[] = built?.type === "return" ? built.value.rows : [];
-    const reasons = (path: string): string[] => rows.filter((row) => row.access === "denied" && row.path === path).map((row) => row.reason);
-    expect(reasons(ssh)).toEqual(["secrets"]);
-    expect(reasons(aveHome())).toEqual(["ave-home"]);
-    expect(reasons(custom)).toEqual(["read-boundary"]);
-    expect(rows.filter((row) => row.access === "denied").map((row) => row.reason)).toEqual(expect.arrayContaining(["secrets", "ave-home", "read-boundary"]));
   });
 });
 

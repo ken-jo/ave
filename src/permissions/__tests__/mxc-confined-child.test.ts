@@ -103,7 +103,6 @@ vi.mock("../asrt-sandbox.js", async (original) => ({
   assertExtensionStartAllowed: () => state.allowed(),
   admitMxcExtensionFilesystem: (...args: unknown[]) => ({ configuredWriteDenies: [], ...state.admit(...args) }),
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
-  runWithSandboxWritePreflightSync: (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
   userDenyInsidePierceNotices: state.pierceNotices,
   getDefaultSensitiveReadDenyPaths: () => ["C:\\private"], getDefaultSensitiveWriteDenyEntries: () => ["D:\\work\\.git"],
   getUserReadDenies: () => [], getUserWriteDenies: () => [], userReadDenyCovering: () => () => undefined,
