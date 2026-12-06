@@ -24,7 +24,6 @@ describe.each(OSES)("platformFor(%s)", (os) => {
     expect(facts.spawn).toEqual({ detached: !isWin, killGroup: !isWin });
     for (const name of ["Path", "PATH", "comspec", "Mixed_Key"]) expect(facts.envKey(name)).toBe(isWin ? name.toUpperCase() : name);
     for (const flags of [0, 0o400000, 0o4000 | 0o400000]) expect(facts.posixOpenFlags(flags)).toBe(isWin ? 0 : flags);
-    expect(facts.posixOpenFlags(Number(undefined) | 0)).toBe(0);
   });
 
   it("masks mode bits on POSIX and passes on win32, for number and bigint", () => {
