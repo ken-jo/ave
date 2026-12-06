@@ -223,7 +223,19 @@ public static class HomeDirectoryDacl {
   [DllImport("ntdll.dll")]
   private static extern int NtQueryDirectoryFile(SafeFileHandle handle, IntPtr evt, IntPtr apc, IntPtr context, out IoStatus status, IntPtr buffer, uint length, int infoClass, [MarshalAs(UnmanagedType.U1)] bool single, IntPtr name, [MarshalAs(UnmanagedType.U1)] bool restart);
   private static void Check(int status, string message) {
-    if (status < 0) throw new Win32Exception((int)RtlNtStatusToDosError(status), message + " (" + status.ToString("X8") + ")");
+    if (status < 0) throw new NtStatusException(status, message + " (" + status.ToString("X8") + ")");
+  }
+  // A failed native call with its NT status: the Win32 code folds causes the walks tell apart (a delete-pending entry reads as
+  // access denied).
+  public sealed class NtStatusException : Win32Exception {
+    public readonly int Status;
+    public NtStatusException(int status, string message) : base((int)RtlNtStatusToDosError(status), message) { Status = status; }
+  }
+  // The entry or the directory being listed is gone, or going (delete pending): a walk skips it like an entry that is not found.
+  private static bool Vanished(Exception error) {
+    var native = error as NtStatusException;
+    return native != null && (native.Status == unchecked((int)0xC0000034) || native.Status == unchecked((int)0xC000003A) ||
+      native.Status == unchecked((int)0xC0000056) || native.Status == unchecked((int)0xC0000123));
   }
   public static SafeFileHandle OpenHome(string path, SecurityIdentifier user, bool create, bool readOnly = false) {
     string fullPath = System.IO.Path.GetFullPath(path);
@@ -857,7 +869,7 @@ public static class HomeDirectoryDacl {
   private static void ReinheritBelow(SafeFileHandle directory, string prefix, RawAcl acl, SecurityIdentifier user, bool stripForeign, bool enterProtected, DateTime deadline, int[] counts, RepairLog log) {
     string[] names;
     try { names = RepairEntries(directory); }
-    catch (Exception error) { counts[1]++; if (log != null) log.Left(prefix.Length == 0 ? "." : prefix, error); return; }
+    catch (Exception error) { if (Vanished(error)) return; counts[1]++; if (log != null) log.Left(prefix.Length == 0 ? "." : prefix, error); return; }
     // The workspace holds the user's projects and is the largest subtree, so the rest of the home goes first.
     Array.Sort(names, (left, right) => (Named(left, "workspace") ? 1 : 0) - (Named(right, "workspace") ? 1 : 0));
     foreach (string name in names) {
@@ -874,7 +886,7 @@ public static class HomeDirectoryDacl {
           if (ReinheritObject(child, acl, isDirectory, user, stripForeign, out next, out isProtected)) counts[0]++;
           if (isDirectory && next != null && (!isProtected || enterProtected)) ReinheritBelow(child, path, next, user, stripForeign, enterProtected, deadline, counts, log);
         }
-      } catch (Exception error) { counts[1]++; if (log != null) log.Left(path, error); }
+      } catch (Exception error) { if (Vanished(error)) continue; counts[1]++; if (log != null) log.Left(path, error); }
     }
   }
   // After the boot repair removed root grants: drop from every unprotected descendant the inherited allows the root no longer
@@ -936,7 +948,7 @@ public static class HomeDirectoryDacl {
   private static void StaleBelow(SafeFileHandle directory, string prefix, RawAcl acl, SecurityIdentifier user, DateTime deadline, int start, int[] state, System.Collections.Generic.List<string> found) {
     string[] names;
     try { names = RepairEntries(directory); }
-    catch (Exception) { state[1] = 2; return; }
+    catch (Exception error) { if (!Vanished(error)) state[1] = 2; return; }
     Array.Sort(names, StringComparer.OrdinalIgnoreCase);
     if (names.Length > 0 && start != 0) {
       int offset = (int)((uint)start % (uint)names.Length);
@@ -972,7 +984,7 @@ public static class HomeDirectoryDacl {
           }
           if (isDirectory) using (var listing = Reopen(child, 0x00120081u)) StaleBelow(listing, path, raw.DiscretionaryAcl, user, deadline, 0, state, found);
         }
-      } catch (Exception) { state[1] = 2; }
+      } catch (Exception error) { if (!Vanished(error)) state[1] = 2; }
     }
   }
   // 2 when another account keeps an inherited allow beyond read rights that the parent no longer passes down, 1 for read only.

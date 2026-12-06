@@ -15,7 +15,7 @@ vi.mock("../windows-path-facts.js", async (original) => {
       : (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown)(paths, options) };
 });
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -1361,6 +1361,38 @@ describe("stale inherited access across the home", () => {
       _setWindowsHomeScanTimeoutForTest();
     }
     expect(getAveHomeTrustReview()?.rows.find((row) => row.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ reason: "inheritance-unchecked" });
+  }, 120_000);
+
+  it.runIf(process.platform === "win32")("skips an entry whose delete is pending, in the repair and its scan, instead of reporting it denied or unchecked", async () => {
+    const { root } = staleFixture();
+    const going = put(root, "notes/going.md", "x");
+    // A handle that marks the file delete-pending (not a POSIX delete, which unlinks the name at once) and holds it open.
+    const holder = spawn(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';
+      Add-Type 'using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles; public static class Pending {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern SafeFileHandle CreateFileW(string p, uint a, uint s, IntPtr x, uint d, uint f, IntPtr t);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetFileInformationByHandle(SafeFileHandle h, int c, ref byte d, int n); }';
+      $h=[Pending]::CreateFileW($env:AVE_TEST_TARGET, 0x00010000, 7, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero); if ($h.IsInvalid) { throw 'open' }
+      $b=[byte]1; if (-not [Pending]::SetFileInformationByHandle($h, 4, [ref]$b, 1)) { throw 'pending' }
+      [Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $h.Dispose()`],
+      { windowsHide: true, stdio: ["pipe", "pipe", "inherit"], env: windowsPowerShellEnv({ ...process.env, AVE_TEST_TARGET: going }) });
+    try {
+      await new Promise<void>((ready, failed) => {
+        holder.stdout.on("data", (chunk: Buffer) => { if (chunk.toString().includes("ready")) ready(); });
+        holder.on("exit", (code) => failed(new Error(`the pending-delete holder exited (${code})`)));
+      });
+      expect(readdirSync(join(root, "notes"))).toContain("going.md");
+      const review = getAveHomeTrustReview();
+      if (!review) throw new Error("The review is unavailable");
+      await repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
+      expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
+    } finally {
+      if (holder.exitCode === null) {
+        const closed = new Promise((done) => holder.once("close", done));
+        holder.stdin.end("\n");
+        await closed;
+      }
+    }
+    expect(existsSync(going)).toBe(false);
   }, 120_000);
 
   it.runIf(process.platform === "win32")("names an entry that withholds the right to change its permissions as its own repair failure", async () => {
