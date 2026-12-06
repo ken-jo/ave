@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, win32 } from "node:path";
 import { aveHome } from "../../shared/ave-home.js";
@@ -109,6 +109,14 @@ describe("holder filesystem admission", () => {
     const admitted = admitMxcExtensionFilesystem({ allowRead: ["C:\\holder\\data"], allowWrite: ["C:\\holder\\data"], denyRead: [deny] }, HOLDER_OWNERSHIP);
     expect(mxcPolicyRows(admitted.model).protectedFloor).toContain(deny);
     expect(rankMxcRowsBySpelling(admitted.model, () => true)).toMatchObject({ readwrite: [], readonly: [] });
+  });
+
+  it.runIf(process.platform === "win32")("refuses every holder write when the container runtime root cannot be resolved", () => {
+    const drive = [..."ZYXWVUTSRQPONMLKJIHGFE"].find(letter => !existsSync(`${letter}:\\`));
+    if (drive === undefined) throw new Error("every drive letter is mapped");
+    vi.stubEnv("AVE_TEST_SANDBOX_BASE", `${drive}:\\cache`);
+    expect(() => admitMxcExtensionFilesystem({ allowRead: [], allowWrite: HOLDER_OWNERSHIP.writeRoots }, HOLDER_OWNERSHIP))
+      .toThrow(expect.objectContaining({ code: "confinement-state-write-grant", path: undefined }));
   });
 
   it("binds every write grant to the host-captured write roots, inside or outside plugin namespaces", () => {
