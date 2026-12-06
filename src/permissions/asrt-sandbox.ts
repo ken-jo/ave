@@ -334,6 +334,7 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
 function windowsDriveSpelling(path: string): string | undefined {
   const spelling = classifyWindowsSpelling(path);
   if (spelling.kind === "ambiguous") return undefined;
+  if (spelling.kind === "unanchored") return path;
   if (spelling.driveAlias !== undefined) return spelling.driveAlias;
   return spelling.kind === "device-opaque" || (spelling.kind === "share" && spelling.extended) ? undefined : path;
 }
