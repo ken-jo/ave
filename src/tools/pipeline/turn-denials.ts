@@ -3,6 +3,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
+import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
+import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 
 const turnDenials = new AsyncLocalStorage<Set<string>>();
 
@@ -11,19 +13,31 @@ export function runWithTurnDenials<T>(run: () => Promise<T>): Promise<T> {
   return turnDenials.run(new Set(), run);
 }
 
-/** The identity of a call: its tool, its targets in the permission matching form (case and separators folded), and its other arguments. */
+/** The identity of a call: its tool, each path field with its targets in the permission matching form (case and separators
+ * folded), and its other arguments. */
 export function deniedCallKey(call: {
   source: string;
   toolName: string;
   input: Record<string, unknown>;
   pathFields: readonly string[];
+  cwd: string;
   /** The call's resolved targets, as the permission check matches them. */
-  canonicalPaths: readonly string[];
+  canonicalTargets: readonly { filePath: string; canonicalPath: string }[];
 }): string {
-  // Top-level path arguments are compared through their resolved targets, so d:\x, D:\x and D:/x are one call.
-  const args = call.canonicalPaths.length === 0 ? call.input
-    : Object.fromEntries(Object.entries(call.input).filter(([field]) => !call.pathFields.includes(field)));
-  return sha256Hex(canonicalStringify({ source: call.source, tool: call.toolName, targets: call.canonicalPaths, args }));
+  // A path value is compared through its resolved target, so d:\x, D:\x and D:/x are one call; a value with no target stays as
+  // written. Each stays under its field: the same path under another field is another call.
+  const target = (value: unknown): unknown => {
+    if (typeof value !== "string" || value.length === 0) return { raw: value ?? null };
+    const resolved = resolveToolPathForPermission(value, call.cwd);
+    const found = call.canonicalTargets.find(({ filePath }) => filePath === resolved);
+    return found === undefined ? { raw: value } : { path: found.canonicalPath };
+  };
+  const values = (field: string): unknown[] => {
+    try { return selectDeclaredPathValues(call.input, field); } catch { return []; }
+  };
+  const targets = call.pathFields.map((field) => [field, values(field).map(target)]);
+  const args = Object.fromEntries(Object.entries(call.input).filter(([field]) => !call.pathFields.includes(field)));
+  return sha256Hex(canonicalStringify({ source: call.source, tool: call.toolName, targets, args }));
 }
 
 /** True when the user denied this exact call earlier in the turn the caller runs inside. */

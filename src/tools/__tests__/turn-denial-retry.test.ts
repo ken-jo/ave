@@ -9,6 +9,7 @@ import { t } from "../../i18n/index.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { ApplyPatchTool, MoveFileTool, WriteFileTool } from "../file-tools.js";
+import { createDynamicTool } from "../base.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -29,6 +30,10 @@ describe("a write the user denied in this turn", () => {
     requestAndWait.mockClear();
     const registry = new ToolRegistry();
     for (const tool of [new WriteFileTool(), new MoveFileTool(), new ApplyPatchTool()]) registry.register(tool);
+    // Two optional path fields: the same path under another field is another call.
+    registry.register(createDynamicTool({ name: "link_paths", description: "Link two paths", source: "builtin", category: "write",
+      pathFields: ["from", "to"], jsonSchema: { type: "object", properties: { from: { type: "string" }, to: { type: "string" } } },
+      execute: async () => ({ output: "linked", isError: false }) }));
     const manager = new PermissionManager(join(root, "permissions.json"));
     // Strict asks for every in-project write.
     manager.setMode("strict");
@@ -89,6 +94,16 @@ describe("a write the user denied in this turn", () => {
       await call("apply_patch", patch("eins"));
       expect(requestAndWait).toHaveBeenCalledTimes(4);
     });
+  });
+
+  it("asks again for the same path under another field", async () => {
+    const path = join(project, "linked.txt");
+    await runWithTurnDenials(async () => {
+      await call("link_paths", { from: path });
+      expect((await call("link_paths", { from: path })).content).toBe(t("be_executor.approvalDeniedEarlierInTurn", { name: "link_paths" }));
+      expect((await call("link_paths", { to: path })).content).not.toBe(t("be_executor.approvalDeniedEarlierInTurn", { name: "link_paths" }));
+    });
+    expect(requestAndWait).toHaveBeenCalledTimes(2);
   });
 
   it("asks again once a message enters the running turn", async () => {

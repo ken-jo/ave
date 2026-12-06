@@ -926,8 +926,7 @@ export async function authorizeToolInvocation(
       } else if (services.approvalGate) {
         // The user already denied this exact call in this turn: refuse it without asking again.
         const deniedCall = deniedCallKey({
-          source, toolName: toolUse.name, input: finalInput, pathFields: tool.pathFields ?? [],
-          canonicalPaths: canonicalTargets.map(({ canonicalPath }) => canonicalPath),
+          source, toolName: toolUse.name, input: finalInput, pathFields: tool.pathFields ?? [], cwd: executionCwd, canonicalTargets,
         });
         if (deniedEarlierInTurn(deniedCall)) {
           return finishAuthorizationRefusal(t("be_executor.approvalDeniedEarlierInTurn", { name: toolUse.name }),
