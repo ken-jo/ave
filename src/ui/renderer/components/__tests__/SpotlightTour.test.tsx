@@ -12,6 +12,7 @@ import {
 import type { TourScenario } from "../../onboarding/default-tour-scenarios.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { BLOCKING_SURFACE_SELECTOR, TEST_IDS } from "../../../../shared/test-ids.js";
+import { registerOpenModal } from "../../../../components/ui/modal-presence.js";
 
 /**
  * Tutorial-C — SpotlightTour component tests.
@@ -227,6 +228,56 @@ describe("SpotlightTour", () => {
     const card = await findByTestId("spotlight-tour:card");
     expect(card.getAttribute("data-step-index")).toBe("0");
     document.body.removeChild(modal);
+  });
+
+  // First run: an extension's background-effects dialog can open after the tour has started. The tour must not stack over
+  // it; it holds (nothing persisted, Escape left to the dialog) and comes back at the same step once the dialog closes.
+  it("holds an active tour while a modal dialog is open over it, then resumes at the same step", async () => {
+    const { api, fireStart, dismiss, markComplete } = spotlightTourHarness();
+    const { findByTestId, queryByTestId } = render(
+      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} />,
+    );
+    fireStart("test-scenario");
+    const next = await findByTestId("spotlight-tour:next");
+    act(() => {
+      next.click();
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("1");
+
+    let release = () => {};
+    act(() => {
+      release = registerOpenModal();
+    });
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+    expect(queryByTestId("spotlight-tour:backdrop")).toBeNull();
+    // Escape closes the dialog, not the held tour.
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(markComplete).not.toHaveBeenCalled();
+
+    act(() => {
+      release();
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("1");
+  });
+
+  it("queues tour.start while a modal dialog is registered and starts once it closes", async () => {
+    const { api, fireStart } = spotlightTourHarness();
+    let release = () => {};
+    act(() => {
+      release = registerOpenModal();
+    });
+    const { queryByTestId, findByTestId } = render(
+      <SpotlightTour api={api} scenarios={FIXTURE_REGISTRY} />,
+    );
+    fireStart("test-scenario");
+    expect(queryByTestId("spotlight-tour:card")).toBeNull();
+    act(() => {
+      release();
+    });
+    expect((await findByTestId("spotlight-tour:card")).getAttribute("data-step-index")).toBe("0");
   });
 
   // A question card is a turn waiting on the user exactly as an approval card is. A tour backdrop over it hides the thing

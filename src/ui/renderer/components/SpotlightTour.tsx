@@ -17,6 +17,7 @@ import {
 } from "../../../components/ui/popover.js";
 import { matchesShortcut, shortcutHint } from "../hooks/use-shortcuts.js";
 import { Kbd } from "../../../components/ui/kbd.js";
+import { useModalOpen } from "../../../components/ui/modal-presence.js";
 
 /** markComplete/dismiss results stay opaque: test fixtures supply none. */
 export interface SpotlightTourApi {
@@ -113,6 +114,16 @@ export function SpotlightTour({
 
   const currentStep: TourStep | null = scenario?.steps[stepIndex] ?? null;
 
+  // A modal dialog owns the person's attention and focus, so the tour holds while one is open — one that was already open
+  // when the tour was asked to start, and one that opens after it (an extension's background-effects card on first run) —
+  // and comes back at the same step once it closes. Held is not dismissed: nothing is persisted and Escape belongs to the
+  // dialog. DESIGN.md holds notices behind a modal the same way.
+  const modalOpen = useModalOpen();
+  const modalOpenRef = useRef(modalOpen);
+  useEffect(() => {
+    modalOpenRef.current = modalOpen;
+  }, [modalOpen]);
+
   // Queue tours behind open modals and ignore duplicate active scenarios so progress is not reset; partial harness APIs may
   // omit tour subscriptions.
   const activeScenarioIdRef = useRef<string | null>(null);
@@ -129,8 +140,8 @@ export function SpotlightTour({
         // Same scenario already running — ignore the re-broadcast.
         return;
       }
-      if (anyBlockingSurfaceOpen()) {
-        // Queue the scenario; the MutationObserver below will pick it up when the offending dialog unmounts.
+      if (modalOpenRef.current || anyBlockingSurfaceOpen()) {
+        // Queue the scenario; the modal effect or the MutationObserver below picks it up when the offending surface closes.
         pendingScenarioRef.current = scenarioId;
         return;
       }
@@ -152,7 +163,7 @@ export function SpotlightTour({
         anchorElRef.current = null;
         setAnchorEpoch((n) => n + 1);
       }
-      if (pendingScenarioRef.current && !anyBlockingSurfaceOpen()) {
+      if (pendingScenarioRef.current && !modalOpenRef.current && !anyBlockingSurfaceOpen()) {
         const next = pendingScenarioRef.current;
         pendingScenarioRef.current = null;
         // Same-scenario guard — see the onStart subscriber comment above.
@@ -168,6 +179,15 @@ export function SpotlightTour({
     });
     return () => observer.disconnect();
   }, []);
+
+  // Release a queued start when the last modal closes; the observer above covers the other blocking surfaces.
+  useEffect(() => {
+    if (modalOpen || !pendingScenarioRef.current || anyBlockingSurfaceOpen()) return;
+    const next = pendingScenarioRef.current;
+    pendingScenarioRef.current = null;
+    if (activeScenarioIdRef.current === next) return;
+    setActiveScenarioId(next);
+  }, [modalOpen]);
 
   // Anchor the ring and card to the live node so layout shifts track automatically; cleanup must unmark the original node,
   // not a newly resolved target.
@@ -269,9 +289,9 @@ export function SpotlightTour({
     setStepIndex((n) => Math.max(0, n - 1));
   }, []);
 
-  // Keyboard wiring — only active while a scenario is mounted.
+  // Keyboard wiring — only active while a scenario is shown, not while a modal holds it.
   useEffect(() => {
-    if (!scenario) return;
+    if (!scenario || modalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -300,7 +320,7 @@ export function SpotlightTour({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [scenario, handleNext, handlePrev, closeAfterDismissal]);
+  }, [scenario, modalOpen, handleNext, handlePrev, closeAfterDismissal]);
 
   // U8 — Interactive auto-advance. When the current step declares a `completionTrigger`, attach a listener that fires
   // `handleNext` the moment the user performs the matching action. This is what makes
@@ -345,7 +365,7 @@ export function SpotlightTour({
   }, [scenario, stepIndex, triggerForStep, handleNext]);
 
   const reduceMotion = usePrefersReducedMotion();
-  if (!scenario || !currentStep) return null;
+  if (!scenario || !currentStep || modalOpen) return null;
 
   const total = scenario.steps.length;
   const isLast = stepIndex >= total - 1;
