@@ -85,9 +85,12 @@ Two points sharpen the picture beyond the issue text:
   cleanup to preserve activation during updates.
 - The single-user smoke in `scripts/smoke-windows-nsis-installer.mjs` installs
   with `/allusers`, verifies exact protocol and owned-shortcut provenance,
-  uninstalls, then checks the result in
-  `assertRuntimeNotificationArtifactsRemoved`. Second-profile coverage requires
-  the two-user acceptance gate.
+  and plants a foreign toast server default on disposable hosted Windows
+  runners. Each owner token must exit 1 with the install and seeded data intact,
+  then exit 0 with the same arguments and fixtures after restoration.
+  The smoke waits on a temporary uninstaller copy with a final unquoted `_?=`
+  argument and checks `assertRuntimeNotificationArtifactsRemoved` after exit 0.
+  Second-profile coverage requires the two-user acceptance gate.
 
 ## Cleanup coordination model
 
