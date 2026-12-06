@@ -51,17 +51,6 @@ beforeEach(async () => {
 const hostPlatform = process.platform;
 afterEach(() => setProcessPlatform(hostPlatform));
 
-it("refuses to start the retired helper in a Windows container", async () => {
-  setProcessPlatform("win32");
-  await expect(spawnMxcConfinedChild({
-    command: "C:/fixture/SRT-WIN.EXE", args: [], label: "worker:x:main",
-    egressOwner: EGRESS_OWNER, baseEnv: {}, cwd: "C:/fixture", home: "C:/fixture/home", temp: "C:/fixture/temp",
-    filesystemOwnership: { readRoots: [], writeRoots: [], hostStorageRoots: [] }, holder: {},
-  })).rejects.toMatchObject({ code: "srt-win-integrity-mismatch" });
-  expect(consentMock).not.toHaveBeenCalled();
-  expect(spawnMock).not.toHaveBeenCalled();
-});
-
 describe("ordinary child launch admission", () => {
   const spec = () => ({
     egressOwner: EGRESS_OWNER, command: process.execPath, args: ["--version"],

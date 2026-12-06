@@ -2,7 +2,6 @@ import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 // Per-command deny arrays replace the shared boot floor, even when empty; this primitive always restates it so children cannot regain secret reads. Callers provide allow paths only.
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
-import { refuseLegacySandboxHelper } from "./legacy-sandbox-state.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../shared/tool-timeout-policy.js";
@@ -305,7 +304,6 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
-  refuseLegacySandboxHelper(spec.command);
   if (spec.replacementScope !== undefined) assertMxcHolderReplacementScopeAvailable(spec.replacementScope);
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
   const linux = process.platform === "linux";

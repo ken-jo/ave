@@ -208,7 +208,6 @@ import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { MXC_REQUEST_CHARACTER_LIMIT, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { ObligationRefusedError } from "../../permissions/admitted-obligation.js";
 import { mxcConfinementStatePaths } from "../../permissions/mxc-runtime-root.js";
-import { legacySandboxStatePaths } from "../../permissions/legacy-sandbox-state.js";
 import { egressInvocationOwner, onEgressInvocationReleased, openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as policyPipe from "../../permissions/mxc-policy-pipe.js";
@@ -765,7 +764,6 @@ describe("prepareMxcShellLaunch", () => {
       ["the runtime root", () => runtimeRoot(), "container-runtime"],
       ["a child of the runtime root", () => winPath.join(runtimeRoot(), "runs", "other"), "container-runtime"],
       ["an ancestor of the runtime root", () => winPath.dirname(winPath.dirname(runtimeRoot())), undefined],
-      ["the legacy sandbox state", () => String(legacySandboxStatePaths()?.[0]), "helper-ledger"],
     ])("refuses a write root at %s before ranking or any listener", async (_name, path, reason) => {
       relay();
       const lifecycle = createContainedShellLifecycle();
@@ -781,7 +779,7 @@ describe("prepareMxcShellLaunch", () => {
 
     it("checks the write roots again after the listener opens, so a folder swapped into a backend's state then is refused", async () => {
       const fixture = mkdtempSync(winPath.join(tmpdir(), "shell-state-swap-"));
-      const state = String(legacySandboxStatePaths()?.[0]);
+      const state = winPath.join(runtimeRoot(), "runs", "swap-target");
       const swapped = winPath.join(fixture, "out");
       mkdirSync(swapped);
       mkdirSync(state, { recursive: true });
@@ -795,23 +793,11 @@ describe("prepareMxcShellLaunch", () => {
       const lifecycle = createContainedShellLifecycle();
       try {
         await expect(prepareMxcShellLaunch({ ...INPUT, filesystem: { ...INPUT.filesystem, allowWrite: [WS, swapped] } }, lifecycle))
-          .rejects.toMatchObject({ code: "confinement-state-write-grant", path: swapped, reason: "helper-ledger" });
+          .rejects.toMatchObject({ code: "confinement-state-write-grant", path: swapped, reason: "container-runtime" });
       } finally {
         expect(await lifecycle.dispose()).toEqual([]);
         rmdirSync(swapped);
         rmSync(fixture, { recursive: true, force: true });
-      }
-    });
-
-    it("refuses every write root when a backend's state cannot be located", async () => {
-      relay();
-      vi.stubEnv("LOCALAPPDATA", "");
-      const lifecycle = createContainedShellLifecycle();
-      try {
-        await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toMatchObject({ code: "confinement-state-write-grant", path: undefined });
-        expect(h.openRelay).not.toHaveBeenCalled();
-      } finally {
-        expect(await lifecycle.dispose()).toEqual([]);
       }
     });
 
