@@ -154,6 +154,25 @@ function chartColors(hues: readonly string[], surfaces: readonly string[], towar
   return placed;
 }
 
+/**
+ * A mark that shares a row or a badge set with other marks is moved further from the surface (more contrast, same hue)
+ * until it is `CHART_MIN_DISTANCE` from each of them. Where its hue family cannot get that far before black or white, it
+ * takes the lightness that came closest, so the result is never closer than the readable starting point.
+ */
+function apartFrom(color: string, others: readonly string[], towardLight: boolean): string {
+  const source = hexToOklch(color);
+  const nearest = (candidate: string) => Math.min(...others.map((other) => oklabDistance(candidate, other)));
+  let best = color, bestDistance = nearest(color);
+  for (let l = source.l; bestDistance < CHART_MIN_DISTANCE; ) {
+    l += towardLight ? 0.005 : -0.005;
+    if (l < 0 || l > 1) break;
+    const candidate = oklchToHex({ ...source, l });
+    const distance = nearest(candidate);
+    if (distance > bestDistance) [best, bestDistance] = [candidate, distance];
+  }
+  return best;
+}
+
 /** Every terminal role a scheme must supply; the derivation reads each one, so none may be missing or invented. */
 const TERMINAL_ROLES = [
   "background", "foreground", "cursor", "selectionBackground",
@@ -344,7 +363,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     // and the view action take the cyan turned from the scheme's blue.
     ...Object.fromEntries(chartColors([palette.blue, palette.green, cyan, palette.yellow, palette.red], surfaces, dark, scheme.id)
       .map((color, index) => [`chart-${index + 1}`, color])),
-    ...Object.fromEntries(([["action-view", cyan], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
+    ...Object.fromEntries(([["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
       .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
     // The command button's gradient top: a step off the primary fill, toward the ground it sits on.
@@ -353,6 +372,8 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "shadow-ink": dark ? "#000000" : oklchToHex({ l: 0.2, c: Math.min(fg.c, 0.03), h: fg.h }),
     "depth-lip": dark ? foreground : surfaceHex.card,
   };
+  // The view action sits beside the compact action, whose hue it was turned from; it keeps the chart marks' distance.
+  colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`), [colors["action-compact"]!], dark);
   // Signal: text-capable on every surface, a filled badge whose ink is readable on it, and a quiet tinted pill.
   const signal = signalColor(surfaces, Object.values(status), 4.5, dark, `${scheme.id}/signal`);
   colors.signal = signal;
@@ -371,11 +392,14 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const fileSelection = washOver(palette.blue, 0.16);
   colors["file-selection-bg"] = fileSelection;
   if (contrastRatio(foreground, fileSelection) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
+  // Session files take the cyan turned from the reference blue, so they are solved last and kept the chart marks'
+  // distance from the reference and created-file marks they sit beside.
   for (const [kind, hue] of [["add", palette.green], ["delete", palette.red], ["modify", palette.yellow],
-    ["session", cyan], ["reference", palette.blue]] as const) {
+    ["reference", palette.blue], ["session", cyan]] as const) {
     const wash = washOver(hue, 0.15);
     colors[`file-${kind}-bg`] = wash;
-    colors[`file-${kind}-fg`] = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+    const readable = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+    colors[`file-${kind}-fg`] = kind === "session" ? apartFrom(readable, [colors["file-reference-fg"]!, colors["file-add-fg"]!], dark) : readable;
   }
   for (const state of ["success", "destructive"]) {
     for (const surface of surfaces) {

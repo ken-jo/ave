@@ -100,6 +100,8 @@ const PINNED_DANGER_AND_APPROVAL: Record<string, readonly string[]> = {
   "tokyo-night-day": ["#b90045", "#ffffff", "#755728", "#ffffff", "#9d003a", "#ffffff", "#654818", "#ffffff"],
 };
 const SIGNAL_HUE = hexToOklch(SIGNAL_SOURCE).h;
+/** The floor for marks that sit side by side but are not chart marks; the solver aims for the chart distance. */
+const MARK_MIN_DISTANCE = 0.06;
 /** Paint `top` at `alpha` over `under`, as a CSS opacity does. */
 function over(top: string, under: string, alpha: number): string {
   return `#${[1, 3, 5].map((offset) => Math.round(Number.parseInt(top.slice(offset, offset + 2), 16) * alpha
@@ -386,6 +388,16 @@ describe("curated color schemes", () => {
     expect(depth(surfaces.canvas)).toBeCloseTo(-0.055, 2);
     expect(depth(surfaces.sink)).toBeCloseTo(-0.075, 2);
     expect(depth(tokens.card)).toBeCloseTo(0, 3);
+  });
+  it("keeps the marks that sit together apart", () => {
+    // The view action beside the compact action, and session files beside referenced and created files, keep the chart
+    // marks' distance (0.08) where their hue family allows it, and never fall under 0.06.
+    for (const scheme of SCHEMES) {
+      const { tokens } = resolveTheme(scheme);
+      for (const [a, b] of [["action-view", "action-compact"], ["file-session-fg", "file-reference-fg"], ["file-session-fg", "file-add-fg"]] as const) {
+        expect(oklabDistance(rgbHex(tokens[a]), rgbHex(tokens[b])), `${scheme.id} ${a}~${b}`).toBeGreaterThanOrEqual(MARK_MIN_DISTANCE);
+      }
+    }
   });
   it("lets a scheme theme no signal: the palette schema rejects the role", () => {
     const scheme = requireScheme("github-light");
