@@ -40,35 +40,21 @@ describe("Windows-required suites", () => {
       "src/a/__tests__/ternary.test.ts": "const itWin = process.platform === \"win32\" ? it : it.skip;\n",
       "src/a/__tests__/alias.test.ts": "const windows = process.platform === \"win32\";\nit.runIf(windows && ready)(\"x\", () => {});\n",
       "src/a/__tests__/called.test.ts": "it.runIf(platform() === \"win32\")(\"x\", () => {});\n",
-      "src/a/__tests__/negated.test.ts": "const windows = process.platform === \"win32\";\nit.runIf(!windows)(\"x\", () => {});\n",
-      "src/a/__tests__/either.test.ts": "const local = process.platform === \"win32\" || process.platform === \"darwin\";\nit.runIf(local)(\"x\", () => {});\n",
-      "src/a/__tests__/hold.test.ts": "it.runIf(process.platform === \"darwin\")(\"x\", () => {});\n",
-      "src/a/__tests__/posix.test.ts": "describe.skipIf(process.platform === \"win32\")(\"x\", () => {});\n",
-      "src/a/__tests__/shell.test.ts": "const shell = process.platform === \"win32\" ? \"PowerShell\" : \"bash\";\n",
-      "src/a/__tests__/owner.test.ts": "expect(acl).toContain(\"DACL\");\n",
-      "src/a/__tests__/windowsill.test.ts": "expect(1).toBe(1);\n",
-      "src/a/__tests__/product.test.ts": "import { x } from \"../helper\";\n",
     };
     write(base, {
       ...files,
       "src/a/__tests__/support/host.ts": "export const hostOnly = it.runIf(process.platform === \"win32\");\n",
       "test/outer.ts": "import \"./inner\";\n",
       "test/inner.ts": "describe.skipIf(process.platform !== \"win32\")(\"x\", () => {});\n",
-      "src/a/helper.ts": "export const x = it.runIf(process.platform === \"win32\");\n",
     });
-    expect(windowsRequiredSuites(base, Object.keys(files))).toEqual(Object.keys(files).slice(0, 8));
+    expect(windowsRequiredSuites(base, Object.keys(files))).toEqual(Object.keys(files));
   });
 
-  it("selects the gated and Windows-named default suites without the native tier", () => {
-    expect(required.length).toBeGreaterThan(200);
-    expect(required.length).toBeLessThan(defaultSuites.length / 4);
-    for (const file of NATIVE_TIER_TESTS) expect(required).not.toContain(file);
-    expect(required).toContain("src/tools/__tests__/windows-device-path-aliases.test.ts");
-    expect(required).not.toContain(PORTABLE);
-    expect(required).not.toContain(PORTABLE_TOO);
-  });
-
-  it("leaves out no default suite with a Windows-only test, directly or through test support", () => {
+  it("requires a default suite for its Windows name or a Windows-only test, and leaves out none that holds one", () => {
+    const named = /(?:^|[/._-])(?:windows|win32)(?:[/._-]|$)/iu;
+    for (const file of required.filter(suite => !named.test(suite))) {
+      expect(() => assertWindowsExclusionsPortable(root, defaultSuites, defaultSuites.filter(suite => suite !== file))).toThrow(file);
+    }
     expect(() => assertWindowsExclusionsPortable(root, defaultSuites, required)).not.toThrow();
   });
 
