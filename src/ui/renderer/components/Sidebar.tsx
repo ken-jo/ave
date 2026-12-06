@@ -818,9 +818,6 @@ export function Sidebar({
   // Card element ref — EdgeResizeBar applies the live drag width directly to this node's style (rAF-coalesced) so dragging
   // never re-renders the whole Sidebar tree, mirroring ChatSidePanel's drag-perf pattern.
   const cardRef = useRef<HTMLDivElement | null>(null);
-  // Folding animates the card width; an active resize drag must not. `isResizing` (true only between a drag's first move and
-  // its commit) is the single gate that suppresses the transition for the drag path alone.
-  const [isResizing, setIsResizing] = useState(false);
   const openRowMenu = useNativeContextMenu();
   /** Expose focused-pane and new-pane actions together; settings shortcuts have no independent view to open in another pane. */
   const viewRowHandlers = useCallback((
@@ -861,14 +858,12 @@ export function Sidebar({
   }, [onSelect, onSelectInNewPane, openRowMenu]);
   const handleWidthChange = useCallback(
     (px: number) => {
-      setIsResizing(true);
       onWidthChange?.(px);
     },
     [onWidthChange],
   );
   const handleWidthCommit = useCallback(
     (px: number) => {
-      setIsResizing(false);
       onWidthCommit?.(px);
     },
     [onWidthCommit],
@@ -1230,10 +1225,9 @@ export function Sidebar({
         // Overlaying, the card receives focus when it opens (see the overlay effect) — programmatically only, never in the Tab
         // order.
         tabIndex={overlayOpen ? -1 : undefined}
-        className={[
-          "ave-glass-tint ave-surface-raised relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none motion-reduce:transition-none",
-          isResizing ? "" : "transition-[width] duration-(--motion-base) ease-enter",
-        ].join(" ")}
+        // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
+        // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3).
+        className="ave-glass-tint ave-surface-raised ave-anim-slide-in-start relative flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card outline-none"
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,

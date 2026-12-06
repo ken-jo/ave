@@ -320,6 +320,9 @@
 @keyframes ave-exit-float {
   to { opacity: 0; transform: scale(0.98); }
 }
+@keyframes ave-enter-start {
+  from { opacity: 0; transform: translateX(-8px); }
+}
 @keyframes ave-fade-in {
   from { opacity: 0; }
 }
@@ -385,6 +388,7 @@
     :root[data-motion="ready"] .ave-anim-message-in   { animation: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards; }
     :root[data-motion="ready"] .ave-anim-slide-up     { animation: ave-enter-rise var(--motion-base) var(--motion-ease-out) backwards; }
     :root[data-motion="ready"] .ave-anim-slide-down   { animation: ave-enter-drop var(--motion-base) var(--motion-ease-out) backwards; }
+    :root[data-motion="ready"] .ave-anim-slide-in-start { animation: ave-enter-start var(--motion-base) var(--motion-ease-out) backwards; }
     :root[data-motion="ready"] .ave-anim-fade-in      { animation: ave-fade-in var(--motion-fast) var(--motion-ease-out) backwards; }
     :root[data-motion="ready"] .ave-anim-confirm      { animation: ave-confirm var(--motion-base) var(--motion-ease-out); }
     :root[data-motion="ready"] .ave-turn-control-glyph { animation: ave-turn-control-glyph-in var(--motion-fast) var(--motion-ease-out) backwards; }
