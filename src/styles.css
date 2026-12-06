@@ -396,6 +396,15 @@
   .ave-anim-notice-in   { animation: ave-notice-in var(--motion-fast) var(--motion-ease-out) both; }
   .ave-anim-notice-out  { animation: ave-notice-out var(--motion-fast) var(--motion-ease-in) both; }
 
+  /* Track fill: a determinate amount scales from the track's start, so it moves on the compositor and never re-lays-out.
+     `--progress` is 0..1; a changed amount glides at the base step. */
+  .ave-track-fill {
+    transform-origin: left center;
+    transform: scaleX(var(--progress, 1));
+    transition: transform var(--motion-base) var(--motion-ease-standard), background-color var(--motion-base) var(--motion-ease-standard);
+  }
+  [dir="rtl"] .ave-track-fill { transform-origin: right center; }
+
   .ave-surface-hairline { box-shadow: var(--surface-hairline); }
   .ave-surface-raised   { box-shadow: var(--elevation-raised); }
   .ave-surface-floating { box-shadow: var(--elevation-floating); }

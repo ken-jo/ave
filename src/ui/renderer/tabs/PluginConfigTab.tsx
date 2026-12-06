@@ -218,11 +218,12 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
         )}
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-warning/(--opacity-light)">
-        {/* Determinate fill flows through --progress so the geometry stays
-            in classes; the indeterminate state keeps the pulsing w-1/3. */}
+        {/* A determinate fill scales from the track's start (a transform, not a width); the unknown amount is the working
+            pulse, the one loop a running task may show. */}
         <div
-          className={`h-full rounded-full bg-warning transition-[width] ${progressPct === null ? "w-1/3 animate-pulse motion-reduce:animate-none" : "w-[var(--progress)]"}`}
-          style={progressPct === null ? undefined : ({ "--progress": `${progressPct}%` } as CSSProperties)}
+          data-testid="plugin-preparation-progress-fill"
+          className={`ave-track-fill h-full rounded-full bg-warning ${progressPct === null ? "w-1/3 ave-working-pulse" : "w-full"}`}
+          style={progressPct === null ? undefined : ({ "--progress": `${progressPct / 100}` } as CSSProperties)}
         />
       </div>
       <div className="text-tiny text-muted-foreground">

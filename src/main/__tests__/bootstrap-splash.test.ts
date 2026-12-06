@@ -39,6 +39,27 @@ describe("bootstrap splash status messages", () => {
   });
 });
 
+describe("bootstrap splash motion", () => {
+  it("moves only with the shared tokens, loops only its working dots, and stands still under reduced motion", async () => {
+    const { BOOTSTRAP_SPLASH } = await import("../bootstrap-splash.js");
+    const { MOTION_EASE, MOTION_MS } = await import("../../ui/renderer/theme/design-tokens.js");
+    const style = BOOTSTRAP_SPLASH.slice(BOOTSTRAP_SPLASH.indexOf("<style>"), BOOTSTRAP_SPLASH.indexOf("</style>"));
+    // No expressive motion: the logo does not breathe and the dots do not bounce.
+    expect(style).not.toMatch(/breathing|bounce|translateY/);
+    const reducedAt = style.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(reducedAt).toBeGreaterThan(0);
+    const [motion, reduced] = [style.slice(0, reducedAt), style.slice(reducedAt)];
+    const loops = [...motion.matchAll(/animation:([^;}]*\binfinite\b[^;}]*)/g)].map((match) => match[1]!.trim());
+    expect(loops).toEqual([`ave-splash-pulse ${MOTION_MS.loop}ms ${MOTION_EASE.standard} infinite`]);
+    expect(motion).toContain(`ave-splash-enter ${MOTION_MS.base}ms ${MOTION_EASE.enter} both`);
+    // Every timing in the motion rules is a token value, not a literal of its own.
+    const tokenMs = new Set(Object.values(MOTION_MS).map((ms) => `${ms}ms`).concat([`${MOTION_MS.loop / 6}ms`, `${MOTION_MS.loop / 3}ms`]));
+    for (const [literal] of motion.matchAll(/\b\d+(?:\.\d+)?m?s\b/g)) expect(tokenMs, literal).toContain(literal);
+    expect(reduced).toMatch(/\.wrap\{animation:none/);
+    expect(reduced).toMatch(/\.dot\{animation:none/);
+  });
+});
+
 // `vi.mock` is hoisted above every const in this file, so the spy has to be created by `vi.hoisted` to exist when the factory runs.
 const { executeJavaScript } = vi.hoisted(() => ({
   executeJavaScript: vi.fn((_script: string) => Promise.resolve(undefined)),

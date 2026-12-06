@@ -245,7 +245,7 @@ function segments(entry: LiveRunEntry): [Segment, Segment, Segment] {
 
 const SEGMENT_BAR: Record<Segment["state"], string> = {
   done: "bg-foreground",
-  active: "bg-foreground animate-pulse motion-reduce:animate-none",
+  active: "bg-foreground ave-working-pulse",
   idle: "bg-border",
   attention: "bg-warning",
   stopping: "bg-muted-foreground",

@@ -13,7 +13,6 @@ import {
 } from "../../../shared/session-tasks.js";
 import type { AveApi } from "../types.js";
 import { isRecord } from "../../../shared/is-record.js";
-import { usePrefersReducedMotion } from "../hooks/use-prefers-reduced-motion.js";
 
 const STATUS_BADGE: Record<SessionTaskStatus, { labelKey: string; cls: string; dot: string }> = {
   pending: {
@@ -125,7 +124,6 @@ export function SessionTasksPanel({
   }, [sessionId]);
 
   // Read before the empty-list bail: hook order must not depend on whether there is a plan to draw.
-  const reduceMotion = usePrefersReducedMotion();
 
   if (items.length === 0) return null;
 
@@ -140,9 +138,8 @@ export function SessionTasksPanel({
   // fall back to the first non-completed item so the closed header never goes
   // blank while there is still work to do.
   const collapsedFocus = inProgress ?? visible.find((i) => i.status !== "completed");
-  // Pulse only when motion is allowed; otherwise rely on color/dot to signal "active" (still readable, no jitter for
-  // sensitive users).
-  const activePulse = reduceMotion ? "" : "animate-pulse";
+  // The working pulse: the one loop a running item may show. Under reduced motion it stops in CSS and colour carries "active".
+  const activePulse = "ave-working-pulse";
 
   const handleDismiss = async () => {
     if (!sessionId?.trim()) return;
