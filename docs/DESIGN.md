@@ -150,7 +150,7 @@
     | Press (`.ave-press`) | raise→sink shadow and plate ground, 0.5px down; release springs back | down `fast`, release `base` | down `enter`; release `spring` (transform), `standard` (depth) |
     | Hover | tint, or flat→raise on a ghost | `fast` | `standard` |
     | Docked work panel, sidebar | the column takes its width in one step; the panel slides 16px and fades in, 8px out | `slow` / `base` | `spring` + `standard` / `exit` |
-    | Card arrives (message, tool group, board card, approval) | rises 8px and fades in; leaves 4px up | `base` / `fast` | `enter` / `exit` |
+    | Card arrives (message, tool group, board card, approval, a pane tile opened beside) | rises 8px and fades in; leaves 4px up; tiles restored at launch stay still | `base` / `fast` | `enter` / `exit` |
     | Popover, menu, select, tooltip (`.ave-float`) | fades and grows from 0.96 at the Radix origin, 4px from its side | `base` / `fast` (tooltip `fast`) | `enter` / `exit` |
     | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
     | List reorder (`<Reorder>`) | each moved item travels from its old rect; leavers exit as inert ghosts | `base` ≤ 120px, else `slow` | `spring` |

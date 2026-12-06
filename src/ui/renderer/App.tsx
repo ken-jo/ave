@@ -148,6 +148,7 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
+import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
 
@@ -2775,6 +2776,10 @@ export function App() {
                                     the air that lines the chat group's bottom edge up with
                                     the sidebar's. */}
                                 <div ref={handleCanvasRef} className="relative h-full w-full" data-testid="pane-canvas">
+                                {/* A tile opened after the window is live (a split, a conversation opened beside) rises in
+                                    once; the tiles restored at launch are the population and stay still (Motion: card
+                                    arrives). */}
+                                <EnterScope scopeKey="pane-tiles" ids={chatGroups.groups.map((group) => group.id)}>
                                 {chatGroups.groups.map((group) => {
                                 const paneView = (chatGroups.contentById[group.id]?.view ?? "home") as InlineViewKey;
                                 return (
@@ -2845,6 +2850,7 @@ export function App() {
                                           />
                                         }
                                         focused={chatGroups.focusedId === group.id}
+                                        enterId={group.id}
                                         onFocus={() => chatGroups.focus(group.id)}
                                         onSessionDrop={(sessionId, target) =>
                                           handleSessionDrop(group.id, sessionId, target)}
@@ -2879,6 +2885,7 @@ export function App() {
                                 </div>
                                 );
                                 })}
+                                </EnterScope>
                                 {/* The boundaries sit in the shared gap the cells' half-gutters
                                     leave between tiles, so the bar's strip is exactly
                                     the gap and steals nothing from either transcript. */}

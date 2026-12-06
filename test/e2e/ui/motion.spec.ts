@@ -244,6 +244,19 @@ test.describe("motion foundations", () => {
     expect(await onButton(views.nth(0))).toBe(true);
   });
 
+  test("a tile opened beside rises in once while the tile restored at launch stays still", async () => {
+    const page = await launch();
+    const tiles = page.locator('[data-testid="pane"]');
+    await expect(tiles).toHaveCount(1);
+    await expect(tiles.first()).not.toHaveClass(/ave-anim-slide-up/);
+    await page.getByTestId("pane-split").first().click();
+    await page.getByTestId("pane-split-row").click();
+    await expect(tiles).toHaveCount(2);
+    await expect(page.locator('[data-testid="pane"].ave-anim-slide-up')).toHaveCount(1);
+    expect(await tiles.first().evaluate((element) => element.classList.contains("ave-anim-slide-up"))).toBe(false);
+    await expectSettles(page);
+  });
+
   test("popover, dialog, dock and press animate, finish in budget, and reduced motion keeps the layout", async () => {
     const page = await launch();
     const moving = await exercise(page, true);

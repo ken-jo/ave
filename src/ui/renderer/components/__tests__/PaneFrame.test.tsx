@@ -8,6 +8,7 @@ import { CHAT_SESSION_DRAG_TYPE } from "../pane-drop.js";
 import { SIDE_PANEL_MIN_WIDTH } from "../../../../shared/side-panel.js";
 import type { AveApi } from "../../types.js";
 import { getWebSurfaceOccluders } from "../../preview/web-surfaces.js";
+import { EnterScope } from "../../../../components/ui/motion/enter-scope.js";
 
 const t = ((key: string) => key) as never;
 
@@ -199,6 +200,28 @@ describe("PaneFrame", () => {
     expect(classes()).toEqual(expect.arrayContaining(["inset-ring", "inset-ring-primary/(--opacity-soft)", "shadow-(--depth-frost-edge)"]));
     expect(frame().className).not.toContain("--opacity-half");
     expect(frame().getAttribute("data-focused")).toBe("true");
+  });
+
+  it("rises in a tile that opens after the layout is live, and keeps the restored tiles still", () => {
+    document.documentElement.dataset.motion = "ready";
+    try {
+      const tiles = (ids: string[]) => (
+        <TooltipProvider>
+          <EnterScope scopeKey="pane-tiles" ids={ids}>
+            {ids.map((id) => <PaneFrame key={id} title={id} enterId={id}><div>body</div></PaneFrame>)}
+          </EnterScope>
+        </TooltipProvider>
+      );
+      const view = render(tiles(["main"]));
+      const entering = () => [...view.container.querySelectorAll('[data-testid="pane"]')]
+        .filter((frame) => frame.classList.contains("ave-anim-slide-up"))
+        .map((frame) => frame.querySelector("h2")?.textContent);
+      expect(entering()).toEqual([]);
+      view.rerender(tiles(["main", "beside"]));
+      expect(entering()).toEqual(["beside"]);
+    } finally {
+      delete document.documentElement.dataset.motion;
+    }
   });
 
   it("rings a pane whose content asks for attention, over focus, and names the request in the header", () => {
