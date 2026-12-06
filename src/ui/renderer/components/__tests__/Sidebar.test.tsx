@@ -1318,10 +1318,14 @@ describe("Sidebar rail", () => {
       expect(card.inert).toBe(true);
       expect(card.className).toContain("animate-exit-start");
       expect(card.className).not.toContain("ave-anim-slide-in-start");
+      // Out of flow while it fades: the navigation's box is already the rail.
+      expect(card.classList).toContain("absolute");
+      expect(card.classList).not.toContain("relative");
       endAnimation(card);
       expect(queryByTestId("sidebar-card")).toBeNull();
       rerenderSidebar({ collapsed: false });
       expect(getByTestId("sidebar-card").className).toContain("ave-anim-slide-in-start");
+      expect(getByTestId("sidebar-card").classList).toContain("relative");
       expect(getByTestId("sidebar-card")).not.toHaveAttribute("data-motion-exiting");
     } finally {
       restore();
