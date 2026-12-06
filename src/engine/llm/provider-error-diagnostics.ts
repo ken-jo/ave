@@ -72,6 +72,10 @@ interface ApiCallErrorLike {
 
 const ORG_ID_RE = /\borg-[A-Za-z0-9_-]+\b/g;
 const LONG_SECRETISH_TOKEN_RE = /\b[A-Za-z0-9_-]{48,}\b/g;
+// Key shapes of any length: an `sk-` key, a bearer token, and an `api_key=`/`key=`/`token=` parameter value.
+const SK_KEY_RE = /(?<![\w-])sk-[A-Za-z0-9_-]+/g;
+const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const KEY_PARAM_RE = /\b(api[_-]?key|access[_-]?token|token|key)=["']?[^\s"'&,;)]+/gi;
 
 export function extractProviderErrorDiagnostics(
   error: unknown,
@@ -258,6 +262,9 @@ function numberFromRegex(message: string, re: RegExp): number | undefined {
 function sanitizeMessage(message: string): string {
   return message
     .replace(ORG_ID_RE, "org-***")
+    .replace(SK_KEY_RE, "[redacted-key]")
+    .replace(BEARER_RE, "Bearer [redacted]")
+    .replace(KEY_PARAM_RE, "$1=[redacted]")
     .replace(LONG_SECRETISH_TOKEN_RE, "[redacted-token]")
     .slice(0, 500);
 }
