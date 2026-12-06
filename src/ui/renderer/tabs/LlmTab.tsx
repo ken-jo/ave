@@ -3315,8 +3315,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
           data-testid="llm-tab:section-providers"
         >
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="model-select" className="text-body-sm font-medium">{t("llmTab.model")}</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="model-select" className="shrink-0 whitespace-nowrap text-body-sm font-medium">{t("llmTab.model")}</Label>
               <div className="flex items-center gap-1">
                 {onOpenMarketplace && (
                   <Tooltip>
