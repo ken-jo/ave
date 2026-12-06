@@ -12,7 +12,7 @@ export interface PlatformFacts {
   /** Open flags that exist only on POSIX (O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY): 0 on win32, else `flags` unchanged. */
   posixOpenFlags(flags: number): number;
   readonly spawn: { readonly detached: boolean; readonly killGroup: boolean };
-  /** POSIX permission-bit predicates; win32 has no mode bits (its DACL checks live elsewhere). */
+  /** POSIX permission-bit predicates over integer or bigint modes (a non-integer number throws: fail-closed); win32 has no mode bits (its DACL checks live elsewhere). */
   readonly mode: {
     /** win32: true; POSIX: no bit of `forbidden` is set. */
     lacks(mode: number | bigint, forbidden: number): boolean;
