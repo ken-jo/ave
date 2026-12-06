@@ -227,6 +227,13 @@
   --animate-enter-float: ave-enter-float var(--motion-base) var(--motion-ease-out) backwards;
   --animate-exit-float: ave-exit-float var(--motion-fast) var(--motion-ease-in) both;
   --animate-confirm: ave-confirm var(--motion-base) var(--motion-ease-out);
+  /* A docked panel: its column takes its width in one step and the panel
+   * slides in on the spring (transform) while it fades in on the standard
+   * curve (opacity never overshoots); it leaves sliding half as far. */
+  --animate-enter-dock:
+    ave-enter-dock var(--motion-slow) var(--motion-ease-spring) backwards,
+    ave-fade-in var(--motion-slow) var(--motion-ease-standard) backwards;
+  --animate-exit-dock: ave-exit-dock var(--motion-base) var(--motion-ease-in) both;
 }
 
 /* ─── Action color tokens ─────────────────────────────────────────────────
@@ -300,6 +307,12 @@
 }
 @keyframes ave-enter-float {
   from { opacity: 0; transform: scale(0.96); }
+}
+@keyframes ave-enter-dock {
+  from { transform: translateX(16px); }
+}
+@keyframes ave-exit-dock {
+  to { opacity: 0; transform: translateX(8px); }
 }
 @keyframes ave-exit-sink {
   to { opacity: 0; transform: translateY(-4px); }

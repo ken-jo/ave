@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "../../../../../test/renderer/setup.js";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { useToggleConfirm } from "../use-toggle-confirm.js";

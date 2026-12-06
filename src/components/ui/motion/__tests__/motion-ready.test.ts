@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "../../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isMotionReady, markMotionReady, scheduleMotionReady } from "../motion-ready.js";
 
