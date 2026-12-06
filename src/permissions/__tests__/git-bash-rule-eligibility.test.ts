@@ -66,7 +66,7 @@ describe.skipIf(process.platform !== "win32")("Git Bash host rule eligibility on
   });
 
   it("names the missing static proof, not the executable identity, when git has no rule", async () => {
-    // git.exe on the same NTFS fixture passes the identity proof; the command itself has no argument grammar Ave can check.
+    // git.exe on the same NTFS fixture passes the identity proof; Ave has no argument grammar for git, so the command itself is unproven.
     expect(resolveGitBashExecutable({ command: "git log -3", cwd: project, projectRoot: project, environment: { PATH: bin }, allowedDirectories: [project] }))
       .toBeDefined();
     expect(await gitBashCard("git log -3", { PATH: bin })).toMatchObject({

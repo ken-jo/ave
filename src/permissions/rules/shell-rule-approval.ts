@@ -112,7 +112,7 @@ function exactBashRule(parsed: ParsedShellCommand, projectCwd: string): ExactRul
     || (shape.ok && shape.commands.some((cmd) => isDestructiveShellArgv(cmd.argv) || noReusableRuleReason(cmd.argv) !== null))
     || signals.sensitive !== null || signals.analysisLimited;
   if (floor) return { rule: null };
-  // Past every floor, a command Ave cannot prove statically (no argument grammar for its program) needs runtime evaluation.
+  // Past every floor, a command Ave cannot prove statically (an unknown program, argument or expansion) needs runtime evaluation.
   if (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true) return { rule: null, unavailable: "runtime-evaluation" };
   if (!proof.proven || proof.commands.length !== 1 || !proof.commands[0]) return { rule: null };
   const tokens = literalTokens(proof.commands[0].rawWords);
@@ -126,7 +126,7 @@ function exactPowerShellRule(parsed: ParsedPowerShellCommand, projectCwd: string
   const signals = inspectPowerShellCommand(parsed, projectCwd, undefined, plan);
   if (signals.sensitive !== null || signals.analysisLimited
     || (signals.exactLiteralEvaluation !== true && isDestructiveShellText(command))) return { rule: null };
-  // Past every floor on a pinned startup, a command Ave cannot prove statically (a program or cmdlet with no argument grammar) needs runtime evaluation.
+  // Past every floor on a pinned startup, a command Ave cannot prove statically (an unknown program, cmdlet, parameter or expansion) needs runtime evaluation.
   if (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true) {
     return isPowerShellStartupPinned(process.platform, plan) ? { rule: null, unavailable: "runtime-evaluation" } : { rule: null };
   }

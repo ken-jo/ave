@@ -144,7 +144,7 @@ export interface ShellRuleApproval {
   dialect: ShellRuleDialect;
   /** The exact `Bash(<command>)` / `PowerShell(<command>)` rule the allow saves store, or null when this command cannot be saved as one (compound, irreversible, a floor, or it would disclose a secret). */
   exactRule: string | null;
-  /** Why `exactRule` is null, when the host can name it: the allow is limited to one-shot, the command needs runtime evaluation (no argument grammar Ave checks), or the Git Bash program's identity is unverified. */
+  /** Why `exactRule` is null, when the host can name it: the allow is limited to one-shot, the command needs runtime evaluation (Ave cannot prove its program, arguments or expansions statically), or the Git Bash program's identity is unverified. */
   exactRuleUnavailable?: ShellExactRuleUnavailable;
   /** Suggested project token prefix on the Git Bash host card. */
   gitBashPrefixRule?: string | null;
