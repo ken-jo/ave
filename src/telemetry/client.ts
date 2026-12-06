@@ -17,6 +17,7 @@
  *   - Concurrency: flush() is serialized by an in-flight guard so overlapping
  *     timer ticks + explicit flush() calls can't duplicate-submit a batch.
  */
+import { TelemetryBatchQueue } from "./batch-queue.js";
 import { randomUUID } from "node:crypto";
 import { telemetryLevel } from "../shared/telemetry-policy.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -130,23 +131,20 @@ const DEFAULT_FLUSH_MS = 5 * 60 * 1000;
 const MAX_HELD_EVENTS = 500;
 
 export class PluginTelemetryClient {
-  private readonly queue: PluginTelemetryEvent[] = [];
+  private readonly batch: TelemetryBatchQueue<PluginTelemetryEvent>;
   private readonly deviceUuid: string;
-  private timer: NodeJS.Timeout | undefined;
   private readonly flushIntervalMs: number;
-  private readonly fetchImpl: typeof fetch;
   /**
    * In-flight guard to prevent overlapping flush() calls from double-sending
    * the same batch (e.g. a manually triggered flush racing the interval tick,
    * or a long network call overlapping the next scheduled tick).
    */
   private flushInFlight: Promise<void> | null = null;
-  private inFlight: AbortController | undefined;
 
   constructor(private readonly deps: PluginTelemetryClientDeps) {
     this.deviceUuid = loadOrCreateDeviceUuid(deps.deviceUuidPath);
     this.flushIntervalMs = deps.flushIntervalMs ?? DEFAULT_FLUSH_MS;
-    this.fetchImpl = deps.fetchImpl;
+    this.batch = new TelemetryBatchQueue((name) => this.eventAllowed(name), deps.fetchImpl, log);
   }
 
   /**
@@ -192,8 +190,8 @@ export class PluginTelemetryClient {
       // Only class name — never the message (may contain PII).
       event.errorClass = scrubPii(opts.errorClass);
     }
-    this.queue.push(event);
-    if (this.queue.length > MAX_HELD_EVENTS) this.queue.splice(0, this.queue.length - MAX_HELD_EVENTS);
+    this.batch.events.push(event);
+    if (this.batch.events.length > MAX_HELD_EVENTS) this.batch.events.splice(0, this.batch.events.length - MAX_HELD_EVENTS);
   }
 
   private eventAllowed(name: PluginTelemetryEventName): boolean {
@@ -202,20 +200,15 @@ export class PluginTelemetryClient {
   }
 
   settingsChanged(): void {
-    const retained = this.queue.filter((event) => this.eventAllowed(event.name));
-    this.queue.splice(0, this.queue.length, ...retained);
-    this.inFlight?.abort();
+    this.batch.settingsChanged();
   }
 
   start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => void this.flush(), this.flushIntervalMs);
-    if (this.timer.unref) this.timer.unref();
+    this.batch.start(() => this.flush(), this.flushIntervalMs);
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
+    this.batch.stop();
   }
 
   async flush(): Promise<void> {
@@ -233,40 +226,17 @@ export class PluginTelemetryClient {
     const endpoint = this.consentedEndpoint();
     // Consent withdrawn, or the document names no endpoint: held events are not sent.
     if (endpoint === null || endpoint === "") {
-      this.queue.length = 0;
+      this.batch.events.length = 0;
       return;
     }
-    if (endpoint === undefined || this.queue.length === 0) return;
-    const retained = this.queue.filter((event) => this.eventAllowed(event.name));
-    this.queue.splice(0, this.queue.length, ...retained);
-    if (this.queue.length === 0) return;
-    const batch = this.queue.slice(0);
-    const batchLen = batch.length;
-    const controller = new AbortController();
-    this.inFlight = controller;
-    try {
-      const res = await this.fetchImpl(endpoint, {
-        signal: controller.signal,
-        method: "POST",
-        // The endpoint was checked against the allow-list; a redirect would carry the batch to a host that was never checked.
-        redirect: "error",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ events: batch }),
-      });
-      if (!res.ok) {
-        log.warn(`flush non-ok HTTP ${res.status}; re-queued ${batchLen} event(s)`);
-        return;
-      }
-      if (!controller.signal.aborted) this.queue.splice(0, batchLen);
-    } catch (err) {
-      if (!controller.signal.aborted) log.warn("flush failed (re-queued): %s", (err as Error).message);
-    } finally {
-      if (this.inFlight === controller) this.inFlight = undefined;
-    }
+    if (endpoint === undefined || this.batch.events.length === 0) return;
+    this.batch.prune();
+    if (this.batch.events.length === 0) return;
+    await this.batch.send(endpoint);
   }
 
   /** Exposed for testing — current queue length. */
   get queueLength(): number {
-    return this.queue.length;
+    return this.batch.events.length;
   }
 }

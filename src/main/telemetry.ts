@@ -1,3 +1,4 @@
+import { TelemetryBatchQueue } from "../telemetry/batch-queue.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 // Opt-in telemetry contains event names, numeric metrics, and hashed session IDs only.
 import { randomUUID } from "node:crypto";
@@ -61,17 +62,14 @@ export interface TelemetryDeps {
 const DEFAULT_FLUSH_MS = 24 * 60 * 60 * 1000;
 
 export class TelemetryService {
-  private readonly queue: TelemetryEvent[] = [];
+  private readonly batch: TelemetryBatchQueue<TelemetryEvent>;
   private readonly sid: string;
-  private readonly fetchImpl: typeof fetch;
   private readonly flushIntervalMs: number;
-  private timer: NodeJS.Timeout | undefined;
   private rejectedEndpoint: string | undefined;
-  private inFlight: AbortController | undefined;
 
   constructor(private readonly deps: TelemetryDeps) {
     this.sid = sha256Hex(randomUUID()).slice(0, 16);
-    this.fetchImpl = deps.fetchImpl;
+    this.batch = new TelemetryBatchQueue((name) => this.eventAllowed(name), deps.fetchImpl, log);
     this.flushIntervalMs = deps.flushIntervalMs ?? DEFAULT_FLUSH_MS;
   }
 
@@ -116,7 +114,7 @@ export class TelemetryService {
       appVersion: this.deps.appVersion,
       ...extra,
     };
-    this.queue.push(ev);
+    this.batch.events.push(ev);
   }
 
   private eventAllowed(name: TelemetryEventName): boolean {
@@ -125,51 +123,20 @@ export class TelemetryService {
   }
 
   settingsChanged(): void {
-    const retained = this.queue.filter((event) => this.eventAllowed(event.name));
-    this.queue.splice(0, this.queue.length, ...retained);
-    this.inFlight?.abort();
+    this.batch.settingsChanged();
   }
 
   start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => void this.flush(), this.flushIntervalMs);
-    if (this.timer.unref) this.timer.unref();
+    this.batch.start(() => this.flush(), this.flushIntervalMs);
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
+    this.batch.stop();
   }
 
   async flush(): Promise<void> {
-    const retained = this.queue.filter((event) => this.eventAllowed(event.name));
-    this.queue.splice(0, this.queue.length, ...retained);
-    if (this.queue.length === 0 || !this.isActive()) return;
-    // Snapshot the batch but DO NOT dequeue until after a confirmed 2xx. On error or non-ok HTTP we leave events in the queue so they retry on the next
-    // flush instead of being silently lost.
-    const batch = this.queue.slice(0);
-    const batchLen = batch.length;
-    const endpoint = this.currentSettings().endpoint!;
-    const controller = new AbortController();
-    this.inFlight = controller;
-    try {
-      const res = await this.fetchImpl(endpoint, {
-        signal: controller.signal,
-        method: "POST",
-        // The endpoint was checked against the allow-list; a redirect would carry the batch to a host that was never checked.
-        redirect: "error",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ events: batch }),
-      });
-      if (!res.ok) {
-        log.warn(`flush non-ok HTTP ${res.status}; re-queued ${batchLen} event(s)`);
-        return;
-      }
-      if (!controller.signal.aborted) this.queue.splice(0, batchLen);
-    } catch (err) {
-      if (!controller.signal.aborted) log.warn("flush failed (re-queued): %s", (err as Error).message);
-    } finally {
-      if (this.inFlight === controller) this.inFlight = undefined;
-    }
+    this.batch.prune();
+    if (this.batch.events.length === 0 || !this.isActive()) return;
+    await this.batch.send(this.currentSettings().endpoint!);
   }
 }
