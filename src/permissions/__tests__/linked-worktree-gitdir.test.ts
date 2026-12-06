@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -113,6 +113,25 @@ describe("realhome-linked-gitdir", () => {
     forgeChainUnder(join(base, "not-git"));
     expect(validateLinkedWorktreeGitdir(worktree)).toEqual({ ok: false, reason: "common-not-git" });
     expect(linkedWorktreeGitReads([worktree])).toEqual([]);
+  });
+
+  it.each(["objects", "refs"])("denies a common dir whose %s directory is a junction or symbolic link", (linked) => {
+    const shaped = join(base, "shaped");
+    forgeChainUnder(shaped);
+    writeFileSync(join(shaped, "HEAD"), "ref: refs/heads/main\n");
+    const target = join(base, "link-target");
+    mkdirSync(target);
+    for (const name of ["objects", "refs"]) mkdirSync(join(shaped, name));
+    expect(validateLinkedWorktreeGitdir(worktree)).toMatchObject({ ok: true });
+    const link = join(shaped, linked);
+    rmSync(link, { recursive: true });
+    symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+    try {
+      expect(validateLinkedWorktreeGitdir(worktree)).toEqual({ ok: false, reason: "common-not-git" });
+      expect(linkedWorktreeGitReads([worktree])).toEqual([]);
+    } finally {
+      unlinkSync(link);
+    }
   });
 
   it("denies the account's profile as the common dir, even shaped like a git directory", () => {
