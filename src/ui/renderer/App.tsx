@@ -174,7 +174,7 @@ export function App() {
   const chatGroupSessions = useMemo(() => new ChatGroupSessionRegistry(), []);
 
   // The conversation list belongs to the window, independently of tile sessions.
-  const { sessions, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
+  const { sessions, sessionsLoaded, hiddenRoots, hasArchived, visibleSurfaceIds, refreshSessions, configureSessions } = useSessionList(api);
 
   // Window-scoped toasts subscribe before plugin auth can emit them.
   const {
@@ -2535,6 +2535,7 @@ export function App() {
                 inactivePluginCards={inactivePluginCards}
                 pluginAuthStatuses={pluginAuthStatuses}
                 sessions={sessions}
+                sessionsLoaded={sessionsLoaded}
                 hiddenRoots={hiddenRoots}
                 hasArchived={hasArchived}
                 visibleSurfaceIds={visibleSurfaceIds}

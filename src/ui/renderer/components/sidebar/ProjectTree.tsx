@@ -469,6 +469,8 @@ export interface ProjectTreeProps {
   onSetProjectExpanded: (root: string, expanded: boolean) => void;
   addFlow: SidebarAddFlow;
   sessions: SessionSummary[];
+  /** Main answered the first session query: the rows before it are a loading list, the first ones after it restored. */
+  sessionsLoaded: boolean;
   hiddenRoots?: Record<string, number>;
   hasArchived?: boolean;
   visibleSurfaceIds?: string[];
@@ -529,6 +531,7 @@ export function ProjectTree({
   onSetProjectExpanded,
   addFlow,
   sessions,
+  sessionsLoaded,
   hiddenRoots = {},
   hasArchived = false,
   visibleSurfaceIds,
@@ -1369,8 +1372,9 @@ export function ProjectTree({
         <SelectionPlate ref={plateRef} />
         {/* Conversations and surfaces move to their new place when the list reorders (a chat that just answered rises to
             the top), arrivals rise in and leavers fade out (Motion row 7). The list the window opens on, a project switch
-            and the pane bindings arriving are each a new population: restored lists stay still. */}
-        <Reorder scopeKey={`${selectedProject?.projectRoot ?? "*"}|${bindingsLoaded ? "bound" : "unbound"}`} className="space-y-0.5">
+            the pane bindings arriving and the first session list arriving are each a new population: restored lists stay
+            still. */}
+        <Reorder scopeKey={`${selectedProject?.projectRoot ?? "*"}|${bindingsLoaded ? "bound" : "unbound"}|${sessionsLoaded ? "loaded" : "loading"}`} className="space-y-0.5">
           {renderLines(lines)}
         </Reorder>
       </div>

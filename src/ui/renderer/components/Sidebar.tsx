@@ -152,6 +152,8 @@ export interface SidebarProps {
   onOpenUnifiedSearch: () => void;
   /** Recent main-chat sessions shown under the current project group. */
   sessions?: SessionSummary[];
+  /** Whether main has answered the first session query; the first rows it sends are the restored list. */
+  sessionsLoaded: boolean;
   hiddenRoots?: Record<string, number>;
   hasArchived?: boolean;
   visibleSurfaceIds?: string[];
@@ -732,6 +734,7 @@ export function Sidebar({
   onWidthCommit,
   onOpenUnifiedSearch,
   sessions = [],
+  sessionsLoaded,
   hiddenRoots,
   hasArchived,
   visibleSurfaceIds,
@@ -1312,6 +1315,7 @@ export function Sidebar({
                   onSetProjectExpanded={onSetProjectExpanded}
                   addFlow={addFlow}
                   sessions={sessions}
+                  sessionsLoaded={sessionsLoaded}
                   hiddenRoots={hiddenRoots}
                   hasArchived={hasArchived}
                   visibleSurfaceIds={visibleSurfaceIds}

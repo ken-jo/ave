@@ -114,6 +114,7 @@ function renderSidebar(
 
   const props: Parameters<typeof Sidebar>[0] = {
     activeView: "home",
+    sessionsLoaded: true,
     onSelect: vi.fn(),
     pluginViews: [],
     hasApiKey: true,
@@ -645,6 +646,7 @@ describe("Sidebar conversation pinning", () => {
         <TooltipProvider>
           <Sidebar
             activeView="home"
+            sessionsLoaded
             onRemoveProject={vi.fn()}
             onSelect={vi.fn()}
             pluginViews={[]}
@@ -2717,6 +2719,28 @@ describe("Sidebar session list motion (Motion row 7)", () => {
         const entered = waapi.calls.slice(before).filter((call) => call.keyframes[0]?.transform === "translateY(8px)")
           .map((call) => call.target.getAttribute("data-testid"));
         expect(entered).toEqual(["sidebar-row-session-flip-new"]);
+      } finally {
+        cleanup();
+        restore();
+      }
+    });
+  });
+
+  it("keeps the first session list still when it arrives after a restored surface row", () => {
+    withMotion(false, (waapi) => {
+      const root = "C:\\Users\\example\\workspace\\ave-project\\ave";
+      const mainSurfaces = [{ tabId: "terminal:restored", kind: "terminal", ordinal: 1, url: null, projectRoot: root }] as unknown as MainSurface[];
+      const { rerenderSidebar, restore, queryByTestId } = renderSidebar({ sessions: [], sessionsLoaded: false, mainSurfaces });
+      try {
+        expect(queryByTestId("sidebar-surface-tree-terminal:restored")).not.toBeNull();
+        rerenderSidebar({
+          mainSurfaces,
+          sessionsLoaded: true,
+          sessions: [sessionRow({ id: "restored-1", title: "R1", modifiedAt: at(0) }), sessionRow({ id: "restored-2", title: "R2", modifiedAt: at(-1_000) })],
+        });
+        const entered = waapi.calls.filter((call) => call.keyframes[0]?.transform === "translateY(8px)");
+        expect(entered.map((call) => call.target.getAttribute("data-testid"))).toEqual([]);
+        expect(moved(waapi.calls)).toEqual([]);
       } finally {
         cleanup();
         restore();
