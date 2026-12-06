@@ -1108,8 +1108,9 @@ describe("stale inherited access across the home", () => {
     expect(root.toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())).toBe(true);
     expect(root.toLowerCase()).not.toBe(resolve(homedir(), ".ave").toLowerCase());
     const icacls = (...args: string[]) => execFileSync(win32SystemBinary("icacls"), [...args, "/q"], { windowsHide: true, stdio: "pipe" });
-    const daclOf = (path: string) => readWindowsDacls([path])[0]!.dacl;
-    const sid = readWindowsDacls([root])[0]!.currentUserSid;
+    const daclOf = (path: string) => readWindowsDacls([path])[0]?.dacl;
+    const sid = readWindowsDacls([root])[0]?.currentUserSid;
+    if (!sid) throw new Error("no current user SID");
     // A staged tree inherits another account's read from its staging parent, then moves into the home keeping that inherited entry.
     const staging = join(dirname(root), "staging");
     put(staging, "archive/day/one.jsonl", "{}");
@@ -1121,7 +1122,7 @@ describe("stale inherited access across the home", () => {
     mkdirSync(join(root, "vault"));
     icacls(join(root, "vault"), "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`);
     renameSync(join(staging, "sealed"), join(root, "vault", "sealed"));
-    const inherited = daclOf(join(root, "archive", "day", "one.jsonl"))!.aces.find((ace) => ace.sid === users);
+    const inherited = daclOf(join(root, "archive", "day", "one.jsonl"))?.aces.find((ace) => ace.sid === users);
     expect(inherited?.flags ?? 0).toBeGreaterThanOrEqual(0x10);
     const untouched = [root, kept, join(root, "vault"), join(root, "vault", "sealed")].map((path) => [path, daclOf(path)] as const);
 
@@ -1136,7 +1137,7 @@ describe("stale inherited access across the home", () => {
     expect(() => approveAveHomeTrustItems(review.snapshotId, [AVE_HOME_INHERITANCE_KEY])).toThrowError(expect.objectContaining({ code: "not-approvable" }));
 
     repairAveHomeTrustItemAccess(review.snapshotId, AVE_HOME_INHERITANCE_KEY);
-    expect(daclOf(join(root, "archive", "day", "one.jsonl"))!.aces.map((ace) => ace.sid)).toEqual([sid]);
+    expect(daclOf(join(root, "archive", "day", "one.jsonl"))?.aces.map((ace) => ace.sid)).toEqual([sid]);
     for (const [path, before] of untouched) expect(daclOf(path)).toEqual(before);
     expect(getAveHomeTrustReview()?.rows.find((entry) => entry.key === AVE_HOME_INHERITANCE_KEY)).toMatchObject({ accessRepaired: true });
     boot(dir);
