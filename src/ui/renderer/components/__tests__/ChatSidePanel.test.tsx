@@ -4,8 +4,9 @@ import { ThemeWrapper } from "./mcp-app-test-helpers.js";
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { notifyWorkspaceFilesChanged } from "../../utils/workspace-files-signal.js";
+import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { useLayoutEffect, useState, type ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApprovalRequest, AveApi } from "../../types.js";
 import type { ChatPreviewTarget, WorkspaceFileItem } from "../../preview/preview-targets.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -990,6 +991,8 @@ describe("ChatSidePanel", () => {
       ackToken: "drop-tok-1",
       warnings: [] as string[],
     }));
+    const pickRoot = vi.fn(async () => ({ ok: true, added: "/ws/dropped-proj",
+      roots: [{ path: "/ws", isDefault: true }, { path: "/ws/dropped-proj", isDefault: false }] }));
     vi.stubGlobal("aveDrop", { resolveDroppedPaths });
     (window as unknown as { aveDrop: unknown }).aveDrop = (globalThis as unknown as { aveDrop: unknown }).aveDrop;
     vi.stubGlobal("ave", {
@@ -997,12 +1000,14 @@ describe("ChatSidePanel", () => {
       preview: { ...makeMockAveNamespace().ns.preview, onAgentObservation: vi.fn(() => () => {}), readFile: vi.fn(async () => ({ ok: true, content: "# x", path: "/ws/a.md", truncated: false })) },
       workspace: {
         listRoots: vi.fn(async () => ({ ok: true, defaultRoot: "/ws", roots: [{ path: "/ws", isDefault: true }] })),
-        pickRoot: vi.fn(async () => ({ ok: true, canceled: true, roots: [{ path: "/ws", isDefault: true }] })),
+        pickRoot,
         listDir: vi.fn(async () => ({ ok: true, path: "/ws", entries: [], truncated: false })),
         dropPrepare,
       },
     });
     (window as unknown as { ave: unknown }).ave = (globalThis as unknown as { ave: unknown }).ave;
+    const refreshProjects = vi.fn();
+    onTestFinished(registerProjectListRefresh(refreshProjects));
 
     renderPanel(
       <HarnessPanel api={api()} sessionId="session-1" targets={[]} files={[]} initialSelectedId={null} />,
@@ -1016,6 +1021,11 @@ describe("ChatSidePanel", () => {
     expect(dropPrepare).toHaveBeenCalledWith("/ws/dropped-proj");
     // The ack panel is shown — the drop does NOT silently widen the read scope.
     await waitFor(() => expect(screen.getByTestId("chat-side-panel-root-warning")).toBeTruthy());
+    expect(screen.getByTestId("chat-side-panel-root-warning-folder").textContent).toBe(t("chatPreviewRail.rootWarningFolder", { name: "dropped-proj" }));
+    // Confirming echoes the token and refreshes the app's project list, the one route the sidebar add uses too.
+    fireEvent.click(screen.getByTestId("chat-side-panel-root-warning-confirm"));
+    await waitFor(() => expect(pickRoot).toHaveBeenCalledWith({ ackToken: "drop-tok-1" }));
+    await waitFor(() => expect(refreshProjects).toHaveBeenCalledTimes(1));
   });
 
   it("dropping a hard-denied folder surfaces a Korean-mapped error and shows no ack panel (#1458)", async () => {

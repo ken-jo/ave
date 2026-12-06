@@ -31,6 +31,7 @@ import { TurnChangeDetail } from "./TurnChangeDetail.js";
 import { FILE_CHANGE_FOLDER_BADGE_CLASS, FILE_CHANGE_SELECTED_CLASS, SESSION_FILE_BADGE_CLASS } from "./file-change-style.js";
 import { FileChangeBadge } from "./FileChangeBadge.js";
 import {
+  addedRootDisplayName,
   useAddProjectFolder,
   type AddProjectFolderOutcome,
 } from "../hooks/use-add-project-folder.js";
@@ -697,6 +698,9 @@ function ProjectRootsBrowser({
           className="space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
         >
           <div className="font-medium text-destructive">{t("chatPreviewRail.rootWarningTitle")}</div>
+          <div data-testid="chat-side-panel-root-warning-folder" className="[overflow-wrap:anywhere]" title={pendingWarning.path}>
+            {t("chatPreviewRail.rootWarningFolder", { name: addedRootDisplayName(pendingWarning.path) })}
+          </div>
           <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
             {pendingWarning.warnings.map((warning) => (
               <li key={warning}>{warning}</li>

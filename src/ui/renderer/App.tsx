@@ -1,6 +1,7 @@
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { conversationDeleteError } from "./utils/conversation-delete-error.js";
+import { registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
@@ -1283,6 +1284,8 @@ export function App() {
   useEffect(() => {
     void refreshWorkspaceProjects();
   }, [refreshWorkspaceProjects]);
+  // Every add surface (sidebar, composer selector, side panel pick or drop) refreshes this one list.
+  useEffect(() => registerProjectListRefresh(refreshWorkspaceProjects), [refreshWorkspaceProjects]);
 
   // 프로젝트 제거 (cases 29–31): preview, confirm when something would be lost, then close what pointed at the folder.
   const removeProject = useRemoveProject({
@@ -2006,7 +2009,6 @@ export function App() {
     freshProjectByGroup,
     workspaceProjects,
     onNewChatForProject,
-    onRefreshProjects: refreshWorkspaceProjects,
     onProjectError: handleProjectError,
     pendingAnswers,
   }), [
@@ -2026,7 +2028,7 @@ export function App() {
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
     activeProject, defaultWorkspaceProject, freshProjectByGroup, workspaceProjects,
-    onNewChatForProject, refreshWorkspaceProjects, handleProjectError,
+    onNewChatForProject, handleProjectError,
     pendingAnswers,
   ]);
 

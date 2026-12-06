@@ -903,9 +903,8 @@ export function Sidebar({
     if (outcome.status !== "added") return;
     const root = outcome.added;
     const alreadyOpen = projectsRef.current.some((project) => projectRootEquals(project.projectRoot, root));
-    await onRefreshProjects?.();
     onProjectAdded(root, alreadyOpen);
-  }, [collapsed, onToggleCollapse, onProjectAdded, onProjectError, onRefreshProjects]);
+  }, [collapsed, onToggleCollapse, onProjectAdded, onProjectError]);
   const addFlow = useMemo<SidebarAddFlow>(() => ({
     pendingWarning,
     addProject: async () => applyAddOutcome(await addFolder()),

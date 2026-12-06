@@ -1846,6 +1846,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatPreviewRail.rootSelectLabel": "프로젝트 폴더",
   "chatPreviewRail.rootWarningTitle": "이 폴더에는 민감한 파일이 포함될 수 있습니다",
   "chatPreviewRail.rootWarningConfirm": "그래도 추가",
+  "chatPreviewRail.rootWarningFolder": "폴더: {name}",
   "chatPreviewRail.dirLoadError": "이 폴더를 불러올 수 없습니다.",
   "chatPreviewRail.openUrl": "URL 열기",
   "chatPreviewRail.server": "서버",

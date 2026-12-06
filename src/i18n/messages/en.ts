@@ -1844,6 +1844,7 @@ export const en = {
   "chatPreviewRail.rootSelectLabel": "Project folder",
   "chatPreviewRail.rootWarningTitle": "This folder may expose sensitive files",
   "chatPreviewRail.rootWarningConfirm": "Add anyway",
+  "chatPreviewRail.rootWarningFolder": "Folder: {name}",
   "chatPreviewRail.dirLoadError": "Couldn't list this folder.",
   "chatPreviewRail.openUrl": "Open URL",
   "chatPreviewRail.server": "Server",

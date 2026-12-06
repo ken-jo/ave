@@ -124,8 +124,6 @@ export interface ChatComposerDockProps {
   workspaceProjects?: ProjectIdentity[];
   /** Switch the active project — the same handler wired to the sidebar's project rows. */
   onNewChatForProject?: (project: { projectRoot?: string; projectName?: string }) => void | Promise<void>;
-  /** Re-fetch the workspace project list after adding a project folder. */
-  onRefreshProjects?: () => void | Promise<void>;
   onProjectError?: ProjectErrorReporter;
   /** Controlled open state for the project selector dropdown — owned by ChatView so it can be force-closed when the
    * conversation stops being empty. */
@@ -315,7 +313,6 @@ export function ChatComposerDock({
   activeProject,
   workspaceProjects,
   onNewChatForProject,
-  onRefreshProjects,
   onProjectError,
   projectSelectorOpen,
   onProjectSelectorOpenChange,
@@ -404,7 +401,6 @@ export function ChatComposerDock({
                 activeProject={activeProject}
                 projects={workspaceProjects ?? (activeProject ? [activeProject] : [])}
                 onSelectProject={onNewChatForProject}
-                onRefreshProjects={onRefreshProjects}
                 onProjectError={onProjectError}
                 open={projectSelectorOpen}
                 onOpenChange={onProjectSelectorOpenChange}
