@@ -28,9 +28,9 @@ const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
 import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
-import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
+import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, isAveHomeTrustPendingAtBoot, removeAveHomeTrustItem, repairAveHomeTrustItemAccess, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
-import { getWindowsProfileReadDenyWarnings } from "../../permissions/asrt-sandbox.js";
+import { getWindowsProfileReadDenyWarnings } from "../../permissions/os-sandbox.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -359,11 +359,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const potentialReason = available
       ? "Shell commands and extensions use individual containers when their routes are proven"
       : "OS sandbox is unavailable on this platform";
-    // Per scope: ASRT is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
+    // Per scope: the sandbox runtime is one runtime, but each scope is confined only when it was requested at boot, so a worker-only boot must not show shells as sandboxed (and the reverse).
     const workerRuntime = runtimeInfoFromCapability(detectPluginWorkerSandboxCapability());
     const boot = getSandboxBootOutcome();
     // The route a default host shell takes right now; the same plan the bash and powershell tools run under,
-    // so "on" means shells are contained, not merely that ASRT is running (Windows Plan B runs shells plain).
+    // so "on" means shells are contained, not merely that the sandbox runtime is running (Windows Plan B runs shells plain).
     const shellPlan = getHostShellExecutionPlan();
     const containerShell = getContainerShellInfo();
     const containerHolder = getContainerHolderInfo();
@@ -662,6 +662,20 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
     return homeTrustAction("home_content_removed", () => {
       removeAveHomeTrustItem(body.snapshotId as string, body.key as string);
+      return { ok: true as const, detail: { key: body.key } };
+    });
+  });
+
+  ipcMain.handle(PERMISSIONS.homeTrustRepairAccess, async (e, payload: unknown) => {
+    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustRepairAccess)) return UNAUTHORIZED_FRAME;
+    const body = payloadRecord(payload);
+    const intent = requireUserKeyboardIntent(body.intent);
+    if (!intent.ok) return intent;
+    if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
+      return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
+    }
+    return homeTrustAction("home_content_access_repaired", () => {
+      repairAveHomeTrustItemAccess(body.snapshotId as string, body.key as string);
       return { ok: true as const, detail: { key: body.key } };
     });
   });

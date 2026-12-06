@@ -56,7 +56,7 @@ import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensi
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan, isPosixExtensionConfinementForcedAtBoot } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
-import { assertExtensionStartAllowed } from "../permissions/asrt-sandbox.js";
+import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession, type ExtensionStartPresentation } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
 import {
@@ -347,12 +347,12 @@ export async function runOneHookScript(
   // On macOS and Linux a user hook admitted under a container shell plan is a holder of its own, whatever the extension setting:
   // a user hook follows the shell setting. It never takes the wrap: if the holder route is not proven the holder start
   // refuses and the hook is denied. A plan that confines nothing was already put to the shell card's floor.
-  const containerShellPlan = admittedPlan?.mode === "asrt" && admittedPlan.substrate === "mxc";
+  const containerShellPlan = admittedPlan?.mode === "os-sandbox" && admittedPlan.substrate === "mxc";
   const containedRoute = confinement
     ? isMxcExtensionBackendSelected()
     : userHook && containerShellPlan
       && (process.platform === "win32" ? isMxcExtensionBackendSelected() : process.platform === "darwin" || process.platform === "linux");
-  if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute) {
+  if (process.platform === "win32" && userHook && admittedPlan?.mode === "os-sandbox" && !containedRoute) {
     return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
   }
   if (containedRoute && process.platform === "win32") {
@@ -369,7 +369,7 @@ export async function runOneHookScript(
   const hookResources = process.platform === "win32" || containedRoute ? undefined : createManagedResources();
   let contained: MxcBundledHolder | WindowsExtensionJobHolder | undefined;
   // A bundled hook is never wrapped here; a user hook uses the host-shell plan under which it was admitted, or its live plan.
-  const sandboxEnabled = !confinement && (admittedPlan ?? getHostShellExecutionPlan("default", "hook")).mode === "asrt";
+  const sandboxEnabled = !confinement && (admittedPlan ?? getHostShellExecutionPlan("default", "hook")).mode === "os-sandbox";
   // Only host-recorded, reviewed file dependencies inside this hook directory can pierce its read floor.
   const userScriptReads = withLocalityDecision(() => (runnable.fileDependencies ?? [])
     .map((file) => resolve(canonicalizePathForMatch(resolve(cwd, file))))

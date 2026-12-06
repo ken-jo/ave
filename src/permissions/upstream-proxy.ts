@@ -244,7 +244,7 @@ function answer(source: UpstreamProxySource, entries: Array<{ route: EgressRelay
   };
 }
 
-// The routes for one destination under the current settings. `host` must be canonical (ASRT hands the hook its canonical spelling); anything else is refused rather than handed to the resolver.
+// The routes for one destination under the current settings. `host` must be canonical (the sandbox runtime hands the hook its canonical spelling); anything else is refused rather than handed to the resolver.
 export async function upstreamRoutesFor(
   deps: UpstreamProxyRouterDeps,
   destination: { host: string; port: number; scheme: "http" | "https" },
@@ -313,7 +313,7 @@ export async function upstreamRoutesFor(
   return answer("system", entries, { skipped });
 }
 
-// The route hook for ASRT, with a short per-destination cache (the OS configuration does not change between two connections a second apart, and a PAC evaluation is not free). Electron has no proxy-change event, so the TTL bounds how long an OS change takes to apply; a Settings change clears the cache at once (UpstreamProxyRouter.invalidate).
+// The route hook for the sandbox runtime, with a short per-destination cache (the OS configuration does not change between two connections a second apart, and a PAC evaluation is not free). Electron has no proxy-change event, so the TTL bounds how long an OS change takes to apply; a Settings change clears the cache at once (UpstreamProxyRouter.invalidate).
 export interface UpstreamProxyRouter {
   router: EgressRelayRouter;
   invalidate(): void;

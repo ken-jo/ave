@@ -1867,75 +1867,6 @@ export function assertDisposableSmokeGate(env = process.env) {
   }
 }
 
-export const LEGACY_SANDBOX_STATE_SCRIPT = buildPowerShellScript([
-  "$ErrorActionPreference = 'Stop'",
-  "$legacyPrincipals = 'srt-sandbox', 'sandbox-runtime-users'",
-  "$residue = @(",
-  "  if (Get-LocalUser | Where-Object Name -eq $legacyPrincipals[0]) { 'local user srt-sandbox' }",
-  "  if (Get-LocalGroup | Where-Object Name -eq $legacyPrincipals[1]) { 'local group sandbox-runtime-users' }",
-  "  foreach ($root in @($env:ProgramData, $env:LOCALAPPDATA)) {",
-  "    $statePath = Join-Path $root 'sandbox-runtime'",
-  "    if (Test-Path -LiteralPath $statePath) { $statePath }",
-  "  }",
-  "  $netshOutput = & netsh.exe wfp show state \"file=$env:AVE_WFP_STATE_FILE\"",
-  "  if ($LASTEXITCODE -ne 0) { throw \"WFP state export failed ($LASTEXITCODE): $netshOutput\" }",
-  "  $wfp = New-Object System.Xml.XmlDocument",
-  "  $wfp.XmlResolver = $null",
-  "  $wfp.Load($env:AVE_WFP_STATE_FILE)",
-  "  $sublayerKeys = $wfp.SelectNodes(\"//*[local-name()='subLayerKey']\")",
-  "  $filterKeys = $wfp.SelectNodes(\"//*[local-name()='filterKey']\")",
-  "  if ($sublayerKeys.Count -eq 0 -or $filterKeys.Count -eq 0) { throw 'WFP export is missing sublayer or filter state' }",
-  "  foreach ($key in $sublayerKeys) {",
-  "    if ($key.InnerText.Trim().TrimStart('{').TrimEnd('}') -eq '2c5d0ad6-5f3b-4d4e-9b8f-1a3e7c9d0b21') {",
-  "      'legacy WFP sublayer or filter reference'",
-  "      break",
-  "    }",
-  "  }",
-  "  foreach ($name in $wfp.SelectNodes(\"//*[local-name()='name']\")) {",
-  "    if ($name.InnerText.Trim() -match '^srt-win-v[46]-(permit-loopback|block)-user$') { $name.InnerText }",
-  "  }",
-  "  if ($env:AVE_NSIS_INSTALL_DIR -and (Test-Path -LiteralPath $env:AVE_NSIS_INSTALL_DIR)) {",
-  "    $legacyPackage = Join-Path $env:AVE_NSIS_INSTALL_DIR 'resources/app.asar.unpacked/node_modules/@anthropic-ai/sandbox-runtime'",
-  "    if (Test-Path -LiteralPath $legacyPackage) { $legacyPackage }",
-  "    $acl = & icacls.exe $env:AVE_NSIS_INSTALL_DIR",
-  "    if ($LASTEXITCODE -ne 0) { throw \"Install directory ACL query failed ($LASTEXITCODE): $acl\" }",
-  "    if ($acl -match '(?i)(?:^|[\\\\\\s])(?:srt-sandbox|sandbox-runtime-users):') { 'legacy install directory ACL principal' }",
-  "  }",
-  ")",
-  "ConvertTo-Json -InputObject $residue -Compress",
-]);
-
-async function assertLegacySandboxStateAbsent(phase, installDir) {
-  const probeDir = mkdtempSync(join(tmpdir(), "ave-nsis-wfp-state-"));
-  try {
-    const residue = await runPowerShellJson(LEGACY_SANDBOX_STATE_SCRIPT, {
-      AVE_WFP_STATE_FILE: join(probeDir, "wfp-state.xml"),
-      AVE_NSIS_INSTALL_DIR: installDir ?? "",
-    });
-    if (!Array.isArray(residue) || residue.some((entry) => typeof entry !== "string")) {
-      throw new Error("Legacy sandbox state query returned invalid evidence");
-    }
-
-    const sandboxKey = "SOFTWARE\\sandbox-runtime";
-    const userListKey = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList";
-    for (const view of REGISTRY_VIEWS) {
-      const [sandbox, userList] = await Promise.all([
-        queryRegistryDefault("HKLM", sandboxKey, view),
-        queryRegistryValue("HKLM", userListKey, view, "srt-sandbox"),
-      ]);
-      if (sandbox.keyExists) residue.push(`HKLM ${view}-bit ${sandboxKey}`);
-      if (userList.valueExists) residue.push(`HKLM ${view}-bit ${userListKey}\\srt-sandbox`);
-    }
-
-    if (residue.length > 0) {
-      throw new Error(`Legacy sandbox state detected ${phase}: ${residue.join(", ")}`);
-    }
-    process.stdout.write(`[windows-installer-smoke] legacy sandbox state absent ${phase}\n`);
-  } finally {
-    removeTempDirBestEffort(probeDir);
-  }
-}
-
 async function stopChildProcess(child, label) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   await new Promise((resolvePromise, reject) => {
@@ -2159,7 +2090,6 @@ async function uninstallAndVerify(
     await cleanupForeignProtocolFixture(foreignProtocolFixture);
   }
   await assertUninstalledSurface(machineInstall);
-  await assertLegacySandboxStateAbsent("after genuine uninstall", machineInstall.installDir);
   process.stdout.write(
     `[windows-installer-smoke] ${gui ? "GUI" : keepAppData ? "SILENT_KEEP_APP_DATA" : "SILENT"} genuine uninstall pass completed\n`,
   );
@@ -2396,10 +2326,6 @@ async function cleanupFailedInstallerPass(state, timeoutMs) {
     }
   });
 
-  await step("legacy sandbox state absent", () =>
-    assertLegacySandboxStateAbsent("after failed-pass cleanup", state.machineInstall?.installDir),
-  );
-
   await step("user-data sentinel content preserved", async () => {
     assertUserDataTargetsExist();
   });
@@ -2430,8 +2356,6 @@ async function runInstallerPass(
       options.installTimeoutMs,
     );
 
-    await assertLegacySandboxStateAbsent("after install", state.machineInstall.installDir);
-
     let launchError = null;
     if (launchInstalledApp) {
       try {
@@ -2448,7 +2372,6 @@ async function runInstallerPass(
         try {
           await assertNoCurrentUserProtocolHandlers("installed app launch");
           await assertRuntimeNotificationArtifacts(state.machineInstall);
-          await assertLegacySandboxStateAbsent("after first launch", state.machineInstall.installDir);
         } catch (error) {
           launchError ??= error;
           process.stderr.write(`[windows-installer-smoke] launch postcondition failed; retaining failure while verifying uninstall: ${error.message}\n`);
@@ -2524,7 +2447,6 @@ async function main() {
   assertDisposableSmokeGate();
   const installer = findInstaller(options);
   await assertCleanInstallSurface();
-  await assertLegacySandboxStateAbsent("before install");
   assertNoExistingUserDataTargets();
 
   const hosted = process.env.GITHUB_ACTIONS === "true" &&

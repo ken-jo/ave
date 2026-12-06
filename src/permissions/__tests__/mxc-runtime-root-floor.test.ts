@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 
 import { aveHome } from "../../shared/ave-home.js";
-import { appOwnedSandboxPrivateRoots, protectedReadDenyCovering, getDefaultSensitiveReadDenyPaths, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { appOwnedSandboxPrivateRoots, protectedReadDenyCovering, getDefaultSensitiveReadDenyPaths, initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
 import { AVE_APP_ID, createMxcRunStaging, establishMxcRuntimeRoot, mxcRuntimeRootFloorPath, MxcRuntimeRootError } from "../mxc-runtime-root.js";
 
 const posix = process.platform === "darwin" || process.platform === "linux";
@@ -37,7 +37,7 @@ describe.runIf(posix)("a cache directory that cannot hold the runtime root", () 
     process.env.AVE_TEST_SANDBOX_BASE = join(outside, "base");
   });
   afterAll(async () => {
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     if (inheritedBase === undefined) delete process.env.AVE_TEST_SANDBOX_BASE;
     else process.env.AVE_TEST_SANDBOX_BASE = inheritedBase;
     rmSync(outside, { recursive: true, force: true });
@@ -55,8 +55,8 @@ describe.runIf(posix)("a cache directory that cannot hold the runtime root", () 
   });
 
   it("keeps the runtime root refusal while the relay is initialized", async () => {
-    await initializeAsrtSandbox({}, async () => false);
-    expect(isAsrtSandboxActive()).toBe(true);
+    await initializeOsSandbox({}, async () => false);
+    expect(isOsSandboxActive()).toBe(true);
     expect(() => createMxcRunStaging()).toThrow(MxcRuntimeRootError);
   });
 });

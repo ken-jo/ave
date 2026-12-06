@@ -39,6 +39,12 @@ export interface ProviderTransportDiagnostics {
   signal?: string | null;
 }
 
+/** The provider's own words for a failed call, for display only; never read by retry or recovery. */
+export interface ProviderErrorReason {
+  message: string;
+  statusCode?: number;
+}
+
 export interface ProviderErrorDiagnostics {
   origin: "provider" | "ai-sdk" | "unknown";
   providerType?: string;
@@ -51,6 +57,7 @@ export interface ProviderErrorDiagnostics {
   classification?: ErrorCategory;
   rateLimit?: ProviderRateLimitDiagnostics;
   transport?: ProviderTransportDiagnostics;
+  providerReason?: ProviderErrorReason;
 }
 
 interface ApiCallErrorLike {
@@ -65,6 +72,10 @@ interface ApiCallErrorLike {
 
 const ORG_ID_RE = /\borg-[A-Za-z0-9_-]+\b/g;
 const LONG_SECRETISH_TOKEN_RE = /\b[A-Za-z0-9_-]{48,}\b/g;
+// Key shapes of any length: an `sk-` key, a bearer token, and an `api_key=`/`key=`/`token=` parameter value.
+const SK_KEY_RE = /(?<![\w-])sk-[A-Za-z0-9_-]+/g;
+const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const KEY_PARAM_RE = /\b(api[_-]?key|access[_-]?token|token|key)=["']?[^\s"'&,;)]+/gi;
 
 export function extractProviderErrorDiagnostics(
   error: unknown,
@@ -89,6 +100,7 @@ export function extractProviderErrorDiagnostics(
   const statusCode = numberValue(apiError?.statusCode);
   const isRetryable =
     typeof apiError?.isRetryable === "boolean" ? apiError.isRetryable : undefined;
+  const providerReason = providerReasonOf(error);
 
   return {
     origin: apiError ? "provider" : providerError ? "provider" : "unknown",
@@ -100,7 +112,34 @@ export function extractProviderErrorDiagnostics(
     ...(urlParts?.path ? { urlPath: urlParts.path } : {}),
     messagePreview: sanitizeMessage(rawMessage),
     ...(rateLimit ? { rateLimit } : {}),
+    ...(providerReason ? { providerReason } : {}),
   };
+}
+
+/**
+ * The failed call's own reason: a gateway's upstream `metadata.raw` (OpenRouter puts the real cause there), else the
+ * body's error message. Walks the SDK retry wrapper (`lastError`), `cause`, and an error that carries the stream's error
+ * event after the fallback chain's retries; never returns the whole body.
+ */
+function providerReasonOf(error: unknown): ProviderErrorReason | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && isRecord(current); depth += 1) {
+    const carried = recordValue(recordValue(recordValue(current.event)?.providerError)?.providerReason);
+    const carriedMessage = stringValue(carried?.message);
+    if (carriedMessage) {
+      const statusCode = numberValue(carried?.statusCode);
+      return { message: sanitizeMessage(carriedMessage), ...(statusCode !== undefined ? { statusCode } : {}) };
+    }
+    const apiError = asApiCallErrorLike(current);
+    const body = parseResponseBodyError(apiError?.responseBody);
+    const message = stringValue(recordValue(body?.metadata)?.raw) ?? stringValue(body?.message);
+    if (message) {
+      const statusCode = numberValue(apiError?.statusCode);
+      return { message: sanitizeMessage(message), ...(statusCode !== undefined ? { statusCode } : {}) };
+    }
+    current = current.lastError ?? current.cause;
+  }
+  return undefined;
 }
 
 export function withProviderErrorClassification(
@@ -223,6 +262,9 @@ function numberFromRegex(message: string, re: RegExp): number | undefined {
 function sanitizeMessage(message: string): string {
   return message
     .replace(ORG_ID_RE, "org-***")
+    .replace(SK_KEY_RE, "[redacted-key]")
+    .replace(BEARER_RE, "Bearer [redacted]")
+    .replace(KEY_PARAM_RE, "$1=[redacted]")
     .replace(LONG_SECRETISH_TOKEN_RE, "[redacted-token]")
     .slice(0, 500);
 }

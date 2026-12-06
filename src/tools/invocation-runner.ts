@@ -28,6 +28,7 @@ import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js"
 import { checkpointMutationIdentity, isCodeCheckpointAvailable, withRequiredCodeCheckpoint } from "../memory/code-checkpoints.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
 import { areProjectWriteTargetsInside } from "./project-write-scope.js";
+import { areProjectReadTargetsClear, isTaintedProjectReadExempt } from "./tainted-project-read.js";
 import type { ConversationShellRouteSelection } from "../permissions/conversation-shell-route-store.js";
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
@@ -1171,7 +1172,7 @@ async function runToolInvocationAttempt(
     // deliberately NOT the same question as `BashAstValidator._isBashTool`
     // (Step 2.5 below), which is a wide name regex so that plugin/MCP tools
     // named `shell*`/`exec*`/… still receive POSIX structural analysis; and not
-    // the same as `ASRT_WRAPPED_SHELL_TOOLS`. Do not unify the three: using
+    // the same as `SANDBOX_WRAPPED_SHELL_TOOLS`. Do not unify the three: using
     // instance identity for the structural gate would silently drop every
     // non-builtin shell tool out of it. See
     // `src/tools/__tests__/executor-shell-tool-identity.test.ts`.
@@ -2646,7 +2647,7 @@ async function runToolInvocationAttempt(
       }
     }
 
-    if (preparedShellInvocation && hostShellExecutionPlan?.mode === "asrt") {
+    if (preparedShellInvocation && hostShellExecutionPlan?.mode === "os-sandbox") {
       bindPreparedShellExecutableReadPaths(preparedShellInvocation);
     }
 
@@ -3001,9 +3002,21 @@ async function runToolInvocationAttempt(
       sensitivePathsAdjacent: sensitivePathPattern ? [sensitivePathPattern] : [],
     });
 
+    const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
+      toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
+      approvalReasonPrefix, overlayTriggerOrigin, remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined,
+      floorCode: invocationPermissionContext.floor?.code,
+      targetsClear: () => {
+        const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
+        const lexicalProjectRoots = rawProjectRoots.map((root) => caseFoldForMatch(foldCanonicalPathSeparators(resolveToolPathForPermission(root, executionCwd))));
+        return areProjectReadTargetsClear(canonicalTargets, lexicalProjectRoots, sanitizeAllowedDirectories(rawProjectRoots), declaredPaths);
+      },
+    });
+
     assertIssuedConversationShellRoute(hostShellExecutionPlan);
     const authorization = await authorizeToolInvocation({
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
+      ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
       directoryAuthorization,
       paths: invocationPermissionContext.paths,
@@ -3268,7 +3281,7 @@ async function runToolInvocationAttempt(
       }, rationaleBatchContext);
       return "tool_use_id" in retryResult ? { ...retryResult, tool_use_id: toolUse.id } : retryResult;
     }
-    if (blockedSandbox !== undefined && hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "asrt"
+    if (blockedSandbox !== undefined && hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "os-sandbox"
       && executedResult.is_error === true && blockedSandbox.command === finalInput.command && !abortSignal?.aborted
       && rationaleResumeContext === undefined && registeredUnattendedStageOf(sessionId) === undefined) {
       // A recorded filesystem refusal creates a new exact host request. Every permission stage runs again.

@@ -3,7 +3,7 @@ import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../.
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { createSandboxBootHarness } from "../../__tests__/support/sandbox-boot-context.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { isAsrtSandboxActive, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { isOsSandboxActive, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { setProvenLinuxHolderRoute } from "../../permissions/linux-holder-route.js";
 import {
   __resetContainerShellSubstrateForTest, __resetMacExtensionPlanForTest, __resetSandboxBootOutcomeForTest,
@@ -53,7 +53,7 @@ beforeEach(() => {
   stub.shell.mockReset().mockResolvedValue({ state: "available" });
 });
 afterEach(async () => {
-  await resetAsrtSandbox();
+  await resetOsSandbox();
   __resetContainerShellSubstrateForTest();
   __resetMacExtensionPlanForTest();
   __resetSandboxBootOutcomeForTest();
@@ -69,7 +69,7 @@ describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
     setProcessPlatform(platform);
     await initSandboxGate(createSandboxBootHarness().context(true, true));
     expect(getSandboxBootOutcome()?.action).toBe("activate");
-    expect(isAsrtSandboxActive()).toBe(true);
+    expect(isOsSandboxActive()).toBe(true);
     expect(detectSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
   });
 
@@ -78,7 +78,7 @@ describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
     await initSandboxGate(createSandboxBootHarness().context(false, false));
     expect(getSandboxBootOutcome()?.action).toBe("skip");
     expect(stub.shell).not.toHaveBeenCalled();
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
   });
 
   it.each([false, true])("keeps a failed canary off with forced shell startup %s", async explicit => {
@@ -89,7 +89,7 @@ describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
     if (explicit) await expect(boot).rejects.toThrow("shell-start-failed");
     else await boot;
     expect(getSandboxBootOutcome()?.action).toBe(explicit ? "abort" : "degrade");
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
   });
 
   it("cancels startup without opening the relay or publishing a gate result", async () => {
@@ -102,6 +102,6 @@ describe.each(["darwin", "linux"] as const)("B9 %s boot", platform => {
     });
     await expect(initSandboxGate(createSandboxBootHarness().context(true, false), controller.signal)).rejects.toBe(reason);
     expect(getSandboxBootOutcome()).toBeNull();
-    expect(isAsrtSandboxActive()).toBe(false);
+    expect(isOsSandboxActive()).toBe(false);
   });
 });

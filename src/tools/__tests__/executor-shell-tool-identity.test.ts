@@ -159,7 +159,7 @@ describe("command-bearing plugin calls retain independent path containment", () 
   });
 });
 
-describe("ASRT wrapping answers a DIFFERENT question — builtin bash/powershell only", () => {
+describe("sandbox wrapping answers a DIFFERENT question — builtin bash/powershell only", () => {
   it.each(["bash", "powershell"])(
     "puts builtin '%s' on the host-shell substrate",
     (toolName) => {

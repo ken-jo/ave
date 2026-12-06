@@ -8,7 +8,7 @@ import { PERMISSIONS } from "../../shared/ipc-channels.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
-import { assertExtensionStartAllowed, probeExtensionStart } from "../asrt-sandbox.js";
+import { assertExtensionStartAllowed, probeExtensionStart } from "../os-sandbox.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import {
@@ -69,7 +69,7 @@ describe("Windows starts without an install record", () => {
     vi.resetModules();
     const [admission, sandbox, consent, capability, home] = await Promise.all([
       import("../mxc-extension-admission.js"),
-      import("../asrt-sandbox.js"),
+      import("../os-sandbox.js"),
       import("../extension-start-consent.js"),
       import("../sandbox-capability.js"),
       import("../../shared/ave-home.js"),

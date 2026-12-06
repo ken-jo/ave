@@ -50,6 +50,11 @@ function trimCatalogDescription(description: string): string {
   return candidate.length > 100 ? `${candidate.slice(0, 97)}...` : candidate;
 }
 
+function offeredInSession(tool: Tool, sessionId: string | undefined): boolean {
+  if (tool.offeredInSession === undefined) return true;
+  return sessionId !== undefined && tool.offeredInSession(sessionId);
+}
+
 function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
   return {
     name: tool.name,
@@ -426,7 +431,7 @@ export class ToolRegistry {
   }
 
   getToolSchemas(workspace?: string): ToolSchemaEntry[] {
-    return this.getModelVisibleTools(workspace).map((tool) =>
+    return this.getModelVisibleTools(workspace).filter((tool) => offeredInSession(tool, undefined)).map((tool) =>
       schemaEntryForTool(tool, tool.toJsonSchema()),
     );
   }
@@ -434,6 +439,8 @@ export class ToolRegistry {
   // Apply deny and model-visibility before scope; promote eligible plugin/external schemas only by activeToolNames.
   getToolSchemasForScope(scope: {
     workspace?: string;
+    /** The conversation the request is for; a tool offered per conversation is withheld without one. */
+    sessionId?: string;
     activePluginIds: Set<string> | string[];
     activeToolNames?: Set<string> | string[];
     includeBuiltins: boolean;
@@ -453,6 +460,7 @@ export class ToolRegistry {
 
     return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
+        if (!offeredInSession(tool, scope.sessionId)) return false;
         if (tool.source === "builtin") {
           // Builtins are eager and do not count toward the exposure ceiling.
           if (!scope.includeBuiltins) return false;

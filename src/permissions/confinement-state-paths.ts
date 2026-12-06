@@ -1,14 +1,13 @@
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
 import { boundedPathDisplay } from "./bounded-path-display.js";
-import { legacySandboxStatePaths } from "./legacy-sandbox-state.js";
 import { canonicalWhereItExists, mxcConfinementStatePaths } from "./mxc-runtime-root.js";
 import { isWindowsPathAtOrUnder } from "./mxc-windows.js";
 
 const CONFINEMENT_STATE_WRITE_GRANT_CODE = "confinement-state-write-grant";
 
 /** Which kind of backend state a declared path is, named in the refusal. */
-export type ConfinementStateClass = "helper-ledger" | "container-runtime";
+export type ConfinementStateClass = "container-runtime";
 
 export interface ConfinementStatePath {
   readonly path: string;
@@ -16,7 +15,6 @@ export interface ConfinementStatePath {
 }
 
 const STATE_CLASS_KEY = {
-  "helper-ledger": "be_confinementState.helperLedgerClass",
   "container-runtime": "be_confinementState.containerRuntimeClass",
 } as const;
 
@@ -114,17 +112,8 @@ export function assertWriteGrantsOutsideConfinementState(
   }
 }
 
-/** Windows confinement state includes both the container runtime and legacy records that can survive an upgrade.
- * Undefined when the legacy locations cannot be determined. */
-export function declaredConfinementStatePaths(
-  helperPaths?: readonly string[],
-  containerPaths?: readonly string[],
-): ConfinementStatePath[] | undefined {
+/** Windows confinement state: the container runtime's own state. */
+export function declaredConfinementStatePaths(containerPaths?: readonly string[]): ConfinementStatePath[] {
   if (process.platform !== "win32") return [];
-  const helper = helperPaths ?? legacySandboxStatePaths();
-  if (helper === undefined) return undefined;
-  return [
-    ...helper.map((path) => ({ path, stateClass: "helper-ledger" as const })),
-    ...(containerPaths ?? mxcConfinementStatePaths()).map((path) => ({ path, stateClass: "container-runtime" as const })),
-  ];
+  return (containerPaths ?? mxcConfinementStatePaths()).map((path) => ({ path, stateClass: "container-runtime" as const }));
 }

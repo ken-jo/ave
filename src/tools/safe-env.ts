@@ -125,7 +125,7 @@ export function buildUserTerminalEnv(
 
 // Permit only documented wrapper proxy, trust, and temporary-directory changes.
 // Comparing values alone could reintroduce a stripped secret if the wrapper mutates it.
-const ASRT_SANDBOX_ENV_KEYS: ReadonlySet<string> = new Set([
+const SANDBOX_ENV_KEYS: ReadonlySet<string> = new Set([
   ...PROXY_ENV_KEYS,
   "FTP_PROXY",
   "RSYNC_PROXY",
@@ -147,13 +147,13 @@ const ASRT_SANDBOX_ENV_KEYS: ReadonlySet<string> = new Set([
   "SANDBOX_RUNTIME",
 ]);
 
-const ASRT_SANDBOX_ENV_KEYS_LOWER: ReadonlySet<string> = new Set(
-  [...ASRT_SANDBOX_ENV_KEYS].map((key) => key.toLowerCase()),
+const SANDBOX_ENV_KEYS_LOWER: ReadonlySet<string> = new Set(
+  [...SANDBOX_ENV_KEYS].map((key) => key.toLowerCase()),
 );
 
 // Match wrapper-managed proxy, trust, and sandbox keys case-insensitively, leaving them to the wrapper.
 export function isSandboxWrapperEnvKey(name: string): boolean {
-  return ASRT_SANDBOX_ENV_KEYS_LOWER.has(name.toLowerCase());
+  return SANDBOX_ENV_KEYS_LOWER.has(name.toLowerCase());
 }
 
 // Start from the safe baseline and overlay only allowlisted keys actually changed by the wrapper.
@@ -172,7 +172,7 @@ export function overlaySandboxChildEnv(
   wrapperBaseline: Readonly<NodeJS.ProcessEnv>,
 ): Record<string, string> {
   const env = { ...safeBaseline };
-  for (const key of ASRT_SANDBOX_ENV_KEYS) {
+  for (const key of SANDBOX_ENV_KEYS) {
     const value = wrappedEnv[key];
     if (value === undefined) continue;
     if (wrapperBaseline[key] === value) continue;
@@ -183,5 +183,5 @@ export function overlaySandboxChildEnv(
 
 /** Retain only the wrapper's documented overlay keys, never an ambient secret bag. */
 export function captureSandboxEnvironmentBaseline(): Readonly<NodeJS.ProcessEnv> {
-  return Object.freeze(Object.fromEntries([...ASRT_SANDBOX_ENV_KEYS].map((key) => [key, process.env[key]])));
+  return Object.freeze(Object.fromEntries([...SANDBOX_ENV_KEYS].map((key) => [key, process.env[key]])));
 }

@@ -14,11 +14,11 @@ import { installProgramsOnPath, withPlantedProgram } from "../../__tests__/suppo
 const spawnMock = vi.fn();
 const trackMock = vi.fn();
 const admissionMock = vi.fn();
-const consentMock = vi.fn<(options?: Parameters<typeof import("../asrt-sandbox.js").assertExtensionStartAllowed>[0]) => void>();
+const consentMock = vi.fn<(options?: Parameters<typeof import("../os-sandbox.js").assertExtensionStartAllowed>[0]) => void>();
 const EGRESS_OWNER = { kind: "worker", role: "worker", pluginId: "x", instanceId: "main" } as const;
 
-vi.mock("../asrt-sandbox.js", () => ({
-  assertExtensionStartAllowed: (options?: Parameters<typeof import("../asrt-sandbox.js").assertExtensionStartAllowed>[0]) => consentMock(options),
+vi.mock("../os-sandbox.js", () => ({
+  assertExtensionStartAllowed: (options?: Parameters<typeof import("../os-sandbox.js").assertExtensionStartAllowed>[0]) => consentMock(options),
 }));
 vi.mock("../../main/managed-child-processes.js", () => ({
   assertManagedChildProcessAdmissionOpen: (label: string) => admissionMock(label),
@@ -29,7 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: (...args: unknown[]) => spawnMock(...args),
 }));
 
-const { spawnConfinedChild, spawnMxcConfinedChild } = await import("../confined-child.js");
+const { spawnConfinedChild } = await import("../confined-child.js");
 
 function fakeChild() {
   const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -40,7 +40,7 @@ function fakeChild() {
 }
 
 beforeEach(async () => {
-  const sandbox = await vi.importActual<typeof import("../asrt-sandbox.js")>("../asrt-sandbox.js");
+  const sandbox = await vi.importActual<typeof import("../os-sandbox.js")>("../os-sandbox.js");
   consentMock.mockReset().mockImplementation(sandbox.assertExtensionStartAllowed);
   spawnMock.mockReset();
   spawnMock.mockImplementation(() => fakeChild());
@@ -50,17 +50,6 @@ beforeEach(async () => {
 
 const hostPlatform = process.platform;
 afterEach(() => setProcessPlatform(hostPlatform));
-
-it("refuses to start the retired helper in a Windows container", async () => {
-  setProcessPlatform("win32");
-  await expect(spawnMxcConfinedChild({
-    command: "C:/fixture/SRT-WIN.EXE", args: [], label: "worker:x:main",
-    egressOwner: EGRESS_OWNER, baseEnv: {}, cwd: "C:/fixture", home: "C:/fixture/home", temp: "C:/fixture/temp",
-    filesystemOwnership: { readRoots: [], writeRoots: [], hostStorageRoots: [] }, holder: {},
-  })).rejects.toMatchObject({ code: "srt-win-integrity-mismatch" });
-  expect(consentMock).not.toHaveBeenCalled();
-  expect(spawnMock).not.toHaveBeenCalled();
-});
 
 describe("ordinary child launch admission", () => {
   const spec = () => ({

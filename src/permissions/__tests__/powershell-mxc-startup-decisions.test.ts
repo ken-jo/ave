@@ -22,7 +22,7 @@ import { powerShellMxcCommandLine } from "../mxc-windows.js";
 
 withSourceHostResources();
 
-const CAPABILITY = { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+const CAPABILITY = { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
   confines: { filesystem: true, process: true, network: true } } as const;
 const MXC_PLAN = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true,
   shellSubstrate: "mxc", activeCapability: CAPABILITY });
@@ -78,7 +78,7 @@ describe("confined native shell startup decisions", () => {
     ["host", buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, executionMode: "host", shellSubstrate: "mxc", activeCapability: CAPABILITY })],
     ["sandbox off", buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, shellSubstrate: "mxc", activeCapability: CAPABILITY })],
     ["partial sandbox", buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: { ...CAPABILITY, confines: { filesystem: false, process: false, network: true } } })],
-    ["other substrate", buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, shellSubstrate: "asrt", activeCapability: CAPABILITY })],
+    ["other substrate", buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, shellSubstrate: "os-sandbox", activeCapability: CAPABILITY })],
     ["unknown", undefined],
     ["unissued lookalike", { ...MXC_PLAN }],
   ] as const)("keeps writes unproven on the %s route", (_name, plan) => {
@@ -163,6 +163,16 @@ describe("pinned reusable exact authority", () => {
     expect(buildShellRuleApproval("powershell", command, project, { allow: true, deny: true }).exactRule).toBeNull();
     manager.setRules([withCurrentShellRuleVersion({ pattern: "PowerShell(Invoke-Expression *)", action: "allow" })]);
     expect(run(MXC_PLAN).decision).toBe("ask");
+  });
+
+  it("names runtime evaluation when a native program has no argument grammar, on the pinned route", () => {
+    setProcessPlatform("win32");
+    expect(buildShellRuleApproval("powershell", "git log -3 --oneline", project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN))
+      .toMatchObject({ exactRule: null, persistentAllowed: false, exactRuleUnavailable: "runtime-evaluation" });
+    expect(buildShellRuleApproval("powershell", "Get-ChildItem -Path src", project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN))
+      .toMatchObject({ exactRule: "PowerShell(Get-ChildItem -Path src)", persistentAllowed: true });
+    // An unpinned startup proves no command, so its card keeps the general reason.
+    expect(buildShellRuleApproval("powershell", "git log -3 --oneline", project, { allow: true, deny: true }, "fixture").exactRuleUnavailable).toBeUndefined();
   });
 });
 

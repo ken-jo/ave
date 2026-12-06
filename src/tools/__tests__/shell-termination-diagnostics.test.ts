@@ -25,8 +25,8 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: vi.fn(() => () => {}),
   forceKillManagedChildProcess: vi.fn(),
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../permissions/os-sandbox.js")>(),
   getDefaultSensitiveReadDenyPaths: () => [], getDefaultSensitiveWriteDenyEntries: () => [],
 }));
 // The macOS container launch is native-tested; here it is a controlled supervisor whose completion the test settles.
@@ -263,7 +263,7 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     setProcessPlatform(platform);
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform,
+      kind: "os-sandbox", confidence: "verified", platform,
       reason: "Controlled holder", confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate(platform, { state: "available" });
@@ -400,7 +400,7 @@ describe("linux container run that lost its launcher", () => {
     setProcessPlatform("linux");
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform: "linux",
+      kind: "os-sandbox", confidence: "verified", platform: "linux",
       reason: "Controlled holder", confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate("linux", { state: "available" });
@@ -460,7 +460,7 @@ describe.runIf(HOST_PLATFORM !== "win32").each(["darwin", "linux"] as const)("%s
     setProcessPlatform(platform);
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform,
+      kind: "os-sandbox", confidence: "verified", platform,
       reason: "Controlled holder", confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate(platform, { state: "available" });

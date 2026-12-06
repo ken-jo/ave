@@ -30,7 +30,7 @@ import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvoc
 import {
   appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
   getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
-} from "./asrt-sandbox.js";
+} from "./os-sandbox.js";
 import { assertContainedHolderEnvironment, assertShellExportableName } from "./launcher-environment.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
 import {
@@ -231,7 +231,7 @@ export function isLinuxSocketFilterProven(): boolean {
   const shellRequested = isShellSandboxRequestedAtBoot();
   const hookPlan = getHostShellExecutionPlan("default", "hook");
   const onlineHolderRequired = isPluginWorkerConfinementRequestedAtBoot()
-    || (hookPlan.mode === "asrt" && hookPlan.substrate === "mxc");
+    || (hookPlan.mode === "os-sandbox" && hookPlan.substrate === "mxc");
   const offlineHolderRequired = isOfflineHolderConfinementActive();
   try {
     if (shellRequested) requireLinuxShellLaunchReadiness();

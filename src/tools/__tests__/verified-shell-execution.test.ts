@@ -28,7 +28,7 @@ import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
 import * as sandboxHomeOwner from "../../permissions/sandbox-process-home.js";
-import * as sandbox from "../../permissions/asrt-sandbox.js";
+import * as sandbox from "../../permissions/os-sandbox.js";
 import { BashTool, listShellTasks, PowerShellTool } from "../shell-tools.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -120,7 +120,7 @@ async function fixture(sandboxed = false, command = "bash --noprofile --norc -p 
   expect(verifiedShellCommand).toBeDefined();
   setShellSandboxRequestedAtBoot(sandboxed);
   __resetActiveSandboxCapabilityForTest();
-  if (sandboxed) setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
+  if (sandboxed) setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
     reason: "Controlled sandbox fixture", confines: { filesystem: true, process: true, network: true } });
   // The Linux shell's sandbox is its container: boot published a live one.
   if (sandboxed) setContainerShellSubstrate("linux", { state: "available" });

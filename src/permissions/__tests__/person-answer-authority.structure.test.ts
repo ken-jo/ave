@@ -189,7 +189,7 @@ const openCard = (requestId: string, action = ACTION) => openPendingAnswerCard(p
 function shellBinding(): HostShellExecutionPermitBinding {
   const plan = buildHostShellExecutionPlan({
     platform: "win32", requestedSandbox: true,
-    activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "partial", confines: { filesystem: true, process: false, network: true } },
+    activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "partial", confines: { filesystem: true, process: false, network: true } },
   });
   return Object.freeze({
     plan, planIdentity: plan.identity, toolName: "bash", toolUseId: "probe", command: "echo probe", requestedCwd: undefined,

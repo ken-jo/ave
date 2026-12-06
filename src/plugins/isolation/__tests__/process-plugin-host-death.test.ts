@@ -13,13 +13,13 @@ import { spawnConfinedPluginChild } from "../out-of-process-plugin.js";
 const HOST = `
   const [pluginModule, sandboxModule, capabilityModule, homeModule, storageModule, pluginId, pluginRoot, pluginDataDir, launcher] = process.argv.slice(1);
   const { spawnConfinedPluginChild, derivePluginChildEnvelope } = await import(pluginModule);
-  const { initializeAsrtSandbox } = await import(sandboxModule);
+  const { initializeOsSandbox } = await import(sandboxModule);
   const { setPluginWorkerConfinementRequestedAtBoot } = await import(capabilityModule);
   const { aveHome, ensureAveHomePrivate } = await import(homeModule);
   const { resolvePluginSocketDir } = await import(storageModule);
   if (ensureAveHomePrivate(aveHome()).enforcement === "none") throw new Error("Fixture home is not private");
   setPluginWorkerConfinementRequestedAtBoot(true);
-  await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+  await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
   const child = await spawnConfinedPluginChild({
     pluginId,
     socketDir: resolvePluginSocketDir(pluginDataDir),
@@ -232,7 +232,7 @@ describe.runIf((process.platform === "linux" || process.platform === "darwin") &
 
       const host = spawnSacrificialHost(HOST, [
         new URL("../out-of-process-plugin.ts", import.meta.url).href,
-        new URL("../../../permissions/asrt-sandbox.ts", import.meta.url).href,
+        new URL("../../../permissions/os-sandbox.ts", import.meta.url).href,
         new URL("../../../permissions/sandbox-capability.ts", import.meta.url).href,
         new URL("../../../shared/ave-home.ts", import.meta.url).href,
         new URL("../../plugin-storage-layout.ts", import.meta.url).href,

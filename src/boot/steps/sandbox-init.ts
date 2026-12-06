@@ -20,7 +20,7 @@ import {
   windowsProxyOnlyCapability,
   windowsProxyOnlyLabel,
   windowsSubstrateFor,
-  windowsSubstrateWithoutAsrt,
+  windowsSubstrateWithoutSandbox,
   type WindowsSandboxPlanInputs,
 } from "./windows-sandbox-plan.js";
 import type { MxcSupport } from "../../permissions/mxc-windows.js";
@@ -126,13 +126,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   // Windows failures always warn and continue; its runtime provides filesystem and network confinement without process isolation.
   {
     const {
-      initializeAsrtSandbox,
-      subscribeAsrtViolations,
+      initializeOsSandbox,
+      subscribeSandboxViolations,
       appOwnedSandboxHomeRoot,
       ensureSandboxPrivateRoot,
       useAppOwnedSandboxTempRoot,
       closeAllEgressConnections,
-    } = await import("../../permissions/asrt-sandbox.js");
+    } = await import("../../permissions/os-sandbox.js");
     const {
       setActiveSandboxCapability,
       setShellSandboxRequestedAtBoot,
@@ -248,7 +248,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         const { started, failed } = windowsRoute;
         const extensionMxc = extensionPending && !failed && started !== "none" ? { state: "checking" } as const : windowsExtensionMxc;
         const substrate = windowsSubstrateFor({ ...windowsInputs, mxc, ...(extensionMxc !== undefined ? { extensionMxc } : {}) }, started);
-        if (failed) return windowsSubstrateWithoutAsrt(substrate);
+        if (failed) return windowsSubstrateWithoutSandbox(substrate);
         return substrate.shells === "mxc" && windowsShellEgress !== undefined
           ? { ...substrate, shellEgressProtocolCoverage: windowsShellEgress.coverage } : substrate;
       };
@@ -434,7 +434,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               import("../../permissions/egress-logging.js"),
             ]);
             unsubscribeDenyMonitor = await startEgressDenyMonitor({
-              subscribe: subscribeAsrtViolations,
+              subscribe: subscribeSandboxViolations,
               emit: emitSandboxAudit,
               capability: detectSandboxCapability,
             });
@@ -465,7 +465,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             });
             return upstream.router;
           })();
-          const initialized = await initializeAsrtSandbox({
+          const initialized = await initializeOsSandbox({
             allowedDomains: [],
             strictAllowlist: false,
             upstreamRouter,
@@ -474,8 +474,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             ...(windowsStart === "proxy-only" ? { windows: { externalConfinement: true } } : {}),
           }, egressAskCallback, false, startupSignal);
           if (startupSignal?.aborted && (process.platform === "darwin" || process.platform === "linux")) {
-            const { releaseAsrtSandboxForExit } = await import("../../permissions/asrt-sandbox.js");
-            await releaseAsrtSandboxForExit();
+            const { releaseSandboxForExit } = await import("../../permissions/os-sandbox.js");
+            await releaseSandboxForExit();
           }
           startupSignal?.throwIfAborted();
           if ((process.platform === "darwin" || process.platform === "linux") && !initialized.isCurrent()) {
@@ -487,7 +487,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             setActiveSandboxCapability(posixContainerOnlyCapability(process.platform));
           } else {
             setActiveSandboxCapability({
-              kind: "asrt",
+              kind: "os-sandbox",
               confidence: "verified",
               platform: process.platform,
               reason: "Windows wrap runtime initialized",
@@ -511,7 +511,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           log.info(
             posix
               ? "boot: OS sandbox session initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)"
-              : "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
+              : "boot: OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
             process.platform,
             process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : posix ? "container relay" : "wrap runtime",
             workerAllowlists.modelEndpointHosts.length,
@@ -674,7 +674,7 @@ async function recordLinuxHolderSupport(startupSignal?: AbortSignal): Promise<vo
 /** Sweep both private roots while retaining this process's directories; report failed roots and leave the read-deny floor intact. */
 export async function sweepSandboxPrivateRoots(): Promise<void> {
   const { appOwnedSandboxHomeRoot, appOwnedSandboxTempRoot, sandboxTempPrincipalDirsInUse } =
-    await import("../../permissions/asrt-sandbox.js");
+    await import("../../permissions/os-sandbox.js");
   const { sandboxProcessHomesInUse } = await import("../../permissions/sandbox-process-home.js");
   const roots = [
     [appOwnedSandboxTempRoot(), sandboxTempPrincipalDirsInUse()],

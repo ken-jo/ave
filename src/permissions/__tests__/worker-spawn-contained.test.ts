@@ -69,12 +69,12 @@ const accountRoute = {
   spawnConfinedChild: vi.fn(() => { throw new Error("account launcher reached"); }),
 };
 vi.mock("../confined-child.js", () => ({ spawnConfinedChild: () => accountRoute.spawnConfinedChild(), assertMxcDescendantOutsideParent: () => {} }));
-vi.mock("../asrt-sandbox.js", async (importOriginal) => ({
+vi.mock("../os-sandbox.js", async (importOriginal) => ({
   // Under a selected container plan the legacy guard refuses; the route may not consult it.
   assertExtensionStartAllowed: () => { if (selected) throw new Error("legacy guard consulted"); },
-  cleanupAsrtSandboxAfterCommand: async () => {},
+  cleanupSandboxAfterCommand: async () => {},
   grantWindowsWorkerFilesystemAccess: () => accountRoute.grantWindowsWorkerFilesystemAccess(),
-  pluginGrantPathsBeyondOwnRoots: (await importOriginal<typeof import("../asrt-sandbox.js")>()).pluginGrantPathsBeyondOwnRoots,
+  pluginGrantPathsBeyondOwnRoots: (await importOriginal<typeof import("../os-sandbox.js")>()).pluginGrantPathsBeyondOwnRoots,
 }));
 const marks = { mark: vi.fn(), unmark: vi.fn() };
 vi.mock("../sandbox-capability.js", () => ({
@@ -173,7 +173,8 @@ describe("contained plugin worker", () => {
     const start = (read: string) => spawnWorker({ ...spec("D:\\work\\a"), allowReadPaths: [read], control: "output-only-v1" });
     const other = join(pluginsRoot, "other-plugin");
     for (const read of [`\\\\?\\${other}`, `\\\\.\\${other}`, `//?/${other}`, `\\\\?\\${dirname(pluginsRoot)}`, `\\\\.\\${pluginsRoot.slice(0, 2)}`, `\\??\\${other}`,
-      `${pluginsRoot}.`, `${pluginsRoot} `, join(`${pluginsRoot}.`, "other-plugin"), join(dirname(pluginsRoot), "PLUGIN~1"), `${other}.`]) {
+      `${pluginsRoot}.`, `${pluginsRoot} `, join(`${pluginsRoot}.`, "other-plugin"), join(dirname(pluginsRoot), "PLUGIN~1"), `${other}.`,
+      `${pluginsRoot}::$INDEX_ALLOCATION\\other-plugin`]) {
       await expect(start(read), read).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
     }
     await start(`\\\\?\\${join(pluginsRoot, "example-plugin", "dist")}`);

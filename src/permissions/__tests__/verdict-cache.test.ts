@@ -187,7 +187,7 @@ describe("computeInvalidationKey", () => {
         pluginId: "local-indexer",
         workerId: "embed",
         wrapped: true,
-        capability: { kind: "asrt", confidence: "verified", platform: "darwin" },
+        capability: { kind: "os-sandbox", confidence: "verified", platform: "darwin" },
       },
     });
     const unwrapped = computeInvalidationKey({

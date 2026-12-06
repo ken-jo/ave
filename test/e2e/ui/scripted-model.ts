@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 export type ScriptedStep =
   | { tool: string; args: Record<string, unknown> }
   | { text: string }
-  | { error: { status: number; code: string; message: string } };
+  | { error: { status: number; code: string; message: string; metadata?: Record<string, string> } };
 
 export interface ScriptedModel {
   model: string;
@@ -44,9 +44,10 @@ export async function startScriptedModel(steps: readonly (ScriptedStep | Promise
     if (body.tools?.length && results.length > toolResults.length) toolResults.splice(0, toolResults.length, ...results);
     const step: ScriptedStep = !body.tools?.length ? { text: "ok" } : await (steps[results.length] ?? { text: "Done." });
     if ("error" in step) {
-      const { status, code, message } = step.error;
+      const { status, code, message, metadata } = step.error;
       response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: { code, message } }));
+      // `metadata` carries a gateway's upstream detail, as OpenRouter sends it.
+      response.end(JSON.stringify({ error: { code, message, ...(metadata ? { metadata } : {}) } }));
       return;
     }
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });

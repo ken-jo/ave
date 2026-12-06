@@ -64,7 +64,7 @@ import {
   assertManagedChildProcessAdmissionOpen,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
-import { assertExtensionStartAllowed } from "../permissions/asrt-sandbox.js";
+import { assertExtensionStartAllowed } from "../permissions/os-sandbox.js";
 import { mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,

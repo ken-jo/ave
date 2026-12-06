@@ -45,7 +45,7 @@ export function classifyApprovalRuleVerdict(input: {
   sandboxCapability?: SandboxCapability;
 }): { ctx: ToolInvocationContext; verdict: ReturnType<RuleBasedRiskClassifier["classify"]>; basis: ApprovalRuleBasis } {
   // Substrate-aware (NOT process-global): a plugin/MCP or in-process builtin call resolves to a "none" capability so the audit + any sandbox-sensitive rule reflect that
-  // this call's effects are NOT ASRT-isolated; except a genuinely ASRT-wrapped external MCP worker (keyed on id) or host-spawned plugin worker (keyed on pluginId + workerId).
+  // this call's effects are NOT sandbox-isolated; except a genuinely sandbox-wrapped external MCP worker (keyed on id) or host-spawned plugin worker (keyed on pluginId + workerId).
   const sandboxCapability = input.sandboxCapability ?? resolveReviewerSandboxCapability(
     input.source,
     input.toolName,
@@ -159,7 +159,7 @@ export async function tryUserApprovalMemorySkip(
   });
 
   // Verdict escalation guard. Re-run the deterministic rule classifier on the CURRENT args; if it now ranks higher than the stored verdict, the invocation became more dangerous since approval; re-prompt. Substrate-aware (NOT process-global): a plugin/MCP or in-process
-  // builtin call resolves to a "none" capability so the audit + any sandbox-sensitive rule reflect that this call's effects are NOT ASRT-isolated; except a genuinely ASRT-wrapped external MCP worker (keyed on id) or host-spawned plugin worker (keyed on pluginId + workerId).
+  // builtin call resolves to a "none" capability so the audit + any sandbox-sensitive rule reflect that this call's effects are NOT sandbox-isolated; except a genuinely sandbox-wrapped external MCP worker (keyed on id) or host-spawned plugin worker (keyed on pluginId + workerId).
   const { ctx, verdict: ruleVerdict } = classifyApprovalRuleVerdict({
     toolName, source, category, pathFields, finalInput, executionCwd, allowedDirectories,
     sensitivePathsAdjacent, context, sandboxAttestation, mcpServerId, workerId, pluginId, hostShellExecutionPlan, approvalCacheKey,

@@ -44,7 +44,7 @@ import { terminateChildBestEffort } from "./child-termination.js";
 import {
   assertExtensionStartAllowed,
   pluginGrantPathsBeyondOwnRoots,
-} from "./asrt-sandbox.js";
+} from "./os-sandbox.js";
 import { extensionStartIdentity, workerStartKey, type ExtensionStartAuthority } from "./extension-start-consent.js";
 import { platformHost } from "../main/platform-host.js";
 import {
@@ -515,7 +515,7 @@ async function openHandle(
       else exitListeners.push(listener);
     },
     stop(): void {
-      // Keep ASRT/HOME ownership until definitive child termination. A TERM-ignoring worker is escalated without releasing its confinement.
+      // Keep the sandbox runtime/HOME ownership until definitive child termination. A TERM-ignoring worker is escalated without releasing its confinement.
       stopOnce();
     },
   };

@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadPolicy, getAdminPolicyPath } from "../policy-store.js";
-import { buildSandboxConfig } from "../asrt-sandbox.js";
+import { buildSandboxConfig } from "../os-sandbox.js";
 import { resetWatchedRows, watchedProtectedRows } from "../windows-watched-rows.js";
 import { FilePolicySource, loadMarketplacePolicy } from "../../marketplace/sources/policy.js";
 import { readPolicyServiceBase } from "../../marketplace/service/client.js";

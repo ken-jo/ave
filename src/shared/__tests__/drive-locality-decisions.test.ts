@@ -7,7 +7,7 @@ import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-l
 import { configureHostResources } from "../../main/host-resources.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { revokeWorkspaceRoot } from "../../engine/turn/session.js";
-import { buildSandboxConfig } from "../../permissions/asrt-sandbox.js";
+import { buildSandboxConfig } from "../../permissions/os-sandbox.js";
 import { LlmRiskClassifier, RuleBasedRiskClassifier, type LlmReviewerProvider } from "../../permissions/reviewer/risk-classifier.js";
 import { derivePluginChildEnvelope } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createPathCanonicalizer, createSensitivePathCheck } from "../../permissions/sensitive-paths.js";

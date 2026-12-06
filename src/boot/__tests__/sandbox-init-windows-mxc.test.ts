@@ -82,14 +82,14 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
 
 vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxcReleaseGateRecord: h.loadRecord }));
 
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { mkdirSync } = await import("node:fs");
   const roots = join(tmpdir(), SANDBOX_ROOT_NAME);
   return {
     appOwnedSandboxTempRoot: () => join(roots, "tmp"),
-    isAsrtSandboxActive: h.runtimeActive,
+    isOsSandboxActive: h.runtimeActive,
     isWindowsBackgroundConfinementRuntimeActive: h.runtimeActive,
     isOfflineProcessConfinementActive: h.offlineConfinement,
     getWindowsConfinementRoute: () => [h.runtimeActive(), h.offlineConfinement()],
@@ -101,11 +101,11 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       return root;
     },
     useAppOwnedSandboxTempRoot: () => "/tmp/ave-test-sandbox-tmp",
-    initializeAsrtSandbox: h.initialize,
-    subscribeAsrtViolations: async () => () => {},
-    checkAsrtDependencies: h.checkDeps,
-    isAsrtLinuxRuntimeProbeError: () => false,
-    isAsrtMacRuntimeProbeError: () => false,
+    initializeOsSandbox: h.initialize,
+    subscribeSandboxViolations: async () => () => {},
+    checkSandboxDependencies: h.checkDeps,
+    isLinuxSandboxRuntimeProbeError: () => false,
+    isMacSandboxRuntimeProbeError: () => false,
     closeAllEgressConnections: () => 0,
     getWindowsProfileReadDenyWarnings: () => [],
   };
@@ -198,7 +198,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
 });
 
-// The mocked asrt-sandbox above makes this file's private sandbox roots here; the file owns removing them.
+// The mocked os-sandbox above makes this file's private sandbox roots here; the file owns removing them.
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {
@@ -889,7 +889,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     if (shells) {
       await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none", shellEgressIdentity: "kernel-channel" }));
       expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
-      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" });
+      expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
       expect(detectShellSandboxCapability().confines).toEqual({ filesystem: false, process: false, network: false });
       expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
     } else {
@@ -942,7 +942,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     })).toMatchObject({ outcome: "ask" });
   });
 
-  it("never aborts on Windows: an explicit extension request without srt-win still gets contained shells and a loud warning", async () => {
+  it("never aborts on Windows: an explicit extension request without an extension backend still gets contained shells and a loud warning", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
 
@@ -997,7 +997,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(requiresUnsandboxedShellAsk(getHostShellExecutionPlan("host"))).toBe(true);
     });
 
-  // The boundary pin wraps a helper failure as an unlisted boundary with the marked error as its cause (asrt-sandbox.ts pinBoundaryFacts).
+  // The boundary pin wraps a helper failure as an unlisted boundary with the marked error as its cause (os-sandbox.ts pinBoundaryFacts).
   it.each([
     ["timeout", windowsPathKindHelperUnavailable("Windows path facts helper did not answer within 15000 ms", "ETIMEDOUT")],
     ["launch failure", windowsPathKindHelperUnavailable("Windows path facts helper could not start (ENOENT)", "ENOENT")],
@@ -1042,7 +1042,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     await initSandboxGate(harness.context(true, true));
 
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
-    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc" }));
+    await vi.waitFor(() => expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc" }));
   });
 
   it("keeps the ordinary sandbox-off plan when a worker-only boot fails for another reason", async () => {
@@ -1117,7 +1117,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     }
   });
 
-  it("records the withdrawn substrate when ASRT fails to initialize", async () => {
+  it("records the withdrawn substrate when the sandbox runtime fails to initialize", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);
     h.initialize.mockRejectedValue(new Error("proxy failed to bind"));
 
@@ -1156,7 +1156,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     finishProbe({ state: "available", windowsBuild: "10.0.26300.9711" });
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" }, shells: "mxc" }));
     expect(detectSandboxCapability().reason).toContain("agent shell commands run in containers");
-    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "asrt", substrate: "mxc", requiresExplicitUserApproval: false });
+    expect(getHostShellExecutionPlan()).toMatchObject({ mode: "os-sandbox", substrate: "mxc", requiresExplicitUserApproval: false });
   });
 
   it("reports a status change once the start probe settles, with the settled plan already readable", async () => {
@@ -1175,7 +1175,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     });
     finishProbe({ state: "available", windowsBuild: "10.0.26300.9711" });
 
-    await vi.waitFor(() => expect(observed).toContainEqual({ mxc: "available", mode: "asrt" }));
+    await vi.waitFor(() => expect(observed).toContainEqual({ mxc: "available", mode: "os-sandbox" }));
     expect(observed.every((entry) => entry.mxc === "available")).toBe(true);
   });
 
@@ -1272,7 +1272,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       causes: [],
     });
     expect(detectSandboxCapability()).toMatchObject({
-      kind: "asrt",
+      kind: "os-sandbox",
       reason: expect.stringContaining("containers unavailable; agent shell commands require host approval"),
       confines: { filesystem: false, process: false, network: false },
     });
@@ -1518,7 +1518,7 @@ describe("release-gate record at boot", () => {
 
 describe("boot messages follow the effective plan", () => {
   const record = { ok: true, evidence: RELEASE_EVIDENCE };
-  const initLabel = () => h.logger.info.mock.calls.find(call => String(call[0]).includes("ASRT OS tool sandbox initialized"))?.[2];
+  const initLabel = () => h.logger.info.mock.calls.find(call => String(call[0]).includes("OS tool sandbox initialized"))?.[2];
   it.each([[false, "proxy only"], [true, "proxy only, shells in MXC"]] as const)(
     "names the proxy-only backend by the shells it serves (shells: %s)", async (shells, label) => {
       h.loadRecord.mockReturnValue(record);

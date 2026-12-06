@@ -177,7 +177,6 @@ export interface ChatGroupEnvironment {
   freshProjectByGroup: ReadonlyMap<string, NonNullable<React.ComponentProps<typeof ChatView>["activeProject"]>>;
   workspaceProjects: React.ComponentProps<typeof ChatView>["workspaceProjects"];
   onNewChatForProject: React.ComponentProps<typeof ChatView>["onNewChatForProject"];
-  onRefreshProjects: React.ComponentProps<typeof ChatView>["onRefreshProjects"];
   onProjectError: React.ComponentProps<typeof ChatView>["onProjectError"];
 }
 
@@ -1171,7 +1170,6 @@ export function ChatGroupSession({
         activeProject={conversationProject}
         workspaceProjects={env.workspaceProjects}
         onNewChatForProject={env.onNewChatForProject}
-        onRefreshProjects={env.onRefreshProjects}
         onProjectError={env.onProjectError}
         appDraftSuggestion={pendingAppDraft ? {
           appName: env.plugins.find((plugin) => plugin.pluginId === pendingAppDraft.appSource.slice(4))?.label

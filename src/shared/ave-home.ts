@@ -608,6 +608,8 @@ export interface WindowsDirectoryDacl {
   /** Home entry only: the per-boot workspace inheritance check ("rewritten" to what the protected root passes down, "clean",
    * "absent", "left" for a link, protected DACL or foreign owner, "unavailable" when it could not be opened or read). */
   workspaceState?: string;
+  /** Home entry only, after a root repair: "rewritten left unfinished" from re-inheriting the home's descendants. */
+  inheritance?: string;
   /** Home entry only: the workspace's own entries, read after protection; absent when there is no workspace directory. */
   workspaceRules?: WindowsAccessRule[];
   /** Home entry only: the workspace is a link or junction, so its entries are not the workspace's. */
@@ -696,6 +698,20 @@ function readFailureCategory(error: unknown): "helper-unavailable" | "read-back-
   return isWindowsPathKindHelperUnavailable(error) ? "helper-unavailable" : "read-back-failed";
 }
 
+/** How long a root repair's re-inheritance walk may run inside the protection request's budget; the review repairs the rest. */
+const WINDOWS_HOME_INHERITANCE_BUDGET_MS = 8_000;
+
+/** The boot diagnostics for a root repair's re-inheritance result ("rewritten left unfinished"). */
+export function homeInheritanceDiagnostics(result: string | undefined): string[] {
+  if (result === undefined) return [];
+  const [rewritten = 0, left = 0, unfinished = 0] = result.split(" ").map(Number);
+  const diagnostics: string[] = [];
+  if (rewritten > 0) diagnostics.push(`Ave folder entries re-inherited from the protected root: ${rewritten}`);
+  if (left > 0) diagnostics.push(`Ave folder entries that could not be re-inherited from the protected root: ${left}`);
+  if (unfinished > 0) diagnostics.push("Re-inheriting the Ave folder from the protected root stopped at its time budget");
+  return diagnostics;
+}
+
 export function windowsDirectoryProtectionRequest(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false) {
   const script = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
     $request = ConvertFrom-Json $env:AVE_DACL_REQUEST;
@@ -708,6 +724,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     $refused = $false;
     $homeHandle = $null;
     $workspaceState = 'skipped';
+    $inheritance = $null;
     try {
       $results = @(foreach ($path in $request.paths) {
         if ($refused) { @{ path = $path; error = 'An enclosing directory was refused' }; continue }
@@ -727,6 +744,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
             }
             $handle = $homeHandle;
             if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }
+            if (-not $refused -and $repaired -ge 0) { $inheritance = [HomeDirectoryDacl]::ReinheritHome($handle, $identity.User, $request.inheritanceBudgetMs) }
           } else {
             if (-not [HomeDirectoryDacl]::ParentMatches($homeHandle, $path, $identity.User)) { throw 'Directory is outside the pinned home' }
             $leaf = [System.IO.Path]::GetFileName($path);
@@ -746,6 +764,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
             if ($removed -ge 0) { $result.removedRootAces = $removed }
           }
           if ($handle -eq $homeHandle) { $result.workspaceState = $workspaceState }
+          if ($handle -eq $homeHandle -and $null -ne $inheritance) { $result.inheritance = $inheritance }
           if ($null -ne $homeHandle -and $handle -ne $homeHandle) { $result.cleanupWarnings = @([HomeDirectoryDacl]::CleanupWarnings.ToArray()) }
           $result
         } catch {
@@ -768,7 +787,8 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(bootstrap, "utf16le").toString("base64"),
   // A one-shot process cannot separate cold startup from its directory operation.
   ], options: { input: script, encoding: "utf-8" as const, windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs, env: windowsPowerShellEnv({ ...process.env,
-    AVE_DACL_REQUEST: JSON.stringify({ paths, claimableRuntimeRoot, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS, repairRoot }) }) } };
+    AVE_DACL_REQUEST: JSON.stringify({ paths, claimableRuntimeRoot, readOnlyRights: WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS, repairRoot,
+    inheritanceBudgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS }) }) } };
 }
 
 function protectWindowsDirectories(paths: readonly string[], claimableRuntimeRoot?: string, repairRoot = false): WindowsDirectoryDacl[] {
@@ -818,6 +838,30 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
     input: script, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ anchor, segments }) }),
   }));
+}
+
+/**
+ * The content review's permission repair for one item below a RootSafe home (the boundary's RepairAccess): explicit foreign allows
+ * and allows the parent no longer passes down leave each directory on the way, the item and its tree. Links are never followed.
+ */
+export function repairWindowsItemAccess(anchor: string, segments: readonly string[]): { rewritten: number; left: number; unfinished: boolean } {
+  if (process.platform !== "win32") throw new Error("Windows permission repair runs on Windows only");
+  const script = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);
+    $request=ConvertFrom-Json $env:AVE_DACL_REQUEST;
+    Add-Type -TypeDefinition @'
+${WINDOWS_HOME_BOUNDARY_SOURCE}
+'@;
+    $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent();
+    $elevated=([System.Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator);
+    [HomeDirectoryDacl]::RepairAccess($request.anchor,[string[]]$request.segments,$identity.User,$elevated,$request.budgetMs);`;
+  const output = runWindowsNative(() => execFileSync(win32SystemBinary("WindowsPowerShell/v1.0/powershell"), ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from("$s=[Console]::In.ReadToEnd(); & ([ScriptBlock]::Create($s))", "utf16le").toString("base64")], {
+    input: script, encoding: "utf-8", windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+    env: windowsPowerShellEnv({ ...process.env, AVE_DACL_REQUEST: JSON.stringify({ anchor, segments, budgetMs: WINDOWS_HOME_INHERITANCE_BUDGET_MS }) }),
+  }));
+  const [rewritten = Number.NaN, left = Number.NaN, unfinished = Number.NaN] = String(output).trim().split(" ").map(Number);
+  if (![rewritten, left, unfinished].every((value) => Number.isInteger(value))) throw new Error("Permission repair returned an invalid result");
+  return { rewritten, left, unfinished: unfinished === 1 };
 }
 
 export function acknowledgeHomeBoundaryRepair(home: string, path: string): void {
@@ -1107,7 +1151,7 @@ export function ensureAveHomePrivate(
       if (descriptor.ownerSid !== sid && !(descriptor.elevated === true && descriptor.ownerSid === "S-1-5-32-544")) {
         return { enforcement: "none", home, failedPath: path, category: "invalid-owner-grant", reason: "Directory is owned by another account" };
       }
-      // Deny entries never grant access: neither an extra principal nor a `/remove` target (srt-win's sandbox deny on the root).
+      // Deny entries never grant access: neither an extra principal nor a `/remove` target (a sandbox deny on the root).
       const rules = windowsGrantingRules(descriptor.rules);
       const extraPrincipals = collectForeignHomePrincipals(rules, sid).filter((principal) =>
         path !== home || rules.some((rule) => rule.sid === principal.sid && !isWindowsHomeRootForeignTraversal(rule)));
@@ -1133,6 +1177,7 @@ export function ensureAveHomePrivate(
     const homeEntry = descriptors.find((entry) => entry.path === home);
     if (homeEntry?.workspaceState === "rewritten") diagnostics.push('Directory "workspace" re-inherited from the protected root');
     if (homeEntry?.workspaceState === "unavailable") diagnostics.push('Directory "workspace" could not be opened to check its inheritance');
+    diagnostics.push(...homeInheritanceDiagnostics(homeEntry?.inheritance));
     if (homeEntry?.workspaceLink) diagnostics.push('Directory "workspace" is a link or junction; its entries were not checked');
     const workspaceRules = homeEntry?.workspaceRules ?? [];
     const workspaceWriters = workspaceRules.filter((rule) => isWindowsWorkspaceForeignWriter(rule, sid));

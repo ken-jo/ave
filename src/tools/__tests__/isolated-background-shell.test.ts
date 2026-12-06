@@ -42,7 +42,7 @@ function fixture(release?: () => void, changedAtRelease?: "grant" | "environment
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "linux") throw new Error("Expected POSIX shell platform");
   setShellSandboxRequestedAtBoot(true);
-  setActiveSandboxCapability({ kind: "asrt", platform, confidence: "verified", reason: "test container",
+  setActiveSandboxCapability({ kind: "os-sandbox", platform, confidence: "verified", reason: "test container",
     confines: { filesystem: true, process: true, network: true } });
   setContainerShellSubstrate(platform, { state: "available" });
   const routes = new ConversationShellRouteStore();

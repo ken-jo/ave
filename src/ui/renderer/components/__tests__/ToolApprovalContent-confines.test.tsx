@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-/** PR2 finding b; ToolApprovalContent confines honesty. The always-visible security-isolation summary must reflect per-dimension confines. Before the fix, the confines-BLIND `isWeakSandbox` printed a blanket "OS 격리 활성" for ANY verified non-none ASRT; so a write/shell tool on Windows (partial srt-win, process not confined)
+/** PR2 finding b; ToolApprovalContent confines honesty. The always-visible security-isolation summary must reflect per-dimension confines. Before the fix, the confines-BLIND `isWeakSandbox` printed a blanket "OS 격리 활성" for ANY verified non-none the sandbox runtime; so a write/shell tool on Windows (partial sandbox, process not confined)
  * wrongly read as fully isolated. Now a non-full confinement renders the partial-isolation qualifier with the per-dimension breakdown. Display-only; the relaxation control (sandboxRelaxesCategory) is untouched. Locale is pinned to Korean for renderer tests (vitest-ambient-intl.ts), so the assertions match the Korean catalog. */
 import "../../../../../test/renderer/setup.js";
 import { render, screen } from "@testing-library/react";
@@ -68,7 +68,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
         const commandRoute = { kind: "contained", backend } as const;
         const executionPlan = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
           platform, requestedSandbox: true,
-          activeCapability: { kind: "asrt", confidence: "verified", platform, reason: "fixture",
+          activeCapability: { kind: "os-sandbox", confidence: "verified", platform, reason: "fixture",
             confines: { filesystem: true, process: true, network: true } },
         }));
         const { container, summary } = renderSandboxSummary({ ...makeRequest(undefined), ...variant.request, executionPlan, commandRoute });
@@ -99,7 +99,7 @@ describe("ToolApprovalContent sandbox confines label", () => {
   ] as const)("shows the same card and block route for %j", (options, expected) => {
     const projection = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       platform: "darwin", requestedSandbox: true,
-      activeCapability: { platform: "darwin", kind: "asrt", confidence: "verified", reason: "fixture",
+      activeCapability: { platform: "darwin", kind: "os-sandbox", confidence: "verified", reason: "fixture",
         confines: { filesystem: true, process: true, network: true } },
       ...options,
     }));
@@ -142,13 +142,13 @@ describe("ToolApprovalContent sandbox confines label", () => {
   });
 
 
-  it("shows the partial breakdown for a win32 partial ASRT (process not confined)", () => {
+  it("shows the partial breakdown for a win32 partial the sandbox runtime (process not confined)", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "win32",
-        reason: "srt-win fs+network partial",
+        reason: "sandbox fs+network partial",
         confines: { filesystem: true, process: false, network: true },
       }),
     );
@@ -162,10 +162,10 @@ describe("ToolApprovalContent sandbox confines label", () => {
     expect(summary?.textContent).not.toContain("OS 격리 활성");
   });
 
-  it("shows full-isolation active for a mac/linux full-confine ASRT", () => {
+  it("shows full-isolation active for a mac/linux full-confine the sandbox runtime", () => {
     const { summary } = renderSandboxSummary(
       makeRequest({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "darwin",
         reason: "Seatbelt full",
@@ -187,9 +187,18 @@ describe("ToolApprovalContent sandbox confines label", () => {
     );
     expect(summary?.textContent).toContain("OS 격리 없음");
   });
+  it.each(["read_file", "list_files", "grep_files"])("a built-in %s card carries no OS isolation row; a write card keeps it", (toolName) => {
+    const inProcess = { kind: "none", confidence: "verified", platform: "win32", reason: "in-process builtin tool" } as const;
+    const read = renderSandboxSummary({ ...makeRequest(inProcess), toolName, toolCategory: "read", args: { path: "D:\\work\\README.md" } });
+    expect(read.summary).toBeNull();
+    expect(screen.getByTestId("approval-decision-bar")).toBeInTheDocument();
+    read.container.remove();
+    const write = renderSandboxSummary({ ...makeRequest(inProcess), toolName: "write_file", toolCategory: "write", args: { path: "D:\\work\\a.txt", content: "x" } });
+    expect(write.summary?.textContent).toContain("OS 격리 없음");
+  });
   it("uses the safe host execution plan instead of a contradictory process capability", () => {
     const request = makeRequest({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "win32",
       reason: "process-wide capability must not override the sealed shell plan",
@@ -263,10 +272,10 @@ describe("ToolApprovalContent sandbox confines label", () => {
     expect(summary?.textContent).not.toContain("HOST-ONLY-requested-unavailable-reason");
   });
   it("falls back to full-active label when confines is absent (legacy)", () => {
-    // A verified non-none ASRT with no declared confines keeps the old all-or-nothing label; preserving existing fixtures.
+    // A verified non-none the sandbox runtime with no declared confines keeps the old all-or-nothing label; preserving existing fixtures.
     const { summary } = renderSandboxSummary(
       makeRequest({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
         reason: "legacy",

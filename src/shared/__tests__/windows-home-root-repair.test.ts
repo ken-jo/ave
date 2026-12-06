@@ -49,7 +49,7 @@ describe("isWindowsWorkspaceForeignWriter", () => {
   });
 });
 
-// srt-win's per-session file deny stamps `(D;OICI;FILE_DELETE_CHILD;;;<srt-sandbox>)` on the home root (the parent of every denied
+// A sandbox's per-session file deny stamps `(D;OICI;FILE_DELETE_CHILD;;;<srt-sandbox>)` on the home root (the parent of every denied
 // home path) and `(D;OICI;<mask>;;;<srt-sandbox>)` on the denied paths themselves, config/ among them. A deny never grants, so it
 // cannot make a location writable or readable by anyone else: the shape checks evaluate the allow entries alone.
 describe("deny entries in the root and owner-only shapes", () => {
@@ -57,7 +57,7 @@ describe("deny entries in the root and owner-only shapes", () => {
   const OWNER_ONLY = ace(USER, 0x3);
   const SRT_PARENT_DENY = ace(SANDBOX, 0x3, 1, 0x40);
   const ownerRules = (aces: ReturnType<typeof ace>[]) => windowsOwnerRules(root(aces, { protected: true }).dacl!);
-  it("keeps a root with srt-win's object and container inherit DELETE_CHILD deny safe", () => {
+  it("keeps a root with a sandbox's object and container inherit DELETE_CHILD deny safe", () => {
     expect(isWindowsHomeRootSafe(root([SRT_PARENT_DENY, OWNER_ONLY], { protected: true }))).toBe(true);
   });
   it("keeps a root with any foreign deny, inheritable or not, safe", () => {

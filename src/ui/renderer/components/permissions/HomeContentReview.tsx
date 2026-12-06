@@ -13,9 +13,13 @@ const REASON_KEYS: Record<AveHomeTrustReason, string> = {
   unreadable: "permissionsTab.homeTrustReasonUnreadable",
   "foreign-owner": "permissionsTab.homeTrustReasonForeignOwner",
   "foreign-access": "permissionsTab.homeTrustReasonForeignAccess",
+  "foreign-read": "permissionsTab.homeTrustReasonForeignRead",
   "home-refused": "permissionsTab.homeTrustReasonHomeRefused",
   "home-recovery": "permissionsTab.homeTrustReasonHomeRecovery",
 };
+
+/** Another account's access is the only problem: the file is the user's own, so the row offers a permission repair. */
+const isAccessReason = (reason: AveHomeTrustReason) => reason === "foreign-access" || reason === "foreign-read";
 
 /**
  * The home content review (slice 3): items in the Ave folder that Ave did not write or the user has not approved stay unloaded,
@@ -99,9 +103,19 @@ export function HomeContentReview() {
                       {t("permissionsTab.homeTrustApprove")}
                     </Button>
                   )}
-                  <Button size="sm" variant="outline" data-testid="home-trust-remove" disabled={busy} onClick={() => setRemoving(row)}>
-                    {t("permissionsTab.homeTrustRemove")}
-                  </Button>
+                  {/* An ACL-only row is the user's own file with another account's access on it: repair, never delete. */}
+                  {isAccessReason(row.reason) ? (row.accessRepaired ? (
+                    <p data-testid="home-trust-access-repaired" className="text-micro">{t("permissionsTab.homeTrustAccessRepaired")}</p>
+                  ) : (
+                    <Button size="sm" variant="outline" data-testid="home-trust-repair-access" disabled={busy}
+                      onClick={() => void act(() => window.ave.permission.homeTrustRepairAccess(snapshotId, row.key), false)}>
+                      {t("permissionsTab.homeTrustRepairAccess")}
+                    </Button>
+                  )) : (
+                    <Button size="sm" variant="outline" data-testid="home-trust-remove" disabled={busy} onClick={() => setRemoving(row)}>
+                      {t("permissionsTab.homeTrustRemove")}
+                    </Button>
+                  )}
                 </div>
               </li>
             ))}

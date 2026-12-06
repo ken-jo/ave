@@ -13,7 +13,7 @@ type CommandRoutePlan = Pick<HostShellExecutionPlanAuditProjection,
 /** Describe the route selected by the shell plan. */
 export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
   if (projection.mode === "blocked") return { kind: "not-run", reason: "denied" };
-  if (projection.mode === "asrt") {
+  if (projection.mode === "os-sandbox") {
     const platform = containerPlatform(projection.platform);
     if (platform === undefined) throw new Error("Contained shell platform has no backend.");
     return { kind: "contained", backend: platform.backend };
@@ -84,8 +84,8 @@ export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, optio
           ? [t(options?.sessionOffered === false ? "shellExecution.shellNotContainedOneTime" : "shellExecution.shellNotContainedAsk")] : []),
     ...(plan.fallbackReason === "disabled-for-conversation" ? [t("shellExecution.conversationHostEgress")] : []),
     t("shellExecution.location", { platform: plan.platform }),
-    plan.mode === "asrt" ? t("shellExecution.temporaryHome") : t("shellExecution.hostHome"),
-    plan.mode === "asrt" ? t("shellExecution.isolatedAuthentication") : t("shellExecution.hostAuthentication"),
+    plan.mode === "os-sandbox" ? t("shellExecution.temporaryHome") : t("shellExecution.hostHome"),
+    plan.mode === "os-sandbox" ? t("shellExecution.isolatedAuthentication") : t("shellExecution.hostAuthentication"),
     t("shellExecution.currentUser"),
   ];
 }
@@ -106,7 +106,7 @@ export function shellExecutionEnvironmentPrompt(plan: ShellEnvironmentPlan, inte
     confinement,
     t("shellExecution.defaultRoute"),
     // Windows Bash is planned separately from the container route used by PowerShell.
-    ...(plan.mode === "asrt" && isWindowsContainerShell(plan) ? [t("shellExecution.mxcBashUnavailable")] : []),
+    ...(plan.mode === "os-sandbox" && isWindowsContainerShell(plan) ? [t("shellExecution.mxcBashUnavailable")] : []),
     // A helper-unavailable plan blocks the host route too, so no host request is offered.
     ...(!interactive ? [t("shellExecution.noInteractiveApproval")]
       : hostPlan.fallbackReason === "home-privacy-helper-unavailable" ? []

@@ -98,8 +98,8 @@ vi.mock("../../workload/runtime.js", async (importOriginal) => {
   };
 });
 
-const fullAsrt = {
-  kind: "asrt" as const,
+const fullSandbox = {
+  kind: "os-sandbox" as const,
   confidence: "verified" as const,
   platform: process.platform,
   reason: "test",
@@ -200,10 +200,10 @@ function issuedPlain() {
 }
 
 // Publish the boot canary's shell proof on POSIX hosts that route tool calls through a container.
-function issuedAsrt(executionMode: "default" | "host" = "default") {
+function issuedSandbox(executionMode: "default" | "host" = "default") {
   resetSandbox();
   setShellSandboxRequestedAtBoot(true);
-  setActiveSandboxCapability(fullAsrt);
+  setActiveSandboxCapability(fullSandbox);
   if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
   return getHostShellExecutionPlan(executionMode);
 }
@@ -222,9 +222,9 @@ afterEach(() => {
 });
 
 describe("execution router", () => {
-  it("maps the current ASRT/plain/blocked plans without selecting the unavailable container", () => {
-    const asrt = buildHostShellExecutionPlan({
-      platform: "linux", requestedSandbox: true, activeCapability: fullAsrt,
+  it("maps the current the sandbox runtime/plain/blocked plans without selecting the unavailable container", () => {
+    const osSandbox = buildHostShellExecutionPlan({
+      platform: "linux", requestedSandbox: true, activeCapability: fullSandbox,
     });
     const plain = buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: false, activeCapability: noSandbox,
@@ -232,18 +232,18 @@ describe("execution router", () => {
     const blocked = buildHostShellExecutionPlan({
       platform: "linux", requestedSandbox: true, unconfinedShellDenied: true,
       activeCapability: {
-        ...fullAsrt,
+        ...fullSandbox,
         kind: "fs-only" as const,
         confines: { filesystem: true, process: false, network: false },
       },
     });
 
-    expect(executionRouteForHostShellPlan(asrt)).toBe("workspace-sandbox");
+    expect(executionRouteForHostShellPlan(osSandbox)).toBe("workspace-sandbox");
     expect(executionRouteForHostShellPlan(plain)).toBe("host");
     expect(executionRouteForHostShellPlan(blocked)).toBeNull();
 
-    const contained = issuedAsrt();
-    expect(contained).toMatchObject({ mode: "asrt", substrate: process.platform === "darwin" || process.platform === "linux" ? "mxc" : "asrt" });
+    const contained = issuedSandbox();
+    expect(contained).toMatchObject({ mode: "os-sandbox", substrate: process.platform === "darwin" || process.platform === "linux" ? "mxc" : "os-sandbox" });
     const plan = buildExecutionPlan({ legacyPlan: contained, effect: effect(), capability: capability() });
     expect(plan).toMatchObject({ decision: "selected", route: "workspace-sandbox", fallback: "none" });
     const projection = getExecutionPlanAuditProjection(plan);
@@ -275,7 +275,7 @@ describe("execution router", () => {
       resetSandbox();
       setShellSandboxRequestedAtBoot(true);
       setActiveSandboxCapability({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform: "linux",
         reason: "legacy fixture without declared confinement",
@@ -301,14 +301,14 @@ describe("execution router", () => {
     }
   });
 
-  it("confines a macOS shell only through its proven container, never through ASRT alone", () => {
+  it("confines a macOS shell only through its proven container, never through the sandbox runtime alone", () => {
     // Decision tree, unknown rule U2: confinement requested but not proven for this start asks a present human.
     const platform = process.platform;
     try {
       setProcessPlatform("darwin");
       resetSandbox();
       setShellSandboxRequestedAtBoot(true);
-      setActiveSandboxCapability({ ...fullAsrt, platform: "darwin" });
+      setActiveSandboxCapability({ ...fullSandbox, platform: "darwin" });
       setContainerShellSubstrate("darwin", { state: "unavailable", reason: "shell-start-failed" });
       const unproven = getHostShellExecutionPlan();
       expect(unproven).toMatchObject({ mode: "plain", sandboxed: false, requiresExplicitUserApproval: true, fallbackReason: "active-sandbox-not-shell-contained" });
@@ -318,7 +318,7 @@ describe("execution router", () => {
 
       setContainerShellSubstrate("darwin", { state: "available" });
       const proven = getHostShellExecutionPlan();
-      expect(proven).toMatchObject({ mode: "asrt", sandboxed: true, substrate: "mxc", requiresExplicitUserApproval: false, fallbackReason: "none" });
+      expect(proven).toMatchObject({ mode: "os-sandbox", sandboxed: true, substrate: "mxc", requiresExplicitUserApproval: false, fallbackReason: "none" });
       expect(buildExecutionPlan({ legacyPlan: proven, effect: effect(), capability: capability() }))
         .toMatchObject({ decision: "selected", route: "workspace-sandbox", fallback: "none" });
     } finally {
@@ -342,8 +342,8 @@ describe("execution router", () => {
 
   it("orders workspace confinement before a verified disposable guest and that guest before host", () => {
     const disposableCapability = issuedDisposableCapability();
-    const asrt = buildHostShellExecutionRoute({
-      legacyPlan: issuedAsrt(),
+    const osSandbox = buildHostShellExecutionRoute({
+      legacyPlan: issuedSandbox(),
       toolName: "bash",
       command: "printf ok",
       cwd: "/workspace",
@@ -351,7 +351,7 @@ describe("execution router", () => {
       background: false,
       disposableCapability,
     });
-    expect(asrt.plan).toMatchObject({ decision: "selected", route: "workspace-sandbox" });
+    expect(osSandbox.plan).toMatchObject({ decision: "selected", route: "workspace-sandbox" });
 
     const plain = buildHostShellExecutionRoute({
       legacyPlan: issuedPlain(),
@@ -375,7 +375,7 @@ describe("execution router", () => {
   });
 
   it.each([
-    ["ASRT", () => issuedAsrt()],
+    ["the sandbox runtime", () => issuedSandbox()],
     ["host", () => issuedPlain()],
   ])("selects the workload broker exclusively over the %s route", (_name, legacyPlan) => {
     const brokeredWorkloadCapability = issuedBrokeredWorkloadCapability();
@@ -584,7 +584,7 @@ describe("execution router", () => {
 
   it("keeps explicit-host and analysis-uncertain work inside the strongest reachable guest", () => {
     const disposableCapability = issuedDisposableCapability();
-    for (const legacyPlan of [issuedAsrt("host"), issuedPlain()]) {
+    for (const legacyPlan of [issuedSandbox("host"), issuedPlain()]) {
       const route = buildHostShellExecutionRoute({
         legacyPlan,
         toolName: "bash",
@@ -736,7 +736,7 @@ describe("execution router", () => {
   });
 
   it("preserves an explicit host request as approval-required even when analysis is uncertain", () => {
-    const explicitHost = issuedAsrt("host");
+    const explicitHost = issuedSandbox("host");
     const uncertain = effect({
       unresolvedRequirements: [{
         classification: "analysis-uncertain",
@@ -815,7 +815,7 @@ describe("execution router", () => {
   });
 
   it("binds an issued legacy plan to its capability generation", () => {
-    const legacyPlan = issuedAsrt();
+    const legacyPlan = issuedSandbox();
     const issuedGeneration = getIssuedHostShellExecutionPlanGeneration(legacyPlan);
     expect(issuedGeneration).toBe(getSandboxGeneration());
     const issuedCapability = capability(["workspace-sandbox", "host"]);
@@ -848,7 +848,7 @@ describe("execution router", () => {
   });
 
   it("does not issue a grant for approval, analysis, or blocked decisions", () => {
-    const explicitHost = issuedAsrt("host");
+    const explicitHost = issuedSandbox("host");
     const approvalPlan = buildExecutionPlan({
       legacyPlan: explicitHost,
       effect: effect(),

@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
+import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { Sidebar } from "../Sidebar.js";
 import { CoveredConversationApprovalDock } from "../permissions/ApprovalDock.js";
 import { I18nProvider } from "../../../../i18n/react.js";
@@ -184,6 +185,8 @@ function renderSidebar(
       : <I18nProvider locale={locale} setLocale={() => {}}>{sidebar}</I18nProvider>;
   };
   const result = render(tree(options.locale));
+  // The app shell registers its project list re-query; every add surface refreshes through it.
+  const unregisterRefresh = props.onRefreshProjects ? registerProjectListRefresh(props.onRefreshProjects) : () => {};
 
   return {
     ...result,
@@ -215,6 +218,7 @@ function renderSidebar(
       }
     },
     restore: () => {
+      unregisterRefresh();
       if (previous === undefined) {
         delete (window as unknown as { ave?: unknown }).ave;
       } else {

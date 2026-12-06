@@ -1,11 +1,12 @@
 import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock } from "../llm/types.js";
 import { isContextLengthError } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
-import { classifyProviderError } from "../llm/error-classifier.js";
+import { classifyProviderError, type ClassifiedError } from "../llm/error-classifier.js";
 import {
   extractProviderErrorDiagnostics,
   withProviderErrorClassification,
   type ProviderErrorDiagnostics,
+  type ProviderErrorReason,
 } from "../llm/provider-error-diagnostics.js";
 import { t } from "../../i18n/index.js";
 import { isValidToolUseId } from "../../shared/tool-use-id.js";
@@ -72,6 +73,16 @@ export type StreamCollectResult =
       classification: string;
       providerError: ProviderErrorDiagnostics;
     };
+
+/** Name the provider's own reason when the classified text would hide it (a retry wrapper reads "Provider returned error").
+ * Display only: the classification that drives recovery is unchanged. */
+function withProviderReason(classified: ClassifiedError, reason: ProviderErrorReason | undefined): string {
+  if (!reason) return classified.userMessage;
+  if (classified.category === "rate-limit" || reason.statusCode === 429) {
+    return t("be_errorClassifier.rateLimitWithReason", { reason: reason.message });
+  }
+  return classified.category === "unknown" ? t("be_errorClassifier.unknownError", { raw: reason.message }) : classified.userMessage;
+}
 
 // Recheck the active route beside dispatch to cover independently constructed or stale loops.
 export function collectActiveRuntimeRoundStream(
@@ -234,7 +245,9 @@ export async function collectRoundStream(
                   ? t("be_streamCollector.runtimeUnauthenticated")
                   : subscriptionReleaseMetadataUnavailable
                     ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
-                    : classified.userMessage;
+                    : provider.subscriptionRuntime
+                      ? classified.userMessage
+                      : withProviderReason(classified, event.providerError?.providerReason);
           const providerError = withProviderErrorClassification(
             event.providerError ?? extractProviderErrorDiagnostics(event.error),
             classification,
@@ -270,14 +283,12 @@ export async function collectRoundStream(
     }
     const raw = errorMessage(err);
     const classified = classifyProviderError(raw);
+    const diagnostics = extractProviderErrorDiagnostics(err);
     return {
       kind: "stream_error",
-      userMessage: classified.userMessage,
+      userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),
       classification: classified.category,
-      providerError: withProviderErrorClassification(
-        extractProviderErrorDiagnostics(err),
-        classified.category,
-      ),
+      providerError: withProviderErrorClassification(diagnostics, classified.category),
     };
   }
 

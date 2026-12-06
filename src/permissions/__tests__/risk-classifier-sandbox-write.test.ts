@@ -93,22 +93,22 @@ describe("RuleBasedRiskClassifier — #664 P1 / #885 v6 host-derived sandbox-wri
 
 describe("RuleBasedRiskClassifier — OS-confined no-declared-write-path LOW", () => {
   const rb = new RuleBasedRiskClassifier();
-  const ASRT_FULL = {
-    kind: "asrt",
+  const SANDBOX_FULL = {
+    kind: "os-sandbox",
     confidence: "verified",
     platform: "darwin",
-    reason: "ASRT (Seatbelt) active",
+    reason: "the sandbox runtime (Seatbelt) active",
     confines: { filesystem: true, process: true, network: true },
   } as const;
 
-  it("write + owner root + NO resolvable path + asrt-full substrate → LOW", () => {
+  it("write + owner root + NO resolvable path + os-sandbox-full substrate → LOW", () => {
     const v = rb.classify(
       ctx({
         toolName: "sampleassistant_list_detectors",
         ownerPluginSandboxRoot: SANDBOX_ROOT,
         pathFields: [],
         finalInput: {},
-        sandboxCapability: { ...ASRT_FULL },
+        sandboxCapability: { ...SANDBOX_FULL },
       }),
     );
     expect(v.level).toBe("low");
@@ -170,12 +170,12 @@ describe("RuleBasedRiskClassifier — OS-confined no-declared-write-path LOW", (
     expect(v.reason).toBe("write outside allowed dirs");
   });
 
-  it("declared path OUTSIDE the owner root stays on the lexical rules even under asrt", () => {
+  it("declared path OUTSIDE the owner root stays on the lexical rules even under os-sandbox", () => {
     const v = rb.classify(
       ctx({
         ownerPluginSandboxRoot: SANDBOX_ROOT,
         finalInput: { path: `${TMP}/somewhere-else/x.txt` },
-        sandboxCapability: { ...ASRT_FULL },
+        sandboxCapability: { ...SANDBOX_FULL },
       }),
     );
     // The confined-LOW rule must NOT swallow a resolvable declared path — the path either proves containment lexically or escalates.
@@ -189,7 +189,7 @@ describe("RuleBasedRiskClassifier — OS-confined no-declared-write-path LOW", (
         toolName: "write_file",
         pathFields: [],
         finalInput: {},
-        sandboxCapability: { ...ASRT_FULL },
+        sandboxCapability: { ...SANDBOX_FULL },
       }),
     );
     expect(v.level).toBe("high");

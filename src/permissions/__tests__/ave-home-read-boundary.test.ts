@@ -72,9 +72,9 @@ import {
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyPaths,
   getProtectedReadDenyFloor,
-  isAsrtSandboxActive,
-  resetAsrtSandbox,
-} from "../asrt-sandbox.js";
+  isOsSandboxActive,
+  resetOsSandbox,
+} from "../os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { SENSITIVE_PATH_ENTRIES } from "../sensitive-paths.js";
 import { windowsReadDenyEvidence, windowsReadDenyKey } from "../../shared/windows-read-deny-evidence.js";
@@ -505,7 +505,7 @@ describe("a profile-child Ave home on Windows", () => {
 });
 
 describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macOS container", () => {
-  afterEach(async () => { if (isAsrtSandboxActive()) await resetAsrtSandbox(); });
+  afterEach(async () => { if (isOsSandboxActive()) await resetOsSandbox(); });
 
   it("reads a granted child and nothing else under the root", async (context) => {
     await requireSandboxCases(context);
@@ -528,7 +528,7 @@ describe.runIf(HOST_PLATFORM === "darwin")("the Ave home read boundary in a macO
 });
 
 describe.runIf(HOST_PLATFORM === "darwin" || HOST_PLATFORM === "linux")("the browser download staging folder in a real sandboxed shell", () => {
-  afterEach(async () => { if (isAsrtSandboxActive()) await resetAsrtSandbox(); });
+  afterEach(async () => { if (isOsSandboxActive()) await resetOsSandbox(); });
 
   it("cannot read, list or add to the folder even when the shell asks to read it", async (context) => {
     await requireSandboxCases(context);

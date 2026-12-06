@@ -1,6 +1,6 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { getWindowsConfinementRoute } from "./asrt-sandbox.js";
+import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 

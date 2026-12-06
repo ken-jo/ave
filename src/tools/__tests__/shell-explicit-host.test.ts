@@ -22,7 +22,7 @@ function prepare() {
   const cwd = mkdtempSync(join(tmpdir(), "host-shell-approval-"));
   temporaryDirectories.push(cwd);
   setShellSandboxRequestedAtBoot(true);
-  setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform, reason: "fixture capability", confines: { filesystem: true, process: true, network: true } });
+  setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "fixture capability", confines: { filesystem: true, process: true, network: true } });
   const plan = getHostShellExecutionPlan("host");
   const binding = buildHostShellExecutionPermitBinding({ plan, toolName: "bash", toolUseId: "host-once", rawInput: HOST_INPUT, executionCwd: cwd, extraAllowedDirectories: [] })!;
   const webContents = { send: vi.fn(), isDestroyed: () => false };

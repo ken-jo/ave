@@ -554,13 +554,13 @@ vi.mock("../../permissions/sandbox-capability.js", async original => ({
   setWindowsSandboxSubstrate: vi.fn(),
   getWindowsSandboxSubstrate: vi.fn(() => null),
 }));
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   // Boot sweeps private roots; use an owned temporary home, never the real application home.
   const { join } = await import("node:path");
   const { mkdirSync } = await import("node:fs");
   const roots = join(h.root, "sandbox");
   return {
-    subscribeAsrtViolations: vi.fn(async () => () => {}),
+    subscribeSandboxViolations: vi.fn(async () => () => {}),
     appOwnedSandboxTempRoot: vi.fn(() => join(roots, "tmp")),
     appOwnedSandboxHomeRoot: vi.fn(() => join(roots, "home")),
     sandboxTempPrincipalDirsInUse: () => new Set<string>(),
@@ -568,14 +568,14 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       mkdirSync(root, { recursive: true, mode: 0o700 });
       return root;
     },
-    initializeAsrtSandbox: vi.fn(async () => ({ isCurrent: () => true })),
+    initializeOsSandbox: vi.fn(async () => ({ isCurrent: () => true })),
     useAppOwnedSandboxTempRoot: vi.fn(() => `${h.root}/sandbox-tmp`),
-    checkAsrtDependencies: vi.fn(async () => ({ errors: [], warnings: [] })),
-    isAsrtLinuxRuntimeProbeError: vi.fn(() => false),
-    isAsrtMacRuntimeProbeError: vi.fn(() => false),
+    checkSandboxDependencies: vi.fn(async () => ({ errors: [], warnings: [] })),
+    isLinuxSandboxRuntimeProbeError: vi.fn(() => false),
+    isMacSandboxRuntimeProbeError: vi.fn(() => false),
     closeAllEgressConnections: vi.fn(() => 0),
-    isAsrtSandboxActive: vi.fn(() => false),
-    normalizeUnionForAsrt: vi.fn(() => []),
+    isOsSandboxActive: vi.fn(() => false),
+    normalizeEgressUnion: vi.fn(() => []),
     computeDynamicEndpointHosts: vi.fn(() => []),
   };
 });

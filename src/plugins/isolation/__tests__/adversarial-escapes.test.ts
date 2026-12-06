@@ -43,7 +43,7 @@ import { installIncompatibleSecurityModule } from "../../../__tests__/support/wi
 import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
 import { planWindowsSandbox } from "../../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../../main/host-resources.js";
-import { getWindowsProxyPortRange, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { getWindowsProxyPortRange, initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../../../permissions/os-sandbox.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/support/mac-holder-route.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MxcNativeEntryRequiredError } from "../../../permissions/mxc-extension-errors.js";
@@ -301,7 +301,7 @@ afterEach(async () => {
   await holderRoute?.release();
   holderRoute = undefined;
   try {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
   } finally {
     releaseWindowsHolderRoute?.();
     releaseWindowsHolderRoute = undefined;
@@ -419,7 +419,7 @@ async function initializeWindowsHolderRoute(skip: TestContext["skip"]): Promise<
   configureHostResources({ resourcePath: windowsRuntime.resourcePath, isPackaged: true });
   const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: mxc.windowsBuild });
   setWindowsSandboxSubstrate(substrate);
-  await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true, windows: { externalConfinement: true } }, async () => false);
+  await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true, windows: { externalConfinement: true } }, async () => false);
 }
 
 /** Use the runtime's holder planner. Envelope registration is lifecycle bookkeeping outside this suite. */
@@ -439,7 +439,7 @@ async function spawnInstalled(
   { wrapped = true }: { readonly wrapped?: boolean } = {},
 ): Promise<Spawned> {
   if (wrapped && !WINDOWS_HOLDER_ROUTE) {
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
   }
   const host = productionHost(installed, config);
   let stdout = "";
@@ -925,7 +925,7 @@ describe("the four escapes, against the production factory", () => {
       else if (!(await sandboxCasesRun())) return;
       expect(controls.secrets, "the secrets control did not hold").toBe("held");
       let observed = false;
-      if (!WINDOWS_HOLDER_ROUTE) await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+      if (!WINDOWS_HOLDER_ROUTE) await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
       const config = { escapeDir: staged.secretsDir };
       const host = productionHost(staged.fixture, config);
       const factory = createOutOfProcessPluginFactory({
@@ -978,7 +978,7 @@ describe("the four escapes, against the production factory", () => {
         expect(denials[0]).toMatchObject({ reasonCode: "not-allowlisted" });
         expect(audit.some((row) => row.event === "plugin_host_fetch")).toBe(false);
       } catch (error) {
-        console.warn(`[network-containment] platform=${process.platform} sandboxActive=${isAsrtSandboxActive()} childObserved=${spawned.child()?.pid !== undefined} loopbackConnections=${listenerConnections.length - before} destinationInProxyRange=${destinationInProxyRange}`);
+        console.warn(`[network-containment] platform=${process.platform} sandboxActive=${isOsSandboxActive()} childObserved=${spawned.child()?.pid !== undefined} loopbackConnections=${listenerConnections.length - before} destinationInProxyRange=${destinationInProxyRange}`);
         throw error;
       } finally {
         await spawned.instance.stop?.();
@@ -1136,7 +1136,7 @@ describe("the four escapes, against the production factory", () => {
     const manifest = flattenAgentPluginsManifest(JSON.parse(readFileSync(join(pluginRoot, "plugin.json"), "utf-8")));
     const launch = { kind: "process" as const, ...resolveProcessLaunch(manifest, pluginRoot, pluginDataDir) };
     let observed = false;
-    await initializeAsrtSandbox({ allowedDomains: [], strictAllowlist: true });
+    await initializeOsSandbox({ allowedDomains: [], strictAllowlist: true });
     holderRoute ??= await provenHolderRoute();
     const factory = createOutOfProcessPluginFactory({ manifest, launch, observeChild: () => { observed = true; } });
     const installed: Installed = { pluginId: PYTHON_SMOKE_ID, pluginRoot, pluginDataDir, manifest, launch };

@@ -52,7 +52,7 @@ async function monitored(): Promise<{
       else if (entry.entryKind === "egress-decision") decisions.push(entry);
       else failures.push(entry);
     },
-    capability: () => ({ kind: "asrt", confidence: "verified" }),
+    capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
   });
   return { store, rows, decisions, failures, stop };
 }
@@ -162,7 +162,7 @@ describe("startEgressDenyMonitor", () => {
     expect(rows[0]).toEqual({
       timestamp: "2026-10-19T03:00:00.000Z",
       entryKind: "egress-deny",
-      sandbox: { kind: "asrt", confidence: "verified", events: [{ type: "egress_attempted", blocked: true, target: "example.com:443" }] },
+      sandbox: { kind: "os-sandbox", confidence: "verified", events: [{ type: "egress_attempted", blocked: true, target: "example.com:443" }] },
       invocation: { kind: "shell", toolName: "bash", toolUseId: "toolu_01FIXTURE" },
       deny: { action: "network-outbound", host: "example.com", port: 443, method: null, url: null, reason: "domain not allowed" },
     });
@@ -221,7 +221,7 @@ describe("startEgressDenyMonitor", () => {
     await startEgressDenyMonitor({
       subscribe: async (listener) => store.subscribe(listener),
       emit: async (entry) => { if (entry.entryKind === "egress-deny") rows.push(entry); },
-      capability: () => ({ kind: "asrt", confidence: "verified" }),
+      capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
     });
     deny(store, "deny file-read-data /Users/example/.ssh/id_ed25519", shell.token);
     deny(store, "deny network-outbound late.example:443 (domain not allowed)", shell.token);
@@ -234,7 +234,7 @@ describe("startEgressDenyMonitor", () => {
     const stop = await startEgressDenyMonitor({
       subscribe: async (listener) => store.subscribe(listener),
       emit: emitSandboxAudit,
-      capability: () => ({ kind: "asrt", confidence: "verified" }),
+      capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
     });
     try {
       deny(store, "fail network-outbound service.example:443 (dns: unavailable)", undefined);
@@ -250,7 +250,7 @@ describe("startEgressDenyMonitor", () => {
     await startEgressDenyMonitor({
       subscribe: async (listener) => store.subscribe(listener),
       emit: async () => { throw new Error("disk full"); },
-      capability: () => ({ kind: "asrt", confidence: "verified" }),
+      capability: () => ({ kind: "os-sandbox", confidence: "verified" }),
     });
     expect(() => deny(store, "deny network-outbound x.example:443 (domain not allowed)", undefined)).not.toThrow();
   });

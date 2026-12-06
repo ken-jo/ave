@@ -104,7 +104,7 @@ import { buildHostShellExecutionPermitBinding, holdHostShellSpawnDirectory, mint
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import type { WindowsHoldVerdict } from "../../shared/windows-path-facts.js";
 import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, WATCHED_ROW_VIOLATION } from "../../permissions/windows-watched-rows.js";
-import * as asrtSandbox from "../../permissions/asrt-sandbox.js";
+import * as osSandbox from "../../permissions/os-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import * as sandboxWriteJail from "../../permissions/sandbox-write-jail.js";
 import { endUnattendedStage, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
@@ -129,6 +129,7 @@ import {
 import * as shellResolver from "../../lib/shell-resolver.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import type { ContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import * as powerShellLaunch from "../powershell-launch.js";
@@ -498,9 +499,9 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it.runIf(ORIGINAL_PLATFORM === "win32")("queries each drive once while composing the sensitive write floor", async () => {
     bootMxcShells();
-    const compose = asrtSandbox.getDefaultSensitiveWriteDenyPaths;
+    const compose = osSandbox.getDefaultSensitiveWriteDenyPaths;
     const queriesByPass: string[][] = [];
-    vi.spyOn(asrtSandbox, "getDefaultSensitiveWriteDenyPaths").mockImplementation((...args) => {
+    vi.spyOn(osSandbox, "getDefaultSensitiveWriteDenyPaths").mockImplementation((...args) => {
       const query = vi.spyOn(windowsDriveLocality, "queryDriveIdentity");
       try { return compose(...args); }
       finally {
@@ -774,6 +775,38 @@ describe("builtin shell — Windows MXC containers", () => {
       }
     } finally {
       rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("grants a linked worktree's gitdir and common dir read-only, and nothing writable", async () => {
+    const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-linked-")));
+    try {
+      const main = join(base, "main");
+      const worktree = join(base, "linked");
+      mkdirSync(main);
+      writeFileSync(join(base, "empty.gitconfig"), "");
+      const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
+        GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(base, "empty.gitconfig") };
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], { cwd: main, stdio: "ignore", env });
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "init");
+      git("worktree", "add", "-q", "--detach", worktree, "HEAD");
+      const common = realpathSync(join(main, ".git"));
+      const gitdir = realpathSync(join(common, "worktrees", "linked"));
+      bootMxcShells();
+      const result = await executePowerShell({ ...context("ps-mxc-linked"), cwd: worktree, extraAllowedDirectories: [worktree] });
+      expect(result.isError, result.output).toBe(false);
+      const [launch] = mxcLaunchMock.prepare.mock.calls.at(-1) as [{ filesystem: { allowWrite: string[]; denyWrite: string[]; allowRead: string[]; denyRead: string[]; floorPierces?: string[] } }];
+      const pathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const folded = (paths: readonly string[]) => paths.map(pathKey);
+      expect(folded(launch.filesystem.allowRead)).toEqual(expect.arrayContaining(folded([gitdir, common])));
+      const grants = rankAdmittedMxcLists({ ...launch.filesystem, protectedFloor: [] });
+      expect(folded(grants.readonly)).toEqual(expect.arrayContaining(folded([gitdir, common])));
+      expect(folded(grants.readwrite).filter((path) => path.startsWith(pathKey(common)))).toEqual([]);
+    } finally {
+      await cleanupTmpDir(base);
     }
   });
 
@@ -1414,7 +1447,7 @@ describe("builtin shell — Windows MXC containers", () => {
     if (stage === "launch environment") {
       vi.spyOn(powerShellLaunch, "preparePowerShellLaunch").mockImplementation(() => { throw failure; });
     } else {
-      vi.spyOn(asrtSandbox, "getBuiltinShellReadPolicy").mockImplementation(() => { throw failure; });
+      vi.spyOn(osSandbox, "getBuiltinShellReadPolicy").mockImplementation(() => { throw failure; });
     }
     const result = await executePowerShell(context(`ps-mxc-${stage.replace(" ", "-")}-throws`));
     expect(result).toMatchObject({ isError: true, metadata: { sandboxed: false, isolation: "unavailable" } });
@@ -1518,7 +1551,7 @@ describe("builtin shell — Windows MXC containers", () => {
     });
     vi.spyOn(mxcWindows, "getHostWxcExecIdentity").mockReturnValue("verified-launcher");
     vi.spyOn(mxcWindows, "resolveHostWxcExecPath").mockResolvedValue(WXC_EXEC);
-    vi.spyOn(asrtSandbox, "getProtectedReadDenyFloor").mockReturnValue([]);
+    vi.spyOn(osSandbox, "getProtectedReadDenyFloor").mockReturnValue([]);
     const workspace = request === undefined && ORIGINAL_PLATFORM === "win32"
       ? realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-transport-")))
       : FIXTURE_WORKSPACE;
@@ -1654,7 +1687,7 @@ describe("builtin shell — Windows MXC containers", () => {
           vi.stubEnv("HOME", profile);
           vi.stubEnv("USERPROFILE", profile);
           vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([profile]);
-          const initialization = await asrtSandbox.initializeAsrtSandbox({
+          const initialization = await osSandbox.initializeOsSandbox({
             allowWrite: [cwd], denyRead, windows: { externalConfinement: true },
           });
           expect(initialization.isCurrent()).toBe(true);
@@ -1677,7 +1710,7 @@ describe("builtin shell — Windows MXC containers", () => {
         expect(request.filesystem.deniedPaths.toSorted()).toEqual((kind === "brackets" ? [denyWrite] : [denyWrite, pem, topLevelPem]).toSorted());
         expect(request.filesystem.deniedPaths).not.toContain(other);
       } finally {
-        await asrtSandbox.resetAsrtSandbox();
+        await osSandbox.resetOsSandbox();
         rmSync(root, { recursive: true, force: true });
       }
     },

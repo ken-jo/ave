@@ -40,7 +40,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { PowerShellTool } from "../shell-tools.js";
 import { t } from "../../i18n/index.js";
-import { initializeAsrtSandbox, resetAsrtSandbox } from "../../permissions/asrt-sandbox.js";
+import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 
 const FIXTURE = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind-hold-fixture.exe");
 const UNQUERYABLE_LAUNCHER = resolve("resources", "windows-job", process.arch, "ave-job-query-failure.exe");
@@ -81,7 +81,7 @@ const alive = (pid: number) => {
 describe.runIf(process.platform === "win32")("held working directory under the container route", () => {
   let directory: string | undefined;
   afterEach(async () => {
-    await resetAsrtSandbox();
+    await resetOsSandbox();
     vi.restoreAllMocks();
     __resetActiveSandboxCapabilityForTest();
     __resetSandboxRequestedAtBootForTest();
@@ -97,7 +97,7 @@ describe.runIf(process.platform === "win32")("held working directory under the c
     directory = root;
     const started = await requireMxcCapability(skip);
     vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(root, "policy-home")]);
-    await initializeAsrtSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+    await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
     const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false,
       mxc: { state: "available" }, windowsBuild: started.windowsBuild });
     setWindowsSandboxSubstrate(substrate, mxcShellCapability());

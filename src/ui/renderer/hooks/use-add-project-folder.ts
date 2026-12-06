@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { projectBasename, type WorkspaceRootIdentity } from "../../../shared/project-identity.js";
+import { refreshProjectLists } from "../utils/project-list-signal.js";
 
 interface PendingRootWarning {
   path: string;
@@ -31,8 +32,8 @@ export type AddProjectFolderOutcome =
 export interface UseAddProjectFolderResult {
   /** Adjacency warnings awaiting acknowledgement — null when idle. */
   pendingWarning: PendingRootWarning | null;
-  /** Open the native folder picker (`workspace.pickRoot`). The caller owns what happens to the resulting root list (e.g.
-   * switch the active project, refresh a project list) AND surfacing a `failed` outcome. */
+  /** Open the native folder picker (`workspace.pickRoot`). An added folder is in the shared project list before this
+   * resolves; the caller owns what happens next (e.g. switch the active project) AND surfacing a `failed` outcome. */
   addFolder: () => Promise<AddProjectFolderOutcome>;
   /** Echo the pending warning's ackToken to confirm the add despite adjacency warnings. */
   confirmPendingFolder: () => Promise<AddProjectFolderOutcome>;
@@ -46,8 +47,8 @@ export interface UseAddProjectFolderResult {
   setPendingWarning: (warning: PendingRootWarning | null) => void;
 }
 
-/** Share the pickRoot acknowledgement-token state machine across entry points; callers own list refresh and selection after
- * success. */
+/** Share the pickRoot acknowledgement-token state machine across entry points; an added folder refreshes the shared project
+ * list (one route for every surface), callers own selection after success. */
 /**
  * A successful pick's outcome. Main answers a dismissed dialog with `{ ok: true, canceled: true, roots }` and an added folder
  * with `added` set; an `ok` answer that is neither names no folder, and is refused rather than guessed at.
@@ -61,6 +62,11 @@ export function addedOutcome(res: { canceled?: boolean; added?: string; roots?: 
   return { status: "added", roots: res.roots, added: res.added };
 }
 
+async function listedOutcome(outcome: AddProjectFolderOutcome): Promise<AddProjectFolderOutcome> {
+  if (outcome.status === "added") await refreshProjectLists();
+  return outcome;
+}
+
 export function useAddProjectFolder(): UseAddProjectFolderResult {
   const [pendingWarning, setPendingWarning] = useState<PendingRootWarning | null>(null);
 
@@ -71,7 +77,7 @@ export function useAddProjectFolder(): UseAddProjectFolderResult {
       setPendingWarning({ path: res.pendingPath, warnings: res.warnings ?? [], ackToken: res.ackToken });
       return { status: "needs-acknowledgement" };
     }
-    return addedOutcome(res);
+    return listedOutcome(addedOutcome(res));
   }, []);
 
   const confirmPendingFolder = useCallback(async (): Promise<AddProjectFolderOutcome> => {
@@ -82,7 +88,7 @@ export function useAddProjectFolder(): UseAddProjectFolderResult {
     const res = await window.ave.workspace.pickRoot({ ackToken: pending.ackToken });
     setPendingWarning(null);
     if (!res.ok) return { status: "failed", ...(res.error ? { error: res.error } : {}) };
-    return addedOutcome(res);
+    return listedOutcome(addedOutcome(res));
   }, [pendingWarning]);
 
   const cancelPendingFolder = useCallback(() => {

@@ -105,7 +105,7 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     setContainerShellSubstrate("linux", shell);
     setShellSandboxRequestedAtBoot(true);
     expect(isLinuxSocketFilterProven()).toBe(false);
-    setActiveSandboxCapability({ kind: "asrt", platform: "linux", confidence: "verified", reason: "Runtime ready" });
+    setActiveSandboxCapability({ kind: "os-sandbox", platform: "linux", confidence: "verified", reason: "Runtime ready" });
     startEgressRelayService({ ask: async () => false });
     expect(isLinuxSocketFilterProven()).toBe(shell.state === "available");
     const { route, support } = await detectHostMxcLinuxHolderSupport(resources);

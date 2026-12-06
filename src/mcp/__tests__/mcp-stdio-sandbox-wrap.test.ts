@@ -34,8 +34,8 @@ vi.mock("node:child_process", async (original) => ({
     execFileSyncMock(cmd, args, opts),
 }));
 
-vi.mock("../../permissions/asrt-sandbox.js", async original => ({
-  ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async original => ({
+  ...await original<typeof import("../../permissions/os-sandbox.js")>(),
 }));
 
 // Module imports must come AFTER the mocks above.
@@ -118,7 +118,7 @@ beforeEach(() => {
     if (cmd === "where") {
       return "C:\\Program Files\\Git\\usr\\bin\\sh.exe";
     }
-    throw new Error(`unexpected execFileSync in MCP ASRT wrap test: ${cmd}`);
+    throw new Error(`unexpected execFileSync in MCP sandbox wrap test: ${cmd}`);
   });
   __resetActiveSandboxCapabilityForTest();
   __resetWrappedMcpServersForTest();
@@ -292,10 +292,10 @@ describe("StdioTransport launch admission", () => {
 describe("resolveReviewerSandboxCapability — MCP reviewer attribution", () => {
   beforeEach(() => {
     setActiveSandboxCapability({
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform: "darwin",
-      reason: "ASRT (Seatbelt) active — fs+process+network contained",
+      reason: "the sandbox runtime (Seatbelt) active — fs+process+network contained",
       confines: { filesystem: true, process: true, network: true },
     });
   });

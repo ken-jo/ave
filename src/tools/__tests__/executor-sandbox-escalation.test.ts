@@ -67,7 +67,7 @@ beforeEach(() => {
       : args.join(" ").includes("AVE_PROBE_RHS") ? "parent\0AB가😀\0" : "__ave_shell_ok__");
   setProcessPlatform("linux");
   setShellSandboxRequestedAtBoot(true);
-  setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: "linux", reason: "Controlled native sandbox transport",
+  setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: "linux", reason: "Controlled native sandbox transport",
     confines: { filesystem: true, process: true, network: true } });
   // The Linux shell's sandbox is its container: boot published a live one.
   setContainerShellSubstrate("linux", { state: "available" });

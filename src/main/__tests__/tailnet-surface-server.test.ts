@@ -10,7 +10,7 @@ import { DEFAULT_TAILNET_OBSERVER_PORT, TAILNET_OBSERVER_PORT_BLOCKED } from "..
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { useTempDirs as trackTempDirs } from "../../__tests__/test-helpers.js";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import * as sandbox from "../../permissions/asrt-sandbox.js";
+import * as sandbox from "../../permissions/os-sandbox.js";
 import * as listenerPortPolicy from "../../permissions/tailnet-listener-policy.js";
 import * as portHints from "../tailnet-port-hint.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";

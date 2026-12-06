@@ -369,6 +369,8 @@ export interface PreflightGuardOptions {
 
 export interface ToolScope {
   workspace?: string;
+  /** The conversation the turn's requests are for. */
+  sessionId?: string;
   activePluginIds: Set<string>;
 
   activeToolNames: Set<string>;

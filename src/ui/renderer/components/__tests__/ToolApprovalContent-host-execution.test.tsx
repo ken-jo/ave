@@ -22,7 +22,7 @@ function request(host: boolean): ApprovalRequest {
     executionCwd: "/workspace/project",
     executionPlan: getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       executionMode: host ? "host" : "default", platform: "darwin", requestedSandbox: true,
-      activeCapability: { reason: "Fixture sandbox available", kind: "asrt", confidence: "verified", platform: "darwin",
+      activeCapability: { reason: "Fixture sandbox available", kind: "os-sandbox", confidence: "verified", platform: "darwin",
         confines: { filesystem: true, process: true, network: true } },
     })),
   };
@@ -32,7 +32,7 @@ describe("explicit host execution approval", () => {
   it("shows the explicit request on both surfaces and the detailed reason on the approval card", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
-      activeCapability: { kind: "asrt", confidence: "verified", platform: "win32", reason: "fixture",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
         confines: { filesystem: true, process: true, network: true } },
       bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", windowsFlavor: "msys", shellArgs: (script) => ["-c", script] },
     });
@@ -55,6 +55,22 @@ describe("explicit host execution approval", () => {
     expect(blockLabel).toHaveTextContent(t("commandRoute.reason.git-bash-host"));
     expect(blockLabel).not.toHaveTextContent(t("commandRoute.approvalReason.git-bash-host"));
   });
+  it("names runtime evaluation, not the executable identity, on a Git Bash card for git", () => {
+    const projection = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", homePrivacyVerified: true,
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture",
+        confines: { filesystem: true, process: true, network: true } },
+      bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", windowsFlavor: "msys", shellArgs: (script) => ["-c", script] },
+    }));
+    const card = renderApproval({
+      ...request(false), args: { command: "git log -3" }, executionPlan: projection, commandRoute: projection.route,
+      shellRule: { dialect: "bash", exactRule: null, gitBashPrefixRule: null, exactRuleUnavailable: "runtime-evaluation", denyRule: null,
+        denyAllowed: false, projectCwd: "C:/project", projectRoot: "C:/project", sessionAllowed: false, persistentAllowed: false },
+    }, () => undefined);
+    expect(card.getByTestId("tool-approval-execution-plan")).toHaveTextContent(t("commandRoute.approvalReason.git-bash-host"));
+    expect(card.getByTestId("allow-always-unavailable-reason")).toHaveTextContent(t("toolApprovalDialog.shellExactRuleRuntimeEvaluation"));
+  });
+
   it("shares the session choice predicate with the environment text", () => {
     const source = (file: string) => readFileSync(join(process.cwd(), "src/ui/renderer/components", file), "utf8");
     expect(source("ToolApprovalContent.tsx")).toMatch(/sessionOffered: offersFloorSessionWaiver\(request\.shellRule\)/);

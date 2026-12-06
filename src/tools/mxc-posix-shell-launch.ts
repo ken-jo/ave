@@ -6,7 +6,7 @@ import { isAppShutdownStarted } from "../main/app-state.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
   getUserReadDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
-} from "../permissions/asrt-sandbox.js";
+} from "../permissions/os-sandbox.js";
 import { seatbeltLocalPortsEnabled } from "../permissions/seatbelt-local-ports.js";
 import { buildSeatbeltShellRequest } from "../permissions/mxc-macos.js";
 import { finishMxcBackgroundShell, recordMxcBackgroundShell, retryMxcBackgroundShellStop } from "../permissions/mxc-background-shell-marker.js";

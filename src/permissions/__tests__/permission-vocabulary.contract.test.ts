@@ -13,7 +13,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import {
   __resetExtensionStartsForTest, EXTENSION_START_CONSENT_REQUIRED_CODE, requestExtensionStartConsent, setExtensionStartAsker,
 } from "../extension-start-consent.js";
-import { assertExtensionStartAllowed, probeExtensionStart } from "../asrt-sandbox.js";
+import { assertExtensionStartAllowed, probeExtensionStart } from "../os-sandbox.js";
 import {
   decidePermission, NO_APPROVER_MESSAGE, offersFloorSessionAllow,
   type PermissionDecisionRequest, type PermissionFloorCode, type PermissionPipelineOutcome,
@@ -239,7 +239,7 @@ const ROWS: readonly Row[] = [
     } },
   { id: "D23", point: "explicit host request", tree: "T:226", unknown: "-",
     today: { outcome: "ask", reason: "host:none", waiver: "any" },
-    observe: () => plan({ platform: "linux", requestedSandbox: true, activeCapability: capability("linux", "asrt"), executionMode: "host" }) },
+    observe: () => plan({ platform: "linux", requestedSandbox: true, activeCapability: capability("linux", "os-sandbox"), executionMode: "host" }) },
   { id: "D24", point: "sandbox off by setting", tree: "T:143, T:226", unknown: "-",
     today: { outcome: "ask", reason: "default:disabled-by-setting", waiver: "any" },
     observe: () => plan({ platform: "linux", requestedSandbox: false, activeCapability: capability("linux", "none") }) },
@@ -275,7 +275,7 @@ const ROWS: readonly Row[] = [
   { id: "D26", point: "active backend without shell containment: same floor and exact-rule pass on both host routes", tree: "T:144-151, T:232", unknown: "-",
     today: { outcome: "allow", reason: "exact-host-rule", headless: "deny" },
     observe: () => {
-      const active = capability("win32", "asrt", false);
+      const active = capability("win32", "os-sandbox", false);
       const verified = { homePrivacyVerified: true };
       for (const mode of ["default", "host"] as const) {
         expect(uncontainedShell("exact", verified, false, mode, active)).toEqual(uncontainedShell("exact", verified, false, mode));
@@ -436,10 +436,10 @@ const ROWS: readonly Row[] = [
     } },
   // The Windows shell "Boot plan" in the architecture describes this route.
   { id: "L18", point: "a container route is published under the runtime-wrap name", tree: "A:3467", unknown: "-",
-    today: { outcome: "contained", reason: "mode=asrt kind=asrt substrate=mxc" },
+    today: { outcome: "contained", reason: "mode=os-sandbox kind=os-sandbox substrate=mxc" },
     core: { reason: "containment-evidence" },
     observe: () => {
-      const built = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: capability("win32", "asrt"), shellSubstrate: "mxc" });
+      const built = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: capability("win32", "os-sandbox"), shellSubstrate: "mxc" });
       return { outcome: built.sandboxed ? "contained" : "ask", reason: `mode=${built.mode} kind=${built.capability.kind} substrate=${built.substrate}` };
     } },
   // The local-network consent gate is removed (T:132): an available container carries the shells with nothing saved.

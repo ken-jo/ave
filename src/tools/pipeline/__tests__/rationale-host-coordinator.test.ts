@@ -137,7 +137,7 @@ function createCandidate(
     canonicalTargets: ["workspace/private-build"],
     approvalCacheKey: "shell_exec:workspace/private-build",
     sandboxCapability: {
-      kind: "asrt",
+      kind: "os-sandbox",
       confidence: "verified",
       platform,
       reason: "test sandbox",

@@ -1,5 +1,5 @@
 /** The browser's download staging folder through the Windows launch projections of every confined lane: the container shell request
- * handed to its launcher, the srt-win session floor and worker wrap handed to the runtime, the ACL holder's grant turn, and the
+ * handed to its launcher, the session floor and worker wrap handed to the runtime, the ACL holder's grant turn, and the
  * container holder's request handed to its native entry. A foreign host uses an in-memory drive; win32 uses real scratch directories
  * and native identity pins. Projection composers run against OS stand-ins; the cleanup regression uses a real scratch-file DACL on Windows.
  * Each lane is checked for the folder and a staged file inside it, for read, list and write, against grants that name the folder, a
@@ -385,7 +385,7 @@ const resourcePath = nativeRoot === null ? hostPath.win32 : hostPath;
 const fixtureResources = { resourcePath: resourcePath.join(resourceRoot, "resources"), isPackaged: false };
 const fixtureScripts = resourcePath.join(resourceRoot, "dist", "skill-scripts");
 const fixtureRuntime = resourcePath.join(resourceRoot, "host-runtime.exe");
-const fixtureVendoredSrtWin = resourcePath.join(resourceRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
+const fixtureVendoredHelper = resourcePath.join(resourceRoot, "node_modules", "@anthropic-ai", "sandbox-runtime", "vendor", "srt-win");
 const fixtureProgramData = resourcePath.join(resourceRoot, "program-data");
 const fixtureExternalKey = resourcePath.join(resourceRoot, "external-key");
 const fixtureGlobalGitConfig = resourcePath.join(resourceRoot, "user.gitconfig");
@@ -414,8 +414,8 @@ function writeDriveFile(path: string): void {
 
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 const {
-  getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, isAsrtSandboxActive, resetAsrtSandbox,
-} = await import("../asrt-sandbox.js");
+  getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, isOsSandboxActive, resetOsSandbox,
+} = await import("../os-sandbox.js");
 const { _resetAveHomePrivacyForTest, aveHome } = await import("../../shared/ave-home.js");
 const { buildMandatorySandboxWritePolicy } = await import("../sandbox-write-policy.js");
 const { pinWindowsPaths, windowsPathKey } = await import("../../shared/windows-path-facts.js");
@@ -436,7 +436,7 @@ function checkCheckoutStampTargets(paths: readonly string[], checkout = original
 
 // A foreign host's drive is emptied after each test, so its checkout is laid out again before each one.
 function createCheckout(fs: { mkdirSync: typeof hostFs.mkdirSync; writeFileSync: typeof hostFs.writeFileSync }): void {
-  for (const path of [fixtureResources.resourcePath, fixtureScripts, fixtureVendoredSrtWin, fixtureProgramData]) {
+  for (const path of [fixtureResources.resourcePath, fixtureScripts, fixtureVendoredHelper, fixtureProgramData]) {
     fs.mkdirSync(path, { recursive: true });
   }
   fs.writeFileSync(fixtureRuntime, "runtime image fixture");
@@ -517,7 +517,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   try {
-    if (isAsrtSandboxActive()) await resetAsrtSandbox();
+    if (isOsSandboxActive()) await resetOsSandbox();
   } finally {
     _resetAveHomePrivacyForTest();
     process.chdir(originalCwd);
@@ -736,7 +736,7 @@ describe("the browser download staging folder in a container shell's launch requ
   });
 });
 
-// srt-win confines a separate sandbox account: a read deny ACE (inheritable on a directory row) on a path or an ancestor denies reading
+// A separate sandbox account is confined by a read deny ACE (inheritable on a directory row) on a path or an ancestor denies reading
 // and listing it; otherwise the path's own DACL decides, and the Ave home's is private to its owner (boot verifies it, and the grant
 // ceiling below refuses every grant that would add the sandbox account to it).
 describe("the browser download staging folder in a container holder's native request", () => {
@@ -852,11 +852,8 @@ describe("the browser download staging folder in a container holder's native req
     }
     // A grant on the Ave home or a directory holding it reaches other holders' and the host's storage: refused before the native entry.
     const parent = aveHome().replace(/\\[^\\]+$/, "");
-    // On a Windows host the profile holds the helper's state, so writing the profile-child home's parent is refused for that first.
-    const stateFirst = hostPlatform === "win32" && layout === PROFILE_CHILD;
     for (const [kind, asked] of [["read", aveHome()], ["read", parent], ["write", aveHome()], ["write", parent]] as const) {
-      await expectHolderRefusal(asking(kind, asked), stateFirst && kind === "write" && asked === parent
-        ? /\(confinement-state-write-grant\)$/u : /ownership reaches another holder or host storage/, `${kind} ${asked}`);
+      await expectHolderRefusal(asking(kind, asked), /ownership reaches another holder or host storage/, `${kind} ${asked}`);
     }
   });
 });

@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
 
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../permissions/os-sandbox.js")>(),
   getDefaultSensitiveReadDenyPaths: () => [],
   getDefaultSensitiveWriteDenyEntries: () => [],
 }));

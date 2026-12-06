@@ -27,9 +27,6 @@ export interface ComposerProjectSelectorProps {
   /** Switch the active project — the SAME handler wired to the sidebar's project rows (`onNewChatForProject`), so selecting
    * here behaves identically to clicking a project in the sidebar. */
   onSelectProject: (project: { projectRoot?: string; projectName?: string }) => void | Promise<void>;
-  /** Re-fetch the workspace project list after a folder is added — the same refresh App.tsx already exposes to the sidebar's
-   * context menu. */
-  onRefreshProjects?: () => void | Promise<void>;
   /** Surface a refused add — the same App-level toast the sidebar's project context menu reports its own failures through. */
   onProjectError?: ProjectErrorReporter;
   /** Controls the dropdown's open state so the caller (ChatView) can force-close it when the conversation stops being empty
@@ -43,7 +40,6 @@ export function ComposerProjectSelector({
   activeProject,
   projects,
   onSelectProject,
-  onRefreshProjects,
   onProjectError,
   open,
   onOpenChange,
@@ -82,7 +78,6 @@ export function ComposerProjectSelector({
       return;
     }
     if (outcome.status !== "added") return;
-    await onRefreshProjects?.();
     const addedRoot = outcome.added;
     onOpenChange(false);
     void onSelectProject({ projectRoot: addedRoot, projectName: addedRootDisplayName(addedRoot) });

@@ -12,7 +12,7 @@ import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import { capturePluginSandboxGrant } from "../../plugins/isolation/out-of-process-plugin.js";
 import { isHostScriptReadPath } from "../../main/host-script-runtime.js";
 import { sanitizeRuntimeAllowedDirectories } from "../../permissions/allowed-directories.js";
-import { buildSandboxConfig } from "../../permissions/asrt-sandbox.js";
+import { buildSandboxConfig } from "../../permissions/os-sandbox.js";
 import { buildMandatorySandboxWritePolicy } from "../../permissions/sandbox-write-policy.js";
 import { rankAdmittedMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
 import { pinWindowsGrantTargets } from "../../permissions/windows-grant-targets.js";

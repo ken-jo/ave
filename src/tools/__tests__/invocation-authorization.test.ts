@@ -118,7 +118,7 @@ describe("confined shell reviewer invocation", () => {
     vi.stubEnv("AVE_HOME", directory);
     setShellSandboxRequestedAtBoot(true);
     if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
-    setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
+    setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
       reason: "confined shell", confines: { filesystem: true, process: true, network: true } });
     const classify = vi.fn((_context: import("../../permissions/reviewer/risk-classifier.js").ToolInvocationContext): { level: "low" | "medium" | "high"; reason: string } => ({ level: "medium", reason: "reviewed command" }));
     const manager = new PermissionManager(join(directory, "permissions.json"));
@@ -172,7 +172,7 @@ describe("shell review requires a risk judgment", () => {
     vi.stubEnv("AVE_HOME", directory);
     setShellSandboxRequestedAtBoot(true);
     if (process.platform === "darwin" || process.platform === "linux") setContainerShellSubstrate(process.platform, { state: "available" });
-    setActiveSandboxCapability({ kind: "asrt", confidence: "verified", platform: process.platform,
+    setActiveSandboxCapability({ kind: "os-sandbox", confidence: "verified", platform: process.platform,
       reason: "confined shell", confines: { filesystem: true, process: true, network: true } });
     const manager = new PermissionManager(join(directory, "permissions.json"));
     manager.setMode("auto");

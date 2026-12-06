@@ -5,7 +5,7 @@ import { findSessionMainWindowContents } from "./app-state.js";
 import { assertReadableFilePath } from "../tools/file-read-core.js";
 import { readPermissionSettings } from "../permissions/permission-settings-store.js";
 import { buildRuntimeAllowedDirectories } from "../permissions/allowed-directories.js";
-import { getProtectedReadDenyFloor, protectedReadDenyMatcher } from "../permissions/asrt-sandbox.js";
+import { getProtectedReadDenyFloor, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";

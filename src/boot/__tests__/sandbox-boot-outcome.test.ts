@@ -23,7 +23,7 @@ const h = vi.hoisted(() => ({
   checkDeps: vi.fn(),
   isProbeError: vi.fn(),
   isMacProbeError: vi.fn(),
-  // The Linux container route is proved by its own suites; these cases are about the ASRT outcome around it.
+  // The Linux container route is proved by its own suites; these cases are about the sandbox runtime outcome around it.
   detectLinuxShell: vi.fn<() => Promise<import("../../shared/sandbox-capability-info.js").SandboxContainerShellSupport>>(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   homeTrustPending: false,
@@ -71,7 +71,7 @@ vi.mock("../../permissions/mxc-linux.js", () => ({
   detectHostMxcLinuxHolderSupport: vi.fn(async () => ({ support: { state: "available" } })),
 }));
 
-vi.mock("../../permissions/asrt-sandbox.js", async () => {
+vi.mock("../../permissions/os-sandbox.js", async () => {
   // Boot sweeps private roots; use an owned temporary home.
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -85,12 +85,12 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
       mkdirSync(root, { recursive: true, mode: 0o700 });
       return root;
     },
-    initializeAsrtSandbox: h.initialize,
-    subscribeAsrtViolations: h.subscribe,
+    initializeOsSandbox: h.initialize,
+    subscribeSandboxViolations: h.subscribe,
     useAppOwnedSandboxTempRoot: () => "/tmp/ave-test-sandbox-tmp",
-    checkAsrtDependencies: h.checkDeps,
-    isAsrtLinuxRuntimeProbeError: h.isProbeError,
-    isAsrtMacRuntimeProbeError: h.isMacProbeError,
+    checkSandboxDependencies: h.checkDeps,
+    isLinuxSandboxRuntimeProbeError: h.isProbeError,
+    isMacSandboxRuntimeProbeError: h.isMacProbeError,
     closeAllEgressConnections: () => 0,
   };
 });
@@ -140,7 +140,7 @@ beforeEach(() => {
   h.homeTrustPending = false;
 });
 
-// The mocked asrt-sandbox above makes this file's private sandbox roots here; the file owns removing them.
+// The mocked os-sandbox above makes this file's private sandbox roots here; the file owns removing them.
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {
@@ -153,23 +153,6 @@ afterEach(() => {
 });
 
 describe("boot sandbox outcome", () => {
-  it.each(["srt-win-not-found", "srt-win-integrity-mismatch"] as const)(
-    "starts the proxy when the retired account dependency would report %s", async code => {
-      setProcessPlatform("win32");
-      h.checkDeps.mockRejectedValue(new Error("Dependency preparation failed", { cause: new Error(code) }));
-      await initSandboxGate(harness.context(true));
-      expect(h.establishHomesParent).toHaveBeenCalledOnce();
-      expect(getSandboxHomesUnavailable()).toBe(false);
-      expect(h.checkDeps).not.toHaveBeenCalled();
-      expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
-      expect(getSandboxBootOutcome()).toMatchObject({
-        action: "activate", reason: "activate-windows-mxc-proxy-only", dependencyErrors: [], causes: [],
-      });
-      expect(getWindowsSandboxSubstrate()).toMatchObject({
-        mxc: { state: "unavailable", reason: "container-unavailable" }, shells: "approved-host", extensions: "none",
-      });
-    },
-  );
   it("gives unproved HOME precedence over container absence and refuses process HOME creation", async () => {
     setProcessPlatform("win32");
     h.establishHomesParent.mockImplementation(() => { throw new Error("Sandbox HOME parent is unproved"); });
@@ -325,7 +308,7 @@ describe("boot sandbox outcome", () => {
   });
 
   // The runtime asks Ave only about a destination none of its own lists decided, and Ave's refusals sit in that ask (sharedAsk in
-  // asrt-sandbox.ts). So boot hands it no allow list, and no production source registers a per-command one.
+  // os-sandbox.ts). So boot hands it no allow list, and no production source registers a per-command one.
   it("leaves every destination to the ask: no allow list at boot and no per-command network list anywhere", async () => {
     await initSandboxGate(harness.context(true));
     expect(h.initialize.mock.calls.length).toBeGreaterThan(0);

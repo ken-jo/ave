@@ -80,3 +80,12 @@ export function revealHiddenCharacters(value: string, options: { lineBreaks: boo
   const revealed = value.replace(CONTROL_AND_INVISIBLE_RE, codePointEscape);
   return options.lineBreaks ? revealed.replace(LINE_BREAK_AND_TAB_GLOBAL_RE, codePointEscape) : revealed;
 }
+
+/**
+ * A host-resolved Windows path with its drive letter in capitals, for display only. Windows drive letters are
+ * case-insensitive and hosts hand out both spellings; the path a decision is made on is never rewritten.
+ * A host-resolved POSIX path starts with "/", so it never matches.
+ */
+export function displayHostPath(path: string): string {
+  return /^[a-z]:[\\/]/.test(path) ? path.charAt(0).toUpperCase() + path.slice(1) : path;
+}

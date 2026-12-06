@@ -56,6 +56,26 @@ describe("approval decision models", () => {
     expect(model.warnsOnWildcardAllow).toBe(false);
   });
 
+  it.each([
+    [undefined, "toolApprovalDialog.shellExactRuleUnavailable"],
+    ["runtime-evaluation", "toolApprovalDialog.shellExactRuleRuntimeEvaluation"],
+    ["executable-unverified", "toolApprovalDialog.gitBashExecutableUnverified"],
+  ] as const)("a Git Bash card with no savable rule gives its project saves' reason (%s)", (cause, reasonKey) => {
+    const model = shellDecisionModel(shell({
+      exactRule: null, gitBashPrefixRule: null, denyRule: null, denyAllowed: false, sessionAllowed: false, persistentAllowed: false,
+      ...(cause === undefined ? {} : { exactRuleUnavailable: cause }),
+    }));
+    expect(model.options["allow-project"].reasonKey).toBe(reasonKey);
+    expect(model.options["allow-everywhere"].reasonKey).toBe(reasonKey);
+    expect(allowRefusalKey(model)).toBe(reasonKey);
+  });
+
+  it("a shell command Ave cannot prove names runtime evaluation on every allow", () => {
+    const model = shellDecisionModel(shell({ exactRule: null, denyRule: "Bash(git log -3)", sessionAllowed: false, persistentAllowed: false, exactRuleUnavailable: "runtime-evaluation" }));
+    expect(allowRefusalKey(model)).toBe("toolApprovalDialog.shellExactRuleRuntimeEvaluation");
+    expect(model.options["allow-project"].reasonKey).toBe("toolApprovalDialog.shellExactRuleRuntimeEvaluation");
+  });
+
   it("a shell command with no exact rule refuses every allow and asks for a written deny rule", () => {
     const model = shellDecisionModel(shell({ exactRule: null, denyRule: null, sessionAllowed: false, persistentAllowed: false }));
     expect(offeredChoices(model)).toEqual(["deny-always"]);

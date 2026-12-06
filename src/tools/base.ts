@@ -74,6 +74,8 @@ export interface ToolPolicyContext {
 
 export interface Tool {
   readonly availableInWorkspace?: (workspace?: string) => boolean;
+  /** Offered to the model only in a conversation for which this returns true, checked on every request; absent means every conversation. */
+  readonly offeredInSession?: (sessionId: string) => boolean;
   readonly name: string;
   readonly description: string;
   readonly source: ToolSource;
@@ -104,7 +106,7 @@ export interface Tool {
   /** Exact immutable plugin generation that produced this registry entry. */
   readonly pluginGeneration?: PluginToolGenerationOwner;
   /** Host-owned plugin worker identity for plugin tools whose side effects are actually routed through a long-lived worker. Paired with `pluginId` so the permission reviewer can resolve the
-   * real ASRT substrate for that specific worker. Manifest `_meta.workerId` alone must not populate this field; it is only safe when the host controls the invocation path into that worker. */
+   * real the sandbox runtime substrate for that specific worker. Manifest `_meta.workerId` alone must not populate this field; it is only safe when the host controls the invocation path into that worker. */
   readonly workerId?: string;
   readonly mcpServerId?: string;
   /** Original server tool identity and conservative annotation summary, set by the host adapter. */
@@ -255,6 +257,8 @@ export interface DynamicToolSpec {
   approvalCacheKey?: (input: unknown, ctx?: Pick<ToolExecutionContext, "cwd">) => string | undefined;
   /** See {@link Tool.approvalMemoryScope}. */
   approvalMemoryScope?: Tool["approvalMemoryScope"];
+  /** See {@link Tool.offeredInSession}. */
+  offeredInSession?: Tool["offeredInSession"];
   /** Raw JSON Schema; used when no Zod schema is available (plugin/MCP). */
   jsonSchema: object;
   execute: (
@@ -298,6 +302,7 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
     ...(spec.approvalMemoryScope === undefined
       ? {}
       : { approvalMemoryScope: spec.approvalMemoryScope }),
+    ...(spec.offeredInSession === undefined ? {} : { offeredInSession: spec.offeredInSession }),
     toJsonSchema: () => spec.jsonSchema,
     isReadOnly: spec.isReadOnly ?? ((): boolean => false),
     execute: spec.execute,

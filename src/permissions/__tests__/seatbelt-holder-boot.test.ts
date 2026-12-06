@@ -19,7 +19,7 @@ vi.mock("../../shared/ave-home-configuration-access.js", async (importOriginal) 
   ...await importOriginal<typeof import("../../shared/ave-home-configuration-access.js")>(),
   isAveHomeConfigurationOwner: () => lock.held,
 }));
-vi.mock("../asrt-sandbox.js", () => ({
+vi.mock("../os-sandbox.js", () => ({
   seatbeltHolderFloorRows: () => [],
   getDefaultSensitiveWriteDenyEntries: () => [],
   runWithSandboxWritePreflight: (_signal: unknown, run: () => unknown) => run(),

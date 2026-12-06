@@ -25,7 +25,7 @@ import { readPreviewDocumentInput } from "../tools/preview-document-input.js";
 import { TableDocumentError } from "../tools/table-document-error.js";
 import { readPermissionSettings } from "../permissions/permission-settings-store.js";
 import { buildRuntimeAllowedDirectories } from "../permissions/allowed-directories.js";
-import { protectedReadDenyCovering, getProtectedReadDenyFloor } from "../permissions/asrt-sandbox.js";
+import { protectedReadDenyCovering, getProtectedReadDenyFloor } from "../permissions/os-sandbox.js";
 import { setAgentObservationSink, type ObservedFileEffect } from "../tools/agent-observation-context.js";
 import { TerminalObservationRuntime } from "./terminal-observation.js";
 import type { ObservationResponse } from "../shared/agent-observation.js";

@@ -26,7 +26,7 @@ function capability({
     platform,
     requestedSandbox,
     unconfinedShellDenied,
-    activeCapability: { kind: active ? "asrt" : "none", platform, confidence: "verified", reason: "fixture", confines },
+    activeCapability: { kind: active ? "os-sandbox" : "none", platform, confidence: "verified", reason: "fixture", confines },
   });
   return {
     workerRestartPending: false,
@@ -38,7 +38,7 @@ function capability({
     confines,
     shellExecutionPlan: getHostShellExecutionPlanAuditProjection(plan),
     runtime: { available: active, kind: active ? (platform === "win32" ? "partial" : "full") : "none", reason: "" },
-    shell: plan.mode === "asrt"
+    shell: plan.mode === "os-sandbox"
       ? { state: "on", setting: requestedSandbox, envForced: false, causes: [] }
       : requestedSandbox
         ? { state: "unavailable", setting: true, envForced: false, causes: ["shell-not-contained"] }
@@ -336,7 +336,7 @@ describe("SandboxStatusBadge — Windows MXC check settling after boot", () => {
     shellExecutionPlan: getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
       platform: "win32",
       requestedSandbox: true,
-      activeCapability: { kind: "asrt", platform: "win32", confidence: "verified", reason: "MXC fixture", confines: { filesystem: true, process: true, network: true } },
+      activeCapability: { kind: "os-sandbox", platform: "win32", confidence: "verified", reason: "MXC fixture", confines: { filesystem: true, process: true, network: true } },
       shellSubstrate: "mxc",
     })),
   };

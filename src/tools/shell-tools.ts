@@ -92,7 +92,7 @@ import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from ".
 import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
-import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/asrt-sandbox.js";
+import { annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, MXC_BASH_UNAVAILABLE_MESSAGE, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
@@ -143,6 +143,7 @@ import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdent
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
+import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
 import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
@@ -2188,7 +2189,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     }
     // §691: the executor seals the host-shell substrate before permission
     // routing. The supplied plan must come from the live host provider; a
-    // structural lookalike cannot downgrade an active ASRT route to plain spawn.
+    // structural lookalike cannot downgrade an active the sandbox runtime route to plain spawn.
     if (
       suppliedHostShellPlan !== undefined &&
       !isIssuedHostShellExecutionPlan(suppliedHostShellPlan)
@@ -2342,13 +2343,13 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       return {
         output: isHomePrivacyHelperUnavailablePlan(hostShellPlan)
           ? `spawn failed: ${HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL.reason}`
-          : "spawn failed: ASRT shell tools require filesystem and process isolation; " +
+          : "spawn failed: the sandbox runtime shell tools require filesystem and process isolation; " +
             "the active sandbox is only partially confined.",
         isError: true,
         metadata: { sandboxed: false, isolation: "none" },
       };
     }
-    if (!disposableExecution && hostShellPlan.mode === "asrt" && isWindowsContainerShell(hostShellPlan)) {
+    if (!disposableExecution && hostShellPlan.mode === "os-sandbox" && isWindowsContainerShell(hostShellPlan)) {
       // Git Bash (MSYS2) cannot start inside an MXC container: its runtime is
       // denied the named-object directory it creates at startup (measured,
       // 0xC0000022, in every session). The PowerShell tool runs contained;
@@ -2361,7 +2362,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" },
       };
     }
-    if (hostShellPlan.mode === "asrt") {
+    if (hostShellPlan.mode === "os-sandbox") {
       const spawnCwd = hostSpawnAuthorization?.cwdIdentity.realpath ?? resolvedCwd;
       const sessionId = boundarySessionOf(ctx);
       const contained = hostShellPlan.substrate === "mxc" &&
@@ -2518,7 +2519,7 @@ function sessionIdFromContext(ctx: ToolExecutionContext): string {
 
 /**
  * Flag a synchronous result that was produced because backgrounding was
- * requested but unavailable on the active execution path (the ASRT sandbox or a
+ * requested but unavailable on the active execution path (the OS sandbox or a
  * requested-sandbox approval fallback). The command still ran; the caller just
  * did not get a background handle. (The `blocked` plan returns its error before
  * this wrap, so it never carries the flag — nothing ran to background.)
@@ -4191,7 +4192,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const resolvedCwd = resolveHostShellWorkingDirectory(ctx.cwd, input.cwd);
     // §691: the executor seals the host-shell substrate before permission
     // routing. The supplied plan must come from the live host provider; a
-    // structural lookalike cannot downgrade an active ASRT route to plain spawn.
+    // structural lookalike cannot downgrade an active the sandbox runtime route to plain spawn.
     if (
       suppliedHostShellPlan !== undefined &&
       !isIssuedHostShellExecutionPlan(suppliedHostShellPlan)
@@ -4307,7 +4308,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
-    const parsesInMxc = hostShellPlan.mode === "asrt" && isWindowsContainerShell(hostShellPlan);
+    const parsesInMxc = hostShellPlan.mode === "os-sandbox" && isWindowsContainerShell(hostShellPlan);
     const mxcCwdIdentity = parsesInMxc && process.platform === "win32"
       ? ctx.windowsContainerShellCwd !== undefined ? ctx.windowsContainerShellCwd
         : ctx.hostShellExecutionPermit !== undefined ? hostShellPermitDirectoryIdentity(ctx.hostShellExecutionPermit)
@@ -4340,7 +4341,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       ctx.extraAllowedDirectories,
       ctx.blockReadsOutsideWorkingDirectories === true,
       input.command,
-      hostShellPlan.mode === "asrt" && hostShellPlan.platform === "win32"
+      hostShellPlan.mode === "os-sandbox" && hostShellPlan.platform === "win32"
         ? (path) => { commandReadPaths.push(path); }
         : undefined,
     );
@@ -4369,7 +4370,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (!disposableExecution && hostShellPlan.mode === "blocked") {
       return {
         output:
-          "PowerShell spawn failed: ASRT shell tools require filesystem and process isolation; " +
+          "PowerShell spawn failed: the sandbox runtime shell tools require filesystem and process isolation; " +
           "the active sandbox is only partially confined.",
         isError: true,
         metadata: { sandboxed: false, isolation: "none" },
@@ -4387,7 +4388,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if ("reason" in access) return { output: access.reason, isError: true };
       workbookIdentity = access.identity;
     }
-    if (hostShellPlan.mode === "asrt") {
+    if (hostShellPlan.mode === "os-sandbox") {
       const sessionId = boundarySessionOf(ctx);
       // Namespace-scoped write-jail (owner plugin sandbox root ∪ allowed
       // directories), not the bare cwd. cwd stays readable. A container shell's
@@ -4404,6 +4405,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (command === null) return { output: "PowerShell command blocked: host script runtime has no parser extent", isError: true };
       if (isWindowsContainerShell(hostShellPlan)) {
         if (mxcCwdIdentity == null) return mxcSpawnFailure("working directory admission is unavailable");
+        // Rule realhome-linked-gitdir: a validated linked worktree's gitdir and common dir, read-only, for this launch only.
+        const linkedGitReads = linkedWorktreeGitReads(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories));
         const checked = await checkedShellResult(() => spawnPowerShellInMxc(
           command,
           resolvedCwd,
@@ -4412,7 +4415,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           input.timeoutSeconds, hostShellPlan, ctx.abortSignal, outputCapture,
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-          undefined, runtimeReads, verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
+          undefined, [...runtimeReads, ...linkedGitReads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -4805,7 +4808,7 @@ async function parsePowerShellAst(command: string, authorized = false): Promise<
 
 /**
  * POSIX single-quote escape one argument so it survives the `<shell> -c <wrap>`
- * layer that ASRT's `wrapWithSandboxArgv` returns on macOS/Linux. Wrap in single
+ * layer that the sandbox runtime's `wrapWithSandboxArgv` returns on macOS/Linux. Wrap in single
  * quotes and replace each embedded `'` with `'\''`. Self-contained (no
  * shell-quote dependency, which is only transitively present).
  */
@@ -4814,24 +4817,24 @@ function posixSingleQuote(arg: string): string {
 }
 
 /**
- * Execute a PowerShell command under the ASRT sandbox — parity with bash.ts's
+ * Execute a PowerShell command under the OS sandbox — parity with bash.ts's
  * {@link spawnWithSandbox}.
  *
  * Windows wrapping receives the command and an explicit absolute shell image
  * with its argument prefix. The wrapper renders one inner shell, without
  * another executable lookup or a nested command interpreter.
  *
- *   On mac/linux ASRT wraps a SHELL COMMAND STRING (argv `[<shell>, -c,
+ *   On mac/linux sandbox wraps a SHELL COMMAND STRING (argv `[<shell>, -c,
  *   <wrapped>]`). pwsh is invoked there only as a `-Command` payload of the
  *   POSIX shell, so we still render the pwsh invocation as a single POSIX-quoted
  *   command line for that path (preserving the established mac/linux behaviour).
  *
  * Filesystem jail mirrors bash.ts: `allowWrite` = the derived write-jail, and
  * reads keep the existing sensitive and private-session floors.
- * Windows ASRT is not shell-contained and ASRT 0.0.80 cannot accept the
+ * Windows the sandbox runtime is not shell-contained and the sandbox runtime 0.0.80 cannot accept the
  * per-exec allowRead/allowWrite grants this path needs, so executeTyped refuses
  * before this function on win32; the win32 binShell branch remains defensive
- * for future ASRT capability changes.
+ * for future sandbox capability changes.
  *
  * @internal — called only when the host has verified active OS confinement.
  */
@@ -4899,9 +4902,9 @@ async function spawnPowerShellWithSandbox(
  *
  * The container runs System32 Windows PowerShell 5.1 with the command
  * `-EncodedCommand`-encoded. Its filesystem lists are the same per-command
- * policy {@link spawnPowerShellWithSandbox} hands ASRT, ranked for MXC. Its
+ * policy {@link spawnPowerShellWithSandbox} hands the sandbox runtime, ranked for MXC. Its
  * proxy traffic goes through this invocation's listener, which stamps the
- * invocation's identity on every request it forwards to the ASRT proxy, so a
+ * invocation's identity on every request it forwards to the sandbox proxy, so a
  * refused host is recorded under this call's token exactly as on macOS and
  * Linux. `wxc-exec.exe` relays stdout, stderr and the exit code; killing it on
  * timeout or abort ends the container and every process in it.
@@ -5004,8 +5007,8 @@ async function spawnPowerShellInMxc(
     );
     lifecycle.onRevoke(() => egress.release());
     token = egress.token;
-    // MXC bypasses the ASRT wrap, so it takes the same mandatory write floor
-    // the per-command ASRT config restates: workspace control files (.git
+    // MXC bypasses the sandbox wrap, so it takes the same mandatory write floor
+    // the per-command the sandbox runtime config restates: workspace control files (.git
     // controls, .vscode, .husky, .envrc, …) and Ave's permission,
     // approval and egress grant stores. Ranking keeps a deny inside a granted
     // directory as read-only (existing) or denied (absent).

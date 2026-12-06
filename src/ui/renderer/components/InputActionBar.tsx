@@ -40,6 +40,7 @@ import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
+import { MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
@@ -398,7 +399,8 @@ export function ComposerStatusRow({
           type="button"
           data-testid="iab-status-model-setup"
           data-tour-anchor="model-picker"
-          onClick={onOpenModelSettings}
+          // A section link lands on the provider list even in a narrow pane, which opens Settings at its category list.
+          onClick={() => { if (!requestSettingsSection({ tab: "llm", section: MODEL_PROVIDERS_SECTION })) onOpenModelSettings(); }}
           className="inline-flex min-w-4 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         >
           <Brain className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -979,7 +981,11 @@ function ModelQuickPicker({
         ) : null}
         <button
           type="button"
-          onClick={() => { setPickerOpen(false); onOpenModelSettings(); }}
+          onClick={() => {
+            setPickerOpen(false);
+            // The full list is the Model settings chooser, opened; without a shell to route it, the page itself.
+            if (!requestSettingsSection({ tab: "llm", section: MODEL_CHOOSER_SECTION })) onOpenModelSettings();
+          }}
           data-testid="model-quick-picker-more"
           className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
         >

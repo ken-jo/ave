@@ -251,6 +251,10 @@ export interface PermissionCheckContext {
   manualRerun?: boolean;
   secretRead?: boolean;
   floor?: PermissionDecisionRequest["floor"];
+  // Rule "Tainted project read" (permission-decision-tree.md): a built-in read whose targets the host proved inside approved
+  // project roots, in a turn whose only extra principal is file content. Its other-principal floor lifts when no target is
+  // a secret, protected, escaping or refused path.
+  taintedProjectRead?: true;
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
@@ -342,9 +346,9 @@ export interface ReviewerDispatchInput {
   outOfAllowedDir?: boolean;
   // Sandbox-write LOW requires a host-computed owning root and verified path containment; manifest self-attestation carries no authority.
   ownerPluginSandboxRoot?: string;
-  // Originating external MCP stdio server id (from `Tool.mcpServerId`). Threaded so the reviewer reports the GENUINE asrt capability for a server whose worker was actually ASRT-wrapped (and so the verdict cache scopes by the real substrate). Omitted for non-MCP calls.
+  // Originating external MCP stdio server id (from `Tool.mcpServerId`). Threaded so the reviewer reports the GENUINE os-sandbox capability for a server whose worker was actually sandbox-wrapped (and so the verdict cache scopes by the real substrate). Omitted for non-MCP calls.
   mcpServerId?: string;
-  // worker-confinement — originating plugin worker identity (from Tool pluginId/workerId). Both fields are required for plugin calls to report a genuine ASRT capability; omitted values keep the historical unwrapped plugin substrate (`none`).
+  // worker-confinement — originating plugin worker identity (from Tool pluginId/workerId). Both fields are required for plugin calls to report a genuine sandbox capability; omitted values keep the historical unwrapped plugin substrate (`none`).
   pluginId?: string;
   workerId?: string;
   // Executor-sealed substrate for canonical builtin shell invocations only.
@@ -2048,6 +2052,16 @@ export class PermissionManager {
       inspectHostFiles: !activeBrokerGuest,
       keyMaterialByName: unattended !== undefined && source === "builtin" && toolName === "grep_files",
     });
+    // Rule "Tainted project read": only an attended read lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
+    if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
+      !headless && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      context.paths.every((path) => {
+        const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
+        return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&
+          ![path.lexical, path.canonical, path.runtimePath ?? path.canonical].some((spelling) => protectedControlEntryFor(spelling) !== undefined);
+      })) {
+      floor = undefined;
+    }
     for (const path of context.paths ?? []) {
       const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
       if (evidence.admissionDenial) admissionDenial ??= { code: "credential-store", reason: evidence.admissionDenial };

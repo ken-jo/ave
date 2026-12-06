@@ -63,9 +63,9 @@ vi.mock("../../../permissions/confined-child.js", async (importOriginal) => ({
 /** Sandbox liveness is controlled independently of the recorded spawns. */
 const sandbox = vi.hoisted(() => ({ active: false }));
 const pierceNotices = vi.hoisted(() => vi.fn((pierces: readonly string[], owner?: string) => pierces.map((pierce) => `deny inside ${pierce} for ${owner}`)));
-vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../permissions/asrt-sandbox.js")>()),
-  isAsrtSandboxActive: () => sandbox.active,
+vi.mock("../../../permissions/os-sandbox.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../permissions/os-sandbox.js")>()),
+  isOsSandboxActive: () => sandbox.active,
   userDenyInsidePierceNotices: pierceNotices,
 }));
 

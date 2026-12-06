@@ -434,8 +434,8 @@ describe.runIf(process.platform === "win32")("configuration handle reads", () =>
     expect(() => readAveHomeConfigurationFile(path)).toThrowError(expect.objectContaining({ name: "AveHomeConfigurationUntrustedError" }));
   });
 
-  it("verifies configuration reads and owner writes under srt-win's sandbox deny entries", async () => {
-    // srt-win stamps (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the home root and (D;OICI;<write>) on config/ at init,
+  it("verifies configuration reads and owner writes under a sandbox account's deny entries", async () => {
+    // A sandbox stamps (D;OICI;FILE_DELETE_CHILD) for its sandbox account on the home root and (D;OICI;<write>) on config/ at init,
     // after the boot has certified configuration reads. Guests stands in for the srt-sandbox account.
     const { home, path } = fixture();
     writeFileSync(join(home, "config", "policy.json"), "{}");

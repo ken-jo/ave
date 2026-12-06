@@ -27,11 +27,11 @@ const state = vi.hoisted(() => ({
   substrate: undefined as Pick<SandboxWindowsSubstrateInfo, 'mxc' | 'shells'> | undefined,
 }));
 vi.mock('../../../sandbox/wrap-bundled-command.js', () => ({ spawnMxcBundledHolder: state.spawnMxc }));
-vi.mock('../../../permissions/asrt-sandbox.js', () => ({
+vi.mock('../../../permissions/os-sandbox.js', () => ({
   isWindowsBackgroundConfinementRuntimeActive: () => state.confined || state.substrate?.shells === 'mxc',
   isOfflineProcessConfinementActive: () => state.confined,
   isWindowsAccountConfinementOperational: async () => state.confined && await state.accountOperational(),
-  checkAsrtDependencies: state.accountInventory,
+  checkSandboxDependencies: state.accountInventory,
   getWindowsConfinementRoute: () => [state.confined],
   getWindowsAccountConfinementHelperIdentity: () => state.accountHelperIdentity,
 }));

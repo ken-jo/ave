@@ -20,7 +20,7 @@ import type { McpServerConfig } from "../../../mcp/types.js";
 import { type PendingExtensionStart, __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartIdentity, mcpStdioStartKey, presentExtensionStartConsent,
   getTrustedWindowsRetry, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
   TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner } from "../../../permissions/extension-start-consent.js";
-import * as sandbox from "../../../permissions/asrt-sandbox.js";
+import * as sandbox from "../../../permissions/os-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { createDynamicTool } from "../../../tools/base.js";
 import { ToolRegistry } from "../../../tools/registry.js";

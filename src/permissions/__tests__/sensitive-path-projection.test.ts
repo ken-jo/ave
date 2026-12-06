@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { configureHostResources } from "../../main/host-resources.js";
 import { assertReadableFilePath } from "../../tools/file-read-core.js";
-import { aveHomeReadBoundaryCovering, getDefaultSensitiveReadDenyPaths } from "../asrt-sandbox.js";
+import { aveHomeReadBoundaryCovering, getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import {
   SENSITIVE_PATH_ENTRIES,
   canonicalizePathForMatch,

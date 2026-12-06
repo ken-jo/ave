@@ -15,7 +15,7 @@ const envelope: StageEnvelope = {
 const toolchainRoots = [join(home, ".local", "bin")];
 const wrapPlan = buildHostShellExecutionPlan({
   platform: "darwin", requestedSandbox: true,
-  activeCapability: { kind: "asrt", confidence: "verified", platform: "darwin", reason: "Confined test plan",
+  activeCapability: { kind: "os-sandbox", confidence: "verified", platform: "darwin", reason: "Confined test plan",
     confines: { filesystem: true, process: true, network: true } },
 });
 const measuredPlan: HostShellExecutionPlan = {

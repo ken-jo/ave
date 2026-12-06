@@ -284,7 +284,7 @@ describe("plain host shell CA trust inheritance", () => {
   });
 });
 
-describe("buildSandboxedChildEnv — ASRT env composition (PR #1356 allow-list)", () => {
+describe("buildSandboxedChildEnv — the sandbox runtime env composition (PR #1356 allow-list)", () => {
   it("strips host secrets on the sandbox path (wrapped env carrying them does not re-leak)", () => {
     // Wrapped environments may copy host secrets verbatim; composition must strip them.
     const wrapped: NodeJS.ProcessEnv = {
@@ -297,7 +297,7 @@ describe("buildSandboxedChildEnv — ASRT env composition (PR #1356 allow-list)"
     }
   });
 
-  it("preserves ASRT proxy keys it added", () => {
+  it("preserves sandbox proxy keys it added", () => {
     const wrapped: NodeJS.ProcessEnv = {
       ...process.env,
       HTTP_PROXY: "http://srt:tok@localhost:8080",
@@ -312,7 +312,7 @@ describe("buildSandboxedChildEnv — ASRT env composition (PR #1356 allow-list)"
     expect(env.NO_PROXY).toBe("localhost,127.0.0.1");
   });
 
-  it("preserves ASRT CA-cert keys it added (NODE_EXTRA_CA_CERTS et al.)", () => {
+  it("preserves the sandbox runtime CA-cert keys it added (NODE_EXTRA_CA_CERTS et al.)", () => {
     const wrapped: NodeJS.ProcessEnv = {
       ...process.env,
       NODE_EXTRA_CA_CERTS: "/tmp/srt-ca.pem",
@@ -336,16 +336,16 @@ describe("buildSandboxedChildEnv — ASRT env composition (PR #1356 allow-list)"
     const wrapped: NodeJS.ProcessEnv = {
       ...process.env,
       ANTHROPIC_API_KEY: "sk-MUTATED-leaked-value",
-      SOME_FUTURE_ASRT_VAR: "unexpected",
+      SOME_FUTURE_SANDBOX_VAR: "unexpected",
       HTTP_PROXY: "http://localhost:8080",
     };
     const env = buildSandboxedChildEnv(wrapped);
     expect(Object.prototype.hasOwnProperty.call(env, "ANTHROPIC_API_KEY")).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(env, "SOME_FUTURE_ASRT_VAR")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(env, "SOME_FUTURE_SANDBOX_VAR")).toBe(false);
     expect(env.HTTP_PROXY).toBe("http://localhost:8080");
   });
 
-  it("includes the safe baseline (PATH/HOME) alongside ASRT additions", () => {
+  it("includes the safe baseline (PATH/HOME) alongside the sandbox runtime additions", () => {
     const env = buildSandboxedChildEnv({ ...process.env, HTTP_PROXY: "http://localhost:8080" });
     expect(env.PATH).toBe("/usr/bin:/bin");
     expect(env.HOME).toBe("/home/testuser");

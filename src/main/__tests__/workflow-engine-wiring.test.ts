@@ -13,7 +13,7 @@ import type { StageWorkspaceProvider } from "../../work-board/workflow/stage-wor
 import { gitFixture } from "../../work-board/workflow/__tests__/stage-git-fixture.js";
 import { stageRunHarness, unavailableOutputAdapter } from "../../work-board/workflow/__tests__/stage-run-harness.js";
 import * as sandboxCapability from "../../permissions/sandbox-capability.js";
-import * as shellPolicy from "../../permissions/asrt-sandbox.js";
+import * as shellPolicy from "../../permissions/os-sandbox.js";
 import { caseFoldForMatch, foldCanonicalPathSeparators, resolvePathForPolicy } from "../../permissions/sensitive-paths.js";
 import { createToolEffectResolver, type ToolEffectResolver } from "../../permissions/tool-effect-evidence.js";
 import { buildHostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
@@ -466,7 +466,7 @@ function isolationPlan(rawIp: "blocked" | "unknown") {
     ...buildHostShellExecutionPlan({
       platform: process.platform,
       requestedSandbox: true,
-      activeCapability: { kind: "asrt", confidence: "verified", platform: process.platform, reason: "Test boundary",
+      activeCapability: { kind: "os-sandbox", confidence: "verified", platform: process.platform, reason: "Test boundary",
         confines: { filesystem: true, process: true, network: true } },
     }),
     substrate: "mxc" as const,
@@ -496,7 +496,7 @@ async function pinIsolationSchedule(h: Awaited<ReturnType<typeof stageRunHarness
 it.each([
   ["boundary-unverified", { egressProtocolCoverage: { dns: "brokered", rawIp: "unknown" } }, false],
   ["sandbox-unavailable", { sandboxed: false }, false],
-  ["platform-not-qualified", { substrate: "asrt" }, false],
+  ["platform-not-qualified", { substrate: "os-sandbox" }, false],
   ["read-narrowing-unavailable", {}, true],
 ] as const)("persists and projects %s when admission refuses before spawn", async (reason, patch, narrow) => {
   const plan = vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockReturnValue({ ...isolationPlan("blocked"), ...patch });

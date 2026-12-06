@@ -82,12 +82,6 @@ The earlier rejection of ordinary handling for recognized literal uploads is sup
 | --- | --- | --- | --- |
 | 11. rechecks queued automatic admission before recording any new capture | L171: <code>expect(result.status).toBe("rejected")</code><br>L172: <code>expect(result.reason.message).toContain("retry with explicit approval")</code><br>L174: <code>expect(await readFile(ledger, "utf8")).toBe(originalLedger)</code> | L190: <code>expect(result.status).toBe("rejected")</code><br>L191: <code>expect(result.reason.message).toContain("retry with explicit approval")</code><br>L193: <code>expect(await readFile(ledger, "utf8")).toBe(originalLedger)</code> | E |
 
-### src/permissions/__tests__/asrt-linux-runtime-probe.test.ts
-
-| Case / fixture | Before | CI edit | Row / stage |
-| --- | --- | --- | --- |
-| 12. shared assertion helper / fixture | L462: <code>expect(discover).toHaveBeenCalledWith([root], undefined, getDefaultSensitiveWriteDenyPaths())</code> | L463: <code>expect(discover).toHaveBeenCalledWith([root], undefined, writeDenies, writeDenies.filter(path =&gt; isAbsolute(path) &amp;&amp; !/[*?\[\]]/.test(path)))</code> | E |
-
 ### src/permissions/__tests__/classifier-widening-battery.test.ts
 
 | Case / fixture | Before | CI edit | Row / stage |

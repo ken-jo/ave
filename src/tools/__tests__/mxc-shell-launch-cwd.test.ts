@@ -21,8 +21,8 @@ vi.mock("../../permissions/mxc-runtime-root.js", async (importOriginal) => ({
   requireMxcContainerStartRoot: () => h.root,
 }));
 // The real matcher against a runtime root this suite owns.
-vi.mock("../../permissions/asrt-sandbox.js", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../permissions/asrt-sandbox.js")>(),
+vi.mock("../../permissions/os-sandbox.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../permissions/os-sandbox.js")>(),
   appOwnedSandboxPrivateRoots: () => [`${h.root}\\`],
 }));
 

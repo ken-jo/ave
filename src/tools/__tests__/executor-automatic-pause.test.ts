@@ -909,7 +909,7 @@ describe("executor automated approval pause", () => {
     const platform = process.platform as "darwin" | "linux";
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
-      kind: "asrt", confidence: "verified", platform, reason: "fixture full sandbox",
+      kind: "os-sandbox", confidence: "verified", platform, reason: "fixture full sandbox",
       confines: { filesystem: true, process: true, network: true },
     });
     setContainerShellSubstrate(platform, { state: "available" });

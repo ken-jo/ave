@@ -18,10 +18,10 @@ it.runIf(process.platform === "win32")("keeps transaction and native-fact owners
     { name: "container-inherit foreign traverse", sddl: `O:${sid}D:P${own}(A;CI;0x1200a9;;;WD)`, ownerOnly: false, rootSafe: false },
     { name: "object-inherit foreign traverse", sddl: `O:${sid}D:P${own}(A;OI;0x1200a9;;;WD)`, ownerOnly: false, rootSafe: false },
     { name: "foreign owner", sddl: `O:S-1-5-18D:P${own}`, ownerOnly: false, rootSafe: false },
-    // A deny never grants access: srt-win's sandbox stamps (FILE_DELETE_CHILD on the root, a write deny on config/) leave the shape.
+    // A deny never grants access: a sandbox account's stamps (FILE_DELETE_CHILD on the root, a write deny on config/) leave the shape.
     { name: "deny ACE", sddl: `O:${sid}D:P(D;;FR;;;BU)${own}`, ownerOnly: true, rootSafe: true },
-    { name: "srt-win parent deny", sddl: `O:${sid}D:P(D;OICI;0x40;;;S-1-5-21-1004336348-11-77-1005)${own}`, ownerOnly: true, rootSafe: true },
-    { name: "srt-win write deny", sddl: `O:${sid}D:P(D;OICI;0x10156;;;S-1-5-21-1004336348-11-77-1005)${own}`, ownerOnly: true, rootSafe: true },
+    { name: "sandbox parent deny", sddl: `O:${sid}D:P(D;OICI;0x40;;;S-1-5-21-1004336348-11-77-1005)${own}`, ownerOnly: true, rootSafe: true },
+    { name: "sandbox write deny", sddl: `O:${sid}D:P(D;OICI;0x10156;;;S-1-5-21-1004336348-11-77-1005)${own}`, ownerOnly: true, rootSafe: true },
     { name: "deny beside a foreign write", sddl: `O:${sid}D:P(D;OICI;0x40;;;BU)${own}(A;;FW;;;BU)`, ownerOnly: false, rootSafe: false },
     { name: "deny beside an inheritable foreign read", sddl: `O:${sid}D:P(D;OICI;FW;;;WD)${own}(A;OICI;FR;;;WD)`, ownerOnly: false, rootSafe: false },
     { name: "deny of the user's own rights", sddl: `O:${sid}D:P(D;;FA;;;${sid})${own}`, ownerOnly: true, rootSafe: true },

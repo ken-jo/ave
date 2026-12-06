@@ -174,6 +174,7 @@ export const PERMISSIONS = {
   homeTrustReview: "ave:permissions:home-trust-review",
   homeTrustApprove: "ave:permissions:home-trust-approve",
   homeTrustRemove: "ave:permissions:home-trust-remove",
+  homeTrustRepairAccess: "ave:permissions:home-trust-repair-access",
   // `/allow <sentence>`; resolve a user sentence onto one of the PENDING approval's own scopes. Gesture-gated because only a keyboard-origin submission
   // may speak for the user, but it grants nothing on its own: the reply names a button the card already renders, and that button still has to be pressed.
   approvalSentenceSelect: "ave:permissions:approval-sentence-select",

@@ -18,7 +18,7 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => ({
   policyHomeAnchors: () => [hostFixturePath(FIXTURE_HOME)],
 }));
 
-import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../asrt-sandbox.js";
+import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "../sensitive-paths.js";
 
 withSourceHostResources();

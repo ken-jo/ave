@@ -50,7 +50,7 @@ describe("rationale action generation inputs", () => {
       __resetActiveSandboxCapabilityForTest();
       const before = getSandboxGeneration();
       setActiveSandboxCapability({
-        kind: "asrt",
+        kind: "os-sandbox",
         confidence: "verified",
         platform,
         reason: "test capability",
