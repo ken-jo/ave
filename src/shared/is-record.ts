@@ -31,3 +31,29 @@ export function isStringArray(value: unknown): value is string[] {
   }
   return true;
 }
+
+/** Frozen copy of exactly these enumerable own data properties; undefined for any other shape or a throwing reflection. */
+export function exactDataRecord(
+  value: unknown,
+  expectedKeys: readonly string[],
+): Readonly<Record<string, unknown>> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  try {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return undefined;
+    const ownKeys = Reflect.ownKeys(value);
+    if (ownKeys.length !== expectedKeys.length || !expectedKeys.every((key) => ownKeys.includes(key))) {
+      return undefined;
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const normalized: Record<string, unknown> = {};
+    for (const key of expectedKeys) {
+      const descriptor = descriptors[key];
+      if (descriptor === undefined || !("value" in descriptor) || descriptor.enumerable !== true) return undefined;
+      normalized[key] = descriptor.value;
+    }
+    return Object.freeze(normalized);
+  } catch {
+    return undefined;
+  }
+}
