@@ -5,7 +5,7 @@ import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProc
 import { assertMxcExtensionFilesystemOwnership, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
 import { linuxPrivateSocketRoots, mxcRuntimeRootFloorPath } from "./mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
-import { heldIssuedContainerHome, liveSandboxProcessHomes, type IssuedContainerHome } from "./sandbox-home-registry.js";
+import { liveSandboxProcessHomes } from "./sandbox-home-registry.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { srtWriteFloorRow, toSrtConfig } from "./srt-policy-adapter.js";
 import { isMxcReadPattern } from "./mxc-windows.js";
@@ -18,7 +18,6 @@ import { windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-tar
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { listAuthorizedWorkspaceRoots } from "./workspace-authorized-roots.js";
 import { fileURLToPath } from "node:url";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
@@ -2370,43 +2369,6 @@ export function insideOwnWindowsSandboxHome(path: string, sandboxHome: string | 
   const home = win32.resolve(sandboxHome).toLowerCase();
   if (!appOwnedSandboxPrivateRoots().some(root => win32.dirname(home) === win32.join(root, "homes").toLowerCase())) return false;
   return isWindowsPathAtOrUnder(win32.resolve(path), home);
-}
-
-export { assertWindowsGrantBoundaries as _assertWindowsGrantBoundariesForTest };
-
-function assertWindowsGrantBoundaries(read: readonly string[], write: readonly string[], sandboxHome?: string, issuedHome?: IssuedContainerHome): void {
-  withLocalityDecision(() => {
-    assertWindowsMachineRootWriteGrants(write);
-    for (const path of read) {
-      const drivePath = windowsDriveSpelling(path);
-      if (drivePath === undefined) throw new Error(`Windows filesystem grant refuses a device or verbatim spelling: ${path}`);
-      if (windowsMachineRoots().some(root => foldPath(win32.resolve(drivePath)) === foldPath(win32.resolve(root)))) {
-        throw new Error(`Windows filesystem grant refuses a machine root: ${path}`);
-      }
-      if ([...listAuthorizedWorkspaceRoots(), aveHome()]
-        .some(root => isGrantPathWithin(path, root))) {
-        throw new Error(`Windows filesystem grant refuses an ancestor of the workspace or Ave home: ${path}`);
-      }
-      // The private roots are closed to every grant but the caller's own HOME.
-      const privateRoots = insideOwnWindowsSandboxHome(path, sandboxHome) ? [] : appOwnedSandboxPrivateRoots();
-      if (protectedReadDenyCovering(path, [...getDefaultSensitiveDenyPaths(_baseTrustedSettings?.userDataDir), ...privateRoots])) {
-        throw new Error(`Windows filesystem grant is inside a protected sensitive target: ${path}`);
-      }
-      if (aveHomeReadBoundaryCovering(path) !== undefined) {
-        throw new Error(`Windows filesystem grant is inside the Ave home outside a re-allowed child: ${path}`);
-      }
-    }
-    const writeDenyCovering = write.length > 0 ? protectedReadDenyMatcher(getDefaultSensitiveWriteDenyEntries()) : undefined;
-    for (const path of write) {
-      if (writeDenyCovering?.(path) !== undefined) {
-        throw new Error(`Windows filesystem write grant is inside a protected sensitive target: ${path}`);
-      }
-    }
-    // The caller's own HOME lies in the runtime root's state; it is passed only while live and still the issuance held.
-    const held = heldIssuedContainerHome(issuedHome);
-    const ownHome = held !== undefined && sandboxHome !== undefined && insideOwnWindowsSandboxHome(sandboxHome, sandboxHome) ? held : undefined;
-    assertWriteGrantsOutsideConfinementState(write, declaredConfinementStatePaths(), undefined, ownHome);
-  });
 }
 
 // Per-command cleanup pass-through (`SandboxManager.cleanupAfterCommand`). Call after a wrapped command finishes.
