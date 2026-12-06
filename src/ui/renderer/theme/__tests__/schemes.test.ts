@@ -168,6 +168,8 @@ describe("curated color schemes", () => {
       const tint = rgbHex(theme.surfaces.surface);
       const card = rgbHex(theme.tokens.card);
       const tones = ["destructive", "warning", "success", "info", "emphasis", "signal"] as const;
+      // Status text shares its colour with icons (4.5:1); the glass signal is only ever a graphic (3:1).
+      const floor = (tone: (typeof tones)[number]) => tone === "signal" ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
       const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
       for (const tone of tones) {
         expect(rgbHex(theme.glassStatus[tone]), tone).not.toBe(rgbHex(theme.tokens.foreground));
@@ -179,7 +181,7 @@ describe("curated color schemes", () => {
           ).toString(16).padStart(2, "0")).join("")}`;
           for (const tone of tones) {
             // The same status tokens colour text, child icons, borders and dots.
-            expect(contrastRatio(rgbHex(theme.glassStatus[tone]), blended), `${tone} at ${cover}% over grey ${material}`).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(rgbHex(theme.glassStatus[tone]), blended), `${tone} at ${cover}% over grey ${material}`).toBeGreaterThanOrEqual(floor(tone));
           }
         }
       }
@@ -363,13 +365,16 @@ describe("curated color schemes", () => {
       expect(Object.entries(host).filter(([, value]) => value.includes(signal))).toEqual([]);
     });
   }
-  it("keeps light glass signal apart from the glass status colours", () => {
-    // Dark glass lifts every status toward white to clear the brightest material, so its statuses already sit 5-10
-    // apart from each other there; on dark glass the non-colour cue, which the signal always carries, tells them apart.
-    for (const scheme of SCHEMES.filter(({ shell }) => shell === "light")) {
+  it("keeps the glass signal apart from the glass status colours in both shells", () => {
+    // Solved as a 3:1 graphic, the glass signal keeps its saturation even where dark glass lifts the statuses to white.
+    for (const scheme of SCHEMES) {
       const { glassStatus } = resolveTheme(scheme);
+      const signal = rgbHex(glassStatus.signal);
       for (const status of ["destructive", "warning", "info", "success"] as const) {
-        expect(oklabDistance(rgbHex(glassStatus.signal), rgbHex(glassStatus[status])), `${scheme.id} glass ${status}`).toBeGreaterThanOrEqual(SIGNAL_MIN_DISTANCE);
+        const color = rgbHex(glassStatus[status]);
+        expect(oklabDistance(signal, color), `${scheme.id} glass ${status}`).toBeGreaterThanOrEqual(SIGNAL_MIN_DISTANCE);
+        expect(cvdDistance(signal, color, "protan"), `${scheme.id} glass ${status} (protan)`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);
+        expect(cvdDistance(signal, color, "deutan"), `${scheme.id} glass ${status} (deutan)`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);
       }
     }
   });

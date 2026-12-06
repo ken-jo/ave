@@ -103,11 +103,13 @@ export const SIGNAL_MIN_DISTANCE = 0.12;
 export const SIGNAL_MIN_CVD_DISTANCE = 0.06;
 
 /**
- * The signal is solved like a status colour (4.5:1 on every surface, hue fixed), then moved further from the surface,
- * still at its own hue, until it is apart from every status colour in normal and in red-green deficient vision.
+ * The signal is solved like a status colour (`minimum` contrast on every surface, hue fixed), then moved further from
+ * the surface, still at its own hue, until it is apart from every status colour in normal and in red-green deficient
+ * vision. Opaque windows solve it at 4.5:1, because it also labels text there; glass solves it at 3:1, because on glass
+ * it is only ever a graphic (docs/DESIGN.md, Signal).
  */
-function signalColor(surfaces: readonly string[], statuses: readonly string[], towardLight: boolean, label: string): string {
-  let color = readableColor(SIGNAL_SOURCE, surfaces, 4.5, towardLight, label);
+function signalColor(surfaces: readonly string[], statuses: readonly string[], minimum: number, towardLight: boolean, label: string): string {
+  let color = readableColor(SIGNAL_SOURCE, surfaces, minimum, towardLight, label);
   const source = hexToOklch(color);
   const apart = (candidate: string) => statuses.every((status) => oklabDistance(candidate, status) >= SIGNAL_MIN_DISTANCE
     && cvdDistance(candidate, status, "protan") >= SIGNAL_MIN_CVD_DISTANCE
@@ -251,14 +253,17 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
     + material * (1 - DEFAULT_GLASS_TINT / 100),
   ).toString(16).padStart(2, "0")).join("")}`;
-  const glassStatus = Object.fromEntries(Object.entries({ ...status, signal: SIGNAL_SOURCE }).flatMap(([key, color]) => {
-    // Status text shares these colours with icons, so require body-text contrast too.
-    const safe = readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`);
-    return [
-      [key, hexToTriple(safe)],
-      ...(key === "emphasis" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(safe))]]),
-    ];
-  })) as GlassStatusTokens;
+  // Status text shares these colours with icons, so require body-text contrast too.
+  const glassHex = Object.fromEntries(Object.entries(status)
+    .map(([key, color]) => [key, readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`)]));
+  // On glass the signal is only a graphic (the dot, halo or ring), so it is solved at 3:1 and keeps its saturation; text
+  // on its fill takes `glass-signal-foreground`.
+  glassHex.signal = signalColor([...surfaces, glassGround], Object.values(glassHex), 3, dark, `${scheme.id}/glass-signal`);
+  if (contrastRatio(readableOn(glassHex.signal), glassHex.signal) < 4.5) throw new Error(`Unreadable glass signal badge: ${scheme.id}`);
+  const glassStatus = Object.fromEntries(Object.entries(glassHex).flatMap(([key, color]) => [
+    [key, hexToTriple(color)],
+    ...(key === "emphasis" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(color))]]),
+  ])) as GlassStatusTokens;
   const border = mix(0.18), strong = mix(0.32);
   const colors: Record<string, string> = {
     ...surfaceHex,
@@ -292,7 +297,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "depth-lip": dark ? foreground : surfaceHex.card,
   };
   // Signal: text-capable on every surface, a filled badge whose ink is readable on it, and a quiet tinted pill.
-  const signal = signalColor(surfaces, Object.values(status), dark, `${scheme.id}/signal`);
+  const signal = signalColor(surfaces, Object.values(status), 4.5, dark, `${scheme.id}/signal`);
   colors.signal = signal;
   colors["signal-fill"] = signal;
   colors["signal-foreground"] = readableOn(signal);
