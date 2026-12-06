@@ -5,7 +5,7 @@ import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProc
 import { assertMxcExtensionFilesystemOwnership, type MxcExtensionFilesystemOwnership } from "./mxc-filesystem-ownership.js";
 import { linuxPrivateSocketRoots, mxcRuntimeRootFloorPath } from "./mxc-runtime-root.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "./confinement-state-paths.js";
-import { heldIssuedContainerHome, liveSandboxProcessHomes, type IssuedContainerHome } from "./sandbox-home-registry.js";
+import { liveSandboxProcessHomes } from "./sandbox-home-registry.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow, userDenyCoversPierce, userDenyMayCoverPierce, type PolicyFloorRow, type PolicyModel } from "./policy-model.js";
 import { srtWriteFloorRow, toSrtConfig } from "./srt-policy-adapter.js";
 import { isMxcReadPattern } from "./mxc-windows.js";
@@ -18,12 +18,12 @@ import { windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-tar
 import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, WindowsSandboxError, type WindowsAdmission } from "./windows-fs-policy.js";
 import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { listAuthorizedWorkspaceRoots } from "./workspace-authorized-roots.js";
 import { fileURLToPath } from "node:url";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { EOL, homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { isHomeAnchor, policyHomeAnchors } from "../shared/policy-home.js";
 import { aveHome, assertAveHomePrivacyForConfinement, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE } from "../shared/ave-home.js";
@@ -315,14 +315,46 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
   const fold = (path: string): string => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
   const within = (path: string, root: string): boolean => {
     const rel = relative(fold(root), fold(path));
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
   };
-  const roots = pluginOwnedReadRoots();
   const { pluginsRoot, cacheRoot } = resolvePluginPaths();
-  const own = [join(pluginsRoot, pluginId), join(cacheRoot, pluginId)];
-  return paths.filter((path) =>
-    roots.some((root) => within(root, path))
-    || (roots.some((root) => within(path, root)) && !own.some((ownRoot) => within(path, ownRoot))));
+  // The roots are compared in the same drive spelling as the grants; a root with none refuses every grant.
+  const roots = pluginOwnedReadRoots().map(windowsDriveSpelling);
+  const own = [join(pluginsRoot, pluginId), join(cacheRoot, pluginId)].map(windowsDriveSpelling);
+  if (!isDefinedList(roots) || !isDefinedList(own)) return [...paths];
+  // Win32 trims a trailing dot or space and opens an 8.3 alias as its long name, so such a component where a root's path
+  // continues may name that root's own component; it is refused rather than compared as written.
+  const respelled = (segment: string): boolean => segment !== "." && segment !== ".." && (/[. ]$/u.test(segment) || /~\d+(?:\.|$)/u.test(segment));
+  const respellsRoot = (path: string): boolean => {
+    if (process.platform !== "win32") return false;
+    const segments = fold(path).split(sep);
+    return roots.some((root) => {
+      const rootSegments = fold(root).split(sep);
+      return segments.some((segment, index) => index <= rootSegments.length && respelled(segment) && segment !== rootSegments[index]
+        && segments.slice(0, index).every((prefix, at) => prefix === rootSegments[at]));
+    });
+  };
+  return paths.filter((spelled) => {
+    const path = windowsDriveSpelling(spelled);
+    return path === undefined
+      || respellsRoot(path)
+      || roots.some((root) => within(root, path))
+      || (roots.some((root) => within(path, root)) && !own.some((ownRoot) => within(path, ownRoot)));
+  });
+}
+
+function isDefinedList(values: readonly (string | undefined)[]): values is string[] {
+  return values.every(value => value !== undefined);
+}
+
+// The plain drive spelling of a `\\?\`, `\\.\` or loopback-share alias, so a lexical check compares it with drive paths; the path
+// itself for any other unaliased spelling; undefined, for the check to refuse, when no drive path provably names it.
+function windowsDriveSpelling(path: string): string | undefined {
+  const spelling = classifyWindowsSpelling(path);
+  if (spelling.kind === "ambiguous") return undefined;
+  if (spelling.kind === "unanchored") return path;
+  if (spelling.driveAlias !== undefined) return spelling.driveAlias;
+  return spelling.kind === "device-opaque" || (spelling.kind === "share" && spelling.extended) ? undefined : path;
 }
 
 const admittedWindowsPolicies = new WeakMap<object, {
@@ -537,8 +569,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   // Only the shared private/namespace masks are re-openable by this holder's own leaf roots.
   // An explicit literal deny below those masks, or anywhere else, remains a hard floor.
   const reallowableMasks = literalDenies([...appOwnedSandboxPrivateRoots(), ...namespaceRoots, ...aveHomeReadBoundaryMasks()]);
-  const samePath = (left: string, right: string): boolean =>
-    win32.normalize(left).replace(/[\\/]+$/, "").toLowerCase() === win32.normalize(right).replace(/[\\/]+$/, "").toLowerCase();
+  const samePath = (left: string, right: string): boolean => foldPath(left) === foldPath(right);
   const explicitReadFloor = literalDenies(admitted.denyRead).filter(path => !reallowableMasks.some(mask => samePath(path, mask)));
   const protectedFloor = [...new Set([...literalDenies(floor), ...explicitReadFloor])];
   // The user's denies are stated as their own rows below; the container rank refuses a pierce they cover and withholds what they deny.
@@ -2350,43 +2381,7 @@ export function insideOwnWindowsSandboxHome(path: string, sandboxHome: string | 
   if (sandboxHome === undefined || !liveSandboxProcessHomes.has(sandboxHome)) return false;
   const home = win32.resolve(sandboxHome).toLowerCase();
   if (!appOwnedSandboxPrivateRoots().some(root => win32.dirname(home) === win32.join(root, "homes").toLowerCase())) return false;
-  const resolved = win32.resolve(path).toLowerCase();
-  return resolved === home || resolved.startsWith(home + win32.sep);
-}
-
-export { assertWindowsGrantBoundaries as _assertWindowsGrantBoundariesForTest };
-
-function assertWindowsGrantBoundaries(read: readonly string[], write: readonly string[], sandboxHome?: string, issuedHome?: IssuedContainerHome): void {
-  withLocalityDecision(() => {
-    assertWindowsMachineRootWriteGrants(write);
-    for (const path of read) {
-      if (windowsMachineRoots().some(root => win32.resolve(path).toLowerCase() === win32.resolve(root).toLowerCase())) {
-        throw new Error(`Windows filesystem grant refuses a machine root: ${path}`);
-      }
-      if ([...listAuthorizedWorkspaceRoots(), aveHome()]
-        .some(root => isGrantPathWithin(path, root))) {
-        throw new Error(`Windows filesystem grant refuses an ancestor of the workspace or Ave home: ${path}`);
-      }
-      // The private roots are closed to every grant but the caller's own HOME.
-      const privateRoots = insideOwnWindowsSandboxHome(path, sandboxHome) ? [] : appOwnedSandboxPrivateRoots();
-      if (protectedReadDenyCovering(path, [...getDefaultSensitiveDenyPaths(_baseTrustedSettings?.userDataDir), ...privateRoots])) {
-        throw new Error(`Windows filesystem grant is inside a protected sensitive target: ${path}`);
-      }
-      if (aveHomeReadBoundaryCovering(path) !== undefined) {
-        throw new Error(`Windows filesystem grant is inside the Ave home outside a re-allowed child: ${path}`);
-      }
-    }
-    const writeDenyCovering = write.length > 0 ? protectedReadDenyMatcher(getDefaultSensitiveWriteDenyEntries()) : undefined;
-    for (const path of write) {
-      if (writeDenyCovering?.(path) !== undefined) {
-        throw new Error(`Windows filesystem write grant is inside a protected sensitive target: ${path}`);
-      }
-    }
-    // The caller's own HOME lies in the runtime root's state; it is passed only while live and still the issuance held.
-    const held = heldIssuedContainerHome(issuedHome);
-    const ownHome = held !== undefined && sandboxHome !== undefined && insideOwnWindowsSandboxHome(sandboxHome, sandboxHome) ? held : undefined;
-    assertWriteGrantsOutsideConfinementState(write, declaredConfinementStatePaths(), undefined, ownHome);
-  });
+  return isWindowsPathAtOrUnder(win32.resolve(path), home);
 }
 
 // Per-command cleanup pass-through (`SandboxManager.cleanupAfterCommand`). Call after a wrapped command finishes.

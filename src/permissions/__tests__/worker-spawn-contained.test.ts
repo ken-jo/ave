@@ -168,6 +168,36 @@ describe("contained plugin worker", () => {
     expect(holders).toHaveLength(1);
   });
 
+  it.runIf(platform === "win32")("holds verbatim and device spellings of plugin storage to the same roots", async () => {
+    const { pluginsRoot } = resolvePluginPaths();
+    const start = (read: string) => spawnWorker({ ...spec("D:\\work\\a"), allowReadPaths: [read], control: "output-only-v1" });
+    const other = join(pluginsRoot, "other-plugin");
+    for (const read of [`\\\\?\\${other}`, `\\\\.\\${other}`, `//?/${other}`, `\\\\?\\${dirname(pluginsRoot)}`, `\\\\.\\${pluginsRoot.slice(0, 2)}`, `\\??\\${other}`,
+      `${pluginsRoot}.`, `${pluginsRoot} `, join(`${pluginsRoot}.`, "other-plugin"), join(dirname(pluginsRoot), "PLUGIN~1"), `${other}.`]) {
+      await expect(start(read), read).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
+    }
+    await start(`\\\\?\\${join(pluginsRoot, "example-plugin", "dist")}`);
+    expect(holders).toHaveLength(1);
+
+    // A verbatim Ave home spells the roots the same way the grants are compared.
+    const home = process.env.AVE_HOME;
+    process.env.AVE_HOME = `\\\\?\\${home}`;
+    try {
+      await expect(start(`\\\\?\\${other}`)).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
+    } finally {
+      process.env.AVE_HOME = home;
+    }
+  });
+
+  it("reads a folder named `..x` as a child, not a parent", async () => {
+    const { pluginsRoot } = resolvePluginPaths();
+    const start = (workerId: string, read: string) => spawnWorker({ ...spec("D:\\work\\a"), workerId, allowReadPaths: [read], control: "output-only-v1" });
+    await expect(start("sibling", join(pluginsRoot, "..other-plugin"))).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
+    await start("own", join(pluginsRoot, "example-plugin", "..data"));
+    await start("outside", join(dirname(pluginsRoot), "..plugins"));
+    expect(holders).toHaveLength(2);
+  });
+
   it("ends the run on stop: in-flight calls are refused, the exit is reported, and changed grants start a new holder", async () => {
     const worker = await spawnWorker({ ...spec("D:\\work\\a"), control: "stdio-control-v1" });
     const exits: unknown[] = [];

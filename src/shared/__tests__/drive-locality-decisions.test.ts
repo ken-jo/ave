@@ -7,7 +7,7 @@ import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-l
 import { configureHostResources } from "../../main/host-resources.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { revokeWorkspaceRoot } from "../../engine/turn/session.js";
-import { _assertWindowsGrantBoundariesForTest, buildSandboxConfig } from "../../permissions/asrt-sandbox.js";
+import { buildSandboxConfig } from "../../permissions/asrt-sandbox.js";
 import { LlmRiskClassifier, RuleBasedRiskClassifier, type LlmReviewerProvider } from "../../permissions/reviewer/risk-classifier.js";
 import { derivePluginChildEnvelope } from "../../plugins/isolation/out-of-process-plugin.js";
 import { createPathCanonicalizer, createSensitivePathCheck } from "../../permissions/sensitive-paths.js";
@@ -220,24 +220,6 @@ describe.runIf(process.platform === "win32")("drive locality is proven in each d
 
     expect(judge()).toEqual([false, true]);
     expect(queries).toEqual([drive]);
-  });
-
-  it("proves one drive per Windows grant boundary batch, including a fresh recheck", async () => {
-    const profile = join(root, "alice");
-    mkdirSync(profile);
-    vi.stubEnv("HOME", profile);
-    vi.stubEnv("USERPROFILE", profile);
-    vi.stubEnv("AVE_HOME", join(profile, "ave-data"));
-    const paths = ["first", "second", "third"].map(name => join(root, name));
-    for (const path of paths) mkdirSync(path);
-    const drive = root.slice(0, 2).toUpperCase();
-
-    _assertWindowsGrantBoundariesForTest(paths, paths.slice(1));
-    expect(queries.filter(query => query === drive)).toHaveLength(1);
-
-    await Promise.resolve();
-    _assertWindowsGrantBoundariesForTest(paths, paths.slice(1));
-    expect(queries.filter(query => query === drive)).toHaveLength(2);
   });
 
   it("proves one drive per live session revocation batch", () => {

@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { admitLocalRoute, localFs, matcherMemo, withLocalityDecision } from "../shared/local-path-io.js";
 import { inspectPhysicalFilesystemPath, relativeNativePath, tryNativeRealpath } from "../shared/shell-filesystem-path.js";
+import { isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 
 /** Host-minted, memory only: a session id to the one real stage folder it works in. Never a path-prefix rule. */
 const bindings = new Map<string, string>();
@@ -100,11 +101,17 @@ export function createStageWorkspacesMatcher(): (path: string) => boolean {
       memo.set("homes", homes);
     }
     // This matcher applies a protection floor, including to case variants.
-    const fold = (value: string): string => process.platform === "win32" || process.platform === "darwin" ? value.toLowerCase() : value;
+    if (process.platform === "win32") return homes.some(home => isWindowsPathAtOrUnder(win32Opened(resolve(path)), win32Opened(join(home, "worktrees"))));
+    const fold = (value: string): string => process.platform === "darwin" ? value.toLowerCase() : value;
     return homes.some(home => below(fold(home), fold(resolve(path)))?.[0] === "worktrees");
   });
   if (process.platform !== "win32") match(resolve(aveHome()));
   return match;
+}
+
+// Win32 trims trailing dots and spaces from each component, so `worktrees.` opens `worktrees`.
+function win32Opened(path: string): string {
+  return path.split(/[\\/]/u).map(component => component === "." || component === ".." ? component : component.replace(/[. ]+$/u, "")).join("\\");
 }
 
 export function isStageWorkspacesPath(path: string): boolean {
