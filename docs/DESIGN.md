@@ -256,9 +256,9 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 
 | Token | Light | Dark |
 |---|---|---|
-| `card` (the plane) | the scheme background, the brightest step | a step above the canvas |
-| `canvas` (the window ground) | a step below the plane | the scheme background |
-| `surface-main` (the session panel) | between the plane and the canvas | between the canvas and the plane |
+| `card` (the plane) | the scheme background, the brightest step (lifted above it where the steps need room) | a step above the main panel |
+| `canvas` (the window ground) | a step below the main panel | the scheme background (lowered below it where the steps need room) |
+| `surface-main` (the session panel) | a step between the plane and the canvas | the same |
 | `sink`, `sink-soft` | below the main panel | below the canvas |
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
@@ -272,9 +272,13 @@ keeps three things, all tested in `schemes.test.ts`:
   opaque and on glass; they are pinned per scheme, and the depth is what backs off for them;
 - every contrast floor: every ground joins the solver's surface set, so the other text and graphic
   roles re-solve their lightness to clear it, and a role that cannot throws;
-- neighbouring grounds at least 1.06:1 apart (`sink`/`surface-main`, `card`/`canvas`,
-  `sink-soft`/`surface-main`); a recess that starts too close to the main panel steps deeper, so
-  where a scheme has little room `sink-soft` can land on `sink`.
+- neighbouring grounds at least 1.06:1 apart (`card`/`surface-main`, `surface-main`/`canvas`,
+  `card`/`canvas`, `sink`/`surface-main`, `sink-soft`/`surface-main`): the main panel sits on the canvas and the
+  planes sit beside and on the panel. The panel starts halfway between the plane and the canvas; where that leaves a
+  pair closer than a step, the free side moves: a dark shell steps the panel and then the canvas down, a light one
+  steps the panel and then the plane up. Neither direction can re-solve danger or approval, which only a lighter dark
+  ground or a darker light ground would. A recess that starts too close to the main panel steps deeper, so where a
+  scheme has little room `sink-soft` can land on `sink`.
 
 The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
 allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever

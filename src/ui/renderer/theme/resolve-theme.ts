@@ -236,9 +236,35 @@ const DEPTH_SCALE_STEP = 0.005;
  */
 function depthGrounds(background: string, dark: boolean, plane: number, raise: number) {
   const target = dark ? DEPTH_TARGET.dark : DEPTH_TARGET.light;
-  const card = step(background, target.card * plane), canvas = step(background, target.canvas * plane);
-  // The main session panel sits between the plane and the canvas; it is flat, never recessed.
-  const main = oklchToHex(mixOklch(hexToOklch(card), hexToOklch(canvas), 0.5));
+  // The plane, the main session panel and the canvas are three neighbouring steps, brightest first: the panel sits on the
+  // canvas and the planes beside and on the panel. The panel is flat, never recessed, and starts halfway. Where the scaled
+  // targets leave a pair closer than a visible step, the free side moves: a dark shell steps the panel and then the canvas
+  // down, a light one steps the panel and then the plane up. Neither direction can re-solve danger or approval (a darker
+  // dark ground or a lighter light ground only adds contrast), so the solved depth below is untouched by it.
+  const apart = (fixed: string, start: string, direction: 1 | -1) => {
+    const sign = (hex: string) => Math.sign(hexToOklch(hex).l - hexToOklch(fixed).l);
+    let ground = sign(start) === direction ? start : fixed;
+    while (contrastRatio(fixed, ground) < DEPTH_SEPARATION) {
+      const next = step(ground, direction * DEPTH_SCALE_STEP);
+      if (next === ground) return undefined;
+      ground = next;
+    }
+    return ground;
+  };
+  const scaledCard = step(background, target.card * plane), scaledCanvas = step(background, target.canvas * plane);
+  const half = oklchToHex(mixOklch(hexToOklch(scaledCard), hexToOklch(scaledCanvas), 0.5));
+  let card: string | undefined, main: string | undefined, canvas: string | undefined;
+  if (dark) {
+    card = scaledCard;
+    main = apart(card, half, -1);
+    canvas = main && apart(main, scaledCanvas, -1);
+  } else {
+    canvas = scaledCanvas;
+    main = apart(canvas, half, 1);
+    card = main && apart(main, scaledCard, 1);
+  }
+  // At this depth the three steps do not fit between the scheme's background and the end of the lightness range.
+  if (!card || !main || !canvas) return undefined;
   // A recess starts at its scaled target and goes no shallower than a visible step below the main panel.
   const recess = (dL: number) => {
     let l = dL;
@@ -265,6 +291,9 @@ function depthGrounds(background: string, dark: boolean, plane: number, raise: n
 function solveDepth(background: string, dark: boolean, ladder: readonly string[], glassGround: string,
   pinned: readonly (readonly [string, string, string])[], label: string) {
   const keeps = (grounds: ReturnType<typeof depthGrounds>) => {
+    // Too shallow for three visible steps: no deeper ground was involved, so it re-solves nothing; the result is checked
+    // for fitting below.
+    if (!grounds) return true;
     const surfaces = [...ladder, ...Object.values(grounds)];
     return pinned.every(([source, opaque, glass]) => {
       const solved = readableColor(source, surfaces, 4.5, dark, label);
@@ -285,12 +314,13 @@ function solveDepth(background: string, dark: boolean, ladder: readonly string[]
     return scale(passing);
   };
   const plane = deepest((scale) => keeps(depthGrounds(background, dark, scale, 0)));
-  if (plane === undefined || contrastRatio(...(({ card, canvas }) => [card, canvas] as const)(depthGrounds(background, dark, plane, 0))) < DEPTH_SEPARATION) {
-    throw new Error(`Depth grounds cannot keep danger and approval: ${label}`);
+  if (plane === undefined || !depthGrounds(background, dark, plane, 0)) {
+    throw new Error(`Depth grounds cannot keep danger and approval with the plane, the main panel and the canvas a visible step apart: ${label}`);
   }
   const raise = deepest((scale) => keeps(depthGrounds(background, dark, plane, scale)));
-  if (raise === undefined) throw new Error(`The convex gradient cannot keep danger and approval: ${label}`);
-  return { plane, raise, grounds: depthGrounds(background, dark, plane, raise) };
+  const grounds = raise === undefined ? undefined : depthGrounds(background, dark, plane, raise);
+  if (!grounds) throw new Error(`The convex gradient cannot keep danger and approval: ${label}`);
+  return { plane, raise, grounds };
 }
 
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
