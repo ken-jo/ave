@@ -170,10 +170,13 @@ describe("archive entry streaming", () => {
 
   it("uses effective payload size and harmless global metadata", async () => {
     const file = member({ path: "sized", body: Buffer.from("abc"), size: 0 });
-    for (const size of ["3", "3.0"]) {
-      const result = await consume(Buffer.concat([pax("comment", "arbitrary GNU.sparse.size=123 text", "g"), pax("size", size), file, terminal]));
-      expect(result.files.get("sized")).toEqual(Buffer.from("abc"));
-    }
+    const result = await consume(Buffer.concat([pax("comment", "arbitrary GNU.sparse.size=123 text", "g"), pax("size", "3"), file, terminal]));
+    expect(result.files.get("sized")).toEqual(Buffer.from("abc"));
+  });
+
+  it("rejects a non-decimal-integer PAX size", async () => {
+    const file = member({ path: "sized", body: Buffer.from("abc"), size: 0 });
+    await expect(consume(Buffer.concat([pax("size", "3.0"), file, terminal]))).rejects.toThrow("Archive extended metadata is malformed");
   });
 
   it("preserves a leading Unicode BOM in ordinary, PAX and GNU filenames", async () => {
