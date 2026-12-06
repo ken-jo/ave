@@ -285,7 +285,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
       data-reviewer-suggestion-reason={suggestion.reason}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-semibold text-warning">
+        <p className="text-micro font-semibold text-warning">
           {tBand("chatView.permissionReviewSuggestionTitle")}
         </p>
         <p className="mt-0.5 break-words text-dense text-muted-foreground">
@@ -310,7 +310,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 px-2 text-xs"
+          className="h-7 px-2 text-micro"
           disabled={suggestion.busy}
           data-testid="reviewer-suggestion-enable"
           onClick={suggestion.onEnable}
@@ -323,7 +323,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
           type="button"
           size="sm"
           variant="ghost"
-          className="h-7 px-2 text-xs"
+          className="h-7 px-2 text-micro"
           data-testid="reviewer-suggestion-dismiss"
           onClick={suggestion.onDismiss}
         >
@@ -1067,8 +1067,8 @@ export function ToolApprovalContent({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="tool-approval-card">
         <section className={`min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-2 sm:px-4 sm:py-3 ${narrowLaneScroll ? "@max-[14rem]:overscroll-auto" : ""}`}>
           <div className="space-y-2">
-            {actionTitleVisible ? <h3 className="break-words text-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
-            {action.primary ? <pre className="whitespace-pre-wrap break-all text-xs" data-testid="approval-action-primary">{action.primary}</pre> : null}
+            {actionTitleVisible ? <h3 className="break-words text-body-sm font-semibold" data-testid="approval-action-title">{action.title}</h3> : null}
+            {action.primary ? <pre className="whitespace-pre-wrap break-all text-micro" data-testid="approval-action-primary">{action.primary}</pre> : null}
             {/* Identity is supplied by the host request for every card. */}
                 <div className="min-w-0 space-y-1">
                   <div className="flex min-w-0 items-center gap-2">
@@ -1129,7 +1129,7 @@ export function ToolApprovalContent({
                     </span>
                   ) : null}
                   <p
-                    className="break-words text-xs leading-relaxed"
+                    className="break-words text-micro leading-relaxed"
                     data-testid={showsHighRiskReason ? "high-risk-audit-reason" : undefined}
                   >
                     {impactSummary}
@@ -1154,12 +1154,12 @@ export function ToolApprovalContent({
                   ) : null}
                   {/* The host's own reason for asking stays on the card whatever the purpose or reviewer text says. */}
                   {askReason ? (
-                    <p className="mt-1 break-words text-xs leading-relaxed" data-testid="approval-ask-reason" data-reason-code={request.reasonCode}>
+                    <p className="mt-1 break-words text-micro leading-relaxed" data-testid="approval-ask-reason" data-reason-code={request.reasonCode}>
                       {askReason}
                     </p>
                   ) : null}
                   {isShellAnalysisLimit && request.reasonCode !== "shell-analysis-limit" ? (
-                    <p className="mt-1 break-words text-xs leading-relaxed">
+                    <p className="mt-1 break-words text-micro leading-relaxed">
                       {tHook("toolApprovalDialog.reasonShellAnalysisLimit")}
                     </p>
                   ) : null}
@@ -1194,19 +1194,19 @@ export function ToolApprovalContent({
                     </p>
                   ) : null}
                   {request.executionPlan && request.commandRoute?.kind !== "disposable" ? (
-                    <div className="mt-1 space-y-0.5 text-xs text-muted-foreground" data-testid="tool-approval-shell-environment">
+                    <div className="mt-1 space-y-0.5 text-micro text-muted-foreground" data-testid="tool-approval-shell-environment">
                       {shellExecutionEnvironmentLines(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).map((line) => <p key={line}>{line}</p>)}
                     </div>
                   ) : null}
                   {requiresHostConsent ? (
                     <div className="mt-2 space-y-1" data-testid="tool-approval-host-execution">
-                      <p className="text-sm font-semibold text-destructive">{tHook("shellExecution.hostWarning")}</p>
-                      <p className="break-all font-mono text-xs" data-testid="tool-approval-execution-cwd">
+                      <p className="text-body-sm font-semibold text-destructive">{tHook("shellExecution.hostWarning")}</p>
+                      <p className="break-all font-mono text-micro" data-testid="tool-approval-execution-cwd">
                         {tHook("shellExecution.cwd", { path: request.executionCwd ?? "" })}
                       </p>
                       {explicitHostExecution ? <>
-                        <p className="text-xs">{tHook("shellExecution.justification")}</p>
-                        <p className="whitespace-pre-wrap break-words text-xs">
+                        <p className="text-micro">{tHook("shellExecution.justification")}</p>
+                        <p className="whitespace-pre-wrap break-words text-micro">
                           {isRecord(request.args) && typeof request.args.justification === "string" ? request.args.justification : ""}
                         </p>
                       </> : null}
@@ -1229,7 +1229,7 @@ export function ToolApprovalContent({
             >
               <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 px-3 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                 <span className="min-w-0 flex-1">
-                  <span className="block text-xs font-semibold">
+                  <span className="block text-micro font-semibold">
                     {tHook("toolApprovalDialog.reviewDetails")}
                   </span>
                   <span className="block text-tiny font-normal text-muted-foreground">
@@ -1253,7 +1253,7 @@ export function ToolApprovalContent({
                     className={`min-w-0 overflow-hidden rounded-md border ${reviewClassName}`}
                     data-testid="approval-path-grant-evidence"
                   >
-                    <h4 className="border-b px-3 py-2 text-xs font-semibold">
+                    <h4 className="border-b px-3 py-2 text-micro font-semibold">
                       {reviewTitleForCategory(category)}
                     </h4>
                     <ReviewRow label={tHook("toolApprovalDialog.allowOnce")}>
@@ -1266,7 +1266,7 @@ export function ToolApprovalContent({
                           <code className="break-all font-mono" data-testid="approval-path-grant-parent">{shownSuggestedParent}</code>
                         </ReviewRow>
                         {outOfDirScopes.always ? (
-                          <p className="border-t px-3 py-2 text-xs text-muted-foreground" data-testid="approval-folder-project-hint">
+                          <p className="border-t px-3 py-2 text-micro text-muted-foreground" data-testid="approval-folder-project-hint">
                             {tHook("toolApprovalDialog.folderAddsProject")}
                           </p>
                         ) : null}
@@ -1283,7 +1283,7 @@ export function ToolApprovalContent({
                   </div>
                 ) : (
                   <div className={`min-w-0 overflow-hidden rounded-md border ${reviewClassName}`}>
-                    <h4 className="border-b px-3 py-2 text-xs font-semibold">
+                    <h4 className="border-b px-3 py-2 text-micro font-semibold">
                       {reviewTitleForCategory(category)}
                     </h4>
                     {rows.map((row) => (
@@ -1308,7 +1308,7 @@ export function ToolApprovalContent({
                 <PermissionEvaluationContextPanel context={request.evaluationContext} />
 
                 <div className="min-w-0 overflow-hidden rounded-md border bg-background">
-                    <p className="border-b px-3 py-2 text-xs font-semibold">
+                    <p className="border-b px-3 py-2 text-micro font-semibold">
                       {tHook("toolApprovalDialog.showFullInput")}
                     </p>
                     <pre tabIndex={outputCard ? 0 : undefined} className="max-h-56 max-w-full overflow-auto px-3 py-2 whitespace-pre-wrap break-all font-mono text-dense leading-relaxed">
@@ -1334,7 +1334,7 @@ export function ToolApprovalContent({
                 className="mt-3 rounded-md border bg-background p-3"
                 data-testid="mcp-elicitation-form"
               >
-                <p className="mb-2 text-xs font-semibold">Requested fields</p>
+                <p className="mb-2 text-micro font-semibold">Requested fields</p>
                 <div className="grid gap-3">
                   {elicitationFields.map((field) => {
                     const inputId = `mcp-elicitation-${field.name}`;
@@ -1348,7 +1348,7 @@ export function ToolApprovalContent({
                         <Label
                           id={labelId}
                           htmlFor={field.enumOptions || field.kind === "boolean" ? inputId : undefined}
-                          className="text-xs"
+                          className="text-micro"
                         >
                           {field.label}
                           {field.required && <span className="ml-1 text-destructive">*</span>}
@@ -1389,14 +1389,14 @@ export function ToolApprovalContent({
                                 }));
                               }}
                             />
-                            <Label htmlFor={inputId} className="text-xs font-normal">
+                            <Label htmlFor={inputId} className="text-micro font-normal">
                               True
                             </Label>
                           </div>
                         ) : (
                           <div
                             id={inputId}
-                            className="min-w-0 rounded-md border bg-muted/(--opacity-light) px-3 py-2 text-xs"
+                            className="min-w-0 rounded-md border bg-muted/(--opacity-light) px-3 py-2 text-micro"
                             role="group"
                             aria-labelledby={labelId}
                             aria-invalid={invalid || undefined}
@@ -1426,7 +1426,7 @@ export function ToolApprovalContent({
 
             {isUnsupportedElicitationForm && (
               <div
-                className="mt-3 rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3 text-xs text-destructive"
+                className="mt-3 rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3 text-micro text-destructive"
                 data-testid="mcp-elicitation-unsupported"
               >
                 Requested form schema is not supported.
@@ -1476,7 +1476,7 @@ export function ToolApprovalContent({
                     disabled={recordingDecision || interactionLocked}
                     onCheckedChange={(checked) => setReadjudicationRequestId(checked === true ? request.id : null)}
                   />
-                  <Label htmlFor={`approval-readjudication-${request.id}`} className="text-xs">
+                  <Label htmlFor={`approval-readjudication-${request.id}`} className="text-micro">
                     {tHook("toolApprovalDialog.readjudicationLabel")}
                   </Label>
                 </div>

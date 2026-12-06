@@ -159,12 +159,9 @@ const gitScanIgnoredDirectories = new Set([
   ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "vendor", "dist", "build", ".cache",
 ]);
 
-// Canonical snapshots use forward slashes, independent of the native separator.
+// Canonical snapshots use forward slashes, independent of the native separator. Both inputs arrive case-folded.
 function isCanonicalPathWithin(root: string, path: string): boolean {
-  const foldedRoot = process.platform === "win32" ? root.toLowerCase() : root;
-  const foldedPath = process.platform === "win32" ? path.toLowerCase() : path;
-  return foldedPath === foldedRoot
-    || foldedPath.startsWith(foldedRoot.endsWith("/") ? foldedRoot : `${foldedRoot}/`);
+  return path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
 }
 
 // Physical snapshots retain Unicode and POSIX backslashes as filesystem identity.

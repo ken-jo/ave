@@ -56,7 +56,7 @@ export function TurnActionBar({
   const timestampLabel = useMemo(() => formatHhMm(timestamp), [timestamp]);
 
   return (
-    <div className="flex items-center gap-1 text-xs text-muted-foreground mt-0.5 px-3">
+    <div className="flex items-center gap-1 text-micro text-muted-foreground mt-0.5 px-3">
       {timestampLabel ? <span className="shrink-0">{timestampLabel}</span> : null}
       {turnSummary ? <TokenCostBadge {...turnSummary} pricing={pricing} vendor={vendor} /> : null}
       <div className="flex-1" />
@@ -194,7 +194,7 @@ export function TurnActionBar({
                 placeholder={t("turnActionBar.reasonPlaceholder")}
                 value={reasonDraft}
                 onChange={(e) => setReasonDraft(e.target.value)}
-                className="h-6 w-36 px-2 text-xs"
+                className="h-6 w-36 px-2 text-micro"
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -211,7 +211,7 @@ export function TurnActionBar({
                 type="button"
                 variant="secondary"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 px-2 text-micro"
                 onClick={() => {
                   setFeedbackRating("down");
                   setShowReasonBox(false);

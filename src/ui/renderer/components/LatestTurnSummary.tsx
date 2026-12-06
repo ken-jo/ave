@@ -18,7 +18,7 @@ export function LatestTurnSummary({ changes, onReveal }: { changes: WorkspaceCha
   // The turn can be decided as a whole only when every file still holds the turn's own result.
   const turnDecidable = reviewed.length === changes.latestFiles.length && reviewed.every((file) => file.decidable);
   const allKept = (hunks: readonly { kept: boolean }[]) => hunks.length > 0 && hunks.every((hunk) => hunk.kept);
-  return <section className={cn(chatSurface(), "mb-2 min-w-0 overflow-hidden text-xs")} data-testid="latest-turn-summary">
+  return <section className={cn(chatSurface(), "mb-2 min-w-0 overflow-hidden text-micro")} data-testid="latest-turn-summary">
     <div className="flex min-w-0 items-center gap-1 px-2 py-1">
       <button type="button" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 rounded px-1 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring"
         aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
@@ -33,7 +33,7 @@ export function LatestTurnSummary({ changes, onReveal }: { changes: WorkspaceCha
       {onDecide && <TurnDecisionButtons scope="turn" kept={reviewed.every((file) => allKept(file.hunks))} disabled={!turnDecidable || changes.deciding === true}
         keepLabel={t("fileEditDiff.keepTurnAria")} undoLabel={t("fileEditDiff.undoTurnAria")}
         onKeep={() => onDecide({ action: "keep", scope: "turn" })} onUndo={() => onDecide({ action: "undo", scope: "turn" })} />}
-      <button type="button" className="flex shrink-0 items-center gap-0.5 rounded px-2 py-1.5 font-medium text-(--file-reference-fg) hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      <button type="button" className="flex shrink-0 items-center gap-0.5 rounded px-2 py-1.5 font-medium text-file-reference-fg hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => onReveal(changes.latestFiles[0]!.path)}>{t("fileEditDiff.summaryShowMore")}<ChevronRight aria-hidden="true" className="h-3 w-3" /></button>
     </div>
     <TurnDecisionError error={changes.decisionError} />

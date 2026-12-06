@@ -29,7 +29,7 @@ export function ScheduleRunRecordLine({ record, onRun, onOpen }: {
     }
   };
   return (
-    <div id={record.id} data-testid="schedule-run-record" className="mx-3 my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-muted/(--opacity-subtle) px-2 py-1 text-xs">
+    <div id={record.id} data-testid="schedule-run-record" className="mx-3 my-1 flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-muted/(--opacity-subtle) px-2 py-1 text-micro">
       <ScheduleRunIcon status={run.status} />
       <span className="min-w-0 flex-1 break-words">
         {record.title} · {scheduleRunLabel(run)} · {formatMediumDateTime(run.firedAt)}

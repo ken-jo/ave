@@ -467,7 +467,7 @@ export function ChatComposerDock({
           <div
             role="status"
             aria-live="polite"
-            className="mx-4 mt-1 text-xs text-warning"
+            className="mx-4 mt-1 text-micro text-warning"
             data-testid="composer-vision-unsupported-hint"
           >
             {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
@@ -562,7 +562,7 @@ function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly 
     <div
       role="status"
       aria-live="polite"
-      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-foreground`}
+      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
       data-testid="approval-waiting-band"
       data-tool-names={tools}
     >

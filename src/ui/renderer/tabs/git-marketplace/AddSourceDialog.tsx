@@ -234,7 +234,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            <span className="flex gap-2 text-xs" aria-label={t("gitMarketplace.add.stepsLabel")}>
+            <span className="flex gap-2 text-micro" aria-label={t("gitMarketplace.add.stepsLabel")}>
               {gitReady === false && <span className={cn(step === 0 && "font-semibold text-foreground")}>{t("gitMarketplace.add.stepGit")}</span>}
               <span className={cn(step === 1 && "font-semibold text-foreground")}>{t("gitMarketplace.add.stepAddress")}</span>
               <span aria-hidden="true">›</span>
@@ -246,7 +246,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
         {step === 0 && (
           <div className="space-y-3">
             <GitUnavailable api={api} onReady={() => setGitReady(true)} />
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs" data-testid="git-marketplace:add:folder-without-git">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-micro" data-testid="git-marketplace:add:folder-without-git">
               <span className="min-w-0 text-muted-foreground">{t("gitMarketplace.add.folderWithoutGit")}</span>
               {chooseFolderButton}
             </div>
@@ -288,8 +288,8 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
             )}
             {!folder && (
             <fieldset className="space-y-1">
-              <legend className="text-sm font-medium">{t("gitMarketplace.add.signIn")}</legend>
-              <div className="flex gap-3 text-sm">
+              <legend className="text-body-sm font-medium">{t("gitMarketplace.add.signIn")}</legend>
+              <div className="flex gap-3 text-body-sm">
                 {(["none", "token", "ssh"] as const).map((value) => (
                   <label key={value} className="flex items-center gap-1.5">
                     <input type="radio" name="git-marketplace-auth" checked={auth === value} onChange={() => edit(setAuth)(value)} data-testid={`git-marketplace:add:auth:${value}`} />
@@ -323,12 +323,12 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
         )}
 
         {step === 2 && preview && (
-          <div className="space-y-3 text-sm" data-testid="git-marketplace:add:preview">
+          <div className="space-y-3 text-body-sm" data-testid="git-marketplace:add:preview">
             {preview.transport === "folder" && preview.path !== null && (
               <div className="space-y-1" data-testid="git-marketplace:add:folder">
-                <p className="break-all font-mono text-xs">{t("gitMarketplace.add.folderPath", { path: preview.path })}</p>
+                <p className="break-all font-mono text-micro">{t("gitMarketplace.add.folderPath", { path: preview.path })}</p>
                 {preview.resolvedFrom !== null && (
-                  <p className="break-all text-xs text-muted-foreground" data-testid="git-marketplace:add:resolved-from">{t("gitMarketplace.add.resolvedFrom", { input: preview.resolvedFrom })}</p>
+                  <p className="break-all text-micro text-muted-foreground" data-testid="git-marketplace:add:resolved-from">{t("gitMarketplace.add.resolvedFrom", { input: preview.resolvedFrom })}</p>
                 )}
               </div>
             )}
@@ -338,13 +338,13 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                   <span className="font-medium">{preview.marketplace.displayName}</span>
                   {preview.marketplace.owner && <span className="text-muted-foreground"> · {t("gitMarketplace.add.owner", { owner: preview.marketplace.owner })}</span>}
                 </p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-micro text-muted-foreground">
                   {preview.transport === "folder"
                     ? t("gitMarketplace.add.folderContents", { revision: shortSha(preview.commit) })
                     : t("gitMarketplace.add.commit", { commit: shortSha(preview.commit) })}
                   {preview.ref ? ` · ${preview.ref}` : ""}
                 </p>
-                <ul className="flex flex-wrap gap-1.5 text-xs">
+                <ul className="flex flex-wrap gap-1.5 text-micro">
                   {KIND_ORDER.filter((kind) => (preview.counts[kind] ?? 0) > 0).map((kind) => (
                     <li key={kind} className="rounded-md border px-2 py-0.5">
                       {preview.counts[kind]} {kindLabel(t, kind)}
@@ -352,7 +352,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                   ))}
                 </ul>
                 {preview.codeRunning > 0 && (
-                  <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs text-warning">
+                  <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro text-warning">
                     {t("gitMarketplace.add.codeRunning", { count: preview.codeRunning })}
                   </p>
                 )}
@@ -363,28 +363,28 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                   {t("gitMarketplace.direct.detected", { kind: kindLabel(t, preview.kind), file: preview.detectedFrom })} ·{" "}
                   <span className="font-medium">{preview.displayName ?? preview.name}</span>
                 </p>
-                {preview.authoredVersion !== null && <p className="font-mono text-xs">{preview.authoredVersion ?? preview.version}</p>}
-                {preview.authoredVersion !== undefined && <p className="break-all text-xs text-muted-foreground">
+                {preview.authoredVersion !== null && <p className="font-mono text-micro">{preview.authoredVersion ?? preview.version}</p>}
+                {preview.authoredVersion !== undefined && <p className="break-all text-micro text-muted-foreground">
                   {t("gitMarketplace.version.generatedReceipt", { receipt: preview.version })}
                 </p>}
                 {preview.versionSynthesized && preview.authoredVersion === undefined && (
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-micro text-muted-foreground">
                     {preview.transport === "folder" ? t("gitMarketplace.direct.synthesizedFolder") : t("gitMarketplace.direct.synthesized")}
                   </p>
                 )}
-                <p className="text-xs">{preview.runsCode ? t("gitMarketplace.direct.runsCode") : t("gitMarketplace.direct.noCode")}</p>
+                <p className="text-micro">{preview.runsCode ? t("gitMarketplace.direct.runsCode") : t("gitMarketplace.direct.noCode")}</p>
               </>
             )}
             {[...new Set(preview.diagnostics)].map((line) => (
-              <p key={line} className="text-xs text-muted-foreground">{t("gitMarketplace.add.skipped", { detail: line })}</p>
+              <p key={line} className="text-micro text-muted-foreground">{t("gitMarketplace.add.skipped", { detail: line })}</p>
             ))}
             {preview.badges.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 <SourceBadges badges={preview.badges} testId="git-marketplace:add:badge" />
               </div>
             )}
-            {preview.transport === "folder" && <p className="text-xs text-muted-foreground" data-testid="git-marketplace:add:folder-pickup">{t("gitMarketplace.add.folderPickup")}</p>}
-            {preview.credentialHelper && <p className="text-xs text-muted-foreground">{t("gitMarketplace.add.credentialHelper")}</p>}
+            {preview.transport === "folder" && <p className="text-micro text-muted-foreground" data-testid="git-marketplace:add:folder-pickup">{t("gitMarketplace.add.folderPickup")}</p>}
+            {preview.credentialHelper && <p className="text-micro text-muted-foreground">{t("gitMarketplace.add.credentialHelper")}</p>}
             <div className="space-y-1">
               <Label htmlFor="git-marketplace-add-id">{t("gitMarketplace.add.sourceName")}</Label>
               <Input

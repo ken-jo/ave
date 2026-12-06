@@ -56,17 +56,17 @@ export function WorkApprovalsList({ state, projectRoot, onOpenItem, onOpenAll, n
   const projects = state.status === "ready" ? state.projects : [];
   const total = state.status === "ready" ? state.total : 0;
   return <section data-testid="notification-approvals">
-    {state.status === "error" && <p className="px-3 py-2 text-sm text-destructive" data-testid="work-approvals-list-error">{formatIpcError(state.error, undefined)}</p>}
+    {state.status === "error" && <p className="px-3 py-2 text-body-sm text-destructive" data-testid="work-approvals-list-error">{formatIpcError(state.error, undefined)}</p>}
         <header className="flex items-baseline justify-between border-b px-3 py-2">
-          <h2 className="text-sm font-semibold">{t("workApprovals.popoverTitle", { count: total })}</h2>
+          <h2 className="text-body-sm font-semibold">{t("workApprovals.popoverTitle", { count: total })}</h2>
           <span className="text-dense text-muted-foreground">{t("workApprovals.popoverScope")}</span>
         </header>
-        {state.status === "ready" && total === 0 && <p className="px-3 py-3 text-sm text-muted-foreground" data-testid="work-approvals-empty">{t("workApprovals.nothingToReview")}</p>}
+        {state.status === "ready" && total === 0 && <p className="px-3 py-3 text-body-sm text-muted-foreground" data-testid="work-approvals-empty">{t("workApprovals.nothingToReview")}</p>}
         {groups.length > 0 && <>
         <div className="max-h-80 space-y-2 overflow-y-auto px-2 py-2">
           {groups.map((group) => (
             <section key={group.id} data-testid="work-approvals-popover-group" data-group={group.id}>
-              <h3 className="px-1 pb-1 text-xs font-semibold text-muted-foreground">
+              <h3 className="px-1 pb-1 text-micro font-semibold text-muted-foreground">
                 {group.label} <span className="font-normal">{group.items.length}</span>
                 {group.current && <span className="font-normal"> · {t("workApprovals.popoverCurrentProject")}</span>}
               </h3>
@@ -84,7 +84,7 @@ export function WorkApprovalsList({ state, projectRoot, onOpenItem, onOpenAll, n
                         {kindLabel(item)}
                       </Badge>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm">{item.title}</span>
+                        <span className="block truncate text-body-sm">{item.title}</span>
                         {item.kind !== "navigation" && <span className="block truncate text-dense text-muted-foreground">{rowSubtitle(item)}</span>}
                       </span>
                       {"arrivedAt" in item && <span className="shrink-0 text-dense text-muted-foreground">{approvalAge(item.arrivedAt, clock)}</span>}

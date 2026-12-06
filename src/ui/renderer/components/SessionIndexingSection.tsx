@@ -39,9 +39,9 @@ export function SessionIndexingSection({ enabled, onChange }: {
   if (enabled === undefined && !isSettingsSection("chat", "session-indexing")) return null;
   return (
     <section data-settings-section="session-indexing" tabIndex={-1} aria-labelledby={`${id}-title`} className="space-y-3 rounded-lg border p-4">
-      <h2 id={`${id}-title`} className="text-sm font-semibold">{t("sessionIndexing.title")}</h2>
-      {enabled === undefined ? <p className="text-xs text-muted-foreground">{t("sessionIndexing.unavailable")}</p> : <>
-        <div data-setting-id={SESSION_INDEXING_SETTING} className="space-y-1 text-xs">
+      <h2 id={`${id}-title`} className="text-body-sm font-semibold">{t("sessionIndexing.title")}</h2>
+      {enabled === undefined ? <p className="text-micro text-muted-foreground">{t("sessionIndexing.unavailable")}</p> : <>
+        <div data-setting-id={SESSION_INDEXING_SETTING} className="space-y-1 text-micro">
           <label htmlFor={id} className="flex items-center gap-2">
             <Switch id={id} checked={enabled} disabled={saving} aria-describedby={descriptionId}
               onCheckedChange={next => { void save(next).catch(() => {}); }} />
@@ -49,8 +49,8 @@ export function SessionIndexingSection({ enabled, onChange }: {
           </label>
           <p id={descriptionId} className="text-muted-foreground">{t("sessionIndexing.description")}</p>
         </div>
-        {!enabled && <p role="status" className="text-xs">{t("sessionIndexing.disabled")}</p>}
-        {saveFailed && <p role="alert" className="text-xs text-destructive">{t("sessionIndexing.saveFailed")}</p>}
+        {!enabled && <p role="status" className="text-micro">{t("sessionIndexing.disabled")}</p>}
+        {saveFailed && <p role="alert" className="text-micro text-destructive">{t("sessionIndexing.saveFailed")}</p>}
         <SettingsControlActions section="session-indexing" />
       </>}
     </section>

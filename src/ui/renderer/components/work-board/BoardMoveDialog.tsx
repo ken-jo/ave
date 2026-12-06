@@ -47,8 +47,8 @@ export function BoardMoveDialog({ item, target, api, onClose, onChanged }: {
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent data-testid="work-board-move-dialog">
         <DialogHeader><DialogTitle>{t("workBoard.moveTitle")}</DialogTitle></DialogHeader>
-        <p className="text-sm">{item.title}</p>
-        <label className="space-y-1 text-sm">
+        <p className="text-body-sm">{item.title}</p>
+        <label className="space-y-1 text-body-sm">
           <span>{t("workBoard.moveDestination")}</span>
           <select className="w-full rounded border bg-background p-2" aria-label={t("workBoard.moveDestination")} value={destination}
             disabled={busy} onChange={(event) => { setDestination(event.target.value as WorkBoardStage); setError(null); }}>
@@ -56,12 +56,12 @@ export function BoardMoveDialog({ item, target, api, onClose, onChanged }: {
             {allowed.map((stage) => <option key={stage} value={stage}>{t(BOARD_STAGE_LABELS[stage])}</option>)}
           </select>
         </label>
-        <ul className="space-y-1 text-sm text-muted-foreground" data-testid="work-board-unavailable-lanes">
+        <ul className="space-y-1 text-body-sm text-muted-foreground" data-testid="work-board-unavailable-lanes">
           {unavailable.map(({ stage, reason }) => <li key={stage}>{t(BOARD_STAGE_LABELS[stage])}: {t(`workBoard.${reason}`)}</li>)}
         </ul>
-        {source === "review" && destination === "completed" && item.output && <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-sm">{item.output}</pre>}
-        {refusal && <p role="alert" className="text-sm text-warning">{t(`workBoard.${refusal}`)}</p>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {source === "review" && destination === "completed" && item.output && <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-body-sm">{item.output}</pre>}
+        {refusal && <p role="alert" className="text-body-sm text-warning">{t(`workBoard.${refusal}`)}</p>}
+        {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>{t("workBoard.cancelButton")}</Button>
           <Button disabled={busy || !destination || refusal !== null || destination === source} onClick={() => void move()} data-testid="work-board-move-confirm">{t("workBoard.moveConfirm")}</Button>

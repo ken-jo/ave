@@ -93,7 +93,7 @@ function SaveFieldButton({ fieldId, dirty, saving, onSave }: { fieldId: string; 
   return (
     <Button
       size="sm"
-      className="h-7 text-xs px-2 shrink-0"
+      className="h-7 text-micro px-2 shrink-0"
       onClick={onSave}
       disabled={!dirty || saving}
       data-testid={`${fieldId}:save`}
@@ -310,7 +310,7 @@ export function PluginConfigSchemaForm({
   return (
     <div data-testid={`plugin-config-form:${pluginId}`} className="flex flex-col gap-3">
       {propertyKeys.length === 0 && (
-        <p className="text-xs text-muted-foreground">{t("pluginConfigSchemaForm.noFields")}</p>
+        <p className="text-micro text-muted-foreground">{t("pluginConfigSchemaForm.noFields")}</p>
       )}
       {propertyKeys.map((key) => {
         const prop = properties[key];
@@ -325,7 +325,7 @@ export function PluginConfigSchemaForm({
           : fieldError(prop, value, required.has(key));
         return (
           <div key={key} data-setting-row={settingId} className="flex flex-col gap-1">
-            <Label htmlFor={fieldId} className="text-xs font-medium">
+            <Label htmlFor={fieldId} className="text-micro font-medium">
               {label}
               {required.has(key) && <span className="ml-1 text-destructive">*</span>}
               <span className="ml-2 font-mono text-tiny text-muted-foreground">{key}</span>
@@ -340,7 +340,7 @@ export function PluginConfigSchemaForm({
                     id={fieldId}
                     data-setting-id={settingId}
                     type="password"
-                    className="h-7 text-xs flex-1"
+                    className="h-7 text-micro flex-1"
                     placeholder={secretsPresent[key] ? t("pluginConfigSchemaForm.secretSavedPlaceholder") : t("pluginConfigSchemaForm.secretInputPlaceholder")}
                     value={secretDrafts[key] ?? ""}
                     onChange={(e) =>
@@ -350,7 +350,7 @@ export function PluginConfigSchemaForm({
                   />
                   <Button
                     size="sm"
-                    className="h-7 text-xs px-2 shrink-0"
+                    className="h-7 text-micro px-2 shrink-0"
                     onClick={() => void saveSecretField(key)}
                     disabled={!(secretDrafts[key]?.length ?? 0) || Boolean(error) || Boolean(fieldSaving[key])}
                     data-testid={`${fieldId}:save`}
@@ -398,7 +398,7 @@ export function PluginConfigSchemaForm({
                 ))}
               </NativeSelect>
             ) : prop.type === "boolean" ? (
-              <Label className="flex items-center gap-2 text-xs">
+              <Label className="flex items-center gap-2 text-micro">
                 <Checkbox
                   id={fieldId}
                   data-setting-id={settingId}
@@ -413,7 +413,7 @@ export function PluginConfigSchemaForm({
                 <Input
                   id={fieldId}
                   data-setting-id={settingId}
-                  className="h-7 text-xs flex-1"
+                  className="h-7 text-micro flex-1"
                   placeholder={t("pluginConfigSchemaForm.arrayPlaceholder")}
                   value={
                     Array.isArray(value)
@@ -444,7 +444,7 @@ export function PluginConfigSchemaForm({
                   id={fieldId}
                   data-setting-id={settingId}
                   type="number"
-                  className="h-7 text-xs flex-1"
+                  className="h-7 text-micro flex-1"
                   value={
                     typeof value === "number"
                       ? String(value)
@@ -473,7 +473,7 @@ export function PluginConfigSchemaForm({
                 <Input
                   id={fieldId}
                   data-setting-id={settingId}
-                  className="h-7 text-xs flex-1"
+                  className="h-7 text-micro flex-1"
                   value={typeof value === "string" ? value : (prop.default as string | undefined) ?? ""}
                   onChange={(e) => updateDraft(key, e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter" && isCleartextDirty(key)) void saveField(key); }}

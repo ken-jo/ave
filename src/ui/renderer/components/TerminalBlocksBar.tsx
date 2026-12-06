@@ -124,11 +124,11 @@ export function TerminalBlocksBar({
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("terminalBlocks.searchPlaceholder")}
             aria-label={t("terminalBlocks.searchPlaceholder")}
-            className="h-7 w-full rounded-md border border-input bg-background px-2 text-xs"
+            className="h-7 w-full rounded-md border border-input bg-background px-2 text-micro"
             data-testid="terminal-blocks-search"
           />
           {!integrated ? (
-            <p className="text-xs text-muted-foreground">{t("terminalBlocks.heuristicNotice")}</p>
+            <p className="text-micro text-muted-foreground">{t("terminalBlocks.heuristicNotice")}</p>
           ) : null}
           <ul
             className="min-h-0 flex-1 overflow-y-auto"
@@ -136,7 +136,7 @@ export function TerminalBlocksBar({
             data-testid="terminal-blocks-list"
           >
             {visible.length === 0 ? (
-              <li className="px-2 py-1 text-xs text-muted-foreground">
+              <li className="px-2 py-1 text-micro text-muted-foreground">
                 {blocks.length === 0 ? t("terminalBlocks.empty") : t("terminalBlocks.noMatch")}
               </li>
             ) : (
@@ -148,7 +148,7 @@ export function TerminalBlocksBar({
                   <li key={block.id} className={cn("rounded-md", selected && "bg-accent")}>
                     <button
                       type="button"
-                      className="flex w-full min-w-0 items-center gap-2 px-2 py-1 text-left text-xs"
+                      className="flex w-full min-w-0 items-center gap-2 px-2 py-1 text-left text-micro"
                       aria-pressed={selected}
                       onClick={() => setSelectedId(selected ? null : block.id)}
                       data-testid="terminal-block-row"

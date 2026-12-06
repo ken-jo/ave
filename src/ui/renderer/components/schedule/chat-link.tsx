@@ -43,7 +43,7 @@ export function ChatLinkField({ value, onChange, chats, disabled, missing }: {
   const listed = value === "" || (!missing && chats.some((chat) => chat.id === value));
   return (
     <label className="block space-y-1">
-      <span className="text-xs font-medium text-muted-foreground">{t("schedulePanel.chatLinkLabel")}</span>
+      <span className="text-micro font-medium text-muted-foreground">{t("schedulePanel.chatLinkLabel")}</span>
       <NativeSelect className="w-full" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} data-testid="schedule-chat-link">
         <NativeSelectOption value="">{t(missing && value === "" ? "schedulePanel.chatLinkMissing" : "schedulePanel.chatLinkNone")}</NativeSelectOption>
         {!listed && <NativeSelectOption value={value}>{t("schedulePanel.chatLinkMissing")}</NativeSelectOption>}

@@ -89,7 +89,7 @@ export function TelemetrySection() {
     <SettingsSection data-settings-section="diagnostics-telemetry" title={t("diagnosticsTab.telemetrySectionTitle")} description={t("diagnosticsTab.telemetrySectionDesc")}>
       <div data-setting-row="telemetry.level">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="min-w-0 text-sm font-medium" htmlFor="telemetry-level">{t("diagnosticsTab.telemetryLevelLabel")}</label>
+        <label className="min-w-0 text-body-sm font-medium" htmlFor="telemetry-level">{t("diagnosticsTab.telemetryLevelLabel")}</label>
         <NativeSelect data-setting-id="telemetry.level" id="telemetry-level" data-testid="telemetry-level" value={level} disabled={!loaded || saving} onChange={(event) => {
           const next = event.target.value;
           if (isTelemetryLevel(next) && next !== level) void persist({ level: next, ...telemetryLevelFlags(next), telemetryPromptAnswered: true });
@@ -97,20 +97,20 @@ export function TelemetrySection() {
           {TELEMETRY_LEVELS.map((value) => <NativeSelectOption key={value} value={value}>{t(`diagnosticsTab.telemetryLevel.${value}`)}</NativeSelectOption>)}
         </NativeSelect>
       </div>
-      <p className="mt-2 text-xs text-muted-foreground" data-testid="telemetry-enabled-help">{t("diagnosticsTab.telemetryEnabledHelp")}</p>
-      <p className="mt-2 text-xs text-muted-foreground" data-testid="telemetry-level-help">{t(`diagnosticsTab.telemetryLevelHelp.${level}`)}</p>
-      {legacyCrashDisabled ? <div className="mt-2 space-y-2" data-testid="telemetry-legacy-consent"><p className="text-xs text-muted-foreground">{t("diagnosticsTab.telemetryLegacyConsent")}</p><Button type="button" size="sm" disabled={saving} onClick={() => void persist({ level, ...telemetryLevelFlags(level), telemetryPromptAnswered: true })}>{t("diagnosticsTab.telemetryConfirmLevel")}</Button></div> : null}
+      <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-enabled-help">{t("diagnosticsTab.telemetryEnabledHelp")}</p>
+      <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-level-help">{t(`diagnosticsTab.telemetryLevelHelp.${level}`)}</p>
+      {legacyCrashDisabled ? <div className="mt-2 space-y-2" data-testid="telemetry-legacy-consent"><p className="text-micro text-muted-foreground">{t("diagnosticsTab.telemetryLegacyConsent")}</p><Button type="button" size="sm" disabled={saving} onClick={() => void persist({ level, ...telemetryLevelFlags(level), telemetryPromptAnswered: true })}>{t("diagnosticsTab.telemetryConfirmLevel")}</Button></div> : null}
       </div>
-      {error ? <p role="alert" className="mt-2 text-xs text-destructive">{error}</p> : null}
+      {error ? <p role="alert" className="mt-2 text-micro text-destructive">{error}</p> : null}
       <div data-setting-id="telemetry.endpoint"><SettingsTextField id="telemetry-endpoint" label={t("diagnosticsTab.telemetryEndpointLabel")} help={t("diagnosticsTab.telemetryEndpointHelp")} value={endpoint} onCommit={(next) => commitEndpoint("endpoint", next)} disabled={!loaded || !hostsLoaded || saving} placeholder="https://" className="mt-4">
-        <p className="text-xs text-muted-foreground" data-testid="telemetry-allowed-hosts">{allowedHosts.length > 0 ? t("diagnosticsTab.telemetryAllowedHosts", { hosts: allowedHosts.join(", ") }) : t("diagnosticsTab.telemetryNoAllowedHosts")}</p>
+        <p className="text-micro text-muted-foreground" data-testid="telemetry-allowed-hosts">{allowedHosts.length > 0 ? t("diagnosticsTab.telemetryAllowedHosts", { hosts: allowedHosts.join(", ") }) : t("diagnosticsTab.telemetryNoAllowedHosts")}</p>
       </SettingsTextField></div>
       <div data-setting-id="telemetry.crashReportEndpoint"><SettingsTextField id="telemetry-crash-endpoint" label={t("diagnosticsTab.telemetryCrashEndpointLabel")} help={t("diagnosticsTab.telemetryCrashEndpointHelp")} value={crashReportEndpoint} onCommit={(next) => commitEndpoint("crashReportEndpoint", next)} disabled={!loaded || !hostsLoaded || saving} placeholder="https://" className="mt-4">
         <RestartRequiredChip pending={crashEndpointPending} />
       </SettingsTextField></div>
-      {bootReadError ? <p role="alert" className="mt-2 text-xs text-destructive">{t("settingsRestart.readFailed")}</p> : null}
+      {bootReadError ? <p role="alert" className="mt-2 text-micro text-destructive">{t("settingsRestart.readFailed")}</p> : null}
       <RestartRequiredRow pending={crashEndpointPending} />
-      <p className="mt-2 text-xs text-muted-foreground" data-testid="telemetry-crash-reporting-help">{t("diagnosticsTab.telemetryCrashReportingHelp")}</p>
+      <p className="mt-2 text-micro text-muted-foreground" data-testid="telemetry-crash-reporting-help">{t("diagnosticsTab.telemetryCrashReportingHelp")}</p>
     </SettingsSection>
   );
 }

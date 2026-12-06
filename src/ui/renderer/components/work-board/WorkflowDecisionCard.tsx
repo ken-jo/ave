@@ -75,7 +75,7 @@ export function WorkflowDecisionCard({ review, itemId, stageName, api, onChanged
   }
 
   return (
-    <section aria-labelledby={headingId} data-workflow-decision-key={workflowDecisionKey(review)} className="min-w-0 space-y-2 rounded-md border bg-card p-3 text-sm">
+    <section aria-labelledby={headingId} data-workflow-decision-key={workflowDecisionKey(review)} className="min-w-0 space-y-2 rounded-md border bg-card p-3 text-body-sm">
       <h3 className="font-semibold" id={headingId}>{t(review.kind === "stage-gate" ? "workflowTemplates.stageGate" : "workflowTemplates.joinConflict")}</h3>
       {review.kind === "stage-gate" ? <>
         <p>{stageDisplayName(stageName ?? review.binding.stageId)} · {t("workflowTemplates.attempt", { attempt: review.binding.attempt })}</p>

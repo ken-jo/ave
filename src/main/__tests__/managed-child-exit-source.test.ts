@@ -661,13 +661,16 @@ describe("managed child receipts", () => {
       await abandonManagedLaunch(resources);
       expect(existsSync(sentinel)).toBe(true);
       // Never released: a root accepted here would stay recorded instead of being removed.
-      for (const path of ["/", ...process.platform === "win32" ? ["C:\\"] : []]) {
-        expect(() => recordManagedPaths(createManagedResources(), { path, recursive: true })).toThrow(TypeError);
-      }
+      expect(() => recordManagedPaths(createManagedResources(), { path: "/", recursive: true })).toThrow(TypeError);
     } finally {
       process.chdir(start);
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it.runIf(process.platform === "win32")("refuses a drive root as a recorded path", () => {
+    // Never released: a root accepted here would stay recorded instead of being removed.
+    expect(() => recordManagedPaths(createManagedResources(), { path: "C:\\", recursive: true })).toThrow(TypeError);
   });
 
   it("refuses a nested release started from the handle's own first step", async () => {

@@ -157,7 +157,7 @@ export function PlanUsageComposerControls() {
                   onClick={() => void pick(speed)}
                   disabled={busy}
                   data-testid={`plan-speed-option:${speed}`}
-                  className="flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:opacity-50"
+                  className="flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:opacity-50"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{t(SPEED_LABEL_KEYS[speed])}</span>
@@ -174,7 +174,7 @@ export function PlanUsageComposerControls() {
           })}
         </ul>
         <div
-          className="flex items-center justify-between gap-2 border-t border-border/(--opacity-medium) px-3 py-2 text-sm"
+          className="flex items-center justify-between gap-2 border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm"
           data-testid="plan-usage-in-use"
         >
           <span className="min-w-0 truncate">{planLabel}</span>

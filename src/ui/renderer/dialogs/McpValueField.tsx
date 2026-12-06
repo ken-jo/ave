@@ -17,9 +17,9 @@ export function McpValueField({ label, caption, description, onValueChange, ...i
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={input.id}>
         <span className="break-all">{label}</span>
-        <span className="ml-2 text-xs font-normal text-muted-foreground">{caption}</span>
+        <span className="ml-2 text-micro font-normal text-muted-foreground">{caption}</span>
       </Label>
-      {description !== undefined && <p className="text-xs text-muted-foreground">{description}</p>}
+      {description !== undefined && <p className="text-micro text-muted-foreground">{description}</p>}
       <Input {...input} autoComplete="off" onChange={(event) => onValueChange(event.target.value)} />
     </div>
   );

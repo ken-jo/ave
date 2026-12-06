@@ -76,7 +76,7 @@ test.describe('Chat surface contrast — WCAG AA across all shipped schemes', ()
         host.style.cssText = 'position:fixed;left:-9999px;top:0;width:480px;z-index:-1';
 
         const bubble = document.createElement('div');
-        bubble.className = 'group relative max-w-[85%] rounded-md px-3 py-2 text-sm';
+        bubble.className = 'group relative max-w-[85%] rounded-md px-3 py-2 text-body-sm';
 
         const body = document.createElement('div');
         body.id = '__ave_contrast_probe_body__';

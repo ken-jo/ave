@@ -328,7 +328,7 @@ function SteerBubble({ steer }: { steer: RunSteer }) {
       <p className="text-tiny font-medium text-primary">
         <span className="tabular-nums">{localClock(steer.sentAt)}</span> · {t("workBoard.liveSteerYou")}
       </p>
-      <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-foreground [overflow-wrap:anywhere]">{steer.text}</p>
+      <p className="mt-0.5 whitespace-pre-wrap break-words text-micro text-foreground [overflow-wrap:anywhere]">{steer.text}</p>
       <p className={`mt-1 text-tiny ${steer.status === "dropped" ? "text-destructive" : "text-muted-foreground"}`}>{status}</p>
     </li>
   );
@@ -357,7 +357,7 @@ function TurnRow({ turn, current, tools }: { turn: RunTurn; current: boolean; to
       <p
         id={textId}
         ref={textRef}
-        className={`mt-0.5 whitespace-pre-wrap break-words text-xs [overflow-wrap:anywhere] ${
+        className={`mt-0.5 whitespace-pre-wrap break-words text-micro [overflow-wrap:anywhere] ${
           current ? "rounded-md bg-muted px-2 py-1.5 text-foreground" : "text-muted-foreground"
         } ${expanded ? "" : current ? "line-clamp-4" : "line-clamp-1"}`}
         title={current ? undefined : turn.text}
@@ -415,7 +415,7 @@ function PlanRow({ entry }: { entry: LiveRunEntry }) {
       {open && (
         <div id={bodyId} className="space-y-2 border-t px-2 py-2">
           {planText && (
-            <p className="whitespace-pre-wrap break-words text-xs text-foreground [overflow-wrap:anywhere]" data-testid="live-step-plan-text">{planText}</p>
+            <p className="whitespace-pre-wrap break-words text-micro text-foreground [overflow-wrap:anywhere]" data-testid="live-step-plan-text">{planText}</p>
           )}
           {planningTurns.length > 0 && (
             <ol className="space-y-1.5">
@@ -541,7 +541,7 @@ function SettledFooter({ entry }: { entry: LiveRunEntry }) {
       return item.output ? (
         <div className="rounded-md border px-2 py-1.5" data-testid="live-step-result">
           <p className="text-dense font-semibold text-foreground">{t("workBoard.liveResultHeading")}</p>
-          <p className="mt-0.5 line-clamp-4 whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">{item.output}</p>
+          <p className="mt-0.5 line-clamp-4 whitespace-pre-wrap break-words text-micro text-muted-foreground [overflow-wrap:anywhere]">{item.output}</p>
         </div>
       ) : null;
     default:
@@ -693,7 +693,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
       >
         <textarea
           id={inputId}
-          className="block w-full resize-none bg-transparent px-2 py-1.5 text-xs outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          className="block w-full resize-none bg-transparent px-2 py-1.5 text-micro outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
           rows={expanded ? 2 : 1}
           value={text}
           disabled={!canSteer && !rejected}
@@ -763,7 +763,7 @@ function SettledActions({ entry, onRerun }: { entry: LiveRunEntry; onRerun: (id:
     <div className="space-y-1.5" data-testid="live-step-settled-actions">
       {run.phase === "cancelled" && <p className="text-dense text-muted-foreground">{t("workBoard.liveCancelledFooter")}</p>}
       {item.status !== "completed" && (
-        <Button type="button" size="sm" variant="outline" className="h-7 w-full text-xs" onClick={() => onRerun(item.id)} data-testid="live-step-rerun">
+        <Button type="button" size="sm" variant="outline" className="h-7 w-full text-micro" onClick={() => onRerun(item.id)} data-testid="live-step-rerun">
           {t("workBoard.liveRerun")}
         </Button>
       )}
@@ -788,7 +788,7 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
       data-testid="live-step-panel"
     >
       <header className="flex shrink-0 items-center gap-1 border-b px-3 py-2">
-        <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{t("workBoard.liveStepsPanelTitle")}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-micro font-semibold">{t("workBoard.liveStepsPanelTitle")}</h3>
         <Button
           type="button"
           size="icon"
@@ -827,7 +827,7 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
                 <li key={entry.item.id}>
                   <button
                     type="button"
-                    className={`flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-xs ${current ? "bg-muted font-medium" : "hover:bg-muted/(--opacity-half)"}`}
+                    className={`flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-micro ${current ? "bg-muted font-medium" : "hover:bg-muted/(--opacity-half)"}`}
                     aria-current={current ? "true" : undefined}
                     onClick={() => onSelect(entry.item.id)}
                     data-testid="live-step-run-row"
@@ -857,7 +857,7 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
       {selected && (
         <>
           <div className="shrink-0 border-b px-3 py-2">
-            <p className="truncate text-xs font-semibold" title={selected.item.title}>{selected.item.title}</p>
+            <p className="truncate text-micro font-semibold" title={selected.item.title}>{selected.item.title}</p>
             <SummaryLine entry={selected} />
             <StepBar entry={selected} />
           </div>

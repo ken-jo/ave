@@ -166,11 +166,11 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
   ) : null;
 
   return (
-    <div className="flex max-h-[min(80vh,640px)] flex-col gap-3 overflow-y-auto text-sm" data-testid="schedule-item-popover">
+    <div className="flex max-h-[min(80vh,640px)] flex-col gap-3 overflow-y-auto text-body-sm" data-testid="schedule-item-popover">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate font-semibold">{routineTitle(routine)}</div>
-          <div className="text-xs text-muted-foreground" data-testid="schedule-provenance">
+          <div className="text-micro text-muted-foreground" data-testid="schedule-provenance">
             {t(routine.createdBy === "agent" ? "schedulePanel.addedByAgent" : "schedulePanel.addedByUser", {
               when: formatMediumDateTime(routine.createdAt),
             })}
@@ -181,9 +181,9 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         </Button>
       </div>
 
-      {props.templateNote && <p className="text-xs text-muted-foreground" data-testid="schedule-template-note">{props.templateNote}</p>}
+      {props.templateNote && <p className="text-micro text-muted-foreground" data-testid="schedule-template-note">{props.templateNote}</p>}
       {routine.pausedAt && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-xs" role="status" data-testid="schedule-paused-note">
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro" role="status" data-testid="schedule-paused-note">
           {t(routine.pausedBy === "schedule-breaker" ? "schedulePanel.pausedByScheduleBreaker"
             : routine.pausedBy === "agent" ? "schedulePanel.pausedByAgent" : "schedulePanel.pausedByUser", {
             when: formatMediumDateTime(routine.pausedAt),
@@ -192,24 +192,24 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         </p>
       )}
       {props.missed && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-xs text-warning" role="status" data-testid="schedule-missed-note">{t("schedulePanel.missedWhilePaused")}</p>
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro text-warning" role="status" data-testid="schedule-missed-note">{t("schedulePanel.missedWhilePaused")}</p>
       )}
       {routine.chatDeletionStatus && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-xs text-warning" role="status">
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro text-warning" role="status">
           {t(routine.chatDeletionStatus === "failed" ? "schedulePanel.chatDeletionFailed" : "schedulePanel.chatDeletionFinalizing")}
         </p>
       )}
       {routine.orphanedAt && !routine.chatDeletionStatus && (
-        <p className="rounded-md bg-muted px-2 py-1.5 text-xs text-warning" role="status" data-testid="schedule-orphaned-note">{t("schedulePanel.orphanedNote")}</p>
+        <p className="rounded-md bg-muted px-2 py-1.5 text-micro text-warning" role="status" data-testid="schedule-orphaned-note">{t("schedulePanel.orphanedNote")}</p>
       )}
       {routine.lastSkippedReason === "chat-busy" && routine.lastFiredAt && (
-        <p className="break-words text-xs text-warning" role="status" data-testid="schedule-chat-busy-note">
+        <p className="break-words text-micro text-warning" role="status" data-testid="schedule-chat-busy-note">
           {t("schedulePanel.chatBusySkipped", { when: formatMediumDateTime(routine.lastFiredAt) })}
         </p>
       )}
-      {attention && <p className="break-words text-xs text-warning" role="status">{attention}</p>}
+      {attention && <p className="break-words text-micro text-warning" role="status">{attention}</p>}
       {failure && (
-        <p className="flex items-start gap-1 break-words text-xs text-destructive" role="status">
+        <p className="flex items-start gap-1 break-words text-micro text-destructive" role="status">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {failure.kind === "error" ? t("schedulePanel.runFailedWithReason", { reason: reasonText(failure.reason) ?? failure.reason }) : t("schedulePanel.lastRunTimedOut")}
         </p>
@@ -217,11 +217,11 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
 
       <fieldset disabled={completed} className="flex min-w-0 flex-col gap-3">
         <label className="space-y-1">
-          <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</span>
+          <span className="text-micro font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</span>
           <Input value={form.title} onChange={(e) => set("title", e.target.value)} placeholder={t("routinePanel.titlePlaceholder")} />
         </label>
         <label className="space-y-1">
-          <span className="text-xs font-medium text-muted-foreground">
+          <span className="text-micro font-medium text-muted-foreground">
             {t(routine.execution === "llm-session" ? "routinePanel.llmPromptLabel" : "routinePanel.notificationTitleLabel")}
           </span>
           {routine.execution === "llm-session"
@@ -242,23 +242,23 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
 
         {scheduled && (isCron ? (
           <label className="space-y-1">
-            <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.cronExpressionLabel")}</span>
+            <span className="text-micro font-medium text-muted-foreground">{t("routinePanel.cronExpressionLabel")}</span>
             <Input value={form.cron} onChange={(e) => setEdits({ ...edits, cron: e.target.value, repeat: "cron" })} />
           </label>
         ) : (
           <div className="space-y-2">
             <div className="grid grid-cols-[minmax(0,1fr)_8.5rem] gap-2">
               <label className="min-w-0 space-y-1">
-                <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</span>
+                <span className="text-micro font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</span>
                 <Input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} />
               </label>
               <label className="space-y-1">
-                <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</span>
+                <span className="text-micro font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</span>
                 <Input type="time" value={form.time} onChange={(e) => set("time", e.target.value)} />
               </label>
             </div>
             <div className="space-y-1">
-              <span className="text-xs font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</span>
+              <span className="text-micro font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</span>
               <div className="flex flex-wrap gap-1 rounded-md bg-muted p-1" role="radiogroup" aria-label={t("routinePanel.repeatLabel")}>
                 {REPEATS.map(({ kind, labelKey }) => (
                   <button
@@ -266,7 +266,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
                     type="button"
                     role="radio"
                     aria-checked={form.repeat === kind}
-                    className={`flex-1 rounded px-2 py-1 text-xs ${form.repeat === kind ? "bg-background font-medium shadow-sm" : "text-muted-foreground"}`}
+                    className={`flex-1 rounded px-2 py-1 text-micro ${form.repeat === kind ? "bg-background font-medium shadow-e1" : "text-muted-foreground"}`}
                     onClick={() => set("repeat", kind)}
                   >
                     {t(labelKey)}
@@ -283,7 +283,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
       </fieldset>
       {completed && openChat}
 
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-micro">
         <dt className="text-muted-foreground">{t("schedulePanel.nextRun")}</dt>
         <dd data-testid="schedule-next-run">
           {routine.pausedAt ? t("schedulePanel.nextRunPaused")
@@ -303,7 +303,7 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
         </button>
       )} />
 
-      {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
+      {error && <p className="text-micro text-destructive" role="alert">{error}</p>}
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         {!completed && (routine.pausedAt

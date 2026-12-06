@@ -192,7 +192,7 @@ export function SessionTasksPanel({
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" className={`${chatSurface({ elevation: "floating" })} w-80 max-w-[calc(100vw-1.5rem)] p-0 text-xs text-input-bar-foreground`} data-testid="session-tasks-list">
+      <PopoverContent side="top" align="start" className={`${chatSurface({ elevation: "floating" })} w-80 max-w-[calc(100vw-1.5rem)] p-0 text-micro text-input-bar-foreground`} data-testid="session-tasks-list">
         <div className="flex items-center gap-2 px-3 py-1.5">
           <ListChecks className="h-3 w-3" />
           <span className="font-medium">{t("sessionTasksPanel.panelTitle")}</span>

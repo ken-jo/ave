@@ -49,7 +49,7 @@ export function SavedToastFloating({ toast, onDismiss }: { toast: ToastItem | nu
       <NoticeLiveRegion toast={toast} />
       {toast !== null ? (
         <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center px-4" data-testid="settings-saved-toast">
-          <NoticeToast key={toast.id} toast={toast} onDismiss={onDismiss} wrap className="pointer-events-auto shadow-lg" />
+          <NoticeToast key={toast.id} toast={toast} onDismiss={onDismiss} wrap className="pointer-events-auto shadow-e3" />
         </div>
       ) : null}
     </>

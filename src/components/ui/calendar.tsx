@@ -37,7 +37,7 @@ export function Calendar({
         months: "flex flex-col sm:flex-row gap-2",
         month: "flex flex-col gap-2",
         month_caption: "flex items-center px-1 pb-1 pt-1 pr-16",
-        caption_label: "text-xs font-semibold",
+        caption_label: "text-micro font-semibold",
         // Nav is a sibling of <Months>, so absolute-position it onto the
         // caption row to land on the same line as the label. wrapper has
         // `relative` so right/top resolve to the calendar's outer edges.
@@ -54,10 +54,10 @@ export function Calendar({
         weekdays: "flex",
         weekday: "w-8 rounded-md text-dense font-medium text-muted-foreground",
         week: "flex w-full mt-0.5",
-        day: "relative h-8 w-8 p-0 text-center text-xs",
+        day: "relative h-8 w-8 p-0 text-center text-micro",
         day_button: cn(
           buttonVariants({ variant: "ghost" }),
-          "h-8 w-8 rounded-full p-0 text-xs font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground",
+          "h-8 w-8 rounded-full p-0 text-micro font-normal text-popover-foreground hover:bg-accent hover:text-accent-foreground",
         ),
         selected:
           "[&>button]:bg-primary [&>button]:text-primary-foreground [&>button]:hover:bg-primary [&>button]:hover:text-primary-foreground [&>button]:rounded-full",

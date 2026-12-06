@@ -89,7 +89,7 @@ export function CodePreview({ descriptor }: { descriptor: PreviewContentDescript
           {t("folderView.codeFirstLines", { count: lines.length.toLocaleString() })}
         </div>
       ) : null}
-      <pre className="overflow-auto py-2 font-mono text-xs leading-5 text-foreground">
+      <pre className="overflow-auto py-2 font-mono text-micro leading-5 text-foreground">
         <code>
           {lines.map((pieces, index) => (
             <span key={index} className="flex min-h-5 px-2" data-testid="preview-code-line" data-line={index + 1}>
@@ -170,7 +170,7 @@ function MermaidBlock({ code, onRendered, onPending }: { code: string; onRendere
     );
   }
   if (!svgDoc) {
-    return <div className="text-xs text-muted-foreground">{t("chatPreviewRail.diagramRendering")}</div>;
+    return <div className="text-micro text-muted-foreground">{t("chatPreviewRail.diagramRendering")}</div>;
   }
   return (
     <iframe
@@ -232,7 +232,7 @@ function MarkdownRenderer({ descriptor, onRendered }: { descriptor: PreviewConte
           },
   }), [handlePendingDiagram]);
   return (
-    <div className="markdown-body max-h-(--preview-block-max-height) overflow-auto rounded-md border bg-background p-3 text-sm [overflow-wrap:anywhere]" data-testid="chat-side-panel-markdown">
+    <div className="markdown-body max-h-(--preview-block-max-height) overflow-auto rounded-md border bg-background p-3 text-body-sm [overflow-wrap:anywhere]" data-testid="chat-side-panel-markdown">
       <ReactMarkdown
         remarkPlugins={MARKDOWN_REMARK_PLUGINS}
         components={components}

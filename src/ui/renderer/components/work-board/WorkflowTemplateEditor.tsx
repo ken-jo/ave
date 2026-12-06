@@ -8,7 +8,7 @@ import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 import type { TemplateStage, WorkflowTemplateDraftInput } from "../../../../shared/workflow-template-types.js";
 import { stageAncestors, stageDisplayName, WorkflowStageGraph } from "./workflow-template-graph.js";
 
-const SELECT_CLASS = "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+const SELECT_CLASS = "w-full rounded-md border border-input bg-background px-3 py-2 text-body-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 function newStage(): TemplateStage {
   return { id: crypto.randomUUID().replaceAll("-", ""), name: "", goal: "", inputs: [], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "stage_ok" } } };
@@ -127,7 +127,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
                 list={profileOptions} onChange={event => patchStage({ agentName: event.target.value || undefined })} />
             </Label>
             <datalist id={profileOptions}>{profiles.map(profile => <option key={profile} value={profile} />)}</datalist>
-            {profilesUnavailable && <p role="status" className="text-xs text-muted-foreground">{t("workflowTemplates.profilesUnavailable")}</p>}
+            {profilesUnavailable && <p role="status" className="text-micro text-muted-foreground">{t("workflowTemplates.profilesUnavailable")}</p>}
             <Label className="grid gap-1">{t("workflowTemplates.toolScope")}
               <select className={SELECT_CLASS} value={stage.toolScope}
                 onChange={event => patchStage({ toolScope: event.target.value === "all" ? "all" : "read" })}>
@@ -151,8 +151,8 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
               </select>
             </Label>
             {canDependOn.length > 0 && <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">{t("workflowTemplates.requires")}</legend>
-              <p className="text-xs text-muted-foreground">{t("workflowTemplates.requiresHelp")}</p>
+              <legend className="text-body-sm font-medium">{t("workflowTemplates.requires")}</legend>
+              <p className="text-micro text-muted-foreground">{t("workflowTemplates.requiresHelp")}</p>
               {canDependOn.map(candidate => <Label key={candidate.id} className="flex gap-2">
                 <input type="checkbox" checked={draft.edges.some(edge => edge.to === stage.id && edge.from === candidate.id)}
                   onChange={event => togglePrerequisite(candidate.id, event.target.checked)} />
@@ -160,7 +160,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
               </Label>)}
             </fieldset>}
             {(ancestors.size > 0 || stage.inputs.length > 0) && <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">{t("workflowTemplates.stageInputs")}</legend>
+              <legend className="text-body-sm font-medium">{t("workflowTemplates.stageInputs")}</legend>
               {draft.stages.filter(candidate => ancestors.has(candidate.id) || stage.inputs.includes(candidate.id)).map(candidate => (
                 <Label key={candidate.id} className="flex gap-2">
                   <input type="checkbox" checked={stage.inputs.includes(candidate.id)} disabled={!ancestors.has(candidate.id) && !stage.inputs.includes(candidate.id)}
@@ -172,7 +172,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
             <Button type="button" variant="outline" size="sm" onClick={removeStage} disabled={draft.stages.length <= 1}>{t("workflowTemplates.removeStage")}</Button>
           </section>
         </div>
-        {invalid && <p role="alert" className="text-sm text-destructive">{t("workflowTemplates.invalidGraph")}</p>}
+        {invalid && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.invalidGraph")}</p>}
         <div className="flex justify-end">
           <Button type="submit">{t("workflowTemplates.reviewVersion")}</Button>
         </div>

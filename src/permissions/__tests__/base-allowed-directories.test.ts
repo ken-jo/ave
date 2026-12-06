@@ -35,8 +35,7 @@ describe("base allowed directories", () => {
     expect(baseAllowedDirectories()).toContain("/tmp");
   });
 
-  it("does not offer a shared POSIX path on Windows", () => {
-    if (process.platform !== "win32") return;
+  it.runIf(process.platform === "win32")("does not offer a shared POSIX path on Windows", () => {
     expect(baseAllowedDirectories()).not.toContain("/tmp");
   });
 

@@ -101,7 +101,7 @@ export function PermissionReviewStatusCard({
       data-status={entry.status}
       data-variant="standalone"
       {...liveRegion}
-      className={`w-full max-w-full min-w-0 rounded-md border px-3 py-2 text-xs ave-anim-message-in ${toneClass(entry)}`}
+      className={`w-full max-w-full min-w-0 rounded-md border px-3 py-2 text-micro ave-anim-message-in ${toneClass(entry)}`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <StatusIcon entry={entry} />

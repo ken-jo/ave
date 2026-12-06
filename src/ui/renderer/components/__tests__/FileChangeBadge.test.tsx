@@ -13,17 +13,17 @@ it("preserves sibling count and operation spans for known and unknown counts", (
   expect(counts.tagName).toBe("SPAN");
   expect(counts.className).toBe("shrink-0 font-mono text-dense");
   expect(counts).toHaveTextContent("+8 −2");
-  expect(counts.children[0]).toHaveClass("text-(--file-change-add-fg)");
-  expect(counts.children[1]).toHaveClass("text-(--file-change-delete-fg)");
+  expect(counts.children[0]).toHaveClass("text-file-add-fg");
+  expect(counts.children[1]).toHaveClass("text-file-delete-fg");
   expect(operation.tagName).toBe("SPAN");
   expect(operation).toHaveTextContent("A");
   expect(operation).toHaveAttribute("title", "생성");
-  expect(operation.className).toBe("flex size-4 shrink-0 items-center justify-center rounded text-tiny font-semibold bg-(--file-change-add-bg) text-(--file-change-add-fg)");
+  expect(operation.className).toBe("flex size-4 shrink-0 items-center justify-center rounded text-tiny font-semibold bg-file-add-bg text-file-add-fg");
 
   rerender(<FileChangeBadge change={{ ...change, countsKnown: false, operation: "delete" }} operationTitle="Delete" />);
   expect(counts).toHaveTextContent("+— −—");
   expect(operation).toHaveTextContent("D");
   expect(operation).toHaveAttribute("title", "Delete");
-  expect(operation).toHaveClass("bg-(--file-change-delete-bg)", "text-(--file-change-delete-fg)");
+  expect(operation).toHaveClass("bg-file-delete-bg", "text-file-delete-fg");
   expect(Array.from(container.children)).toEqual([counts, operation]);
 });

@@ -24,6 +24,12 @@ export const THEME_TOKEN_NAMES = [
   "code-bg", "code-fg", "code-border",
   "chart-1", "chart-2", "chart-3", "chart-4", "chart-5",
   "action-view", "action-branch", "action-compact",
+  "file-add-fg", "file-add-bg",
+  "file-delete-fg", "file-delete-bg",
+  "file-modify-fg", "file-modify-bg",
+  "file-session-fg", "file-session-bg",
+  "file-reference-fg", "file-reference-bg",
+  "file-selection-bg",
 ] as const;
 
 type ThemeTokenName = (typeof THEME_TOKEN_NAMES)[number];

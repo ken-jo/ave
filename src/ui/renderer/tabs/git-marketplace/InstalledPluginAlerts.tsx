@@ -11,7 +11,7 @@ export function InstalledPluginAlerts({ api, pluginId, onOpen }: { api: AveApi; 
   if (!api.alerts || (!failed && (!loaded || kinds.length === 0))) return null;
   const allOff = kinds.length > 0 && kinds.every((row) => !row.choice.enabled);
   return <div className="space-y-1 pt-2" data-testid="installed-plugin-alerts">
-    <p className="text-xs">{failed ? t("alerts.loadFailed") : t(allOff ? "alerts.availableAllOff" : "alerts.available", { count: kinds.length })}</p>
+    <p className="text-micro">{failed ? t("alerts.loadFailed") : t(allOff ? "alerts.availableAllOff" : "alerts.available", { count: kinds.length })}</p>
     <Button variant="outline" size="sm" onClick={() => onOpen(pluginId)}>{t("alerts.openSettings")}</Button>
   </div>;
 }

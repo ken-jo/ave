@@ -74,7 +74,7 @@ export function registerMutationAdmissionFixture() {
     root = join(root, "home");
     vi.stubEnv("AVE_HOME", root);
     const privacy = aveHome.ensureAveHomePrivate(root);
-    expect(privacy.enforcement, JSON.stringify(privacy)).toBe("win32-dacl");
+    expect(privacy.enforcement, JSON.stringify(privacy)).toBe(process.platform === "win32" ? "win32-dacl" : "posix-mode");
     aveHome.requireAveHomeEffectSeal();
     aveHome.setAveHomePrivacyAtBoot(privacy);
     migrateAveHomeConfiguration(root);

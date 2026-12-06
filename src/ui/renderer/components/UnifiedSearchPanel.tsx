@@ -248,7 +248,7 @@ export function UnifiedSearchPanel({
             placeholder={t("unifiedSearchPanel.searchPlaceholder")}
             aria-label={t("unifiedSearchPanel.searchAriaLabel")}
             data-testid="unified-search-input"
-            className="h-8 min-w-0 flex-1 bg-background text-sm"
+            className="h-8 min-w-0 flex-1 bg-background text-body-sm"
             autoFocus={open}
           />
           <span className="shrink-0 rounded-md bg-muted px-2 py-1 text-dense text-muted-foreground">
@@ -406,7 +406,7 @@ function SearchSection({
   if (!loading && count === 0) return null;
   return (
     <section className="border-b last:border-b-0" data-testid={`unified-search-section-${title}`}>
-      <div className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-muted-foreground">
+      <div className="flex items-center gap-2 px-3 py-2 text-micro font-medium text-muted-foreground">
         {icon}
         <span>{title}</span>
         <Badge variant="outline" className="h-5 px-1.5 text-tiny">
@@ -441,7 +441,7 @@ function SearchResultButton({
           <span className="truncate text-dense font-medium text-muted-foreground">{label}</span>
           {meta ? <span className="truncate text-tiny text-muted-foreground/(--opacity-stronger)">{meta}</span> : null}
         </span>
-        <span className="mt-0.5 block min-w-0 text-xs text-foreground [overflow-wrap:anywhere]">{children}</span>
+        <span className="mt-0.5 block min-w-0 text-micro text-foreground [overflow-wrap:anywhere]">{children}</span>
       </span>
     </button>
   );

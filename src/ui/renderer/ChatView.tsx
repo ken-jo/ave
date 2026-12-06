@@ -868,7 +868,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       {forkToast && (
         <div
           data-testid="fork-toast"
-          className={`${chatSurface()} sticky top-0 z-30 mx-3 mt-2 px-3 py-2 text-xs text-foreground`}
+          className={`${chatSurface()} sticky top-0 z-30 mx-3 mt-2 px-3 py-2 text-micro text-foreground`}
         >
           {forkToast}
         </div>
@@ -876,7 +876,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
       {currentSessionKind === "routine" && (
         <div
           data-testid="current-session-kind-banner"
-          className={`${chatSurface()} sticky top-0 z-20 mx-3 mt-2 px-3 py-2 text-xs text-action-view`}
+          className={`${chatSurface()} sticky top-0 z-20 mx-3 mt-2 px-3 py-2 text-micro text-action-view`}
         >
           <span className="font-medium">{t("chatView.routineSessionLabel")}</span>
           {currentSessionTitle ? <span className="ml-2 text-muted-foreground">{currentSessionTitle}</span> : null}
@@ -907,7 +907,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
           type="button"
           size="sm"
           variant="secondary"
-          className="ave-surface-raised absolute bottom-4 right-5 z-20 h-8 rounded-full bg-card/(--opacity-solid) px-3 text-xs backdrop-blur"
+          className="ave-surface-raised absolute bottom-4 right-5 z-20 h-8 rounded-full bg-card/(--opacity-solid) px-3 text-micro backdrop-blur"
           onClick={() => scrollChatToBottom("smooth")}
           data-testid="jump-to-bottom"
         >
@@ -940,7 +940,7 @@ export function ChatView({ api, onOpenRoutine, sessionChangePending, appDraftSug
           {memoryFix && visibleEntries.length === 0 ? <MemoryFixCard memory={memoryFix} onDismiss={onDismissMemoryFix} /> : null}
           <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={autoCompactEnabled} />
           {typeof tpmPct === "number" && typeof tpmLimit === "number" && tpmPct >= 0.80 && (
-            <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-xs text-warning`} role="status" aria-live="polite">
+            <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-micro text-warning`} role="status" aria-live="polite">
               <span className="font-medium">{t("chatView.tpmUsagePercent", { pct: Math.round(tpmPct * 100), used: formatTokensExact(usedTokens), limit: formatTokensExact(tpmLimit) })}</span>
               <span>{t(tpmPct >= 0.95 ? "chatView.tpmOverflowWarning" : "chatView.tpmNearingWarning")}</span>
             </div>

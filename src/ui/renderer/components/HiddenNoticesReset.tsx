@@ -8,7 +8,7 @@ export function HiddenNoticesReset() {
   const hidden = useHasSuppressedNotices();
   return (
     <div className="space-y-1.5">
-      <p className="text-xs text-muted-foreground">{t("notices.showHiddenHint")}</p>
+      <p className="text-micro text-muted-foreground">{t("notices.showHiddenHint")}</p>
       <Button
         type="button"
         size="sm"

@@ -76,28 +76,28 @@ function AlertKindControl({ row, api, refresh }: { row: AlertKindRow; api: Alert
   return <div ref={root} data-testid={`alert-kind:${row.kindKey}`} className="min-w-0 space-y-2 rounded-md border border-border p-3">
     <div className="flex min-w-0 items-start justify-between gap-3">
       <div className="min-w-0 break-words [overflow-wrap:anywhere]">
-        <span className="text-sm font-medium">{label}</span>
-        {!row.choice.seenByUser && <span className="ml-2 text-xs text-primary">{t("alerts.new")}</span>}
-        {row.pluginId === ALERT_HOST_PLUGIN_ID && row.reasoning && <p className="mt-1 text-xs text-muted-foreground">{row.reasoning}</p>}
-        {row.declaration.description && <p className="mt-1 text-xs text-muted-foreground">{localeText(row.declaration.description, locale)}</p>}
+        <span className="text-body-sm font-medium">{label}</span>
+        {!row.choice.seenByUser && <span className="ml-2 text-micro text-primary">{t("alerts.new")}</span>}
+        {row.pluginId === ALERT_HOST_PLUGIN_ID && row.reasoning && <p className="mt-1 text-micro text-muted-foreground">{row.reasoning}</p>}
+        {row.declaration.description && <p className="mt-1 text-micro text-muted-foreground">{localeText(row.declaration.description, locale)}</p>}
       </div>
       <Switch data-setting-id={`alerts.kind.${row.kindKey}.enabled`} className="shrink-0" aria-label={t("alerts.enabledLabel", { label })} checked={row.choice.enabled} disabled={working} onCheckedChange={(enabled) => void save({ enabled })} />
     </div>
-    {row.declaration.osNotification && <label data-setting-row={`alerts.kind.${row.kindKey}.osNotification`} className="flex min-w-0 items-center justify-between gap-3 text-xs">
+    {row.declaration.osNotification && <label data-setting-row={`alerts.kind.${row.kindKey}.osNotification`} className="flex min-w-0 items-center justify-between gap-3 text-micro">
       <span className="min-w-0 break-words">{t("alerts.osNotification")}</span>
       <Switch data-setting-id={`alerts.kind.${row.kindKey}.osNotification`} className="shrink-0" aria-label={t("alerts.osLabel", { label })} checked={row.choice.osNotification} disabled={working} onCheckedChange={(osNotification) => void save({ osNotification })} />
     </label>}
-    {row.blockedByPredecessor && <div className="space-y-1 break-words [overflow-wrap:anywhere] text-xs text-muted-foreground" data-testid={`alert-predecessor:${row.kindKey}`}>
+    {row.blockedByPredecessor && <div className="space-y-1 break-words [overflow-wrap:anywhere] text-micro text-muted-foreground" data-testid={`alert-predecessor:${row.kindKey}`}>
       <p>{t("alerts.waiting", { label: row.predecessor?.label ?? row.blockedByPredecessor })}</p>
       {row.predecessor?.locked && <p>{t("alerts.managed")}</p>}
       {row.predecessor?.restartRequired && <p>{t("alerts.restart")}</p>}
       {row.predecessor?.removable && <Button size="sm" variant="outline" disabled={working} onClick={() => setConfirming(true)}>{t("alerts.remove")}</Button>}
     </div>}
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
     <Dialog open={confirming} onOpenChange={(open) => !working && setConfirming(open)}>
       <DialogContent>
         <DialogHeader><DialogTitle>{t("alerts.removeTitle")}</DialogTitle><DialogDescription>{t("alerts.removeDescription", { label: row.predecessor?.label ?? row.blockedByPredecessor ?? "" })}</DialogDescription></DialogHeader>
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
         <DialogFooter><Button variant="secondary" disabled={working} onClick={() => setConfirming(false)}>{t("alerts.cancel")}</Button><Button variant="destructive" disabled={working} onClick={() => void remove()}>{t("alerts.remove")}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
@@ -128,10 +128,10 @@ export function PluginAlertsSection({ pluginId, rows, api, osEnabled, refresh }:
     finally { setWorking(false); }
   }
   return <section data-testid={`plugin-alerts:${pluginId}`} className="min-w-0 space-y-3 border-t border-border pt-3">
-    <h3 className="text-sm font-semibold">{t(builtIn ? "alerts.builtIn" : "alerts.title")}</h3>
-    {builtIn && <label data-setting-row="alerts.osNotificationsEnabled" className="flex items-center justify-between gap-3 text-xs"><span>{t("alerts.osMaster")}</span><Switch data-setting-id="alerts.osNotificationsEnabled" className="shrink-0" aria-label={t("alerts.osMaster")} checked={osEnabled} disabled={working} onCheckedChange={(enabled) => void setMaster(enabled)} /></label>}
-    {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {!builtIn && kinds[0]?.reasoning && <p className="break-words [overflow-wrap:anywhere] text-xs text-muted-foreground">{kinds[0].reasoning}</p>}
+    <h3 className="text-body-sm font-semibold">{t(builtIn ? "alerts.builtIn" : "alerts.title")}</h3>
+    {builtIn && <label data-setting-row="alerts.osNotificationsEnabled" className="flex items-center justify-between gap-3 text-micro"><span>{t("alerts.osMaster")}</span><Switch data-setting-id="alerts.osNotificationsEnabled" className="shrink-0" aria-label={t("alerts.osMaster")} checked={osEnabled} disabled={working} onCheckedChange={(enabled) => void setMaster(enabled)} /></label>}
+    {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
+    {!builtIn && kinds[0]?.reasoning && <p className="break-words [overflow-wrap:anywhere] text-micro text-muted-foreground">{kinds[0].reasoning}</p>}
     {kinds.map((row) => <AlertKindControl key={`${row.kindKey}:${row.declaration.visibility}`} row={row} api={api} refresh={refresh} />)}
   </section>;
 }

@@ -38,18 +38,18 @@ export function SuggestedTasksPanel({ onChoose }: SuggestedTasksPanelProps) {
     >
       <h2
         id={headingId}
-        className="mb-2 px-1 text-xs font-medium text-muted-foreground"
+        className="mb-2 px-1 text-micro font-medium text-muted-foreground"
       >
         {t("suggestedTasks.heading")}
       </h2>
       {state.status === "error" ? (
-        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground" {...liveRegion}>
+        <div className="flex items-center gap-2 px-1 text-micro text-muted-foreground" {...liveRegion}>
           <span>{t("suggestedTasks.error")}</span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 px-2 text-xs"
+            className="h-6 px-2 text-micro"
             onClick={reload}
             data-testid="suggested-tasks-retry"
           >
@@ -72,7 +72,7 @@ export function SuggestedTasksPanel({ onChoose }: SuggestedTasksPanelProps) {
                   <li key={`${task.source}:${task.id}`} className="min-w-0">
                     <button
                       type="button"
-                      className="flex h-full w-full min-w-0 items-start gap-2.5 rounded-lg border border-border/(--opacity-medium) bg-background px-3 py-2.5 text-left text-sm transition-colors hover:bg-muted/(--opacity-muted) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex h-full w-full min-w-0 items-start gap-2.5 rounded-lg border border-border/(--opacity-medium) bg-background px-3 py-2.5 text-left text-body-sm transition-colors hover:bg-muted/(--opacity-muted) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => onChoose(task)}
                       title={task.prompt}
                       data-testid="suggested-task"

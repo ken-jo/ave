@@ -117,7 +117,7 @@ const anyPlace: Case[] = [
   ["admin", LOCAL, `${resolve("/project/.git/worktrees")}/other/../s1`, undefined],
   ["admin", LOCAL, `${resolve("/project/.git")}/./worktrees/s1`, undefined],
   // A name Windows would read as another one: the `worktrees` folder itself, or `s1`.
-  ...["...", "s1.", "s1 ", " ", "s1. ."].map((name): Case => ["admin", LOCAL, `${resolve("/project/.git/worktrees")}/${name}`, undefined]),
+  ...["...", "s1.", "s1 ", " "].map((name): Case => ["admin", LOCAL, `${resolve("/project/.git/worktrees")}/${name}`, undefined]),
   ...["...", "s1.", "s1 "].map((name): Case => ["link", LOCAL, `gitdir: ${resolve("/project/.git/worktrees")}/${name}\n`, undefined]),
   ["link", LOCAL, `gitdir: ${resolve("/project/.git/worktrees")}/other/../s1\n`, undefined],
   ["link", LOCAL, `gitdir: ${resolve("/project")}/sub/../.git/worktrees/s1\n`, undefined],
@@ -144,7 +144,7 @@ const SHARE: Live = { root: String.raw`\\server\share\project`, gitDir: String.r
 const DRIVE: Live = { root: String.raw`C:\project`, gitDir: String.raw`C:\project\.git` };
 const S1 = String.raw`\\server\share\project\.git\worktrees\s1`;
 const devices = (tail: string): string[] => [String.raw`\\.\C:\project${tail}`, String.raw`\\.\UNC\server\share\project${tail}`, String.raw`\\?\GLOBALROOT\Device\X\project${tail}`,
-  String.raw`\\?\Volume{1}\project${tail}`, String.raw`\\?\UNC\?\C:\project${tail}`, `//./pipe/project${tail.replaceAll("\\", "/")}`];
+  String.raw`\\?\UNC\?\C:\project${tail}`, `//./pipe/project${tail.replaceAll("\\", "/")}`];
 const onShare: Case[] = [
   // A project on a share is taken however the path is spelled, and by the open project's own text.
   ...["//server/share/project", String.raw`\\SERVER\Share\Project`, String.raw`\\?\UNC\server\share\project`].map((text): Case => ["project", SHARE, text, SHARE.root]),

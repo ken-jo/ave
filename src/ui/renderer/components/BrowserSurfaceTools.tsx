@@ -28,7 +28,7 @@ export function BrowserSurfaceTools({ api, tabId, onOpenUrl, composerGroupId, pa
   }), [workspaceApi, tabId]);
   return <div className="shrink-0 border-b" data-native-page-chrome="background">
     <div className="flex h-7 min-w-0 items-center gap-1" data-testid="browser-control-toolbar">
-    {api.browserWorkspace && api.browserTabs ? <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 text-xs"
+    {api.browserWorkspace && api.browserTabs ? <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 text-micro"
       onClick={() => setOpen((shown) => !shown)} aria-expanded={open} aria-controls={panelId}
       data-testid="browser-workspace-toggle">
       <PanelsTopLeft className="h-3.5 w-3.5" aria-hidden="true" />{t("agentBrowser.workspace")}

@@ -154,37 +154,37 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
     <div className="flex items-start gap-3">
       <Download aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1 space-y-1">
-        <h3 className="text-sm font-medium">{t("documentEngine.title")} <span className="font-normal text-muted-foreground">{t("documentEngine.optional")}</span></h3>
-        <p className="text-xs text-muted-foreground">{t("documentEngine.description")}</p>
+        <h3 className="text-body-sm font-medium">{t("documentEngine.title")} <span className="font-normal text-muted-foreground">{t("documentEngine.optional")}</span></h3>
+        <p className="text-micro text-muted-foreground">{t("documentEngine.description")}</p>
       </div>
       {onDismiss ? <Button variant="ghost" size="icon-xs" aria-label={t("documentEngine.later")} onClick={onDismiss}>
         <X aria-hidden="true" className="h-3.5 w-3.5" />
       </Button> : null}
     </div>
-    {state ? <p className="text-xs text-muted-foreground" data-testid="document-engine-size">{t("documentEngine.size", {
+    {state ? <p className="text-micro text-muted-foreground" data-testid="document-engine-size">{t("documentEngine.size", {
       download: mebibytes(state.downloadBytes), installed: mebibytes(state.installedBytes), version: state.version,
-    })}{installedApp && state.phase !== "unsupported" && state.version ? ` · LibreOffice ${state.version}` : ""}</p> : <p role="status" className="text-xs text-muted-foreground">{t("documentEngine.loading")}</p>}
-    <p className="text-xs text-muted-foreground">{t("documentEngine.localOnly")}</p>
-    <p className="text-xs text-muted-foreground">{t("documentEngine.hwpRuntime")}</p>
-    <div className="flex flex-wrap gap-3 text-xs">
+    })}{installedApp && state.phase !== "unsupported" && state.version ? ` · LibreOffice ${state.version}` : ""}</p> : <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.loading")}</p>}
+    <p className="text-micro text-muted-foreground">{t("documentEngine.localOnly")}</p>
+    <p className="text-micro text-muted-foreground">{t("documentEngine.hwpRuntime")}</p>
+    <div className="flex flex-wrap gap-3 text-micro">
       <a className="underline underline-offset-2" href={DOCUMENT_ENGINE_IMPORTER.source} rel="noreferrer"
         onClick={(event) => { event.preventDefault(); void handleOpenProvenance(DOCUMENT_ENGINE_IMPORTER.source); }}>{t("documentEngine.importerSource")}</a>
       <a className="underline underline-offset-2" href={DOCUMENT_ENGINE_IMPORTER.license} rel="noreferrer"
         onClick={(event) => { event.preventDefault(); void handleOpenProvenance(DOCUMENT_ENGINE_IMPORTER.license); }}>{t("documentEngine.importerLicense")}</a>
     </div>
-    {sourceOpenFailed ? <p role="alert" className="text-xs text-destructive">{t("documentEngine.sourceOpenFailed")}</p> : null}
-    <p className="text-xs text-muted-foreground">{t(linux ? "documentEngine.linuxPlatformAvailability" : "documentEngine.platformAvailability")}</p>
+    {sourceOpenFailed ? <p role="alert" className="text-micro text-destructive">{t("documentEngine.sourceOpenFailed")}</p> : null}
+    <p className="text-micro text-muted-foreground">{t(linux ? "documentEngine.linuxPlatformAvailability" : "documentEngine.platformAvailability")}</p>
     {working && <div className="space-y-1" role="status" aria-live="polite">
-      <div className="flex items-center gap-1.5 text-xs"><Loader size={12} />
+      <div className="flex items-center gap-1.5 text-micro"><Loader size={12} />
         {t(phaseKey)}{state?.phase === "downloading" ? ` · ${percent}%` : ""}</div>
       {state?.phase === "downloading" && <progress className="h-1.5 w-full accent-primary" max={state.downloadBytes || 1}
         value={state.downloadedBytes} aria-label={t("documentEngine.downloading")} />}
     </div>}
-    {ready && <p role="status" className="text-xs text-muted-foreground">{t("documentEngine.ready")}</p>}
-    {error && <p role={announcedByHistory ? undefined : error === "cancelled" ? "status" : "alert"} className="text-xs text-destructive">{t(installationErrorKey(error))}</p>}
-    {statusReadFailed && error === "integrity-failed" ? <p className="text-xs text-muted-foreground">{t("documentEngine.repairRequired")}</p> : null}
-    {!supported && !error && <p role="status" className="text-xs text-muted-foreground">{t("documentEngine.unsupported")}</p>}
-    {appMissing && !error ? <p role="status" className="text-xs text-muted-foreground" data-testid="document-engine-app-missing">
+    {ready && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.ready")}</p>}
+    {error && <p role={announcedByHistory ? undefined : error === "cancelled" ? "status" : "alert"} className="text-micro text-destructive">{t(installationErrorKey(error))}</p>}
+    {statusReadFailed && error === "integrity-failed" ? <p className="text-micro text-muted-foreground">{t("documentEngine.repairRequired")}</p> : null}
+    {!supported && !error && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.unsupported")}</p>}
+    {appMissing && !error ? <p role="status" className="text-micro text-muted-foreground" data-testid="document-engine-app-missing">
       {linux ? t("documentEngine.linuxAppMissing") : <>
       {t("documentEngine.appMissing")}{" "}
       <a className="underline underline-offset-2" href={LIBREOFFICE_DOWNLOAD_URL} rel="noreferrer"

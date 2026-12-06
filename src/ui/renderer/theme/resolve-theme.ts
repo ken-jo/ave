@@ -51,7 +51,68 @@ function readableColor(color: string, surfaces: readonly string[], minimum: numb
   return result;
 }
 
+/**
+ * Chart marks must also be told apart from each other, not only from the surface: no two of chart-1..5 closer than
+ * this OKLab distance. 0.08 is about four just-noticeable steps and sits just under the closest pair any untouched
+ * palette had (0.082), so solving for contrast may not pull two marks closer than the palettes themselves ever were.
+ */
+export const CHART_MIN_DISTANCE = 0.08;
+
+/** OKLab distance between two concrete colours. */
+export function oklabDistance(a: string, b: string): number {
+  const lab = (hex: string) => {
+    const { l, c, h } = hexToOklch(hex);
+    return [l, c * Math.cos(h * Math.PI / 180), c * Math.sin(h * Math.PI / 180)] as const;
+  };
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/**
+ * Each chart hue is made readable (3:1 on every surface) and, if that lands it too close to an earlier mark, moved
+ * further from the surface (more contrast, same hue) until it is distinct; a scheme where that cannot work throws.
+ */
+function chartColors(hues: readonly string[], surfaces: readonly string[], towardLight: boolean, label: string): string[] {
+  const placed: string[] = [];
+  for (const [index, hue] of hues.entries()) {
+    let color = readableColor(hue, surfaces, 3, towardLight, `${label}/chart-${index + 1}`);
+    const source = hexToOklch(color);
+    for (let l = source.l; placed.some((other) => oklabDistance(color, other) < CHART_MIN_DISTANCE); ) {
+      l += towardLight ? 0.005 : -0.005;
+      if (l < 0 || l > 1) throw new Error(`Chart marks cannot be told apart: ${label}/chart-${index + 1}`);
+      color = oklchToHex({ ...source, l });
+    }
+    placed.push(color);
+  }
+  return placed;
+}
+
+/** Every terminal role a scheme must supply; the derivation reads each one, so none may be missing or invented. */
+const TERMINAL_ROLES = [
+  "background", "foreground", "cursor", "selectionBackground",
+  "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+  "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite",
+] as const satisfies readonly (keyof ColorScheme["terminal"])[];
+
+/** Report every missing, unknown or malformed role at once instead of failing on the first, or filling in a default. */
+function assertRoleSet(label: string, expected: readonly string[], actual: Record<string, unknown>, valid?: (value: unknown) => boolean): void {
+  const have = Object.keys(actual);
+  const missing = expected.filter((name) => !have.includes(name));
+  const unknown = have.filter((name) => !expected.includes(name));
+  const malformed = valid ? have.filter((name) => expected.includes(name) && !valid(actual[name])) : [];
+  if (missing.length + unknown.length + malformed.length === 0) return;
+  throw new Error([
+    `Invalid ${label}:`,
+    missing.length ? `missing ${missing.join(", ")}` : "",
+    unknown.length ? `unknown ${unknown.join(", ")}` : "",
+    malformed.length ? `not #rrggbb ${malformed.join(", ")}` : "",
+  ].filter(Boolean).join(" "));
+}
+
+const isHex = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
+  assertRoleSet(`terminal palette for ${scheme.id}`, TERMINAL_ROLES, scheme.terminal as unknown as Record<string, unknown>, isHex);
   const dark = scheme.shell === "dark";
   const palette = scheme.terminal;
   const bg = hexToOklch(palette.background), fg = hexToOklch(palette.foreground);
@@ -114,10 +175,30 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
     "scrollbar-thumb": strong, "scrollbar-track": palette.background,
     "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
-    "chart-1": palette.blue, "chart-2": palette.green, "chart-3": palette.magenta, "chart-4": palette.yellow, "chart-5": palette.red,
-    "action-view": palette.magenta, "action-branch": palette.yellow, "action-compact": palette.blue,
+    // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
+    // their palette hue and move only in lightness, like the status colours.
+    ...Object.fromEntries(chartColors([palette.blue, palette.green, palette.magenta, palette.yellow, palette.red], surfaces, dark, scheme.id)
+      .map((color, index) => [`chart-${index + 1}`, color])),
+    ...Object.fromEntries(([["action-view", palette.magenta], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
+      .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
   };
+  // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
+  // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.
+  const washOver = (color: string, amount: number) => `#${[1, 3, 5].map((offset) => Math.round(
+    Number.parseInt(color.slice(offset, offset + 2), 16) * amount
+    + Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * (1 - amount),
+  ).toString(16).padStart(2, "0")).join("")}`;
+  // The selected row is computed first: its change counts are drawn straight on it, so every mark must clear it too.
+  const fileSelection = washOver(palette.blue, 0.16);
+  colors["file-selection-bg"] = fileSelection;
+  if (contrastRatio(foreground, fileSelection) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
+  for (const [kind, hue] of [["add", palette.green], ["delete", palette.red], ["modify", palette.yellow],
+    ["session", palette.magenta], ["reference", palette.blue]] as const) {
+    const wash = washOver(hue, 0.15);
+    colors[`file-${kind}-bg`] = wash;
+    colors[`file-${kind}-fg`] = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+  }
   for (const state of ["success", "destructive"]) {
     for (const surface of surfaces) {
       const washed = "#" + [1, 3, 5].map((offset) => Math.round(
@@ -127,6 +208,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
       if (contrastRatio(foreground, washed) < 4.5) throw new Error(`Unreadable diff text: ${scheme.id}/${state}`);
     }
   }
+  assertRoleSet(`derived tokens for ${scheme.id}`, [...THEME_TOKEN_NAMES, ...THEME_SURFACE_NAMES], colors, isHex);
   return {
     id: scheme.id, shell: scheme.shell, terminal: palette,
     tokens: Object.fromEntries(THEME_TOKEN_NAMES.map((name) => [name, hexToTriple(colors[name]!)])) as ThemeTokens,

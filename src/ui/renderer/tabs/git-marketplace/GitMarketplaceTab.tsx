@@ -85,16 +85,16 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
       data-testid={`git-marketplace:card:${entry.key.sourceId ?? "unbound"}:${entry.key.kind}:${entry.key.name}`}
     >
       <button type="button" className="flex min-w-0 items-start gap-2.5 text-left" onClick={onOpen} disabled={!bound}>
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold uppercase" aria-hidden="true">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-micro font-semibold uppercase" aria-hidden="true">
           {initials}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{entry.displayName}</span>
+          <span className="block truncate text-body-sm font-medium">{entry.displayName}</span>
           <span className="line-clamp-2 text-dense text-muted-foreground">{entry.description || entry.key.name}</span>
         </span>
       </button>
       {entry.incompatibility && (
-        <p className="text-xs text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
+        <p className="text-micro text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
       )}
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
         {entry.sourceOrigin && (
@@ -426,7 +426,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
       >
         <div className="flex flex-wrap items-center gap-2">
           {view === "browse" ? (
-            <p className="mr-auto text-xs text-muted-foreground" data-testid="git-marketplace:summary">
+            <p className="mr-auto text-micro text-muted-foreground" data-testid="git-marketplace:summary">
               {t("gitMarketplace.summary", { count: total, sources: catalog?.sourceCount ?? 0 })}
               {catalog?.syncedAt ? ` · ${t("gitMarketplace.synced", { time: relativeTime(catalog.syncedAt, locale) })}` : ""}
             </p>
@@ -466,7 +466,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
         )}
 
         {view === "browse" && notice && (
-          <div className="mt-3 space-y-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-soft) px-3 py-2 text-xs" data-testid="git-marketplace:boot-notice">
+          <div className="mt-3 space-y-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:boot-notice">
             <div className="flex items-start justify-between gap-2">
               {/* The start-up sections are the boot pass's; revocations and automatic updates also arrive later, so alone they get a title that names no time. */}
               <p className="font-medium" data-testid="git-marketplace:boot-notice:title">
@@ -474,7 +474,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   ? t("gitMarketplace.boot.title")
                   : t("gitMarketplace.boot.titleChanges")}
               </p>
-              <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => void dismissNotice()} data-testid="git-marketplace:boot-notice:dismiss">
+              <Button size="sm" variant="ghost" className="h-6 px-2 text-micro" onClick={() => void dismissNotice()} data-testid="git-marketplace:boot-notice:dismiss">
                 {t("gitMarketplace.boot.dismiss")}
               </Button>
             </div>
@@ -589,7 +589,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     type="button"
                     aria-pressed={sourceId === id}
                     onClick={() => setSourceId(id)}
-                    className={cn("rounded-full border px-2.5 py-0.5 text-xs", sourceId === id ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
+                    className={cn("rounded-full border px-2.5 py-0.5 text-micro", sourceId === id ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}
                   >
                     {source === null ? t("gitMarketplace.allSources") : source.origin === "official" ? originLabel(t, "official") : source.label}
                   </button>
@@ -609,7 +609,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     setKind(item);
                     setInstalledOnly(false);
                   }}
-                  className={cn("-mb-px border-b-2 px-2.5 py-1.5 text-xs", kind === item && !installedOnly ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+                  className={cn("-mb-px border-b-2 px-2.5 py-1.5 text-micro", kind === item && !installedOnly ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
                   data-testid={`git-marketplace:kind:${item ?? "all"}`}
                 >
                   {item === null ? t("gitMarketplace.kindAll") : kindLabel(t, item)} <span className="text-muted-foreground">{item === null ? total : catalog?.counts[item] ?? 0}</span>
@@ -624,14 +624,14 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   setInstalledOnly(true);
                   setKind(null);
                 }}
-                className={cn("-mb-px shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1.5 text-xs", installedOnly ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+                className={cn("-mb-px shrink-0 whitespace-nowrap border-b-2 px-2.5 py-1.5 text-micro", installedOnly ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
                 data-testid="git-marketplace:installed"
               >
                 {t("gitMarketplace.installedTab")}
               </button>
             </div>
             {catalog === null ? (
-              <p className="text-xs text-muted-foreground">{t("gitMarketplace.loading")}</p>
+              <p className="text-micro text-muted-foreground">{t("gitMarketplace.loading")}</p>
             ) : entries.length === 0 ? (
               <EmptyState align="center" className="px-0 py-6" data-testid="git-marketplace:empty"
                 title={sources.some((source) => source.status.state === "never-synced" || source.status.state === "syncing") ? t("gitMarketplace.emptySyncing") : t("gitMarketplace.empty")} />
@@ -704,7 +704,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
           <MarketplaceProblem tone="error" text={t("gitMarketplace.maintenance.saveFailed")} details={flagSaveFailure} className="mt-4" testId="git-marketplace:maintenance:save-error" />
         )}
         <div data-setting-row="marketplace.updateCheckEnabled" className="mt-4 flex items-center justify-between gap-4">
-          <span className="text-sm font-medium">{t("gitMarketplace.maintenance.updateCheck")}</span>
+          <span className="text-body-sm font-medium">{t("gitMarketplace.maintenance.updateCheck")}</span>
           <Switch
             data-setting-id="marketplace.updateCheckEnabled"
             checked={updateCheckEnabled}
@@ -717,7 +717,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
             }}
           />
         </div>
-        <p data-setting-row="marketplace.updateCheckEnabled" className="mt-1 text-xs text-muted-foreground" data-testid="git-marketplace:update-check:help">{t("gitMarketplace.maintenance.updateCheckHelp")}</p>
+        <p data-setting-row="marketplace.updateCheckEnabled" className="mt-1 text-micro text-muted-foreground" data-testid="git-marketplace:update-check:help">{t("gitMarketplace.maintenance.updateCheckHelp")}</p>
         <EnvForcedNotice
           settingsPath="marketplace.updateCheckEnabled"
           forcedPaths={envForcedPaths}
@@ -726,7 +726,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
           className="mt-1"
         />
         <div data-setting-row="marketplace.offlineCacheEnabled" className="mt-3 flex items-center justify-between gap-4">
-          <span className="text-sm font-medium">{t("gitMarketplace.maintenance.offlineCache")}</span>
+          <span className="text-body-sm font-medium">{t("gitMarketplace.maintenance.offlineCache")}</span>
           <Switch
             data-setting-id="marketplace.offlineCacheEnabled"
             checked={offlineCacheEnabled}
@@ -739,7 +739,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
             }}
           />
         </div>
-        <p data-setting-row="marketplace.offlineCacheEnabled" className="mt-1 text-xs text-muted-foreground" data-testid="git-marketplace:offline-cache:help">{t("gitMarketplace.maintenance.offlineCacheHelp")}</p>
+        <p data-setting-row="marketplace.offlineCacheEnabled" className="mt-1 text-micro text-muted-foreground" data-testid="git-marketplace:offline-cache:help">{t("gitMarketplace.maintenance.offlineCacheHelp")}</p>
         <EnvForcedNotice
           settingsPath="marketplace.offlineCacheEnabled"
           forcedPaths={envForcedPaths}

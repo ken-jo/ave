@@ -120,6 +120,12 @@ describe("stage workspace binding", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("holds trailing-dot and trailing-space spellings of the stage workspaces to the floor", () => {
+    const match = createStageWorkspacesMatcher();
+    const worktrees = join(home, "worktrees");
+    expect([`${worktrees}.`, `${worktrees} `, join(`${worktrees}. `, "project"), join(`${home}.`, "worktrees", "project")].map(match)).toEqual([true, true, true, true]);
+  });
+
   it.skipIf(process.platform === "win32")("keeps the lexical POSIX stage binding after the directory moves", () => {
     renameSync(own, join(runRoot, "moved"));
     expect(isBoundStageWorkspacePath(STAGE, join(own, "notes.txt"))).toBe(true);

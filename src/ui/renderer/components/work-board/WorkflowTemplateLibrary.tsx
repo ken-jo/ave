@@ -184,12 +184,12 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
             <Button type="button" variant="ghost" className="justify-self-start" onClick={leaveDetails}>{t("workflowTemplates.backToTemplates")}</Button>
             {record && (
               <section className="min-w-0 space-y-3">
-                <h2 className="break-words text-base font-semibold" tabIndex={-1} ref={detailsHeading}>{stageDisplayName(record.template.name)}</h2>
-                {record.template.archivedAt && <p role="status" className="text-sm">{t("reasonCodes.template-archived")}</p>}
-                {record.template.description && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{stageDisplayName(record.template.description)}</p>}
+                <h2 className="break-words text-body font-semibold" tabIndex={-1} ref={detailsHeading}>{stageDisplayName(record.template.name)}</h2>
+                {record.template.archivedAt && <p role="status" className="text-body-sm">{t("reasonCodes.template-archived")}</p>}
+                {record.template.description && <p className="whitespace-pre-wrap break-words text-body-sm text-muted-foreground">{stageDisplayName(record.template.description)}</p>}
                 {record.versions.length > 0 && <Label className="flex flex-wrap items-center gap-2">
                   {t("workflowTemplates.versions")}
-                  <select className="rounded-md border border-input bg-background px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+                  <select className="rounded-md border border-input bg-background px-2 py-1 text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
                     value={selectedVersion} onChange={event => { setConfirmation(undefined); setSelectedVersion(Number(event.target.value)); }}>
                     {[...record.versions].reverse().map(entry => <option key={entry.version} value={entry.version}>{t("workflowTemplates.version", { version: entry.version })}</option>)}
                   </select>
@@ -199,7 +199,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                     confirmation.version.graphHash === version.graphHash &&
                     <WorkflowUnattendedMark qualification={confirmation.unattended} />}
                   <WorkflowStageGraph graph={version} />
-                  <section className="space-y-1 text-sm">
+                  <section className="space-y-1 text-body-sm">
                     <h3 className="font-semibold">{t("workflowTemplates.pinnedRuns")}</h3>
                     {pinListError
                       ? <p role="alert" className="text-destructive">{t("workflowTemplates.runReadFailed")}</p>
@@ -211,7 +211,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                           </li>))}
                       </ul>}
                   </section>
-                  <details className="space-y-2 text-sm">
+                  <details className="space-y-2 text-body-sm">
                     <summary className="cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:ring-ring">{t("workflowTemplates.versionDetails")}</summary>
                     <WorkflowTemplateDetails draft={draftFromRecord(record, version)} graphHash={version.graphHash} />
                   </details>
@@ -234,23 +234,23 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
           <div className="space-y-3">
             <div className="space-y-2">
               <Button ref={newTemplateButton} type="button" onClick={() => setEditor({ id: null, draft: emptyWorkflowDraft() })}>{t("workflowTemplates.newTemplate")}</Button>
-              <p className="text-sm text-muted-foreground">{t("workflowTemplates.proposalHint")}</p>
+              <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.proposalHint")}</p>
             </div>
             {list?.length === 0 && !listError && (
               <fieldset className="space-y-2">
-                <legend className="text-sm font-medium">{t("workflowTemplates.examples")}</legend>
-                <p className="text-sm text-muted-foreground">{t("workflowTemplates.empty")}</p>
+                <legend className="text-body-sm font-medium">{t("workflowTemplates.examples")}</legend>
+                <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.empty")}</p>
                 <div className="flex flex-wrap gap-2">
                   {(Object.keys(WORKFLOW_EXAMPLES) as WorkflowExample[]).map(id => (
                     <Button key={id} type="button" size="sm" variant={example === id ? "default" : "outline"}
                       aria-pressed={example === id} onClick={() => setExample(id)}>{t(`workflowTemplates.examples.${id}`)}</Button>
                   ))}
                 </div>
-                <p className="text-sm">{t(`workflowTemplates.examples.${example}.description`)}</p>
+                <p className="text-body-sm">{t(`workflowTemplates.examples.${example}.description`)}</p>
                 <ol aria-label={t("workflowTemplates.exampleSteps")} className="flex flex-wrap gap-2">
                   {WORKFLOW_EXAMPLES[example].map(step => (
-                    <li key={step[0]} className="space-y-1 rounded-md border bg-card p-2 text-sm">
-                      {step.length > 1 && <p className="text-xs text-muted-foreground">{t("workflowTemplates.exampleParallel")}</p>}
+                    <li key={step[0]} className="space-y-1 rounded-md border bg-card p-2 text-body-sm">
+                      {step.length > 1 && <p className="text-micro text-muted-foreground">{t("workflowTemplates.exampleParallel")}</p>}
                       <ul className="space-y-1">
                         {step.map(stage => <li key={stage}>{t(`workflowTemplates.exampleStage.${stage}`)}</li>)}
                       </ul>
@@ -266,8 +266,8 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                     <Button type="button" variant="ghost" className="h-auto whitespace-normal text-left" onClick={() => setSelection({ id: template.id })}>{stageDisplayName(template.name)}</Button>
                     <Badge variant="outline">{template.currentVersion > 0 ? t("workflowTemplates.version", { version: template.currentVersion }) : t("workflowTemplates.draftVersion")}</Badge>
                   </div>
-                  {template.description && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{stageDisplayName(template.description)}</p>}
-                  <p className="break-words text-xs text-muted-foreground">
+                  {template.description && <p className="whitespace-pre-wrap break-words text-body-sm text-muted-foreground">{stageDisplayName(template.description)}</p>}
+                  <p className="break-words text-micro text-muted-foreground">
                     {template.scope.kind === "all" ? t("workflowTemplates.allProjects") : t("workflowTemplates.projectScope", { project: stageDisplayName(template.scope.projectRoot) })}
                   </p>
                 </li>
@@ -275,8 +275,8 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
             </ul>
           </div>
         )}
-        {loading && <p role="status" className="text-sm">{t("workBoard.loadingLabel")}</p>}
-        {(error || (!selectedId && listError)) && <p role="alert" className="text-sm text-destructive">{t("workflowTemplates.loadFailed")}</p>}
+        {loading && <p role="status" className="text-body-sm">{t("workBoard.loadingLabel")}</p>}
+        {(error || (!selectedId && listError)) && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.loadFailed")}</p>}
       </DialogContent>
     </Dialog>
   );
@@ -344,19 +344,19 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
 
   return (
     <form className="min-w-0 space-y-3" {...launchControl} onSubmit={event => void handleSubmit(event)}>
-      <h2 className="break-words text-base font-semibold">{stageDisplayName(template.name)} · {t("workflowTemplates.version", { version: version.version })}</h2>
-      <p className="text-sm text-muted-foreground">{t("workflowTemplates.runDescription")}</p>
+      <h2 className="break-words text-body font-semibold">{stageDisplayName(template.name)} · {t("workflowTemplates.version", { version: version.version })}</h2>
+      <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.runDescription")}</p>
       <WorkflowStageGraph graph={version} />
-      <p className="break-all text-xs text-muted-foreground">{t("workflowTemplates.graphHash")} <code>{version.graphHash}</code></p>
+      <p className="break-all text-micro text-muted-foreground">{t("workflowTemplates.graphHash")} <code>{version.graphHash}</code></p>
       {existingItem ? (
-        <p className="break-words text-sm">{stageDisplayName(existingItem.title)} · {stageDisplayName(existingItem.projectName ?? existingItem.projectRoot ?? "")}</p>
+        <p className="break-words text-body-sm">{stageDisplayName(existingItem.title)} · {stageDisplayName(existingItem.projectName ?? existingItem.projectRoot ?? "")}</p>
       ) : (
         <fieldset disabled={sending} className="grid min-w-0 gap-3">
           <Label className="grid gap-1">{t("workflowTemplates.workTitle")}
             <Input autoFocus required value={title} maxLength={256} onChange={event => setTitle(event.target.value)} />
           </Label>
           <Label className="grid gap-1">{t("workflowTemplates.scope")}
-            <select className="rounded-md border border-input bg-background px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+            <select className="rounded-md border border-input bg-background px-2 py-1 text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
               value={root} onChange={event => setRoot(event.target.value)}>
               {!options.length && <option value="">{t("workflowTemplates.noProject")}</option>}
               {options.map(entry => <option key={entry.projectRoot} value={entry.projectRoot}>{stageDisplayName(entry.projectName)}</option>)}
@@ -367,8 +367,8 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
           </Label>
         </fieldset>
       )}
-      {!eligible && <p role="status" className="text-sm text-muted-foreground">{t("workflowTemplates.projectMismatch")}</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
+      {!eligible && <p role="status" className="text-body-sm text-muted-foreground">{t("workflowTemplates.projectMismatch")}</p>}
+      {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
       <div className="flex justify-end">
         <Button type="submit" disabled={!eligible || sending || !title.trim()}>
           {t(existingItem ? "workflowTemplates.startRun" : "workflowTemplates.createAndRun")}

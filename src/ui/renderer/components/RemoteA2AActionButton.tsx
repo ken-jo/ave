@@ -238,7 +238,7 @@ export function RemoteA2AActionButton() {
       </Tooltip>
       <PopoverContent align="end" className="w-80 p-0" data-testid="remote-a2a-panel">
         <div className="border-b border-border px-3 py-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+          <div className="flex items-center gap-2 text-micro font-semibold text-foreground">
             <span className="relative flex h-2 w-5 items-center" aria-hidden="true">
               <span className="h-1.5 w-1.5 rounded-full bg-primary" />
               <span className="h-px flex-1 bg-primary/(--opacity-half)" />

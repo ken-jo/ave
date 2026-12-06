@@ -131,7 +131,7 @@ export function ReasoningLevelControl({
 }) {
   return (
     <>
-      {custom && <span className="text-micro text-muted-foreground">{currentLabel}</span>}
+      {custom && <span className="text-micro tracking-(--type-tracking-wide) text-muted-foreground">{currentLabel}</span>}
       <input
         type="range"
         min={0}
@@ -144,7 +144,7 @@ export function ReasoningLevelControl({
         className="ave-reasoning-range h-1 w-full cursor-pointer accent-primary"
         data-testid="reasoning-range"
       />
-      <div className="mt-1.5 flex justify-between text-micro text-muted-foreground">
+      <div className="mt-1.5 flex justify-between text-micro tracking-(--type-tracking-wide) text-muted-foreground">
         {levelLabels.map((text, idx) => (
           <button
             key={text}

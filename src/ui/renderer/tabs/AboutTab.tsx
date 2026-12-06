@@ -121,17 +121,17 @@ export function AboutTab({ api }: AboutTabProps) {
 
       <SettingsSection data-settings-section="about-updates" title={t("aboutUpdates.title")} description={t("aboutUpdates.description")}>
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 flex-1 text-sm">{t("aboutUpdates.autoCheck")}</span>
+          <span className="min-w-0 flex-1 text-body-sm">{t("aboutUpdates.autoCheck")}</span>
           <Switch {...updateControl} aria-label={t("aboutUpdates.autoCheck")} checked={autoCheckEnabled === true} disabled={autoCheckEnabled === null || updateBusy}
             onCheckedChange={(enabled) => void handleAutoCheckChange(enabled)} data-testid="about-auto-check-updates" />
         </div>
         <Button className="mt-3" variant="outline" disabled={updateBusy} onClick={() => void handleCheck()} data-testid="about-check-updates" data-settings-transient="true">{t("aboutUpdates.checkNow")}</Button>
-        {updateError !== null ? <p role="alert" className="mt-2 text-sm text-destructive">{updateError}</p> : null}
-        {updateChecked ? <p role="status" className="mt-2 text-sm text-muted-foreground">{t("aboutUpdates.checked")}</p> : null}
+        {updateError !== null ? <p role="alert" className="mt-2 text-body-sm text-destructive">{updateError}</p> : null}
+        {updateChecked ? <p role="status" className="mt-2 text-body-sm text-muted-foreground">{t("aboutUpdates.checked")}</p> : null}
       </SettingsSection>
       {/* ── 시스템 정보 ─────────────────────────────── */}
       <SettingsSection data-settings-section="about-system-info" title={t("generalTab.systemInfoTitle")}>
-        <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+        <dl className="grid grid-cols-1 gap-3 text-body-sm sm:grid-cols-2">
           <div className="flex items-start gap-3 rounded-md border bg-card/(--opacity-half) p-3">
             <Cpu className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden={true} />
             <div className="min-w-0">
@@ -145,7 +145,7 @@ export function AboutTab({ api }: AboutTabProps) {
             <Brain className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden={true} />
             <div className="min-w-0">
               <dt className="text-dense uppercase tracking-wide text-muted-foreground">{t("generalTab.appVersionLabel")}</dt>
-              <dd className="font-mono text-xs" data-testid="general-tab-app-version">
+              <dd className="font-mono text-micro" data-testid="general-tab-app-version">
                 {appInfo ? `v${appInfo.version}` : t("generalTab.loading")}
               </dd>
             </div>
@@ -190,7 +190,7 @@ export function AboutTab({ api }: AboutTabProps) {
             <div className="min-w-0 flex-1">
               <dt className="text-dense uppercase tracking-wide text-muted-foreground">{t("generalTab.dataPathLabel")}</dt>
               <dd className="flex items-center gap-2">
-                <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                <code className="truncate rounded bg-muted px-1.5 py-0.5 font-mono text-micro">
                   {appInfo?.userDataPath ?? t("generalTab.loading")}
                 </code>
                 <Button

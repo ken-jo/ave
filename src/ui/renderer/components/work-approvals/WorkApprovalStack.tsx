@@ -257,7 +257,7 @@ function ItemActions({ item, actions, targetProjectRoot, projectChoices, compact
           <label className="flex items-center gap-1 text-dense text-muted-foreground">
             {t("workApprovals.proposalPickProject")}
             <select
-              className="h-7 rounded-md border bg-background px-1.5 text-xs text-foreground"
+              className="h-7 rounded-md border bg-background px-1.5 text-micro text-foreground"
               value={chosenRoot ?? ""}
               disabled={busy}
               onChange={(event) => setChosenRoot(event.target.value)}
@@ -359,7 +359,7 @@ function PlanBody({ item, api, now, onChanged }: {
   onChanged: () => void;
 }) {
   return (
-    <div className="space-y-2 text-xs">
+    <div className="space-y-2 text-micro">
       <p className="text-muted-foreground" data-testid="work-approval-plan-meta">
         {t("workApprovals.planMeta", { age: approvalAge(item.arrivedAt, now) ?? "" })}
       </p>
@@ -389,7 +389,7 @@ function ItemBody({ item }: { item: WorkProposalApprovalView | RoutineAttentionA
   const [expanded, setExpanded] = useState(false);
   if (item.kind === "proposal") {
     return (
-      <div className="space-y-1 text-xs">
+      <div className="space-y-1 text-micro">
         <p className="text-foreground" data-testid="work-approval-summary">{item.summary}</p>
         <p className="text-muted-foreground" data-testid="work-approval-source">{proposalMeta(item)}</p>
         <button
@@ -406,7 +406,7 @@ function ItemBody({ item }: { item: WorkProposalApprovalView | RoutineAttentionA
     );
   }
   return (
-    <div className="space-y-1 text-xs">
+    <div className="space-y-1 text-micro">
       {routineDetail(item).map((line) => (
         <p key={line} className="text-foreground" data-testid="work-approval-routine-reason">{line}</p>
       ))}
@@ -450,7 +450,7 @@ function HeadCard({
     >
       <header className="flex items-start gap-2">
         <KindChip item={item} />
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold" data-testid="work-approval-title">{item.title}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-body-sm font-semibold" data-testid="work-approval-title">{item.title}</h3>
         {isShared(item) && <SharedChip />}
         <span className="shrink-0 text-dense text-muted-foreground" data-testid="work-approval-position">
           {t("workApprovals.position", { index: index + 1, total: count })}
@@ -525,7 +525,7 @@ function QueuedRow({
       <button
         type="button"
         tabIndex={-1}
-        className="min-w-0 flex-1 truncate text-left text-sm"
+        className="min-w-0 flex-1 truncate text-left text-body-sm"
         onClick={() => onExpand(item.key)}
         data-testid="work-approval-row-title"
       >
@@ -627,12 +627,12 @@ function ReplanningList({ items, onOpen, focusRef, tabIndexFor, onFocusItem }: {
   if (items.length === 0) return null;
   return (
     <section className="space-y-1.5 opacity-(--opacity-strong)" data-testid="work-approvals-replanning">
-      <h3 className="text-xs text-muted-foreground">{t("workApprovals.replanningHeading", { count: items.length })}</h3>
+      <h3 className="text-micro text-muted-foreground">{t("workApprovals.replanningHeading", { count: items.length })}</h3>
       <ul className="space-y-1.5">
         {items.map((item) => (
           <li key={item.key} ref={node => focusRef(item.key, node)} tabIndex={tabIndexFor(item.key)}
             onFocus={() => onFocusItem(item.key)}
-            className="rounded-md border border-dashed bg-card px-3 py-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring" data-approval-key={item.key}>
+            className="rounded-md border border-dashed bg-card px-3 py-2 text-micro outline-none focus-visible:ring-2 focus-visible:ring-ring" data-approval-key={item.key}>
             <div className="flex items-center gap-2">
               <KindChip item={item} />
               <span className="min-w-0 flex-1 truncate">{item.title}</span>
@@ -762,7 +762,7 @@ export function WorkApprovalStack({
 
   const parkedTools = parkedToolApprovals && (
     <section className="space-y-1.5" aria-label={t("workApprovals.stageToolApprovals")}>
-      <h3 className="text-xs font-semibold text-muted-foreground">{t("workApprovals.stageToolApprovals")}</h3>
+      <h3 className="text-micro font-semibold text-muted-foreground">{t("workApprovals.stageToolApprovals")}</h3>
       {parkedToolApprovals.cards}
     </section>
   );
@@ -779,7 +779,7 @@ export function WorkApprovalStack({
   if (state.status === "error") {
     return (
       <div className="space-y-2">
-        <section data-testid="work-approvals-error" role="alert" className="rounded-md border border-destructive/(--opacity-medium) p-3 text-xs text-destructive">
+        <section data-testid="work-approvals-error" role="alert" className="rounded-md border border-destructive/(--opacity-medium) p-3 text-micro text-destructive">
           {formatIpcError(state.error, undefined)}
         </section>
         {parkedTools}
@@ -867,9 +867,9 @@ export function WorkApprovalStack({
     >
       <header className="flex flex-wrap items-center gap-2">
         <CheckSquare className="h-4 w-4 text-muted-foreground" aria-hidden />
-        <h2 ref={stackHeading} tabIndex={-1} className="text-sm font-semibold">{t("workApprovals.title")}</h2>
+        <h2 ref={stackHeading} tabIndex={-1} className="text-body-sm font-semibold">{t("workApprovals.title")}</h2>
         <Badge variant="outline" data-testid="work-approvals-count">{totalCount}</Badge>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-testid="work-approvals-scope">
+        <span className="min-w-0 flex-1 truncate text-micro text-muted-foreground" data-testid="work-approvals-scope">
           {allProjects
             ? t("workApprovals.headerAllProjects", { count: totalCount })
             : t("workApprovals.headerScope", { project: projectCount + parkedToolCount, shared: sharedCount })}
@@ -894,7 +894,7 @@ export function WorkApprovalStack({
             {t("workApprovals.modeAllProjects")}
           </Button>
         </div>
-        <span className="text-xs text-muted-foreground">{t("workApprovals.orderArrival")}</span>
+        <span className="text-micro text-muted-foreground">{t("workApprovals.orderArrival")}</span>
       </header>
 
       {decidable.length >= FILTER_CHIPS_FROM && (
@@ -921,7 +921,7 @@ export function WorkApprovalStack({
           <div className="min-w-64 flex-1 basis-64 space-y-2">
             {groups.map((group) => (
               <section key={group.id} data-testid="work-approvals-group" data-group={group.id} className="space-y-1">
-                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                <h3 className="flex items-center gap-1.5 text-micro font-semibold text-muted-foreground">
                   {group.label}
                   {group.isDefault && (
                     <Badge variant="outline" className="text-tiny" data-testid="work-approvals-group-default">
@@ -941,7 +941,7 @@ export function WorkApprovalStack({
           {headCard}
           {queued.length > 0 && (
             <>
-              <h3 className="text-xs text-muted-foreground">{t("workApprovals.queuedHeading", { count: queued.length })}</h3>
+              <h3 className="text-micro text-muted-foreground">{t("workApprovals.queuedHeading", { count: queued.length })}</h3>
               <ul className="space-y-1.5" data-testid="work-approvals-queue">{queued.map(rowFor)}</ul>
             </>
           )}

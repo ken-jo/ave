@@ -7,6 +7,7 @@ import { isWindowsPathKindHelperUnavailable } from "../main/windows-path-kind-la
 import { admitWindowsReparse, isWindowsPathFactsPathFailure, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { WINDOWS_COMMAND_LINE_LIMIT } from "../shared/windows-command-line.js";
 import { classifyWindowsSpelling, isPlainWindowsStampPath } from "../shared/windows-path-spelling.js";
+import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { SENSITIVE_PATH_ENTRIES } from "./sensitive-paths.js";
 
 const log = createLogger("admitted-obligation");
@@ -169,8 +170,6 @@ function brand<T extends object>(value: T): T {
   return frozen;
 }
 
-const fold = (path: string) => win32.normalize(path).replace(/[\\/]+$/u, "").toLowerCase();
-
 type Anchored = { path: string } | { reason: UnresolvedReason };
 
 /** Home references in a spelling expanded once (a marked literal names an object as is), then anchored to a drive without any lookup. */
@@ -296,12 +295,10 @@ export function obligationWithin(outer: AdmittedObligation, inner: AdmittedOblig
   const object = outer.identity ?? (outer.kind === "missing" ? undefined : outer.anchor);
   if (object === undefined) {
     // A missing outer object holds only what lies lexically beneath its projected target.
-    const prefix = fold(outer.target);
-    const target = fold(inner.target);
-    return target === prefix || target.startsWith(`${prefix}\\`);
+    return isWindowsPathAtOrUnder(inner.target, outer.target);
   }
   return inner.chain.some(link => sameIdentity(link, object))
-    || (inner.kind === "missing" && fold(inner.target).startsWith(`${fold(outer.target)}\\`));
+    || (inner.kind === "missing" && isWindowsPathAtOrUnder(inner.target, outer.target) && foldPath(inner.target) !== foldPath(outer.target));
 }
 
 // Leaves room for the helper's own path and mode beside the quoted rows.
@@ -383,7 +380,7 @@ export function admitObligations(request: ObligationRequest): ObligationSet {
   const unresolve = (row: ObligationRow, reason: UnresolvedReason, glob?: string) => {
     unresolved.push(brand({ polarity: row.polarity, reason, scope, origin: originOf(row, glob) }));
   };
-  const unstampable = new Set((request.unstampableRoots ?? []).map(fold));
+  const unstampable = new Set((request.unstampableRoots ?? []).map(foldPath));
 
   withLocalityDecision(() => {
     const prefixes = new Map<string, { canonical: string; missing: false }>();
@@ -454,8 +451,7 @@ export function admitObligations(request: ObligationRequest): ObligationSet {
     const allowLiterals = pending.filter(entry => entry.row.polarity.effect === "allow");
     const denyLiterals = pending.filter(entry => entry.row.polarity.effect === "deny");
     const coversUnstampableRoot = (base: string): boolean => {
-      const prefix = fold(base);
-      return [...unstampable].some(root => root === prefix || root.startsWith(`${prefix}\\`));
+      return (request.unstampableRoots ?? []).some(root => isWindowsPathAtOrUnder(root, base));
     };
     for (const { row, base, glob } of globDenies) {
       // NTFS inheritance cannot filter by name: the deny covers the glob's whole static base, or the row is refused.
@@ -498,7 +494,7 @@ function obligationFrom(entry: Walked, facts: WindowsPathFacts | undefined, scop
   if (!exists && remainder.length === 0) return { reason: "incomplete-walk" };
   const target = exists ? anchorTarget : win32.join(anchorTarget, ...remainder);
   const deny = entry.row.polarity.effect === "deny";
-  if (deny && (isVolumeRoot(target) || unstampable.has(fold(target)))) return { reason: exists && isVolumeRoot(target) ? "root-level" : "unstampable-no-evidence" };
+  if (deny && (isVolumeRoot(target) || unstampable.has(foldPath(target)))) return { reason: exists && isVolumeRoot(target) ? "root-level" : "unstampable-no-evidence" };
   const chain = existing.map(identityOf);
   const parentFacts = exists ? facts.ancestors.at(-1) : undefined;
   const enforcement: EnforcementMode = LOOKUP_PURPOSES.has(scope.purpose) ? "lookup"

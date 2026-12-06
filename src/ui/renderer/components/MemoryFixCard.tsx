@@ -11,7 +11,7 @@ export interface MemoryFixTarget {
 export function MemoryFixCard({ memory, onDismiss }: { memory: MemoryFixTarget; onDismiss: () => void }) {
   const { t } = useTranslation();
   return (
-    <div className="mb-2 flex min-w-0 flex-col gap-1 rounded-md border bg-background px-3 py-2 text-xs" data-testid="memory-fix-card">
+    <div className="mb-2 flex min-w-0 flex-col gap-1 rounded-md border bg-background px-3 py-2 text-micro" data-testid="memory-fix-card">
       <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{t("memorySaveNotice.fixCardLabel")}</span>
         <button
@@ -23,7 +23,7 @@ export function MemoryFixCard({ memory, onDismiss }: { memory: MemoryFixTarget; 
           ×
         </button>
       </div>
-      <p className="min-w-0 truncate text-sm font-semibold text-foreground">{memory.title}</p>
+      <p className="min-w-0 truncate text-body-sm font-semibold text-foreground">{memory.title}</p>
       <p className="min-w-0 line-clamp-3 whitespace-pre-wrap break-words text-foreground">{memory.content}</p>
       <p className="border-t pt-1 text-muted-foreground">{t("memorySaveNotice.fixCardHint")}</p>
     </div>

@@ -76,14 +76,14 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
       data-approval-request-id={request.id} data-approval-tool-name={request.toolName} className="flex min-h-0 flex-col gap-3 overflow-auto p-3"
       onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(); } }}>
       <div data-testid="extension-start-approval-card" className="contents">
-        <p className="break-words text-xs text-muted-foreground" data-testid="approval-conversation">{conversationLabel}</p>
-        <h3 className="text-sm font-semibold">{t("extensionStartCard.title")}</h3>
+        <p className="break-words text-micro text-muted-foreground" data-testid="approval-conversation">{conversationLabel}</p>
+        <h3 className="text-body-sm font-semibold">{t("extensionStartCard.title")}</h3>
         {rows === undefined ? (
           // A request of this kind always lists its starts; one that does not can only be refused.
-          <p className="text-xs text-destructive" role="alert">{t("extensionStartCard.invalid")}</p>
+          <p className="text-micro text-destructive" role="alert">{t("extensionStartCard.invalid")}</p>
         ) : (
           <>
-            <p className="min-w-0 break-words text-xs text-muted-foreground">{t("extensionStartCard.body")}</p>
+            <p className="min-w-0 break-words text-micro text-muted-foreground">{t("extensionStartCard.body")}</p>
             <ul className="flex min-w-0 flex-col gap-2" data-testid="extension-start-rows">
               {rows.map((row) => {
                 const label = revealHiddenCharacters(row.label, { lineBreaks: true });
@@ -93,11 +93,11 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                     data-testid="extension-start-row" data-extension-start-kind={row.kind} data-extension-start-choice={choices[row.id] ?? "none"}
                     data-extension-start-answered={Object.hasOwn(answered, row.id) ? "remote" : "none"}>
                     <div className="min-w-0 space-y-0.5">
-                      <p className="min-w-0 break-all font-mono text-xs font-semibold" data-testid="extension-start-label">{label}</p>
-                      <p className="min-w-0 break-words text-xs text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(trusted === undefined
+                      <p className="min-w-0 break-all font-mono text-micro font-semibold" data-testid="extension-start-label">{label}</p>
+                      <p className="min-w-0 break-words text-micro text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(trusted === undefined
                         ? CAUSE_KEYS[row.cause] : WINDOWS_CAUSE_KEYS[trusted.reason])}</p>
                       {trusted === undefined ? null : (
-                        <div className="min-w-0 space-y-1 text-xs">
+                        <div className="min-w-0 space-y-1 text-micro">
                           <p>{t("extensionStartCard.windowsUnconfined")}</p>
                           <p className="break-all">{revealHiddenCharacters(trusted.source, { lineBreaks: true })}</p>
                           <p className="whitespace-pre-wrap break-all font-mono">
@@ -118,7 +118,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                       )}
                     </div>
                     {Object.hasOwn(answered, row.id) ? (
-                      <p className="shrink-0 text-xs font-medium text-muted-foreground" data-testid="extension-start-answered">
+                      <p className="shrink-0 text-micro font-medium text-muted-foreground" data-testid="extension-start-answered">
                         {t(answered[row.id] === "yes" ? "extensionStartCard.answeredAllowed" : "extensionStartCard.answeredDenied")} · {t("extensionStartCard.answeredRemotely")}
                       </p>
                     ) : (
@@ -145,7 +145,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                 );
               })}
             </ul>
-            {complete ? null : <p className="text-xs text-muted-foreground" role="note" data-testid="extension-start-incomplete">{t("extensionStartCard.incomplete")}</p>}
+            {complete ? null : <p className="text-micro text-muted-foreground" role="note" data-testid="extension-start-incomplete">{t("extensionStartCard.incomplete")}</p>}
           </>
         )}
         <div className="flex flex-wrap gap-2">

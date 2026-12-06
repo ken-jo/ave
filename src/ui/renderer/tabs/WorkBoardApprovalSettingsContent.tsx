@@ -60,7 +60,7 @@ export function WorkBoardApprovalSettingsContent({
       description={t("workBoard.approvalSurfaceDescription")}
     >
       {loadNotice ?? (stored === "invalid" ? (
-        <p role="alert" data-testid="work-board-approval-surface-invalid" className="text-sm text-destructive">
+        <p role="alert" data-testid="work-board-approval-surface-invalid" className="text-body-sm text-destructive">
           {t("workBoard.approvalSurfaceReadInvalid")}
         </p>
       ) : (
@@ -77,14 +77,14 @@ export function WorkBoardApprovalSettingsContent({
             <Label key={option.value} htmlFor={`work-board-approval-${option.value}`} className="flex items-start gap-3 rounded-md border border-border px-3 py-2">
               <RadioGroupItem id={`work-board-approval-${option.value}`} value={option.value} data-value={option.value} />
               <span className="space-y-1">
-                <span className="block text-sm font-medium">{t(option.label)}</span>
-                <span className="block text-xs text-muted-foreground">{t(option.hint)}</span>
+                <span className="block text-body-sm font-medium">{t(option.label)}</span>
+                <span className="block text-micro text-muted-foreground">{t(option.hint)}</span>
               </span>
             </Label>
           ))}
         </RadioGroup>
       ))}
-      {failed && <p role="alert" className="mt-2 text-sm text-destructive">{t("workBoard.approvalSurfaceSaveFailed")}</p>}
+      {failed && <p role="alert" className="mt-2 text-body-sm text-destructive">{t("workBoard.approvalSurfaceSaveFailed")}</p>}
     </SettingsSection>
   );
 }

@@ -15,7 +15,7 @@ export function InterruptedTurnBanner({
   if (!offer) return null;
   return (
     <div
-      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-foreground`}
+      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
       data-testid="interrupted-turn-banner"
       data-offer={offer}
       role="status"
@@ -29,7 +29,7 @@ export function InterruptedTurnBanner({
         type="button"
         size="sm"
         variant="secondary"
-        className="ml-auto h-6 px-2 text-xs"
+        className="ml-auto h-6 px-2 text-micro"
         onClick={onContinue}
         data-testid="interrupted-turn-continue"
       >

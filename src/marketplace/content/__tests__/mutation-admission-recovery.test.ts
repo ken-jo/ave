@@ -1,7 +1,7 @@
 import { contentInstallRecords } from "../../app/ports.js";
 import { ipc, rendererEvents } from "../../../__tests__/support/mutation-admission-mocks.js";
 import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stagedProvider, registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
-import { registerSupplementalRecoveryTests } from "../../../__tests__/support/mutation-admission-recovery.js";
+import { registerSupplementalRecoveryTests } from "../../../__tests__/support/mutation-admission-recovery-supplemental.js";
 import { readdir } from "node:fs/promises";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";

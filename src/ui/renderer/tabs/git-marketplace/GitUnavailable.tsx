@@ -41,7 +41,7 @@ export function GitUnavailable({ api, onReady }: GitUnavailableProps) {
     void refresh();
   }, [refresh]);
 
-  if (status === null) return <p className="text-xs text-muted-foreground">{t("gitMarketplace.loading")}</p>;
+  if (status === null) return <p className="text-micro text-muted-foreground">{t("gitMarketplace.loading")}</p>;
   if (status !== "unavailable" && status.state === "ready") return null;
   const text = status === "unavailable"
     ? t("gitMarketplace.git.unavailable")
@@ -49,7 +49,7 @@ export function GitUnavailable({ api, onReady }: GitUnavailableProps) {
 
   return (
     <div className="space-y-2" data-testid="git-runtime:missing">
-      <div className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs text-warning">{text}</div>
+      <div className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro text-warning">{text}</div>
       <Button size="sm" variant="outline" disabled={checking} onClick={() => void refresh()} data-testid="git-runtime:check-again">
         {t("gitMarketplace.git.checkAgain")}
       </Button>

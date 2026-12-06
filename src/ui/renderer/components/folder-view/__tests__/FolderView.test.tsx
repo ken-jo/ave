@@ -112,6 +112,33 @@ describe("FolderView", () => {
     expect(document.activeElement).toBe(row(`${ROOT}/src/index.ts`));
   });
 
+  it("keeps a slow first listing's rows on screen once they arrive, through the reveal and hold timers", async () => {
+    // Regression for rows vanishing right after they appeared: the root listing answers just as the 100ms reveal delay
+    // passes, so the loading state was never shown and its 300ms hold must not replace the rows.
+    vi.useFakeTimers();
+    try {
+      type Listing = Awaited<ReturnType<typeof listDir>>;
+      let answer: (value: Listing) => void = () => {};
+      listDir.mockImplementationOnce(() => new Promise<Listing>((resolve) => { answer = resolve; }));
+      render(<FolderView projectRoot={ROOT} />);
+      await act(async () => { vi.advanceTimersByTime(99); });
+      expect(screen.queryByTestId("folder-column-loading")).toBeNull();
+      await act(async () => {
+        answer(listings[ROOT] as Listing);
+        await Promise.resolve();
+        vi.advanceTimersByTime(1);
+      });
+      expect(row(`${ROOT}/src`)).toBeDefined();
+      for (let elapsed = 0; elapsed < 600; elapsed += 50) {
+        await act(async () => { vi.advanceTimersByTime(50); });
+        expect(screen.queryByTestId("folder-column-loading"), `${elapsed + 50}ms after the answer`).toBeNull();
+        expect(row(`${ROOT}/src`)).toBeDefined();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for a side chat about the viewed file, or the deepest open folder when no file is open", async () => {
     const onOpenSideChat = vi.fn();
     render(<FolderView projectRoot={ROOT} onOpenSideChat={onOpenSideChat} />);

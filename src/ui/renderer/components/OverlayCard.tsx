@@ -124,14 +124,14 @@ export function OverlayCard({
   return (
     <Card
       data-testid="routine-card"
-      className="flex flex-col border-action-view/(--opacity-medium) bg-action-view/(--opacity-faint) shadow-md backdrop-blur ave-anim-slide-down"
+      className="flex flex-col border-action-view/(--opacity-medium) bg-action-view/(--opacity-faint) shadow-e2 backdrop-blur ave-anim-slide-down"
       role="status"
       aria-live="polite"
       aria-atomic
     >
       <CardHeader className="shrink-0 space-y-0 pb-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <CardTitle className="flex min-w-14 flex-1 items-center gap-1.5 text-sm">
+          <CardTitle className="flex min-w-14 flex-1 items-center gap-1.5 text-body-sm">
             {running ? (
               <Loader size={14} className="text-action-view" />
             ) : (
@@ -169,7 +169,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-7 gap-1 px-2 text-micro"
               data-testid="routine-card-dismiss"
               aria-label={t("overlayCard.closeAriaLabel")}
               onClick={onDismiss}
@@ -238,15 +238,15 @@ export function OverlayCard({
       </CardHeader>
       <CardContent className="min-h-0 overflow-hidden pt-0">
         {running ? (
-          <p className="text-xs text-muted-foreground/(--opacity-stronger)">{t("overlayCard.runningDescription")}</p>
+          <p className="text-micro text-muted-foreground/(--opacity-stronger)">{t("overlayCard.runningDescription")}</p>
         ) : summary ? (
           <>
             <p
               ref={summaryRef}
               className={
                 expanded
-                  ? "max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-xs text-muted-foreground"
-                  : "line-clamp-2 break-words text-xs text-muted-foreground"
+                  ? "max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-micro text-muted-foreground"
+                  : "line-clamp-2 break-words text-micro text-muted-foreground"
               }
               data-testid="overlay-card-summary"
               data-expanded={expanded}
@@ -277,7 +277,7 @@ export function OverlayCard({
             )}
           </>
         ) : (
-          <p className="text-xs text-muted-foreground/(--opacity-half)">{t("overlayCard.noSummary")}</p>
+          <p className="text-micro text-muted-foreground/(--opacity-half)">{t("overlayCard.noSummary")}</p>
         )}
         {!running && dispositions && (
           <div
@@ -287,7 +287,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 text-xs text-muted-foreground hover:text-foreground"
+              className="h-7 text-micro text-muted-foreground hover:text-foreground"
               data-testid="overlay-card-disposition-never"
               onClick={dispositions.onNever}
             >
@@ -296,7 +296,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 text-xs text-muted-foreground hover:text-foreground"
+              className="h-7 text-micro text-muted-foreground hover:text-foreground"
               data-testid="overlay-card-disposition-later"
               onClick={dispositions.onLater}
             >
@@ -305,7 +305,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="default"
-              className="h-7 text-xs"
+              className="h-7 text-micro"
               data-testid="overlay-card-disposition-accept"
               onClick={dispositions.onAccept}
             >
@@ -319,7 +319,7 @@ export function OverlayCard({
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 text-micro text-muted-foreground hover:text-foreground"
                 data-testid="overlay-card-secondary-action"
                 onClick={secondaryAction.onClick}
               >
@@ -329,7 +329,7 @@ export function OverlayCard({
             <Button
               size="sm"
               variant="default"
-              className="h-7 text-xs"
+              className="h-7 text-micro"
               data-testid="overlay-card-primary-action"
               onClick={onPrimaryAction}
             >

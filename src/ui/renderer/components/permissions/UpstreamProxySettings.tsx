@@ -168,7 +168,7 @@ export function UpstreamProxySettings({ reader, writer }: UpstreamProxySettingsP
   return (
     <div className="mt-3 space-y-3 border-t pt-3" data-testid="upstream-proxy-settings">
       <div className="space-y-0.5">
-        <p className="text-sm font-medium">{translate("upstreamProxySettings.title")}</p>
+        <p className="text-body-sm font-medium">{translate("upstreamProxySettings.title")}</p>
         <p className="text-dense text-muted-foreground">{translate("upstreamProxySettings.description")}</p>
       </div>
       <RadioGroup
@@ -188,7 +188,7 @@ export function UpstreamProxySettings({ reader, writer }: UpstreamProxySettingsP
               className="mt-0.5"
             />
             <Label htmlFor={`upstream-proxy-mode-${entry.mode}`} className="cursor-pointer flex-col items-start gap-0.5">
-              <div className="text-sm">{translate(entry.label)}</div>
+              <div className="text-body-sm">{translate(entry.label)}</div>
               <div className="text-dense font-normal text-muted-foreground">{translate(entry.hint)}</div>
             </Label>
           </div>
@@ -265,7 +265,7 @@ export function UpstreamProxySettings({ reader, writer }: UpstreamProxySettingsP
           onCheckedChange={(checked) => void save({ resolvesNames: checked === true })}
         />
         <div className="min-w-0 space-y-0.5">
-          <p className="text-sm">{translate("upstreamProxySettings.resolvesNamesLabel")}</p>
+          <p className="text-body-sm">{translate("upstreamProxySettings.resolvesNamesLabel")}</p>
           <p className="text-dense text-muted-foreground">{translate("upstreamProxySettings.resolvesNamesHint")}</p>
         </div>
       </div>

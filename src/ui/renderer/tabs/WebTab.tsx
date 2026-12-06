@@ -201,7 +201,7 @@ export function WebTab(props: WebTabProps) {
       >
         <fieldset aria-label={t("webTab.searchEngineTitle")} className="grid min-w-0 grid-cols-2 gap-2">
           {WEB_PROVIDERS.map((p) => (
-            <Button key={p.id} aria-pressed={webProvider === p.id} size="sm" variant={webProvider === p.id ? "default" : "outline"} className="justify-start text-xs" disabled={saving || keyPersistence.saving} onClick={() => { setWebProvider(p.id); onImmediateChange?.(); }}>
+            <Button key={p.id} aria-pressed={webProvider === p.id} size="sm" variant={webProvider === p.id ? "default" : "outline"} className="justify-start text-micro" disabled={saving || keyPersistence.saving} onClick={() => { setWebProvider(p.id); onImmediateChange?.(); }}>
               {p.label}
             </Button>
           ))}
@@ -214,16 +214,16 @@ export function WebTab(props: WebTabProps) {
           title={t("webTab.apiKeyStaticTitle")}
         >
           <div className="space-y-2">
-            {!webInfo.needsKey && <p className="text-sm text-muted-foreground">{t("webTab.apiKeyNotRequired")}</p>}
-            {webInfo.needsKey && !hasWebKey && <p role="status" className="text-sm text-muted-foreground">{t("webTab.missingKeyFallback")}</p>}
-            <Label htmlFor="web-api-key-input" className="text-sm font-medium">{t("webTab.apiKeyLabel", { label: webInfo.label })}</Label>
+            {!webInfo.needsKey && <p className="text-body-sm text-muted-foreground">{t("webTab.apiKeyNotRequired")}</p>}
+            {webInfo.needsKey && !hasWebKey && <p role="status" className="text-body-sm text-muted-foreground">{t("webTab.missingKeyFallback")}</p>}
+            <Label htmlFor="web-api-key-input" className="text-body-sm font-medium">{t("webTab.apiKeyLabel", { label: webInfo.label })}</Label>
             <div className="flex items-center gap-2">
-              {hasWebKey ? <Badge variant="default" className="text-xs">{t("webTab.keySet")}</Badge> : <Badge variant="secondary" className="text-xs">{t("webTab.keyNotSet")}</Badge>}
-              {hasWebKey && <Button size="sm" variant="ghost" className="h-7 text-xs text-destructive" disabled={saving || keyPersistence.saving} onClick={() => { void keyPersistence.persist(() => api.deleteWebApiKey(webProvider)).then((result) => { if (result !== null) setHasWebKey(false); }); }}>{t("webTab.deleteButton")}</Button>}
+              {hasWebKey ? <Badge variant="default" className="text-micro">{t("webTab.keySet")}</Badge> : <Badge variant="secondary" className="text-micro">{t("webTab.keyNotSet")}</Badge>}
+              {hasWebKey && <Button size="sm" variant="ghost" className="h-7 text-micro text-destructive" disabled={saving || keyPersistence.saving} onClick={() => { void keyPersistence.persist(() => api.deleteWebApiKey(webProvider)).then((result) => { if (result !== null) setHasWebKey(false); }); }}>{t("webTab.deleteButton")}</Button>}
             </div>
             <Input data-setting-id={`webSearch.apiKey.${webProvider}`} data-settings-transient={!webInfo.needsKey ? "not-applicable" : undefined} id="web-api-key-input" disabled={!webInfo.needsKey || saving} aria-label={t("webTab.apiKeyStaticTitle")} type="password" placeholder={hasWebKey ? t("webTab.replaceKeyPlaceholder") : webInfo.placeholder} value={webKeyInput} onChange={(e) => setWebKeyInput(e.target.value)} />
             {webKeyInput.trim() && <Badge variant="secondary">{t("llmTab.unsavedChanges")}</Badge>}
-            {keyPersistence.error && <p role="alert" className="text-xs text-destructive">{keyPersistence.error}</p>}
+            {keyPersistence.error && <p role="alert" className="text-micro text-destructive">{keyPersistence.error}</p>}
             {webInfo.needsKey && <div className="flex justify-end"><Button size="sm" disabled={saving || keyPersistence.saving || !webKeyInput.trim()} onClick={() => { void onSaveKey(); }} data-testid="web-api-key-save">{t("webTab.saveKey")}</Button></div>}
           </div>
         </SettingsSection>
@@ -259,7 +259,7 @@ export function WebTab(props: WebTabProps) {
                 title={t(opt.hint)}
                 disabled={!webViewLoaded || webViewSaving}
                 onClick={() => setWebViewFlow(opt.value)}
-                className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                className={`rounded-full border px-3 py-1 text-micro transition-colors ${
                   checked
                     ? "border-primary bg-primary text-primary-foreground"
                     : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
@@ -270,7 +270,7 @@ export function WebTab(props: WebTabProps) {
             );
           })}
         </div>
-        {webViewError && <p role="alert" className="mt-2 text-xs text-destructive">{webViewError}</p>}
+        {webViewError && <p role="alert" className="mt-2 text-micro text-destructive">{webViewError}</p>}
       </SettingsSection>
 
       <SettingsSection
@@ -284,7 +284,7 @@ export function WebTab(props: WebTabProps) {
             const checked = addressSearch.engine === id;
             return (
               <label key={id} data-value={id} data-checked={checked ? "true" : "false"}
-                className={`cursor-pointer rounded-full border px-3 py-1 text-xs transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${
+                className={`cursor-pointer rounded-full border px-3 py-1 text-micro transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${
                   checked
                     ? "border-primary bg-primary text-primary-foreground"
                     : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
@@ -297,7 +297,7 @@ export function WebTab(props: WebTabProps) {
             );
           })}
         </fieldset>
-        {addressSearch.failed ? <p role="alert" className="mt-2 text-xs text-destructive">{t("webTab.addressSearchSaveFailed")}</p> : null}
+        {addressSearch.failed ? <p role="alert" className="mt-2 text-micro text-destructive">{t("webTab.addressSearchSaveFailed")}</p> : null}
       </SettingsSection>
     </div>
   );

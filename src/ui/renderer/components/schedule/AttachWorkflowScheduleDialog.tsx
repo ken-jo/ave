@@ -83,7 +83,7 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
           <DialogTitle>{t("workflowSchedule.attach")}</DialogTitle>
           <DialogDescription>{t("workflowSchedule.approvalDescription")}</DialogDescription>
         </DialogHeader>
-        <label className="grid gap-1 text-sm">
+        <label className="grid gap-1 text-body-sm">
           {t("workflowSchedule.template")}
           <select className="h-9 rounded-md border bg-background px-2" value={id} disabled={saving} onChange={event => {
             setRecord(null);
@@ -95,18 +95,18 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
           </select>
         </label>
         {pin && template && (
-          <div className="grid gap-1 text-sm">
+          <div className="grid gap-1 text-body-sm">
             <p>{t("workflowSchedule.version", { version: pin.version })}</p>
             <p className="break-words">{template.scope.kind === "project" ? template.scope.projectRoot : t("workflowSchedule.noProject")}</p>
           </div>
         )}
         {!routine && (
           <>
-            <div className="grid gap-1 text-sm">
+            <div className="grid gap-1 text-body-sm">
               <label htmlFor={firstFireId}>{t("workflowSchedule.firstFire")}</label>
               <Input id={firstFireId} type="datetime-local" value={at} onChange={event => setAt(event.target.value)} />
             </div>
-            <label className="grid gap-1 text-sm">
+            <label className="grid gap-1 text-body-sm">
               {t("routinePanel.repeatLabel")}
               <select className="h-9 rounded-md border bg-background px-2" value={repeat} onChange={event => setRepeat(event.target.value as typeof repeat)}>
                 <option value="none">{t("routinePanel.repeatNone")}</option>
@@ -117,7 +117,7 @@ export function AttachWorkflowScheduleDialog({ api, routine, onClose, onAttached
             </label>
           </>
         )}
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="button" disabled={!pin || saving || (!routine && !at)} onClick={() => void submit()}>{t("workflowSchedule.approveAttach")}</Button>

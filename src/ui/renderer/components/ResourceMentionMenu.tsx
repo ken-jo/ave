@@ -40,7 +40,7 @@ export function ResourceMentionMenu({
     <div
       data-testid="resource-mention-menu"
       role="listbox"
-      className="fixed z-50 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-md scrollbar-thin"
+      className="fixed z-50 max-h-72 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-e2 scrollbar-thin"
       style={{ left: anchor.left, width: anchor.width, bottom: anchor.bottom }}
       ref={listRef}
     >
@@ -78,7 +78,7 @@ export function ResourceMentionMenu({
             ) : (
               <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             )}
-            <span className={`truncate text-xs${item.unavailableReason ? " opacity-(--opacity-strong)" : ""}`}>
+            <span className={`truncate text-micro${item.unavailableReason ? " opacity-(--opacity-strong)" : ""}`}>
               {item.label}
             </span>
             {item.target.kind === "template" ? (

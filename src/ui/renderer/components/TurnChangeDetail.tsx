@@ -38,13 +38,13 @@ export function TurnChangeDetail({ file, turnId, onReference, onFileReference, o
         <button type="button" disabled={!onFileReference} onClick={() => onFileReference?.(file.path)}
           aria-label={t("fileEditDiff.fileReferenceAria", { path: file.path })}
           className="min-w-0 flex-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <span className="block truncate text-xs font-semibold">{name}</span>
+          <span className="block truncate text-micro font-semibold">{name}</span>
           {directory && <span className="block truncate text-dense text-muted-foreground">{directory}</span>}
         </button>
         <span className={`shrink-0 rounded-md px-1.5 py-1 text-dense font-medium ${fileChangeBadgeClass(operation)}`}>
           {t(`fileEditDiff.operation.${operation}`)}
         </span>
-        <span className="shrink-0 font-mono text-xs" data-testid="turn-change-detail-counts">
+        <span className="shrink-0 font-mono text-micro" data-testid="turn-change-detail-counts">
           <span className={FILE_CHANGE_ADDED_CLASS}>+{file.countsKnown ? file.added : "—"}</span>{" "}
           <span className={FILE_CHANGE_REMOVED_CLASS}>−{file.countsKnown ? file.removed : "—"}</span>
         </span>
@@ -59,7 +59,7 @@ export function TurnChangeDetail({ file, turnId, onReference, onFileReference, o
       </header>
       <TurnDecisionError error={decisionError} />
       <div className="min-h-0 min-w-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-3">
-        <p className="text-xs text-muted-foreground">{t("fileEditDiff.latestTurnCaption")}</p>
+        <p className="text-micro text-muted-foreground">{t("fileEditDiff.latestTurnCaption")}</p>
         <FileEditDiff data={{ tool: "edit_file", path: file.path, isNewFile: operation === "create", truncated: false,
           hunks: hunks.map((hunk) => ({ oldText: hunk.oldText, newText: hunk.newText })) }}
           review={{ hunks, hunkOffset, turnId, referenceable: file.referenceable, onReference,
