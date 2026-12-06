@@ -193,7 +193,7 @@ Rules that follow from it:
 ### Grounds
 
 Every ground is an opaque colour derived per scheme in `src/ui/renderer/theme/resolve-theme.ts`
-(`DEPTH_STEPS`); none takes an alpha, because the contrast solver measures text against opaque
+(`DEPTH_TARGET`, `solveDepth`); none takes an alpha, because the contrast solver measures text against opaque
 grounds. Each one joins the solver's surface set, so every text and graphic role clears it.
 
 | Token | Light | Dark |
@@ -205,11 +205,22 @@ grounds. Each one joins the solver's surface set, so every text and graphic role
 | `raise-top` → `raise-bottom` | the convex gradient, from the plane down | the same |
 | `primary-top` → `primary` | the command button's gradient | the same |
 
-The steps are bounded on both sides and both are tested in `schemes.test.ts`. Neighbouring grounds
-stay at least 1.06:1 apart (`sink`/`surface-main`, `card`/`canvas`, `sink-soft`/`surface-main`).
-No ground may re-solve the danger and approval colours, which are pinned per scheme; so the steps
-stop at the existing ground ladder of the lowest-contrast scheme in each shell. When a new ground
-would push a scheme under a contrast floor, the shell's depth step changes, never the floor.
+Each scheme is as deep as it allows. The target is the full depth: in light the canvas 0.055 and
+the sink 0.075 below the plane, in dark the plane 0.04 above the canvas and the convex top 0.05
+above the plane (OKLCH lightness). Each scheme takes the deepest fraction of that target which
+keeps three things, all tested in `schemes.test.ts`:
+
+- danger and approval exactly as the scheme's ground ladder solves them without the depth grounds,
+  opaque and on glass; they are pinned per scheme, and the depth is what backs off for them;
+- every contrast floor: every ground joins the solver's surface set, so the other text and graphic
+  roles re-solve their lightness to clear it, and a role that cannot throws;
+- neighbouring grounds at least 1.06:1 apart (`sink`/`surface-main`, `card`/`canvas`,
+  `sink-soft`/`surface-main`); a recess that starts too close to the main panel steps deeper, so
+  where a scheme has little room `sink-soft` can land on `sink`.
+
+The plane, canvas and recesses are solved first; the convex top then rises as far as the rest
+allows (possibly not at all), and the gradient keeps its full span below its top. No floor is ever
+loosened to make room for depth.
 
 ### Shadows: eleven kinds, one ink
 
@@ -281,7 +292,8 @@ file to the gate needs its role row here in the same change.
 - **Never a ring.** The halo is a glow with no edge, so it cannot be mistaken for the focus outline.
 - **Never themed.** The hue is fixed. Only the lightness is solved per scheme (the chroma follows
   the sRGB gamut at that lightness), for 4.5:1 on every ground and to stay apart from danger,
-  approval, running and success in normal and red-green deficient vision. A scheme cannot supply a `signal` role, and the signal is not
+  approval, running and success in normal and red-green deficient vision (OKLab 0.12, and 0.06
+  under protan and deutan simulation). A scheme cannot supply a `signal` role, and the signal is not
   projected to plugins: "needs you" is the host's.
 - **Danger, approval and focus are not touched by depth or signal.** `destructive` and `warning`
   are pinned per scheme in a test, and the focus ring stays the 2px foreground outline.
@@ -291,7 +303,14 @@ file to the gate needs its role row here in the same change.
 | `signal` | the dot, the halo base and signal text |
 | `signal-fill` / `signal-foreground` | a filled badge and its ink |
 | `signal-wash` | a tinted pill, with `foreground` text |
-| `--glass-signal` | the same signal on the glass sidebar, as text, dot and badge fill |
+| `--glass-signal` / `--glass-signal-foreground` | the signal on the glass sidebar: a graphic only (the dot, halo or dot ring) and a badge fill with its ink |
+
+**On glass the signal is a graphic only.** Inside `.ave-glass-tint`, `signal` and `signal-fill` take
+`--glass-signal`, which is solved for 3:1 against the glass material rather than 4.5:1, so the
+magenta stays saturated over the bright material. Never set text in `signal` on glass; a label
+belongs on a signal fill in `signal-foreground` (4.5:1 against the fill) or beside the dot in
+`foreground`. The glass signal stays as far from the glass status colours as the opaque one does
+from the opaque statuses.
 
 ## Workbench model
 
