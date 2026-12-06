@@ -2133,54 +2133,61 @@ async function walk(
   }
   dirents.sort((a, b) => a.name.localeCompare(b.name));
   const policy = createFilePathPolicy("read");
-  let passedOver: boolean[] = [];
-  for (const [index, dirent] of dirents.entries()) {
-    if (output.length >= limit || state.truncated) return;
-    state.visited += 1;
-    if (state.visited > MAX_SCAN_ENTRIES) {
-      state.truncated = true;
-      return;
-    }
-    const full = join(current, dirent.name);
-    // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
-    if (index % WALK_JUDGE_CHUNK === 0) {
-      const chunk = dirents.slice(index, index + WALK_JUDGE_CHUNK).map(next => join(current, next.name));
-      passedOver = withLocalityDecision(() => {
-        const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
-        return chunk.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
-      });
-    }
+  // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
+  const judge = (paths: readonly string[]) => withLocalityDecision(() => {
+    const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
+    return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
+  });
+  const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
+  let start = 0;
+  while (start < dirents.length) {
+    // A chunk ends at the first folder the walk enters, so a verdict is never used after that walk's awaits.
+    const limitEnd = Math.min(dirents.length, start + WALK_JUDGE_CHUNK);
+    const entered = dirents.slice(start, limitEnd).findIndex(enters);
+    const end = entered < 0 ? limitEnd : start + entered + 1;
+    const chunk = dirents.slice(start, end);
+    const paths = chunk.map(dirent => join(current, dirent.name));
+    const statted = judge(paths);
+    // A folder that is readable but not searchable (r without x) lists names whose stat the OS then refuses.
+    const stats = await Promise.all(paths.map((path, offset) => statted[offset] || chunk[offset]?.isFile() !== true
+      ? undefined
+      : stat(path).then(value => ({ value }), (error: unknown) => ({ error }))));
+    // Judged again after the stats' await: what is listed carries a verdict no await separates from its use.
     opts.seal?.verify();
-    if (passedOver[index % WALK_JUDGE_CHUNK]) continue;
-    const rel = normalizeRelativePath(relative(root, full));
-    const type = dirent.isDirectory()
-      ? "directory"
-      : dirent.isFile()
-        ? "file"
-        : dirent.isSymbolicLink()
-          ? "symlink"
-          : "other";
-    if (!opts.filesOnly || type === "file") {
-      let entryStat: Stats | null = null;
-      if (type === "file") {
-        // A folder that is readable but not searchable (r without x) lists names whose stat the OS then refuses.
-        try {
-          entryStat = await stat(full);
-        } catch (err) {
-          if (skipUnreadable(err, root, full, state)) continue;
-          throw err;
-        }
+    const passedOver = judge(paths);
+    for (const [offset, full] of paths.entries()) {
+      const dirent = chunk[offset];
+      if (dirent === undefined) break;
+      if (output.length >= limit || state.truncated) return;
+      state.visited += 1;
+      if (state.visited > MAX_SCAN_ENTRIES) {
+        state.truncated = true;
+        return;
       }
-      output.push({
-        path: full,
-        relativePath: rel,
-        type,
-        ...(entryStat ? { size: entryStat.size, mtimeMs: entryStat.mtimeMs } : {}),
-      });
+      if (statted[offset] || passedOver[offset]) continue;
+      const type = dirent.isDirectory()
+        ? "directory"
+        : dirent.isFile()
+          ? "file"
+          : dirent.isSymbolicLink()
+            ? "symlink"
+            : "other";
+      if (!opts.filesOnly || type === "file") {
+        const entryStat = stats[offset];
+        if (entryStat !== undefined && "error" in entryStat) {
+          if (skipUnreadable(entryStat.error, root, full, state)) continue;
+          throw entryStat.error;
+        }
+        output.push({
+          path: full,
+          relativePath: normalizeRelativePath(relative(root, full)),
+          type,
+          ...(entryStat ? { size: entryStat.value.size, mtimeMs: entryStat.value.mtimeMs } : {}),
+        });
+      }
+      if (enters(dirent)) await walk(root, full, remainingDepth - 1, limit, output, opts, state);
     }
-    if (dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name)) {
-      await walk(root, full, remainingDepth - 1, limit, output, opts, state);
-    }
+    start = end;
   }
 }
 

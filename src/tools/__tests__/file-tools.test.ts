@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   truncateSync,
@@ -573,6 +574,35 @@ describe("file native tools", () => {
     expect((page.entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath))
       .toEqual(kept.slice(0, 100));
     expect(page.truncated).toBe(true);
+  });
+
+  it("list judges an entry again when it turns into a link to a secret folder while an earlier entry is read", async () => {
+    const folder = join(workDir, "swap");
+    const secret = join(workDir, ".ssh");
+    mkdirSync(join(folder, "b"), { recursive: true });
+    mkdirSync(secret);
+    writeFileSync(join(folder, "a.txt"), "x", "utf8");
+    writeFileSync(join(secret, "id_rsa"), "x", "utf8");
+    const realStat = fsPromises.stat;
+    let swapped = false;
+    const statSpy = vi.spyOn(fsPromises, "stat").mockImplementation((async (path: Parameters<typeof realStat>[0], options?: Parameters<typeof realStat>[1]) => {
+      if (!swapped && String(path).endsWith("a.txt")) {
+        swapped = true;
+        rmSync(join(folder, "b"), { recursive: true });
+        symlinkSync(secret, join(folder, "b"), "junction");
+      }
+      return realStat(path, options);
+    }) as typeof realStat);
+    syncBuiltinESMExports();
+    try {
+      const listed = await new ListFilesTool().execute({ path: "swap", depth: 1, limit: 50 }, ctx());
+      expect(listed.isError, listed.output).toBe(false);
+      expect(swapped).toBe(true);
+      expect((parse(listed.output).entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath)).toEqual(["a.txt"]);
+    } finally {
+      statSpy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   it.each([".ave", "custom-profile"])("refuses subscription runtime file access in %s", async (profileName) => {
