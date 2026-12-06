@@ -203,7 +203,7 @@ Notes that are part of the contract:
   and Ave's own config/home dirs, not other agents' folders such as .claude or .codex — owner decision 2026-11-25), critical delete, project escape, other-principal turn, the no-confinement floor, and the shell analysis-limit floor.
   A template stage's own workspace is not a protected path for that stage session and its grandchildren. The host
   binds the stage session id to the workspace realpath; see Stage workspaces.
-- **Tainted project read (owner decision 2026-12-06, P2):** once a turn carries file-content taint (a read_file or grep_files
+- **Tainted project read (owner decision 2026-12-06):** once a turn carries file-content taint (a read_file or grep_files
   result, pasted text or a fenced resource), a built-in `read_file`, `grep_files` or `list_files` call is exempt from the
   other-principal floor when every target lies inside an approved project root: the session's working directory or a
   configured project directory, in both the typed and the resolved spelling, on a local drive (no share, device or

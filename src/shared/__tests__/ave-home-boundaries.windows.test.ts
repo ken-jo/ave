@@ -981,7 +981,7 @@ public static class NativeShortPath {
       expect(existsSync(target)).toBe(true);
     } finally { rmdirSync(aside); }
   });
-  describe("re-inheritance below a repaired root (real-home round 2, N1)", () => {
+  describe("children re-inherit the repaired root's access", () => {
     // Guests (S-1-5-32-546) stands in for the foreign principal of the real home (a sandbox group with inherited read).
     const GUESTS = "S-1-5-32-546";
     const icacls = (path: string, ...args: string[]) => execFileSync(win32SystemBinary("icacls"), [path, ...args], { encoding: "utf8", windowsHide: true, stdio: "pipe" });
