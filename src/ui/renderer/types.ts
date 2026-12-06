@@ -1,3 +1,4 @@
+import type { SaveClipboardImageResult } from "../../shared/attachment-contract.js";
 import type { TourApi } from "../../shared/tour-contract.js";
 import type { ConversationShellRoute, ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
 import type { OpenJoinIpcResult } from "../../shared/work-board-types.js";
@@ -1781,16 +1782,7 @@ export interface AveAttachApi {
     bytes?: number;
     error?: string;
   }>;
-  saveClipboardImage: (base64: string) => Promise<{
-    ok: boolean;
-    path?: string;
-    width?: number;
-    height?: number;
-    bytes?: number;
-    mimeType?: string;
-    dataUrl?: string;
-    error?: string;
-  }>;
+  saveClipboardImage: (base64: string) => Promise<SaveClipboardImageResult>;
   /** Give back the authorization each of `paths` holds in main: one per attachment that left the composer, because it was
    * removed, sent or refused. A clipboard image this app wrote is deleted with it. Paths main does not hold are ignored. */
   release: (paths: readonly string[]) => Promise<{ ok: boolean; error?: string }>;

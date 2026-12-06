@@ -1,3 +1,4 @@
+import type { AveAttachApi } from "../types.js";
 import { t } from "../../../i18n/runtime.js";
 import {
   PASTE_INLINE_MAX_CHARS,
@@ -14,16 +15,7 @@ export interface PasteContext {
   /** Strictly increasing N counter — never reassigned, even after deletions. */
   allocateN: () => number;
   /** Save a clipboard image buffer to OS tmp; returns metadata + dataUrl. */
-  saveClipboardImage: (base64: string) => Promise<{
-    ok: boolean;
-    path?: string;
-    width?: number;
-    height?: number;
-    bytes?: number;
-    mimeType?: string;
-    dataUrl?: string;
-    error?: string;
-  }>;
+  saveClipboardImage: AveAttachApi["saveClipboardImage"];
   /** Maximum allowed total attachments (5). */
   max: number;
 }
