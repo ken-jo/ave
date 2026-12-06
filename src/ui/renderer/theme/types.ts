@@ -16,7 +16,8 @@ export interface ColorScheme {
 /** Renderer-only status colours for the glass sidebar, with paired ink for filled badges. */
 export type GlassStatusTokens = Pick<ThemeTokens,
   "destructive" | "destructive-foreground" | "warning" | "warning-foreground"
-  | "success" | "success-foreground" | "info" | "info-foreground" | "emphasis">;
+  | "success" | "success-foreground" | "info" | "info-foreground" | "emphasis"
+  | "signal" | "signal-fill" | "signal-foreground">;
 export interface ResolvedTheme {
   id: string;
   shell: ResolvedShell;

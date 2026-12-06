@@ -329,6 +329,7 @@ function settingsWithVendorBlocks(vendors: Record<string, Record<string, string>
 
 interface TabProps {
   retiredLlmProvider?: RetiredLlmProvider;
+  modelChooserRequested?: boolean;
   vendor?: string;
   baseUrl?: string;
   /** Seeds the parent-held credential draft, as a half-typed card would. */
@@ -410,6 +411,7 @@ function TabHarness({
         onSaveProviderCredential={hooks.onSaveProviderCredential}
         onSelectMarketplaceProviderPreset={hooks.onSelectMarketplaceProviderPreset}
         onClearMarketplaceProviderPreset={hooks.onClearMarketplaceProviderPreset}
+        modelChooserRequested={props.modelChooserRequested ?? false}
         model={props.model ?? "gpt-5.4"}
         setModel={hooks.setModel}
         selectApiVendorModel={hooks.selectApiVendorModel}
@@ -995,6 +997,29 @@ describe("LlmTab provider cards", () => {
     expect(screen.queryByTestId("llm-tab:image-input-row")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "이미지 입력" })).toBeNull();
     expect(document.body).not.toHaveTextContent(/gpt-5\.4-mini/);
+  });
+
+  it("asks for a model, not a provider, when the active route cannot chat but another provider is connected", async () => {
+    const model = "lab/listed-model";
+    const { api } = profileApi({ vendors: { openrouter: { model } } }, {
+      hasApiKey: storedKeysFor("openrouter"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    await renderTab(api, { vendor: "openai", model: "", hasKey: false });
+    await waitFor(() => expect(screen.getByTestId(TEST_IDS.llmModelSelect))
+      .toHaveTextContent(t("llmTab.modelPlaceholderPickConnected")));
+    expect(await chooserModelIds()).toContain(model);
+  });
+
+  it("opens the full model list when a deep link asks for the chooser", async () => {
+    const model = "lab/listed-model";
+    const { api } = profileApi({ vendors: { openrouter: { model } } }, {
+      hasApiKey: storedKeysFor("openrouter"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    await renderTab(api, { vendor: "openrouter", model, modelChooserRequested: true });
+    await waitFor(() => expect(screen.getByTestId("llm-tab:model-search")).toBeVisible());
+    expect(within(chooserOption(model)).getByText(model)).toBeInTheDocument();
   });
 
   it("shows image input for the selected model once its provider holds a key (control)", async () => {

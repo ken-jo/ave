@@ -6,6 +6,7 @@
     "CLAUDE.md",
     "README.md",
     "THIRD-PARTY-NOTICES.md",
+    "docs/DESIGN.md",
     "docs/architecture/architecture.md",
     "docs/architecture/document-observation-engine.md",
     "docs/architecture/openai-provider-integration.md",
@@ -34,7 +35,6 @@
     "resources/skills/xlsx-edit/SKILL.md"
   ],
   "referencedOnly": [
-    "docs/DESIGN.md",
     "docs/README.md",
     "docs/architecture/hook-runtime-expansion-design.md",
     "docs/architecture/mcp-alignment-design.md",
@@ -82,7 +82,9 @@
       "src/permissions/admitted-obligation.ts",
       "src/permissions/decision-pipeline.ts",
       "src/permissions/extension-start-consent.ts",
-      "src/permissions/mxc-ranked-holder-filesystem.ts"
+      "src/permissions/linked-worktree-gitdir.ts",
+      "src/permissions/mxc-ranked-holder-filesystem.ts",
+      "src/tools/tainted-project-read.ts"
     ],
     "docs/design/permission-review-scenario-board-v2.html": [
       "src/permissions/__tests__/permission-review-scenario-board.test.ts"

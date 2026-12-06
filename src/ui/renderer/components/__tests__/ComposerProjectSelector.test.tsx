@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react";
+import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
 import { ComposerProjectSelector } from "../ComposerProjectSelector.js";
 import type { ProjectIdentity } from "../../../../shared/project-identity.js";
 
@@ -23,7 +24,6 @@ function Harness(props: Partial<Parameters<typeof ComposerProjectSelector>[0]> =
       activeProject={PROJECTS[0]}
       projects={PROJECTS}
       onSelectProject={vi.fn()}
-      onRefreshProjects={vi.fn()}
       open={open}
       onOpenChange={setOpen}
       {...props}
@@ -150,15 +150,15 @@ describe("ComposerProjectSelector", () => {
     try {
       const onSelectProject = vi.fn();
       const onRefreshProjects = vi.fn();
-      const { getByTestId } = render(
-        <Harness onSelectProject={onSelectProject} onRefreshProjects={onRefreshProjects} />,
-      );
+      const unregister = registerProjectListRefresh(onRefreshProjects);
+      const { getByTestId } = render(<Harness onSelectProject={onSelectProject} />);
       openMenu(getByTestId("composer-project-selector-trigger"));
       await waitFor(() => expect(getByTestId("composer-project-selector-menu")).toBeTruthy());
       fireEvent.click(getByTestId("composer-project-selector-add"));
 
       await waitFor(() => expect(pickRoot).toHaveBeenCalled());
       await waitFor(() => expect(onRefreshProjects).toHaveBeenCalled());
+      unregister();
       await waitFor(() =>
         expect(onSelectProject).toHaveBeenCalledWith({ projectRoot: "C:\\work\\beta", projectName: "beta" }),
       );

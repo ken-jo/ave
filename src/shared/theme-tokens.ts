@@ -30,6 +30,7 @@ export const THEME_TOKEN_NAMES = [
   "file-session-fg", "file-session-bg",
   "file-reference-fg", "file-reference-bg",
   "file-selection-bg",
+  "signal", "signal-fill", "signal-foreground", "signal-wash",
 ] as const;
 
 type ThemeTokenName = (typeof THEME_TOKEN_NAMES)[number];
@@ -38,6 +39,8 @@ export type ThemeTokens = Record<ThemeTokenName, string>;
 export const THEME_SURFACE_NAMES = [
   "surface-sunken", "surface", "surface-raised", "surface-overlay",
   "border-subtle", "border-strong",
+  "canvas", "surface-main", "sink", "sink-soft", "raise-top", "raise-bottom", "primary-top",
+  "shadow-ink", "depth-lip",
 ] as const;
 
 type ThemeSurfaceName = (typeof THEME_SURFACE_NAMES)[number];

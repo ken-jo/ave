@@ -187,6 +187,15 @@ describe("ToolApprovalContent sandbox confines label", () => {
     );
     expect(summary?.textContent).toContain("OS 격리 없음");
   });
+  it.each(["read_file", "list_files", "grep_files"])("a built-in %s card carries no OS isolation row; a write card keeps it", (toolName) => {
+    const inProcess = { kind: "none", confidence: "verified", platform: "win32", reason: "in-process builtin tool" } as const;
+    const read = renderSandboxSummary({ ...makeRequest(inProcess), toolName, toolCategory: "read", args: { path: "D:\\work\\README.md" } });
+    expect(read.summary).toBeNull();
+    expect(screen.getByTestId("approval-decision-bar")).toBeInTheDocument();
+    read.container.remove();
+    const write = renderSandboxSummary({ ...makeRequest(inProcess), toolName: "write_file", toolCategory: "write", args: { path: "D:\\work\\a.txt", content: "x" } });
+    expect(write.summary?.textContent).toContain("OS 격리 없음");
+  });
   it("uses the safe host execution plan instead of a contradictory process capability", () => {
     const request = makeRequest({
       kind: "os-sandbox",

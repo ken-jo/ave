@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
-import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError } from "../ave-home.js";
+import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError, homeInheritanceDiagnostics } from "../ave-home.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { WINDOWS_OWNER_CLAIM_SOURCE } from "../windows-owner-claim.js";
@@ -53,6 +53,18 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   vi.mocked(execFileSync).mockReset().mockImplementation(actual.execFileSync);
+});
+
+describe("homeInheritanceDiagnostics", () => {
+  it("reports re-inherited, left and unfinished counts, and nothing when the boot did not walk", () => {
+    expect(homeInheritanceDiagnostics(undefined)).toEqual([]);
+    expect(homeInheritanceDiagnostics("0 0 0")).toEqual([]);
+    expect(homeInheritanceDiagnostics("3 1 1")).toEqual([
+      "Ave folder entries re-inherited from the protected root: 3",
+      "Ave folder entries that could not be re-inherited from the protected root: 1",
+      "Re-inheriting the Ave folder from the protected root stopped at its time budget",
+    ]);
+  });
 });
 
 describe("configuration marker recovery", () => {
@@ -477,7 +489,7 @@ describe("ensureAveHomePrivate", () => {
     const { args, options } = windowsDirectoryProtectionRequest(paths);
     expect(args!.join(" ")).not.toContain(paths[0]);
     const env = (options as { env: NodeJS.ProcessEnv }).env;
-    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, repairRoot: false });
+    expect(JSON.parse(env.AVE_DACL_REQUEST!)).toEqual({ paths, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000 });
     // The system root reaches the child only inside the request, never as a second variable.
     expect(Object.keys(env).filter((name) => name.startsWith("AVE_DACL_"))).toEqual(["AVE_DACL_REQUEST"]);
   });
@@ -786,7 +798,7 @@ describe("ensureAveHomePrivate", () => {
     expect(options).toMatchObject({ timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs });
     const request = JSON.parse((options as { env: NodeJS.ProcessEnv }).env.AVE_DACL_REQUEST!);
     const script = (options as { input: string }).input;
-    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, repairRoot: false });
+    expect(request).toEqual({ paths, claimableRuntimeRoot: runtimeRoot, readOnlyRights: 0x1200a9, repairRoot: false, inheritanceBudgetMs: 8_000 });
     expect(script).toContain('$path -eq $request.claimableRuntimeRoot');
     expect(script.indexOf("[HomeDirectoryDacl]::ClaimRuntimeRoot")).toBeLessThan(script.indexOf("[HomeDirectoryDacl]::Repair($homeHandle"));
     expect(script).toContain('string owner = Read(handle).GetOwner(typeof(SecurityIdentifier)).Value');

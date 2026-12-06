@@ -948,6 +948,7 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [PERMISSIONS.userApprovalRevoke]: "required",
   [PERMISSIONS.homeTrustApprove]: "required",
   [PERMISSIONS.homeTrustRemove]: "required",
+  [PERMISSIONS.homeTrustRepairAccess]: "required",
   // Local-owner Tailnet sharing: all mutations are host-renderer-only and
   // require a current keyboard intent. The snapshot and change hint carry no
   // externally callable mutation capability, so they are deliberately omitted.

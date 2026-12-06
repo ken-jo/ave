@@ -3,10 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../llm/types.js";
 import { collectActiveRuntimeRoundStream, collectRoundStream } from "../stream-collector.js";
 import { VercelUnifiedProvider } from "../../llm/vercel/adapter.js";
+import { FallbackProvider } from "../../llm/vercel/fallback-chain.js";
 import { RetiredModelError } from "../../llm/retired-model-error.js";
 import { classifyProviderError } from "../../llm/error-classifier.js";
 import { getLocale, setLocale } from "../../../i18n/index.js";
 import { noRetirementEvidence } from "../../llm/model-wire-gate.js";
+import { APICallError, RetryError } from "ai";
+import { extractProviderErrorDiagnostics, providerErrorMessage } from "../../llm/provider-error-diagnostics.js";
 
 const initialLocale = getLocale();
 afterEach(() => setLocale(initialLocale));
@@ -91,6 +94,63 @@ describe("provider failure presentation", () => {
     const result = await collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
     expect(result).toMatchObject({ kind: "stream_error", classification: classified.category, userMessage: classified.userMessage });
     expect(classified.rawError).toBe(raw);
+  });
+});
+
+describe("provider reason behind a retry wrapper", () => {
+  /** The shape OpenRouter returned on 429: a generic top-level message, the upstream reason in `metadata.raw`. */
+  function rateLimitedAfterRetries(): RetryError {
+    const lastError = new APICallError({
+      message: "Provider returned error", url: "https://gateway.example.test/v1/chat/completions", requestBodyValues: {},
+      statusCode: 429, isRetryable: true,
+      responseBody: JSON.stringify({
+        error: { message: "Provider returned error", code: 429,
+          metadata: { raw: "fixture-model is temporarily rate-limited upstream. Please retry shortly.", provider_name: "Fixture" } },
+        user_id: "user_fixture",
+      }),
+    });
+    return new RetryError({ message: "Failed after 3 attempts. Last error: Provider returned error", reason: "maxRetriesExceeded", errors: [lastError, lastError, lastError] });
+  }
+
+  it.each((["en", "ko"] as const).flatMap(locale => (["event", "throw", "fallback chain"] as const).map(delivery => ({ locale, delivery }))))(
+    "names the upstream rate-limit reason for $locale $delivery", async ({ locale, delivery }) => {
+      setLocale(locale);
+      const err = rateLimitedAfterRetries();
+      // The adapter turns a stream error part into this event.
+      const adapter: LLMProvider = {
+        vendor: "openai",
+        async *streamTurn() {
+          if (delivery === "throw") throw err;
+          yield { type: "error", error: providerErrorMessage(err), providerError: extractProviderErrorDiagnostics(err) };
+        },
+      };
+      // The chat path retries a retryable event and then throws what it kept.
+      const provider = delivery === "fallback chain" ? new FallbackProvider(adapter, [], () => "fixture-key") : adapter;
+      vi.useFakeTimers();
+      const pending = collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+      vi.useRealTimers();
+      expect(result).toMatchObject({
+        kind: "stream_error",
+        classification: "unknown",
+        userMessage: locale === "ko"
+          ? "프로바이더가 요청 한도로 거절했습니다 — 잠시 후 다시 시도하세요. 프로바이더 메시지: fixture-model is temporarily rate-limited upstream. Please retry shortly."
+          : "The provider refused the request for a rate limit — retry shortly. Provider message: fixture-model is temporarily rate-limited upstream. Please retry shortly.",
+      });
+      expect(result.kind === "stream_error" ? result.userMessage : "").not.toContain("user_fixture");
+    });
+
+  it("shows the provider's own message when the failure is not a rate limit", async () => {
+    setLocale("en");
+    const err = new APICallError({
+      message: "Bad Request", url: "https://gateway.example.test/v1/chat/completions", requestBodyValues: {},
+      statusCode: 400, isRetryable: false,
+      responseBody: JSON.stringify({ error: { message: "tools are not supported by fixture-model", code: 400 } }),
+    });
+    const provider: LLMProvider = { vendor: "openai", streamTurn: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(err) }) }) };
+    const result = await collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+    expect(result).toMatchObject({ kind: "stream_error", userMessage: "An error occurred: tools are not supported by fixture-model" });
   });
 });
 

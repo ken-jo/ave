@@ -26,6 +26,7 @@ import { APPROVAL_MEMORY_SCOPE_METADATA_KEY } from "../approval-memory-context.j
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import type { ApprovalMemoryScope } from "../../shared/permissions-events.js";
 import { ToolUnavailableError, type ToolExecutionContext } from "../types.js";
+import { ToolRegistry } from "../registry.js";
 import { runWithHostTerminalTurn } from "../host-terminal-turn.js";
 import { PATH_POLICY_DECISION_MISMATCH_ERROR } from "../../permissions/execution-router.js";
 import { canonicalizePathForMatch } from "../../permissions/sensitive-paths.js";
@@ -487,6 +488,26 @@ describe("terminal_run into a pane chat's own host terminal", () => {
     const { tool } = hostDeps();
     await expect(tool.approvalMemoryScope!({ command: "npm test" }, { cwd: "/workspace", sessionId: "child" }))
       .rejects.toThrow(ToolUnavailableError);
+  });
+
+  it("is offered to the model only in a conversation with a bound host terminal pane, from the next request after binding", () => {
+    let boundTab: string | undefined;
+    const registry = new ToolRegistry();
+    registry.register(createTerminalRunTool(hostDeps({ bound: () => boundTab }).deps));
+    const offered = (sessionId?: string): string[] => registry.getToolSchemasForScope({
+      ...(sessionId === undefined ? {} : { sessionId }),
+      activePluginIds: new Set(), includeBuiltins: true, includeMcp: true, includeEgress: true,
+    }).map((schema) => schema.name);
+
+    expect(offered("main")).not.toContain("terminal_run");
+    boundTab = HOST;
+    expect(offered("main")).toContain("terminal_run");
+    // A sub-agent of the pane chat, a request without a conversation and the unscoped listing get no pane of their own.
+    expect(offered("child")).not.toContain("terminal_run");
+    expect(offered()).not.toContain("terminal_run");
+    expect(registry.getToolSchemas().map((schema) => schema.name)).not.toContain("terminal_run");
+    boundTab = undefined;
+    expect(offered("main")).not.toContain("terminal_run");
   });
 
   it("refuses a startup question before the first marked prompt, a taken-over terminal and an unsupported shell, with clear reasons", async () => {

@@ -60,6 +60,7 @@ export function resolveToolScope(
   },
   turnScopedPluginIds: ReadonlySet<string> = new Set(),
   workspace?: string,
+  sessionId?: string,
 ): ToolScope {
     const resetCarryForward = isBuiltinToolInventoryQuestion(input);
     const activePluginIds = new Set(
@@ -126,6 +127,7 @@ export function resolveToolScope(
 
     return {
       ...(workspace ? { workspace } : {}),
+      ...(sessionId === undefined ? {} : { sessionId }),
       activePluginIds,
       activeToolNames,
       forcedToolNames,

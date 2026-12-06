@@ -211,15 +211,21 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     };
   };
 
+  /** The host terminal pane bound to this conversation itself (never a parent's), with its window. */
+  const boundTerminal = (sessionId: string | undefined): { windowId: number; tabId: string } | undefined => {
+    const window = resolveSessionWindow(sessionId, deps);
+    const bound = window && sessionId !== undefined ? deps.boundSurface(window.windowId, sessionId) : undefined;
+    return window && bound?.kind === "terminal" ? { windowId: window.windowId, tabId: bound.tabId } : undefined;
+  };
+
   const approvalMemoryScope = async (raw: unknown, ctx?: ToolPolicyContext): Promise<ApprovalMemoryScope> => {
     const input = parseInput(raw);
     const sessionId = ctx?.sessionId;
-    const window = resolveSessionWindow(sessionId, deps);
-    const bound = window && sessionId !== undefined ? deps.boundSurface(window.windowId, sessionId) : undefined;
-    if (window === null || sessionId === undefined || bound?.kind !== "terminal") {
+    const bound = boundTerminal(sessionId);
+    if (sessionId === undefined || bound === undefined) {
       throw new ToolUnavailableError("terminal_run requires a bound host terminal pane. Use bash or powershell to run a command in this conversation.");
     }
-    const target = await resolveHostTarget(input, sessionId, window.windowId, bound.tabId).catch((err: unknown) => {
+    const target = await resolveHostTarget(input, sessionId, bound.windowId, bound.tabId).catch((err: unknown) => {
       throw err instanceof TerminalTargetArgumentError ? err : new ToolUnavailableError(errorMessage(err), { cause: err });
     });
     return {
@@ -371,6 +377,8 @@ export function createTerminalRunTool(deps: TerminalRunToolDeps): Tool {
     // As for `bash`: the command carries the permission scope, so a bare tool-name allow never covers every command.
     approvalCacheKey: (raw) => sha256Hex(JSON.stringify({ command: parseInput(raw).command })),
     approvalMemoryScope,
+    // Offered only where it can run: a conversation with its own bound host terminal pane. Read per request, so a pane bound later shows it next turn.
+    offeredInSession: (sessionId) => boundTerminal(sessionId) !== undefined,
     execute,
   });
   canonicalTerminalRunTools.add(tool);

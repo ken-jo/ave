@@ -79,6 +79,28 @@ describe("HomeContentReview", () => {
     expect(api.homeTrustRemove).toHaveBeenCalledWith("snap-1", "skills/linked");
   });
 
+  it("offers a permission repair, never removal, for a row whose only problem is another account's access", async () => {
+    const readable = { key: "memories/MEMORY.md", path: "/home/u/.ave/memories/MEMORY.md", kind: "file", reason: "foreign-read", approvable: false } as const;
+    const writable = { key: "AGENTS.md", path: "/home/u/.ave/AGENTS.md", kind: "file", reason: "foreign-access", approvable: false } as const;
+    const access = review({ rows: [readable, writable] });
+    const repaired = review({ rows: [{ ...readable, accessRepaired: true }, writable] });
+    install(access, repaired);
+    const homeTrustRepairAccess = vi.fn(async () => ({ ok: true }));
+    (window as unknown as { ave: { permission: Record<string, unknown> } }).ave.permission.homeTrustRepairAccess = homeTrustRepairAccess;
+    render(<HomeContentReview />);
+    await screen.findByTestId("home-trust-review");
+    expect(screen.getAllByTestId("home-trust-row").map((row) => row.textContent)).toEqual([
+      expect.stringContaining(t("permissionsTab.homeTrustReasonForeignRead")),
+      expect.stringContaining(t("permissionsTab.homeTrustReasonForeignAccess")),
+    ]);
+    const [repairRead, repairWrite] = screen.getAllByTestId("home-trust-repair-access");
+    expect(repairWrite).toBeTruthy();
+    await act(async () => { if (repairRead) fireEvent.click(repairRead); });
+    expect(homeTrustRepairAccess).toHaveBeenCalledWith("snap-1", "memories/MEMORY.md");
+    await screen.findByTestId("home-trust-access-repaired");
+    expect(screen.getAllByTestId("home-trust-repair-access")).toHaveLength(1);
+  });
+
   it("says why nothing can be reviewed while config/ requires recovery", async () => {
     install(review({ rows: [], approveAllOffered: false, unavailable: "recovery", state: undefined, configurationFolder: "/home/u/.ave/config" }));
     render(<HomeContentReview />);

@@ -671,7 +671,7 @@ public static class HomeDirectoryDacl {
   // The workspace is the app's cwd, so it is opened for exactly READ_CONTROL, WRITE_DAC, FILE_READ_ATTRIBUTES and SYNCHRONIZE
   // with full sharing: a request that could include DELETE is a sharing violation against the process's own cwd handle (CI run
   // 41469456420). A link, a non-directory, a protected DACL or a foreign owner is "left"; one that cannot be opened or read is
-  // "unavailable", which the boot reports. Other children keep their stale SYSTEM and Administrators entries.
+  // "unavailable", which the boot reports. The boot that repaired the root also re-inherits the other descendants (ReinheritHome).
   public static string ReinheritWorkspace(SafeFileHandle home, SecurityIdentifier user) {
     SafeFileHandle handle;
     try { handle = OpenRelative(home, "workspace", user, 1, true, true, false, false, 7u, 0x00160080u); }
@@ -721,6 +721,146 @@ public static class HomeDirectoryDacl {
         common.AccessMask != 0x1f01ff || ace.AceFlags != (AceFlags.ObjectInherit | AceFlags.ContainerInherit | AceFlags.Inherited)) return true;
     }
     return inherited != 1;
+  }
+  // An inherited allow is still passed down while the parent holds an inheritable allow (OI for a file, OI or CI for a directory)
+  // for the same principal, CREATOR OWNER standing for the owner, whose rights cover it. A null parent (a protected DACL)
+  // computes no inheritance, so its entries are kept.
+  public static bool PassedDown(RawAcl parent, CommonAce ace, bool directory, SecurityIdentifier owner) {
+    if (parent == null) return true;
+    AceFlags inherit = directory ? (AceFlags.ObjectInherit | AceFlags.ContainerInherit) : AceFlags.ObjectInherit;
+    foreach (GenericAce entry in parent) {
+      var source = entry as CommonAce;
+      if (source == null || source.AceQualifier != AceQualifier.AccessAllowed || source.IsCallback || (source.AceFlags & inherit) == 0) continue;
+      bool principal = source.SecurityIdentifier == ace.SecurityIdentifier ||
+        (source.SecurityIdentifier.Value == "S-1-3-0" && owner != null && owner == ace.SecurityIdentifier);
+      if (principal && (MapFileGenericRights(ace.AccessMask) & ~MapFileGenericRights(source.AccessMask)) == 0) return true;
+    }
+    return false;
+  }
+  // The child's entries without the inherited allows its parent no longer passes down and, with stripForeign, without explicit
+  // allows for a principal other than the user, SYSTEM or Administrators. Denies and the order are kept, so the result never
+  // grants anything the input did not.
+  public static RawAcl Reinherited(RawAcl current, RawAcl parent, bool directory, SecurityIdentifier owner, SecurityIdentifier user, bool stripForeign, out int dropped) {
+    var acl = new RawAcl(current.Revision, current.Count);
+    int index = 0;
+    dropped = 0;
+    foreach (GenericAce entry in current) {
+      var ace = entry as CommonAce;
+      bool allow = ace != null && ace.AceQualifier == AceQualifier.AccessAllowed;
+      bool inherited = (entry.AceFlags & AceFlags.Inherited) != 0;
+      if (allow && inherited && !PassedDown(parent, ace, directory, owner)) { dropped++; continue; }
+      if (allow && !inherited && stripForeign && ace.SecurityIdentifier != user &&
+          ace.SecurityIdentifier.Value != "S-1-5-18" && ace.SecurityIdentifier.Value != "${WINDOWS_ADMINISTRATORS_SID}") { dropped++; continue; }
+      acl.InsertAce(index++, entry.Copy());
+    }
+    return acl;
+  }
+  // Rewrite one object's DACL as Reinherited computes it (NtSetSecurityObject: no propagation, inherited entries stay inherited),
+  // then read it back. Returns whether it changed; acl is the DACL its children inherit from now.
+  private static bool ReinheritObject(SafeFileHandle handle, RawAcl parent, bool directory, SecurityIdentifier user, bool stripForeign, out RawAcl acl, out bool isProtected) {
+    var raw = new RawSecurityDescriptor(ReadDescriptor(handle), 0);
+    acl = raw.DiscretionaryAcl;
+    isProtected = (raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0;
+    if (acl == null) return false;
+    int dropped;
+    var next = Reinherited(acl, isProtected ? null : parent, directory, raw.Owner, user, stripForeign, out dropped);
+    if (dropped == 0) return false;
+    var flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.SelfRelative |
+      (raw.ControlFlags & (ControlFlags.DiscretionaryAclProtected | ControlFlags.DiscretionaryAclAutoInherited));
+    var descriptor = new RawSecurityDescriptor(flags, null, null, null, next);
+    byte[] bytes = new byte[descriptor.BinaryLength];
+    descriptor.GetBinaryForm(bytes, 0);
+    Check(NtSetSecurityObject(handle, 4u, bytes), "Inheritance repair failed");
+    var after = new RawSecurityDescriptor(ReadDescriptor(handle), 0).DiscretionaryAcl;
+    if (after == null || !SameAces(next, after)) throw new InvalidOperationException("Inheritance repair is unverified");
+    acl = next;
+    return true;
+  }
+  // READ_CONTROL, WRITE_DAC, FILE_READ_ATTRIBUTES, SYNCHRONIZE and FILE_LIST_DIRECTORY with full sharing: never DELETE, which an
+  // open handle (the process cwd among them) refuses to share.
+  private const uint ReinheritAccess = 0x00160081u;
+  // Walk below an open directory through handles that never follow a link: each entry is rewritten against its parent's DACL
+  // (counts[0]), one that cannot be opened, read or written is left (counts[1]), and the deadline stops the walk (counts[2] = 1).
+  // A link is neither followed nor rewritten. A protected directory is a boundary of its own and is entered only on request.
+  private static void ReinheritBelow(SafeFileHandle directory, RawAcl acl, SecurityIdentifier user, bool stripForeign, bool enterProtected, DateTime deadline, int[] counts) {
+    string[] names;
+    try { names = RepairEntries(directory); }
+    catch (Exception) { counts[1]++; return; }
+    // The workspace holds the user's projects and is the largest subtree, so the rest of the home goes first.
+    Array.Sort(names, (left, right) => (Named(left, "workspace") ? 1 : 0) - (Named(right, "workspace") ? 1 : 0));
+    foreach (string name in names) {
+      if (DateTime.UtcNow > deadline) { counts[2] = 1; return; }
+      try {
+        using (var child = OpenRelative(directory, name, user, 1u, false, false, false, false, 7u, ReinheritAccess)) {
+          if (child == null) continue;
+          long attributes = Attributes(child);
+          if ((attributes & 0x400) != 0) continue;
+          bool isDirectory = (attributes & 0x10) != 0;
+          RawAcl next;
+          bool isProtected;
+          if (ReinheritObject(child, acl, isDirectory, user, stripForeign, out next, out isProtected)) counts[0]++;
+          if (isDirectory && next != null && (!isProtected || enterProtected)) ReinheritBelow(child, next, user, stripForeign, enterProtected, deadline, counts);
+        }
+      } catch (Exception) { counts[1]++; }
+    }
+  }
+  // After the boot repair removed root grants: drop from every unprotected descendant the inherited allows the root no longer
+  // passes down, so each child carries only what the root grants now. Explicit entries stay. Never throws; the boot reports
+  // "rewritten left unfinished".
+  // Open the directory a handle names again (an empty name relative to it, never a path), for other access rights.
+  private static SafeFileHandle Reopen(SafeFileHandle directory, uint access) {
+    IntPtr memory = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+    try {
+      Marshal.StructureToPtr(new UnicodeString { Length = 0, MaximumLength = 0, Buffer = IntPtr.Zero }, memory, false);
+      var attributes = new ObjectAttributes { Length = (uint)Marshal.SizeOf(typeof(ObjectAttributes)), Root = directory.DangerousGetHandle(), Name = memory, Attributes = 0x40u };
+      SafeFileHandle handle;
+      IoStatus io;
+      int status = NtCreateFile(out handle, access, ref attributes, out io, IntPtr.Zero, 0x10u, 7u, 1u, 0x00204021u, IntPtr.Zero, 0);
+      if (status < 0) { if (handle != null) handle.Dispose(); Check(status, "Directory could not be reopened"); }
+      return handle;
+    } finally { Marshal.FreeHGlobal(memory); GC.KeepAlive(directory); }
+  }
+  public static string ReinheritHome(SafeFileHandle home, SecurityIdentifier user, int budgetMs) {
+    var counts = new int[3];
+    try {
+      // The pinned boot handle cannot list; a reopen of the same object adds FILE_LIST_DIRECTORY.
+      using (var listing = Reopen(home, 0x00120081u)) {
+        var acl = new RawSecurityDescriptor(ReadDescriptor(listing), 0).DiscretionaryAcl;
+        if (acl == null) counts[1]++;
+        else ReinheritBelow(listing, acl, user, false, false, DateTime.UtcNow.AddMilliseconds(budgetMs), counts);
+      }
+    } catch (Exception) { counts[1]++; }
+    return counts[0] + " " + counts[1] + " " + counts[2];
+  }
+  // The content review's "repair permissions": below a RootSafe home, each directory on the way to the item, the item and (for a
+  // directory) its whole tree lose explicit foreign allows and the inherited allows their parent no longer passes down.
+  public static string RepairAccess(string path, string[] segments, SecurityIdentifier user, bool elevated, int budgetMs) {
+    if (segments == null || segments.Length == 0) throw new InvalidOperationException("Item path is invalid");
+    var counts = new int[3];
+    using (var home = OpenHome(path, user, false)) {
+      if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Repair home protection is unverified");
+      RawAcl acl = new RawSecurityDescriptor(ReadDescriptor(home), 0).DiscretionaryAcl;
+      SafeFileHandle current = null;
+      try {
+        for (int index = 0; index < segments.Length; index++) {
+          var next = OpenRelative(current ?? home, segments[index], user, 1u, false, false, false, false, 7u, ReinheritAccess);
+          if (current != null) current.Dispose();
+          current = next;
+          if (current == null) throw new InvalidOperationException("Item does not exist");
+          long attributes = Attributes(current);
+          if ((attributes & 0x400) != 0) throw new InvalidOperationException("Item is a link or junction");
+          bool directory = (attributes & 0x10) != 0;
+          bool last = index == segments.Length - 1;
+          if (!last && !directory) throw new InvalidOperationException("Item path is invalid");
+          RawAcl rewritten;
+          bool isProtected;
+          if (ReinheritObject(current, acl, directory, user, true, out rewritten, out isProtected)) counts[0]++;
+          acl = rewritten;
+          if (last && directory) ReinheritBelow(current, acl, user, true, true, DateTime.UtcNow.AddMilliseconds(budgetMs), counts);
+        }
+      } finally { if (current != null) current.Dispose(); }
+    }
+    return counts[0] + " " + counts[1] + " " + counts[2];
   }
   public static int Repair(SafeFileHandle home, string name, SecurityIdentifier user, bool elevated, string path = "") {
     CleanupWarnings.Clear();

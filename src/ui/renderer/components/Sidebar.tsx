@@ -891,7 +891,10 @@ export function Sidebar({
   const { pendingWarning, addFolder, confirmPendingFolder, cancelPendingFolder } = useAddProjectFolder();
   const projectsRef = useRef(allProjectList);
   projectsRef.current = allProjectList;
-  const applyAddOutcome = useCallback(async (outcome: AddProjectFolderOutcome): Promise<void> => {
+  const applyAddOutcome = useCallback(async (add: () => Promise<AddProjectFolderOutcome>): Promise<void> => {
+    // The add refreshes the list before it resolves, so "already open" is read from the list as it was before the pick.
+    const before = projectsRef.current;
+    const outcome = await add();
     if (outcome.status === "failed") {
       onProjectError?.("add", outcome.error);
       return;
@@ -903,14 +906,13 @@ export function Sidebar({
     }
     if (outcome.status !== "added") return;
     const root = outcome.added;
-    const alreadyOpen = projectsRef.current.some((project) => projectRootEquals(project.projectRoot, root));
-    await onRefreshProjects?.();
+    const alreadyOpen = before.some((project) => projectRootEquals(project.projectRoot, root));
     onProjectAdded(root, alreadyOpen);
-  }, [collapsed, onToggleCollapse, onProjectAdded, onProjectError, onRefreshProjects]);
+  }, [collapsed, onToggleCollapse, onProjectAdded, onProjectError]);
   const addFlow = useMemo<SidebarAddFlow>(() => ({
     pendingWarning,
-    addProject: async () => applyAddOutcome(await addFolder()),
-    confirmAddProject: async () => applyAddOutcome(await confirmPendingFolder()),
+    addProject: async () => applyAddOutcome(addFolder),
+    confirmAddProject: async () => applyAddOutcome(confirmPendingFolder),
     cancelPendingFolder,
   }), [pendingWarning, applyAddOutcome, addFolder, confirmPendingFolder, cancelPendingFolder]);
   const [pickerFor, setPickerFor] = useState<SidebarLaunchKind | null>(null);

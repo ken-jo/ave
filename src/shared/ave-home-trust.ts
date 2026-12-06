@@ -12,10 +12,10 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
-import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, type AveHomeRefusalReason } from "./ave-home.js";
+import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, repairWindowsItemAccess, type AveHomeRefusalReason } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
-import { WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
+import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
 import { bindAveHomeAuthority } from "./ave-home-authority.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
@@ -39,7 +39,10 @@ interface TrustManifest {
 }
 
 /** Why an input reads as untrusted. */
-export type AveHomeTrustReason = "new" | "changed" | "link" | "unreadable" | "foreign-owner" | "foreign-access" | "home-refused" | "home-recovery";
+export type AveHomeTrustReason = "new" | "changed" | "link" | "unreadable" | "foreign-owner" | "foreign-access" | "foreign-read" | "home-refused" | "home-recovery";
+
+/** Owner or ACL evidence that withdraws trust: another owner, another account that can change the item, or one that can only read it. */
+export type AveHomeWithdrawnReason = "foreign-owner" | "foreign-access" | "foreign-read";
 
 export type AveHomeInput =
   | { status: "absent" }
@@ -57,7 +60,9 @@ interface ActiveTrust {
   readonly unavailable?: AveHomeRefusalReason;
   manifest: TrustManifest;
   /** Keys whose owner or ACL evidence withdraws trust for this run (R1). Evidence read later only adds to it. */
-  readonly withdrawn: Map<string, "foreign-owner" | "foreign-access">;
+  readonly withdrawn: Map<string, AveHomeWithdrawnReason>;
+  /** Keys whose permissions the review repaired this run. They stay withdrawn until the next boot reads their evidence again. */
+  readonly accessRepaired: Set<string>;
   /** Whether every evidence read so far (at boot and at each review) found no foreign owner or ACE and itself succeeded. */
   evidenceClean: boolean;
   readonly pendingAtBoot: boolean;
@@ -697,7 +702,7 @@ function currentHash(input: Omit<CoveredInput, "name">, home: string): { hash: s
 const WINDOWS_TRUSTED_OWNERS = new Set(["S-1-5-18", "S-1-5-32-544"]);
 
 /** The Windows owner/ACL overlay: owner or ACE evidence of another principal withdraws an item's trust for this run (R1). */
-function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withdrawn: Map<string, "foreign-owner" | "foreign-access">; clean: boolean } {
+function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean } {
   if (process.platform !== "win32" || inputs.length === 0) return { withdrawn: new Map(), clean: true };
   const paths: string[] = [];
   const keys: string[] = [];
@@ -725,8 +730,8 @@ function windowsEvidence(home: string, inputs: readonly CoveredInput[]): { withd
  * Classify the owner and DACL facts read for each covered key (one row per path, `keys[i]` naming the item `facts[i]` belongs
  * to). Pure, so the Windows overlay is tested on every platform.
  */
-export function classifyWindowsHomeEvidence(facts: readonly WindowsDaclFacts[], keys: readonly string[]): { withdrawn: Map<string, "foreign-owner" | "foreign-access">; clean: boolean } {
-  const withdrawn = new Map<string, "foreign-owner" | "foreign-access">();
+export function classifyWindowsHomeEvidence(facts: readonly WindowsDaclFacts[], keys: readonly string[]): { withdrawn: Map<string, AveHomeWithdrawnReason>; clean: boolean } {
+  const withdrawn = new Map<string, AveHomeWithdrawnReason>();
   let clean = facts.length === keys.length;
   facts.forEach((row, index) => {
     const key = keys[index]!;
@@ -739,9 +744,14 @@ export function classifyWindowsHomeEvidence(facts: readonly WindowsDaclFacts[], 
     }
     let rules;
     try { rules = windowsOwnerRules(row.dacl); }
-    catch { withdrawn.set(key, "foreign-access"); clean = false; return; }
-    if (rules.some((rule) => rule.accessControlType === 0 && rule.sid !== user && !WINDOWS_WORKSPACE_TRUSTED_WRITERS.has(rule.sid))) {
-      if (!withdrawn.has(key)) withdrawn.set(key, "foreign-access");
+    catch { if (withdrawn.get(key) !== "foreign-owner") withdrawn.set(key, "foreign-access"); clean = false; return; }
+    const foreign = rules.filter((rule) => rule.accessControlType === 0 && rule.sid !== user && !WINDOWS_WORKSPACE_TRUSTED_WRITERS.has(rule.sid));
+    if (foreign.length > 0) {
+      // Any foreign allow withdraws trust, a read-only one too (another account reading the Ave folder). The reason only names
+      // which: a write on any path of the key wins over a read, and another owner wins over both.
+      const previous = withdrawn.get(key);
+      const writes = foreign.some((rule) => isWindowsWorkspaceForeignWriter(rule, user));
+      if (previous === undefined || (previous === "foreign-read" && writes)) withdrawn.set(key, writes ? "foreign-access" : "foreign-read");
       clean = false;
     }
   });
@@ -764,7 +774,7 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
   reviewSnapshot = undefined;
   const refusal = isAveHomeConfigurationRefused(root) ? aveHomeRefusalReason(root) : undefined;
   if (refusal !== undefined) {
-    active = { home: root, unavailable: refusal, manifest: { version: 1, state: "bootstrapped:false", entries: {} }, withdrawn: new Map(), evidenceClean: false, pendingAtBoot: true };
+    active = { home: root, unavailable: refusal, manifest: { version: 1, state: "bootstrapped:false", entries: {} }, withdrawn: new Map(), accessRepaired: new Set(), evidenceClean: false, pendingAtBoot: true };
     setAtomicWriteGuard(guardWrite, guardWritePhase);
     return { pending: true, unavailable: refusal };
   }
@@ -792,7 +802,7 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
     changed = true;
   }
   const evidence = windowsEvidence(root, inputs);
-  active = { home: root, manifest, withdrawn: evidence.withdrawn, evidenceClean: evidence.clean, pendingAtBoot: false };
+  active = { home: root, manifest, withdrawn: evidence.withdrawn, accessRepaired: new Set(), evidenceClean: evidence.clean, pendingAtBoot: false };
   if (changed && isAveHomeConfigurationOwner()) persist(active);
   const pending = reviewRows(active).length > 0;
   active = { ...active, pendingAtBoot: pending };
@@ -812,8 +822,10 @@ export interface AveHomeTrustRow {
   /** The hash Approve records; absent when the item cannot be hashed (a link, or unreadable). */
   readonly hash?: string;
   readonly reason: AveHomeTrustReason;
-  /** Withdrawn by owner/ACL evidence or unhashable: only Remove is offered. */
+  /** Withdrawn by owner/ACL evidence or unhashable: Remove is offered, or for an ACL-only reason a permission repair. */
   readonly approvable: boolean;
+  /** The review repaired this item's permissions this run; the next boot reads its evidence again. */
+  readonly accessRepaired?: true;
   /** What the item would run or allow, from the same bytes as `hash`, with arguments, environment, headers and URL credentials left out. */
   readonly summary?: string;
 }
@@ -877,6 +889,11 @@ export function summarizeAveHomeInput(key: string, current: { bytes?: Buffer; fi
   return undefined;
 }
 
+/** An ACL-only reason: the item's owner is fine and another account's access is what withdraws it, so its permissions can be repaired. */
+export function isAccessReason(reason: AveHomeTrustReason): reason is "foreign-access" | "foreign-read" {
+  return reason === "foreign-access" || reason === "foreign-read";
+}
+
 function reviewRows(trust: ActiveTrust): AveHomeTrustRow[] {
   const rows: AveHomeTrustRow[] = [];
   for (const input of listAveHomeCoveredInputs(trust.home)) {
@@ -894,12 +911,13 @@ function reviewRows(trust: ActiveTrust): AveHomeTrustRow[] {
     }
     const decision = verdict(trust, input.key, current.hash, current.uids);
     if (decision.trusted) continue;
-    const withdrawn = decision.reason === "foreign-owner" || decision.reason === "foreign-access";
+    const withdrawn = decision.reason === "foreign-owner" || isAccessReason(decision.reason);
     const blocked = decision.reason === "home-refused" || decision.reason === "home-recovery";
     const summary = summarizeAveHomeInput(input.key, current);
     rows.push({
       key: input.name, path: input.path, kind: input.kind, hash: current.hash, reason: decision.reason, approvable: !withdrawn && !blocked,
       ...(summary !== undefined ? { summary } : {}),
+      ...(isAccessReason(decision.reason) && trust.accessRepaired.has(input.key) ? { accessRepaired: true as const } : {}),
     });
   }
   return rows;
@@ -955,7 +973,7 @@ export function getAveHomeTrustReview(): AveHomeTrustReview | undefined {
 
 /** Thrown for a review action the host cannot honour; the message is safe to show. */
 export class AveHomeTrustReviewError extends Error {
-  constructor(readonly code: "unavailable" | "stale" | "not-approvable" | "not-offered", message: string) {
+  constructor(readonly code: "unavailable" | "stale" | "not-approvable" | "not-offered" | "not-repairable" | "repair-incomplete", message: string) {
     super(message);
     this.name = "AveHomeTrustReviewError";
   }
@@ -1008,7 +1026,11 @@ export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly str
     });
   }
   for (const row of selected) {
-    if (!row.approvable || row.hash === undefined) throw new AveHomeTrustReviewError("not-approvable", `${row.path} cannot be approved; remove it instead.`);
+    if (!row.approvable || row.hash === undefined) {
+      throw new AveHomeTrustReviewError("not-approvable", isAccessReason(row.reason)
+        ? `${row.path} cannot be approved while another account has access; repair its permissions first.`
+        : `${row.path} cannot be approved; remove it instead.`);
+    }
   }
   assertAveHomeRootWritable(trust.home, trust.home, "approve trusted files");
   const before = structuredClone(trust.manifest);
@@ -1033,6 +1055,31 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
     delete trust.manifest.entries[manifestKey];
     persist(trust);
   }
+  reviewSnapshot = undefined;
+}
+
+/**
+ * Repair the permissions of one ACL-only row of the served snapshot (a user action, never automatic): explicit foreign allows and
+ * stale inherited allows leave each directory between the home and the item, the item and its tree. The item stays withdrawn
+ * for this run (R1: evidence read now never restores trust); the next boot reads its evidence again.
+ */
+export function repairAveHomeTrustItemAccess(snapshotId: string, key: string): void {
+  const { trust, rows } = reviewTarget(snapshotId);
+  if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
+  const row = reviewRow(rows, key);
+  if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+  if (!isAccessReason(row.reason)) throw new AveHomeTrustReviewError("not-repairable", `${row.path} has no permission problem to repair.`);
+  const segments = homeSegments(trust.home, row.path);
+  if (segments === undefined || segments.length === 0) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+  assertAveHomeRootWritable(trust.home, row.path, "repair permissions");
+  const incomplete = () => new AveHomeTrustReviewError("repair-incomplete", `Some permissions of ${row.path} could not be repaired. Close what uses it and try again.`);
+  let result: ReturnType<typeof repairWindowsItemAccess>;
+  try { result = repairWindowsItemAccess(trust.home, segments); }
+  catch { throw incomplete(); }
+  const input = listAveHomeCoveredInputs(trust.home).find((candidate) => candidate.name === row.key);
+  const after = input === undefined ? undefined : windowsEvidence(trust.home, [input]);
+  if (result.left > 0 || result.unfinished || after === undefined || after.withdrawn.size > 0) throw incomplete();
+  trust.accessRepaired.add(foldKey(row.key));
   reviewSnapshot = undefined;
 }
 

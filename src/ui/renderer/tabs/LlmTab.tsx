@@ -411,6 +411,8 @@ export interface LlmTabProps {
   onClearMarketplaceProviderPreset?: () => void;
   /** Opens Settings → Marketplace with the provider package filter active. */
   onOpenMarketplace?: () => void;
+  /** A deep link asked for the model chooser: it opens with every connected provider's models listed. */
+  modelChooserRequested?: boolean;
   model: string;
   setModel: (v: string) => void;
   /** Moves vendor and model together when the pick belongs to another vendor. */
@@ -1028,6 +1030,7 @@ function UnifiedModelSelect({
   testId = TEST_IDS.llmModelSelect,
   leadingOption,
   descriptionId,
+  openRequested = false,
 }: {
   options: readonly UnifiedModelOption[];
   value: string;
@@ -1044,9 +1047,15 @@ function UnifiedModelSelect({
   /** A first row that is not a model, e.g. "follow the chat model". */
   leadingOption?: { value: string; label: string };
   descriptionId?: string;
+  /** Opens the list when it turns true; the user closes it as usual. */
+  openRequested?: boolean;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openRequested && !disabled) setOpen(true);
+  }, [openRequested, disabled]);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchFocusPreferredRef = useRef(true);
   const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
@@ -1190,9 +1199,11 @@ function UnifiedModelSelect({
         onValueChange(nextValue);
         setQuery("");
       }}
-      onOpenChange={(open) => {
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
         searchFocusPreferredRef.current = true;
-        if (!open) setQuery("");
+        if (!nextOpen) setQuery("");
       }}
       disabled={disabled}
     >
@@ -1394,6 +1405,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     onSelectMarketplaceProviderPreset,
     onClearMarketplaceProviderPreset,
     onOpenMarketplace,
+    modelChooserRequested = false,
     model,
     setModel,
     selectApiVendorModel,
@@ -2421,7 +2433,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const unifiedPlaceholder = subscription.activeRuntime.kind === "api" && activeModelRetirement
     ? retiredModelPlaceholder(t, activeModelRetirement, isRetiredLlmModelMarker(retiredLlmProvider) ? retiredLlmProvider.model : activeModelValue)
     : !activeRouteCanChat
-      ? t("llmTab.modelPlaceholderNoProvider")
+      // The chooser lists only connected providers' models, so a non-empty list means one is connected.
+      ? t(unifiedOptions.length > 0 ? "llmTab.modelPlaceholderPickConnected" : "llmTab.modelPlaceholderNoProvider")
       : t("llmTab.model");
 
   /** A pick moves BOTH halves of the decision: which provider answers, and with what model. It persists the way the thinking controls do;
@@ -3328,7 +3341,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             {/* ONE chooser across every connected provider. Picking a model
                 is what selects the provider — there is no second "switch"
                 control, because there was never a second choice to make. */}
-            <div data-setting-id={`llm.vendors.${vendor}.model`}><UnifiedModelSelect
+            <div data-setting-id={`llm.vendors.${vendor}.model`} data-settings-section="llm-model-chooser"><UnifiedModelSelect
               options={unifiedOptions}
               value={selectedUnifiedValue}
               onValueChange={handleUnifiedModelChange}
@@ -3337,6 +3350,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               placeholder={unifiedPlaceholder}
               popupClassName={SELECT_POPUP_LAYOUT}
               disabled={subscription.props.chatSelectionBusy ?? false}
+              openRequested={modelChooserRequested}
             /></div>
             {unlistedModel && subscription.activeRuntime.kind === "api" && (
               <p

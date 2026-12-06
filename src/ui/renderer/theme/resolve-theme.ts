@@ -3,7 +3,7 @@ import { DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT, glassTintAlpha, type Appearance
 import { FONT_SIZE_SCALE_DEFAULT } from "../../../shared/appearance-font.js";
 import { THEME_TOKEN_NAMES, THEME_SURFACE_NAMES } from "../../../shared/theme-tokens.js";
 import type { ThemeTokens, ThemeSurfaces } from "../../../shared/theme-tokens.js";
-import { hexToOklch, mixOklch, oklchToHex } from "./oklch.js";
+import { hexToLinear, hexToOklch, linearToOklch, mixOklch, oklchToHex } from "./oklch.js";
 import { requireScheme } from "./schemes/index.js";
 import { STATIC_DESIGN_TOKENS } from "./design-tokens.js";
 import type { ColorScheme, GlassStatusTokens, ResolvedTheme } from "./types.js";
@@ -36,7 +36,10 @@ function hexToTriple(hex: string): string {
 function readableColor(color: string, surfaces: readonly string[], minimum: number, light: boolean, label: string): string {
   const source = hexToOklch(color);
   const ink = (l: number) => oklchToHex({ ...source, l });
-  const worst = (l: number) => Math.min(...surfaces.map((surface) => contrastRatio(ink(l), surface)));
+  const worst = (l: number) => {
+    const candidate = ink(l);
+    return Math.min(...surfaces.map((surface) => contrastRatio(candidate, surface)));
+  };
   let fails = source.l;
   let passes = light ? 1 : 0;
   if (worst(fails) >= minimum + 0.01) return ink(fails);
@@ -69,6 +72,70 @@ export function oklabDistance(a: string, b: string): number {
 }
 
 /**
+ * The one "needs you" colour. It is not a scheme role: a scheme cannot theme it, and only its lightness is solved per
+ * scheme, so its hue never drifts toward danger, approval, running or success.
+ */
+export const SIGNAL_SOURCE = "#a3159e";
+
+/**
+ * Dichromat simulation (Machado, Oliveira & Fernandes 2009, full severity, linear sRGB): the two red-green deficiencies
+ * that fold magenta toward blue and red.
+ */
+const CVD_MATRICES = {
+  protan: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  deutan: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]],
+} as const;
+
+/** OKLab distance between two colours as a protanope or deuteranope sees them. */
+export function cvdDistance(a: string, b: string, kind: keyof typeof CVD_MATRICES): number {
+  const lab = (hex: string) => {
+    const linear = hexToLinear(hex);
+    const { l, c, h } = linearToOklch(CVD_MATRICES[kind].map((row) =>
+      Math.min(1, Math.max(0, row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2]))) as [number, number, number]);
+    return [l, c * Math.cos(h * Math.PI / 180), c * Math.sin(h * Math.PI / 180)] as const;
+  };
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/**
+ * How far the "needs you" signal stays from danger, approval, running and success: about six just-noticeable steps in
+ * normal vision, and the palette validator's floor for adjacent marks under protan and deutan simulation.
+ */
+export const SIGNAL_MIN_DISTANCE = 0.12;
+export const SIGNAL_MIN_CVD_DISTANCE = 0.06;
+
+/**
+ * The signal is solved like a status colour (`minimum` contrast on every surface, hue fixed), then moved further from
+ * the surface, still at its own hue, until it is apart from every status colour in normal and in red-green deficient
+ * vision. Opaque windows solve it at 4.5:1, because it also labels text there; glass solves it at 3:1, because on glass
+ * it is only ever a graphic (docs/DESIGN.md, Signal).
+ */
+function signalColor(surfaces: readonly string[], statuses: readonly string[], minimum: number, towardLight: boolean, label: string): string {
+  let color = readableColor(SIGNAL_SOURCE, surfaces, minimum, towardLight, label);
+  const source = hexToOklch(color);
+  const apart = (candidate: string) => statuses.every((status) => oklabDistance(candidate, status) >= SIGNAL_MIN_DISTANCE
+    && cvdDistance(candidate, status, "protan") >= SIGNAL_MIN_CVD_DISTANCE
+    && cvdDistance(candidate, status, "deutan") >= SIGNAL_MIN_CVD_DISTANCE);
+  for (let l = source.l; !apart(color); ) {
+    l += towardLight ? 0.005 : -0.005;
+    if (l < 0 || l > 1) throw new Error(`Signal cannot be told apart from the status colours: ${label}`);
+    color = oklchToHex({ ...source, l });
+  }
+  return color;
+}
+
+/**
+ * The blue/cyan-family hue for marks that once took the palette's magenta (chart-3, the view action, session files):
+ * the scheme's blue turned toward cyan. A scheme's own `cyan` is not used, because some palettes set it to their green.
+ */
+const CYAN_TURN = 55;
+function cyanFromBlue(blue: string): string {
+  const color = hexToOklch(blue);
+  return oklchToHex({ ...color, h: (color.h - CYAN_TURN + 360) % 360 });
+}
+
+/**
  * Each chart hue is made readable (3:1 on every surface) and, if that lands it too close to an earlier mark, moved
  * further from the surface (more contrast, same hue) until it is distinct; a scheme where that cannot work throws.
  */
@@ -85,6 +152,25 @@ function chartColors(hues: readonly string[], surfaces: readonly string[], towar
     placed.push(color);
   }
   return placed;
+}
+
+/**
+ * A mark that shares a row or a badge set with other marks is moved further from the surface (more contrast, same hue)
+ * until it is `CHART_MIN_DISTANCE` from each of them. Where its hue family cannot get that far before black or white, it
+ * takes the lightness that came closest, so the result is never closer than the readable starting point.
+ */
+function apartFrom(color: string, others: readonly string[], towardLight: boolean): string {
+  const source = hexToOklch(color);
+  const nearest = (candidate: string) => Math.min(...others.map((other) => oklabDistance(candidate, other)));
+  let best = color, bestDistance = nearest(color);
+  for (let l = source.l; bestDistance < CHART_MIN_DISTANCE; ) {
+    l += towardLight ? 0.005 : -0.005;
+    if (l < 0 || l > 1) break;
+    const candidate = oklchToHex({ ...source, l });
+    const distance = nearest(candidate);
+    if (distance > bestDistance) [best, bestDistance] = [candidate, distance];
+  }
+  return best;
 }
 
 /** Every terminal role a scheme must supply; the derivation reads each one, so none may be missing or invented. */
@@ -111,15 +197,100 @@ function assertRoleSet(label: string, expected: readonly string[], actual: Recor
 
 const isHex = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
 
+/** The same colour `dL` lighter (or darker) in OKLCH, hue and chroma kept; `mix()` can only move toward the foreground. */
+function step(hex: string, dL: number): string {
+  if (dL === 0) return hex;
+  const color = hexToOklch(hex);
+  return oklchToHex({ ...color, l: Math.min(1, Math.max(0, color.l + dL)) });
+}
+
+/**
+ * The deepest depth each shell aims for, in OKLCH lightness from the scheme background (docs/DESIGN.md, Depth). Light
+ * planes are the brightest step and every recess sits below them; dark planes step up from the canvas and recesses
+ * step below it. A convex control's gradient starts `raiseTop` above the plane and ends `raiseSpan` below its top.
+ */
+const DEPTH_TARGET = {
+  light: { canvas: -0.055, card: 0, sink: -0.075, sinkSoft: -0.035, raiseTop: 0, raiseSpan: 0.02 },
+  dark: { canvas: 0, card: 0.04, sink: -0.035, sinkSoft: -0.015, raiseTop: 0.05, raiseSpan: 0.025 },
+} as const;
+/** Neighbouring grounds stay this far apart (contrast ratio): a visible step, not a WCAG figure. */
+const DEPTH_SEPARATION = 1.06;
+const DEPTH_SCALE_STEP = 0.005;
+
+/**
+ * The opaque depth grounds: the plane, canvas and recesses at `plane` of the target, the convex gradient's top lifted
+ * `raise` of the target above the plane; the gradient keeps its full span.
+ * Every one joins the contrast solver's surface set, so text stays readable on each.
+ */
+function depthGrounds(background: string, dark: boolean, plane: number, raise: number) {
+  const target = dark ? DEPTH_TARGET.dark : DEPTH_TARGET.light;
+  const card = step(background, target.card * plane), canvas = step(background, target.canvas * plane);
+  // The main session panel sits between the plane and the canvas; it is flat, never recessed.
+  const main = oklchToHex(mixOklch(hexToOklch(card), hexToOklch(canvas), 0.5));
+  // A recess starts at its scaled target and goes no shallower than a visible step below the main panel.
+  const recess = (dL: number) => {
+    let l = dL;
+    while (contrastRatio(step(background, l), main) < DEPTH_SEPARATION) {
+      l -= DEPTH_SCALE_STEP;
+      if (l < -1) throw new Error("A recess cannot step below the main panel");
+    }
+    return step(background, l);
+  };
+  return {
+    card, canvas, "surface-main": main,
+    sink: recess(target.sink * plane), "sink-soft": recess(target.sinkSoft * plane),
+    "raise-top": step(card, target.raiseTop * raise), "raise-bottom": step(card, target.raiseTop * raise - target.raiseSpan),
+  };
+}
+
+/**
+ * Each scheme takes the deepest fraction of the target depth that keeps danger and approval exactly as the scheme's
+ * ground ladder solves them without the depth grounds (opaque and on glass): first for the plane, the canvas and the
+ * recesses, with the plane apart from the canvas, then for the convex gradient on that plane. A deeper light ground or
+ * a brighter dark ground would re-solve those colours, which never change; a scheme that cannot have a visible step on
+ * those terms throws rather than loosen a floor. A raise of 0 leaves the gradient's top on the plane.
+ */
+function solveDepth(background: string, dark: boolean, ladder: readonly string[], glassGround: string,
+  pinned: readonly (readonly [string, string, string])[], label: string) {
+  const keeps = (grounds: ReturnType<typeof depthGrounds>) => {
+    const surfaces = [...ladder, ...Object.values(grounds)];
+    return pinned.every(([source, opaque, glass]) => {
+      const solved = readableColor(source, surfaces, 4.5, dark, label);
+      return solved === opaque && readableColor(solved, [...surfaces, glassGround], 4.5, dark, label) === glass;
+    });
+  };
+  // Deeper only ever re-solves more, so the deepest passing scale on the grid is found by bisection.
+  const deepest = (passes: (scale: number) => boolean) => {
+    const scale = (index: number) => Math.round((1 - index * DEPTH_SCALE_STEP) * 1000) / 1000;
+    if (passes(1)) return 1;
+    let fails = 0, passing = Math.round(1 / DEPTH_SCALE_STEP);
+    if (!passes(scale(passing))) return undefined;
+    while (passing - fails > 1) {
+      const middle = Math.floor((fails + passing) / 2);
+      if (passes(scale(middle))) passing = middle;
+      else fails = middle;
+    }
+    return scale(passing);
+  };
+  const plane = deepest((scale) => keeps(depthGrounds(background, dark, scale, 0)));
+  if (plane === undefined || contrastRatio(...(({ card, canvas }) => [card, canvas] as const)(depthGrounds(background, dark, plane, 0))) < DEPTH_SEPARATION) {
+    throw new Error(`Depth grounds cannot keep danger and approval: ${label}`);
+  }
+  const raise = deepest((scale) => keeps(depthGrounds(background, dark, plane, scale)));
+  if (raise === undefined) throw new Error(`The convex gradient cannot keep danger and approval: ${label}`);
+  return { plane, raise, grounds: depthGrounds(background, dark, plane, raise) };
+}
+
 export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   assertRoleSet(`terminal palette for ${scheme.id}`, TERMINAL_ROLES, scheme.terminal as unknown as Record<string, unknown>, isHex);
   const dark = scheme.shell === "dark";
   const palette = scheme.terminal;
+  const cyan = cyanFromBlue(palette.blue);
   const bg = hexToOklch(palette.background), fg = hexToOklch(palette.foreground);
   const mix = (t: number) => oklchToHex(mixOklch(bg, fg, t));
-  const surfaceHex = {
+  // The ground ladder every scheme had before the depth grounds; danger and approval are solved against it.
+  const ladder = {
     background: palette.background,
-    card: mix(0.025),
     popover: mix(0.055),
     muted: mix(0.065),
     secondary: mix(0.075),
@@ -132,6 +303,22 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "surface-raised": mix(0.045),
     "surface-overlay": mix(0.055),
   };
+  // The worst neutral material at the default cover bounds every supported tint
+  // above it. Include opaque theme surfaces for selected rows and status-dot rings.
+  // The glass tint paints `surface`, not the plane: the plane's step is a depth cue for opaque windows, and the tint
+  // stays on the ladder the glass status colours were solved for.
+  const material = dark ? 140 : 168;
+  const roundGround = dark ? Math.ceil : Math.floor;
+  const glassGround = `#${[1, 3, 5].map((offset) => roundGround(
+    Number.parseInt(ladder.surface.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
+    + material * (1 - DEFAULT_GLASS_TINT / 100),
+  ).toString(16).padStart(2, "0")).join("")}`;
+  const pinned = [palette.red, palette.yellow].map((source) => {
+    const opaque = readableColor(source, Object.values(ladder), 4.5, dark, `${scheme.id}/ladder`);
+    return [source, opaque, readableColor(opaque, [...Object.values(ladder), glassGround], 4.5, dark, `${scheme.id}/ladder`)] as const;
+  });
+  const depth = solveDepth(palette.background, dark, Object.values(ladder), glassGround, pinned, `${scheme.id}/depth`).grounds;
+  const surfaceHex = { ...ladder, ...depth };
   const ink = (lightness: number) => oklchToHex({ l: lightness, c: Math.min(fg.c, 0.012), h: fg.h });
   const foreground = ink(dark ? 0.985 : 0.16);
   const surfaces = Object.values(surfaceHex);
@@ -142,22 +329,25 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const selectionForeground = readableColor(foreground, [palette.selectionBackground], 4.5,
     contrastRatio("#ffffff", palette.selectionBackground) > contrastRatio("#000000", palette.selectionBackground), `${scheme.id}/selection`);
   const readableOn = (color: string) => contrastRatio("#ffffff", color) >= contrastRatio("#111111", color) ? "#ffffff" : "#111111";
-  // The worst neutral material at the default cover bounds every supported tint
-  // above it. Include opaque theme surfaces for selected rows and status-dot rings.
-  const material = dark ? 140 : 168;
-  const roundGround = dark ? Math.ceil : Math.floor;
-  const glassGround = `#${[1, 3, 5].map((offset) => roundGround(
-    Number.parseInt(surfaceHex.card.slice(offset, offset + 2), 16) * DEFAULT_GLASS_TINT / 100
-    + material * (1 - DEFAULT_GLASS_TINT / 100),
-  ).toString(16).padStart(2, "0")).join("")}`;
-  const glassStatus = Object.fromEntries(Object.entries(status).flatMap(([key, color]) => {
-    // Status text shares these colours with icons, so require body-text contrast too.
-    const safe = readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`);
-    return [
-      [key, hexToTriple(safe)],
-      ...(key === "emphasis" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(safe))]]),
-    ];
-  })) as GlassStatusTokens;
+  // Status text shares these colours with icons, so require body-text contrast too.
+  const glassHex = Object.fromEntries(Object.entries(status)
+    .map(([key, color]) => [key, readableColor(color, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-${key}`)]));
+  // The glass signal is split like the opaque one. `signal` labels text, so like every glass status it is solved for
+  // 4.5:1 on the glass material: glass never lowers text contrast. `signal-fill` draws the dot, the halo, the dot ring
+  // and the badge fill; a graphic needs 3:1, so it keeps its saturation and stays apart from the glass statuses in
+  // normal and red-green deficient vision. Text on the fill takes `signal-foreground`.
+  const glassStatuses = Object.values(glassHex);
+  glassHex.signal = readableColor(SIGNAL_SOURCE, [...surfaces, glassGround], 4.5, dark, `${scheme.id}/glass-signal`);
+  const glassSignalFill = signalColor([...surfaces, glassGround], glassStatuses, 3, dark, `${scheme.id}/glass-signal-fill`);
+  if (contrastRatio(readableOn(glassSignalFill), glassSignalFill) < 4.5) throw new Error(`Unreadable glass signal badge: ${scheme.id}`);
+  const glassStatus = Object.fromEntries([
+    ...Object.entries(glassHex).flatMap(([key, color]) => [
+      [key, hexToTriple(color)],
+      ...(key === "emphasis" || key === "signal" ? [] : [[`${key}-foreground`, hexToTriple(readableOn(color))]]),
+    ]),
+    ["signal-fill", hexToTriple(glassSignalFill)],
+    ["signal-foreground", hexToTriple(readableOn(glassSignalFill))],
+  ]) as GlassStatusTokens;
   const border = mix(0.18), strong = mix(0.32);
   const colors: Record<string, string> = {
     ...surfaceHex,
@@ -177,27 +367,51 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
     // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
     // their palette hue and move only in lightness, like the status colours.
-    ...Object.fromEntries(chartColors([palette.blue, palette.green, palette.magenta, palette.yellow, palette.red], surfaces, dark, scheme.id)
+    // Magenta means only "needs you" (the signal), so no other mark takes the palette's magenta: the third chart mark
+    // and the view action take the cyan turned from the scheme's blue.
+    ...Object.fromEntries(chartColors([palette.blue, palette.green, cyan, palette.yellow, palette.red], surfaces, dark, scheme.id)
       .map((color, index) => [`chart-${index + 1}`, color])),
-    ...Object.fromEntries(([["action-view", palette.magenta], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
+    ...Object.fromEntries(([["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
       .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
+    // The command button's gradient top: a step off the primary fill, toward the ground it sits on.
+    "primary-top": step(foreground, dark ? -0.04 : 0.08),
+    // The one shadow ink every depth recipe draws with, and the bevel highlight a convex control catches.
+    "shadow-ink": dark ? "#000000" : oklchToHex({ l: 0.2, c: Math.min(fg.c, 0.03), h: fg.h }),
+    "depth-lip": dark ? foreground : surfaceHex.card,
   };
+  // The view action sits beside the compact action, whose hue it was turned from; it keeps the chart marks' distance.
+  const actionCompact = colors["action-compact"];
+  if (actionCompact === undefined) throw new Error(`Missing compact action: ${scheme.id}`);
+  colors["action-view"] = apartFrom(readableColor(cyan, surfaces, 4.5, dark, `${scheme.id}/action-view`), [actionCompact], dark);
+  // Signal: text-capable on every surface, a filled badge whose ink is readable on it, and a quiet tinted pill.
+  const signal = signalColor(surfaces, Object.values(status), 4.5, dark, `${scheme.id}/signal`);
+  colors.signal = signal;
+  colors["signal-fill"] = signal;
+  colors["signal-foreground"] = readableOn(signal);
+  if (contrastRatio(colors["signal-foreground"], signal) < 4.5) throw new Error(`Unreadable signal badge: ${scheme.id}`);
   // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
   // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.
   const washOver = (color: string, amount: number) => `#${[1, 3, 5].map((offset) => Math.round(
     Number.parseInt(color.slice(offset, offset + 2), 16) * amount
     + Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * (1 - amount),
   ).toString(16).padStart(2, "0")).join("")}`;
+  colors["signal-wash"] = washOver(signal, 0.10);
+  if (contrastRatio(foreground, colors["signal-wash"]) < 4.5) throw new Error(`Unreadable signal pill: ${scheme.id}`);
   // The selected row is computed first: its change counts are drawn straight on it, so every mark must clear it too.
   const fileSelection = washOver(palette.blue, 0.16);
   colors["file-selection-bg"] = fileSelection;
   if (contrastRatio(foreground, fileSelection) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
+  // Session files take the cyan turned from the reference blue, so they are solved last and kept the chart marks'
+  // distance from the reference and created-file marks they sit beside.
   for (const [kind, hue] of [["add", palette.green], ["delete", palette.red], ["modify", palette.yellow],
-    ["session", palette.magenta], ["reference", palette.blue]] as const) {
+    ["reference", palette.blue], ["session", cyan]] as const) {
     const wash = washOver(hue, 0.15);
     colors[`file-${kind}-bg`] = wash;
-    colors[`file-${kind}-fg`] = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+    const readable = readableColor(hue, [wash, fileSelection, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+    colors[`file-${kind}-fg`] = kind === "session"
+      ? apartFrom(readable, [colors["file-reference-fg"], colors["file-add-fg"]].filter((mark): mark is string => mark !== undefined), dark)
+      : readable;
   }
   for (const state of ["success", "destructive"]) {
     for (const surface of surfaces) {

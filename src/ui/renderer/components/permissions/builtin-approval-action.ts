@@ -1,6 +1,6 @@
 import type { MessageCatalogKey } from "../../../../i18n/messages/en.js";
 import type { TranslateFn } from "../../../../i18n/translate.js";
-import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { displayHostPath, revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import { isRecord } from "../../../../shared/is-record.js";
 import { parsePatchEnvelope, patchOperationPaths } from "../../../../shared/patch-envelope.js";
 import type { ApprovalRequest } from "../../types.js";
@@ -96,6 +96,11 @@ function pathText(path: string): string {
   return revealHiddenCharacters(path, { lineBreaks: true });
 }
 
+/** A path the host resolved is shown with one drive-letter spelling across every card. */
+function hostPathText(path: string): string {
+  return pathText(displayHostPath(path));
+}
+
 export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn): { title: string; primary: string } {
   const args = isRecord(request.args) ? request.args : {};
   const descriptor: BuiltinAction | undefined = Object.hasOwn(BUILTIN_APPROVAL_ACTIONS, request.toolName)
@@ -111,11 +116,11 @@ export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn):
   let primary = descriptor.fields.map(field => displayValue(args[field])).filter(Boolean).join(" · ") || fallback;
   if (descriptor.kind === "path") {
     const path = request.target?.filePath ?? request.outOfAllowedDir?.candidatePath;
-    if (path) primary = [pathText(path), ...descriptor.fields.filter(field => field !== "path" && field !== "filePath").map(field => displayValue(args[field]))].filter(Boolean).join(" · ");
+    if (path) primary = [hostPathText(path), ...descriptor.fields.filter(field => field !== "path" && field !== "filePath").map(field => displayValue(args[field]))].filter(Boolean).join(" · ");
   }
   if (descriptor.kind === "transfer") {
-    const source = scope?.kind === "transfer" ? scope.sourcePath : displayValue(args[descriptor.fields[0] ?? ""]) ?? t("toolApprovalDialog.unknown");
-    const destination = scope?.kind === "transfer" ? scope.destinationPath : displayValue(args[descriptor.fields[1] ?? ""]) ?? t("toolApprovalDialog.unknown");
+    const source = scope?.kind === "transfer" ? displayHostPath(scope.sourcePath) : displayValue(args[descriptor.fields[0] ?? ""]) ?? t("toolApprovalDialog.unknown");
+    const destination = scope?.kind === "transfer" ? displayHostPath(scope.destinationPath) : displayValue(args[descriptor.fields[1] ?? ""]) ?? t("toolApprovalDialog.unknown");
     primary = t("toolApprovalDialog.copyActionPrimary", { source: pathText(source), destination: pathText(destination) });
   }
   if (descriptor.kind === "spawn") {
@@ -132,7 +137,7 @@ export function builtinApprovalAction(request: ApprovalRequest, t: TranslateFn):
   }
   if (descriptor.kind === "patch") {
     const patch = typeof args.patch === "string" ? parsePatchEnvelope(args.patch) : undefined;
-    primary = patch?.ok ? patchOperationPaths(patch.operations).map(pathText).join(" · ") : request.target?.filePath ? pathText(request.target.filePath) : fallback;
+    primary = patch?.ok ? patchOperationPaths(patch.operations).map(pathText).join(" · ") : request.target?.filePath ? hostPathText(request.target.filePath) : fallback;
   }
   // Every other value keeps its line breaks (a command is multi-line) but never an invisible or reordering character.
   return { title: revealHiddenCharacters(title, { lineBreaks: false }), primary: revealHiddenCharacters(primary, { lineBreaks: false }) };
