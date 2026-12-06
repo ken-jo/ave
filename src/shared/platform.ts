@@ -65,7 +65,7 @@ export function platformFor(os: NodeJS.Platform): PlatformFacts {
   return facts;
 }
 
-/** The only reader of process.platform; resolved per access so a runtime platform override is honoured exactly like the inline reads it replaces. */
+/** Resolves process.platform on every access. Traps `get` only: spread, Object.keys and vi.spyOn do not see its members. */
 export const hostPlatform: PlatformFacts = new Proxy({} as PlatformFacts, {
   get: (_target, key) => Reflect.get(platformFor(process.platform), key),
 });

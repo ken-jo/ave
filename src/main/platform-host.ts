@@ -89,7 +89,7 @@ export function platformHostFor(os: NodeJS.Platform): PlatformHost {
   return os === "win32" ? WIN32_HOST : POSIX_HOST;
 }
 
-/** platformHostFor(hostPlatform.os), resolved per access. */
+/** platformHostFor(hostPlatform.os), resolved per access. Traps `get` only: spread, Object.keys and vi.spyOn do not see its members. */
 export const platformHost: PlatformHost = new Proxy({} as PlatformHost, {
   get: (_target, key) => Reflect.get(platformHostFor(hostPlatform.os), key),
 });
