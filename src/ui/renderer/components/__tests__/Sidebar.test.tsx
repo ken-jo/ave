@@ -850,6 +850,28 @@ describe("Sidebar project section add-project context menu", () => {
     }
   });
 
+  // The shell's list gains the added folder before the add resolves, as `refreshProjectLists` guarantees.
+  it.each([
+    ["a new folder", false],
+    ["a folder already in the projects", true],
+  ])("tells the switch whether %s was already open", async (_label, listed) => {
+    const onProjectAdded = vi.fn();
+    const added = { projectRoot: "C:\\Users\\example\\workspace\\ave-project\\gamma", projectName: "gamma" };
+    const before = listed ? [...projects, added] : projects;
+    const { getByTestId, emitNativeContextCommand, rerenderSidebar, restore } = renderSidebar({
+      sessions: [], projects: before, onProjectAdded,
+      onRefreshProjects: () => rerenderSidebar({ projects: [...projects, added] }),
+    });
+    try {
+      fireEvent.contextMenu(await waitFor(() => getByTestId("sidebar-sections")));
+      emitNativeContextCommand("project.add");
+      await waitFor(() => expect(onProjectAdded).toHaveBeenCalledTimes(1));
+      expect(onProjectAdded).toHaveBeenCalledWith(added.projectRoot, listed);
+    } finally {
+      restore();
+    }
+  });
+
   it("surfaces a refused add instead of leaving the right-click a no-op", async () => {
     const onRefreshProjects = vi.fn();
     const onProjectError = vi.fn();
