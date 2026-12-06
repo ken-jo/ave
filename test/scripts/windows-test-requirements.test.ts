@@ -9,14 +9,13 @@ import { planWindowsTests, windowsTestDurations, WINDOWS_TEST_TIMES } from "../.
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { defaultWindowsSuites, WINDOWS_TEST_SHARDS, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
 import type { CiSuitePlan } from "../../scripts/verify-ci-shard-count.mjs";
+import { affectedPlan as traced, readRepoText, TRACED_REASON as TRACED } from "./fixtures/ci-suite-plan.js";
 
 const root = resolve(import.meta.dirname, "../..");
 const collected = collectedVitestFiles(root);
 const defaultSuites = defaultWindowsSuites(collected);
 const required = windowsRequiredSuites(root, defaultSuites);
 const times = JSON.parse(readFileSync(resolve(root, WINDOWS_TEST_TIMES), "utf8"));
-const TRACED = "1 changed module(s) reach 1 test file(s); 0 changed test file(s); 0 test file(s) name a changed path; 0 lock suite file(s); 0 must-run file(s)";
-const traced = (tests: string[], reason = `pull request into main; ${TRACED}`): CiSuitePlan => ({ mode: "affected", reason, tests });
 const PORTABLE = "src/ui/renderer/components/__tests__/ToolbarStatusPill.test.tsx";
 const PORTABLE_TOO = "src/ui/renderer/components/__tests__/MarqueeText.test.tsx";
 const tmp = mkdtempSync(join(process.env.AVE_TEST_TMP_ROOT ?? tmpdir(), "windows-requirements-"));
@@ -100,7 +99,7 @@ describe("Windows pull request selection", () => {
 
   describe("through the suite planner's own impact decision", () => {
     const mustRun = JSON.parse(readFileSync(resolve(root, MUST_RUN_TESTS_PATH), "utf8"));
-    const readText = (path: string) => { try { return readFileSync(resolve(root, path), "utf8"); } catch { return null; } };
+    const readText = readRepoText(root);
     const plan = (paths: string[]) => {
       const selected = selectCiTests({
         changes: paths.map(path => ({ oldMode: "100644", newMode: "100644", status: "M", path })),

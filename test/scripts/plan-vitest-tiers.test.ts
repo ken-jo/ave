@@ -8,14 +8,14 @@ import { changedPathsFor, planVitestTiers, vitestTierOutputs } from "../../scrip
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { CENSUS_TIER_TESTS, NATIVE_TIER_TESTS, selectedVitestTiers, vitestTierEnabled } from "../../scripts/lib/vitest-tiers.mjs";
+import { affectedPlan, readRepoText, TRACED_REASON as TRACED } from "./fixtures/ci-suite-plan.js";
 
 const root = resolve(import.meta.dirname, "../..");
 // A GitHub expression as the workflow spells it.
 const gh = (body: string) => `\${{ ${body} }}`;
-const TRACED = "1 changed module(s) reach 1 test file(s); 0 changed test file(s); 0 test file(s) name a changed path; 0 lock suite file(s); 1 must-run file(s)";
 const UNRELATED_TEST = "src/ui/renderer/hooks/__tests__/use-send-message-resource.test.tsx";
 const PR_INTO_INTEGRATION = "pull request into integration/permissions; integration base: traced selection, strict fallback at the main boundary; ";
-const affected = (tests: string[] = [UNRELATED_TEST], reason = `pull request into main; ${TRACED}`) => ({ mode: "affected", reason, tests });
+const affected = (tests: string[] = [UNRELATED_TEST], reason?: string) => affectedPlan(tests, reason);
 const full = { mode: "full", reason: "test", tests: [] };
 const pr = (changedPaths: string[] | null, plan: unknown = affected()) => planVitestTiers({ eventName: "pull_request", ref: "refs/pull/1/merge", plan, changedPaths });
 
@@ -150,7 +150,7 @@ describe("Vitest tier selection", () => {
 describe("Vitest tiers for real CI suite plans", () => {
   const tracked = collectedVitestFiles(root);
   const mustRun = JSON.parse(readFileSync(resolve(root, MUST_RUN_TESTS_PATH), "utf8"));
-  const readText = (path: string) => { try { return readFileSync(resolve(root, path), "utf8"); } catch { return null; } };
+  const readText = readRepoText(root);
   const plan = (paths: string[], baseRef: string, discoverRelated: (files: string[]) => { source: string; tests: string[] }[] | null) => selectCiTests({
     changes: paths.map(path => ({ oldMode: "100644", newMode: "100644", status: "M", path })),
     trackedTests: tracked, mustRunTests: expandMustRunTests(mustRun, tracked, paths), readText, discoverRelated, baseRef,
