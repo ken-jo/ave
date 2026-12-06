@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { SCHEMES, requireScheme } from "../schemes/index.js";
-import { applyAppearance, contrastRatio, resolveTheme, resolveAppearanceScheme } from "../resolve-theme.js";
+import { applyAppearance, CHART_MIN_DISTANCE, contrastRatio, oklabDistance, resolveTheme, resolveAppearanceScheme } from "../resolve-theme.js";
 import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
 import { schemeToHostTokens } from "../host-theme-tokens.js";
 import { DARK_SCHEME_IDS, LIGHT_SCHEME_IDS, DEFAULT_APPEARANCE, DEFAULT_GLASS_TINT } from "../../../../shared/appearance-settings.js";
@@ -234,6 +234,15 @@ describe("curated color schemes", () => {
       }
       for (const [line, ground] of DECORATIVE_PAIRS) {
         expect(contrastRatio(rgbHex(all[line]), rgbHex(all[ground])), `${line} apart from ${ground}`).toBeGreaterThanOrEqual(1.1);
+      }
+    });
+    it(`${scheme.id} keeps every pair of chart marks apart`, () => {
+      const { tokens } = resolveTheme(scheme);
+      const marks = (["chart-1", "chart-2", "chart-3", "chart-4", "chart-5"] as const).map((name) => [name, rgbHex(tokens[name])] as const);
+      for (const [i, [a, colorA]] of marks.entries()) {
+        for (const [b, colorB] of marks.slice(i + 1)) {
+          expect(oklabDistance(colorA, colorB), `${a} vs ${b}`).toBeGreaterThanOrEqual(CHART_MIN_DISTANCE);
+        }
       }
     });
     it(`${scheme.id} keeps button labels at their floor on hover`, () => {

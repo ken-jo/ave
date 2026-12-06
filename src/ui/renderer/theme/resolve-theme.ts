@@ -51,6 +51,42 @@ function readableColor(color: string, surfaces: readonly string[], minimum: numb
   return result;
 }
 
+/**
+ * Chart marks must also be told apart from each other, not only from the surface: no two of chart-1..5 closer than
+ * this OKLab distance. 0.08 is about four just-noticeable steps and sits just under the closest pair any untouched
+ * palette had (0.082), so solving for contrast may not pull two marks closer than the palettes themselves ever were.
+ */
+export const CHART_MIN_DISTANCE = 0.08;
+
+/** OKLab distance between two concrete colours. */
+export function oklabDistance(a: string, b: string): number {
+  const lab = (hex: string) => {
+    const { l, c, h } = hexToOklch(hex);
+    return [l, c * Math.cos(h * Math.PI / 180), c * Math.sin(h * Math.PI / 180)] as const;
+  };
+  const [p, q] = [lab(a), lab(b)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/**
+ * Each chart hue is made readable (3:1 on every surface) and, if that lands it too close to an earlier mark, moved
+ * further from the surface (more contrast, same hue) until it is distinct; a scheme where that cannot work throws.
+ */
+function chartColors(hues: readonly string[], surfaces: readonly string[], towardLight: boolean, label: string): string[] {
+  const placed: string[] = [];
+  for (const [index, hue] of hues.entries()) {
+    let color = readableColor(hue, surfaces, 3, towardLight, `${label}/chart-${index + 1}`);
+    const source = hexToOklch(color);
+    for (let l = source.l; placed.some((other) => oklabDistance(color, other) < CHART_MIN_DISTANCE); ) {
+      l += towardLight ? 0.005 : -0.005;
+      if (l < 0 || l > 1) throw new Error(`Chart marks cannot be told apart: ${label}/chart-${index + 1}`);
+      color = oklchToHex({ ...source, l });
+    }
+    placed.push(color);
+  }
+  return placed;
+}
+
 /** Every terminal role a scheme must supply; the derivation reads each one, so none may be missing or invented. */
 const TERMINAL_ROLES = [
   "background", "foreground", "cursor", "selectionBackground",
@@ -141,8 +177,8 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "kbd-bg": mix(0.065), "kbd-border": border, "code-fg": foreground, "code-border": border,
     // Chart marks are non-text graphics (3:1 on every surface); action colours label text and badges (4.5:1). Both keep
     // their palette hue and move only in lightness, like the status colours.
-    ...Object.fromEntries(([["chart-1", palette.blue], ["chart-2", palette.green], ["chart-3", palette.magenta], ["chart-4", palette.yellow],
-      ["chart-5", palette.red]] as const).map(([key, hue]) => [key, readableColor(hue, surfaces, 3, dark, `${scheme.id}/${key}`)])),
+    ...Object.fromEntries(chartColors([palette.blue, palette.green, palette.magenta, palette.yellow, palette.red], surfaces, dark, scheme.id)
+      .map((color, index) => [`chart-${index + 1}`, color])),
     ...Object.fromEntries(([["action-view", palette.magenta], ["action-branch", palette.yellow], ["action-compact", palette.blue]] as const)
       .map(([key, hue]) => [key, readableColor(hue, surfaces, 4.5, dark, `${scheme.id}/${key}`)])),
     "border-subtle": mix(0.10), "border-strong": strong,
