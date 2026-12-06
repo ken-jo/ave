@@ -227,8 +227,11 @@ jobs:
           AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
       # Traced and test-only pull requests plan the Windows-required suites
-      # plus the plan's affected suites; every other plan runs every default
-      # suite. Test-only shards then run only the changed suites.
+      # (Windows-named, or gated to Windows directly or through test support)
+      # plus the plan's affected and must-run suites, and the plan refuses to
+      # leave out a suite with a Windows-only test. Main, scheduled and every
+      # other run plan every default suite. Test-only shards then run only the
+      # changed suites.
       - name: Plan Windows regressions
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
@@ -1148,9 +1151,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/python-archives
           key: ${{ steps.python-archive.outputs.key }}
-      # Every collected Vitest suite outside the native tier runs on Windows,
-      # except on a traced pull request: the Windows-required suites plus the
-      # plan's affected suites. A test-only pull request still runs only its
+      # Every collected Vitest suite outside the native tier runs on Windows
+      # on main and scheduled runs. A traced pull request runs the
+      # Windows-required suites (Windows-named or Windows-gated) plus the
+      # plan's affected and must-run suites; the rest run on Linux.
+      # A test-only pull request still runs only its
       # changed suites. The build job's plan assigns each selected suite to
       # exactly one shard; the runner re-derives the selection from this
       # checkout and refuses a plan that differs.

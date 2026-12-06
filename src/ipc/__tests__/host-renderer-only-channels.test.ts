@@ -190,7 +190,6 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
     action: "delete", scopeId: "a".repeat(64), lessonId: "11111111-1111-4111-8111-111111111111", digest: "b".repeat(64),
   }]],
   ["chat", CHANNELS.memoryMap.get, [{ invalid: true }]],
-  ...(process.platform === 'win32' ? [WINDOWS_BUILD_VIEW] : []),
   ["chat", CHANNELS.memoryMap.build, [{ invalid: true }]],
   ["chat", CHANNELS.memoryMap.cancel, [{ invalid: true }]],
   ["chat", CHANNELS.memoryMap.facets, [{ invalid: true }]],
@@ -397,27 +396,30 @@ describe("host-renderer-only IPC channels", () => {
       expect(guardRowsFor(channel)).toHaveLength(2);
     },
   );
-  it.each(HOST_ONLY_CHANNELS)("%s %s refuses an isolated app-resource frame", async (_domain, channel, args) => {
-    await invoke(channel, isolatedAppFrameEvent(), args);
-    expect(guardRowsFor(channel).length).toBeGreaterThan(0);
-    if (channel === CHANNELS.workspace.searchFiles) {
-      expect(searchWorkspaceFiles).not.toHaveBeenCalled();
-    }
-  });
+  // The memory-map build view exists only on Windows.
+  for (const [test, table] of [[it, HOST_ONLY_CHANNELS], [it.runIf(process.platform === "win32"), [WINDOWS_BUILD_VIEW]]] as const) {
+    test.each(table)("%s %s refuses an isolated app-resource frame", async (_domain, channel, args) => {
+      await invoke(channel, isolatedAppFrameEvent(), args);
+      expect(guardRowsFor(channel).length).toBeGreaterThan(0);
+      if (channel === CHANNELS.workspace.searchFiles) {
+        expect(searchWorkspaceFiles).not.toHaveBeenCalled();
+      }
+    });
 
-  it.each(HOST_ONLY_CHANNELS)("%s %s does not refuse the host renderer", async (domain, channel, args) => {
-    // Preview and the default-app open admit only a registered app window's main frame.
-    const event = domain === "preview" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
-      || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
-      ? registeredHostEvent() : hostFrameEvent();
-    if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });
-    await invoke(channel, event, args);
-    expect(guardRowsFor(channel)).toEqual([]);
-    if (channel === CHANNELS.workspace.searchFiles) {
-      expect(searchWorkspaceFiles).toHaveBeenCalledTimes(1);
-      expect(searchWorkspaceFiles).toHaveBeenCalledWith(expect.objectContaining({ query: "src" }));
-    }
-  });
+    test.each(table)("%s %s does not refuse the host renderer", async (domain, channel, args) => {
+      // Preview and the default-app open admit only a registered app window's main frame.
+      const event = domain === "preview" || channel === CHANNELS.workspace.openPath || channel === CHANNELS.workspace.openInEditor
+        || channel === CHANNELS.workspace.readForEdit || channel === CHANNELS.workspace.saveEdit
+        ? registeredHostEvent() : hostFrameEvent();
+      if (channel === CHANNELS.preview.documentOpenAck) Object.assign(event.sender, { mainFrame: event.senderFrame });
+      await invoke(channel, event, args);
+      expect(guardRowsFor(channel)).toEqual([]);
+      if (channel === CHANNELS.workspace.searchFiles) {
+        expect(searchWorkspaceFiles).toHaveBeenCalledTimes(1);
+        expect(searchWorkspaceFiles).toHaveBeenCalledWith(expect.objectContaining({ query: "src" }));
+      }
+    });
+  }
 });
 
 describe("side-chat child transcript sender refusal", () => {
