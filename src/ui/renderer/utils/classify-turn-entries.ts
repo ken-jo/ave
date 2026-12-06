@@ -1,5 +1,5 @@
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
-import { CONVERSATION_TITLE_MAX_CHARS, truncateCodePoints } from "../../../shared/conversation-title.js";
+import { CONVERSATION_TITLE_MAX_CHARS, ownWords, truncateCodePoints } from "../../../shared/conversation-title.js";
 
 /** True for entries that start a turn: user messages and imported overlay prompts. */
 export function isTurnStartEntry(entry: ChatEntry | undefined): boolean {
@@ -24,7 +24,7 @@ export function approvalTriggerMessage(entries: readonly ChatEntry[], requestCre
     if (injected && entry.createdAt !== undefined && entry.createdAt > requestCreatedAt) continue;
     if (entry.resumesInterruptedTurn === true) continue;
     if (entry.injectHint === "sub-agent") return undefined;
-    const text = entry.text.replace(/\s+/g, " ").trim();
+    const text = ownWords(entry.text).replace(/\s+/g, " ").trim();
     return text ? truncateCodePoints(text, CONVERSATION_TITLE_MAX_CHARS) : undefined;
   }
   return undefined;

@@ -73,6 +73,13 @@ describe("resolveConversationTitle", () => {
     }, t)).toBe('<plugin-prompt source="not a source"> keep me');
   });
 
+  it("names a message with pasted text by the typed words, and by the pasted words alone when nothing was typed", () => {
+    const block = "----- Pasted text #1 (2 lines) -----\n회의 메모 1\n회의 메모 2\n----- end Pasted text #1 -----";
+    const titleOf = (content: string) => resolveConversationTitle({ sessionId: "conversation-1", messages: [{ role: "user", content }] }, t);
+    expect(titleOf(`\n\n${block}\n\n 이 메모를 요약해줘`)).toBe("이 메모를 요약해줘");
+    expect(titleOf(block)).toBe("회의 메모 1 회의 메모 2");
+  });
+
   it("keeps an explicit title and names the reserved conversation from the current catalog", () => {
     expect(resolveConversationTitle({ sessionId: "conversation-1", title: "긴 대화 이름".repeat(20) }, t))
       .toBe("긴 대화 이름".repeat(20));

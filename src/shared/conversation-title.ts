@@ -19,13 +19,28 @@ export function resolveConversationTitle(
       const metadata = meta as Record<string, unknown>;
       if (metadata.resumesInterruptedTurn === true || metadata.hostInjectionId !== undefined || metadata.subAgentReport !== undefined) continue;
     }
-    lastContent = unwrapStagedText(content, translate).replace(/\s+/g, " ").trim();
+    lastContent = ownWords(unwrapStagedText(content, translate)).replace(/\s+/g, " ").trim();
     if (role === "user") lastUser = lastContent;
   }
   const transcriptTitle = truncateCodePoints(lastUser || lastContent, CONVERSATION_TITLE_MAX_CHARS);
   return sessionDisplayTitle(session.sessionId,
     session.title || transcriptTitle || session.routineTitle
       || translate("be_memoryManager.sessionTitleShort", { id: session.sessionId.slice(0, 8) }), translate);
+}
+
+const PASTED_BLOCK_RE = /^----- Pasted text #(\d+) \(\d+ lines\) -----\n([\s\S]*?)\n----- end Pasted text #\1 -----$/gm;
+
+// The composer's chip for the same paste, as the chat row shows it.
+const PASTED_CHIP_RE = /\[Pasted text #\d+(?:\s+\+\d+\s+lines)?\]/g;
+
+/** A title names what the person typed; pasted text counts only when there is nothing else, and never its markers. */
+export function ownWords(text: string): string {
+  const pasted: string[] = [];
+  const typed = text.replace(PASTED_BLOCK_RE, (_block: string, _n: string, body: string) => {
+    pasted.push(body);
+    return " ";
+  }).replace(PASTED_CHIP_RE, " ");
+  return typed.trim() ? typed : pasted.join(" ");
 }
 
 /** A staged envelope reads as its title (or, for `body`, its text) and an empty one as its kind's label, never as its provenance tag; other text is returned as is. */
