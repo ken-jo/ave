@@ -33,7 +33,7 @@ Install plugins from a marketplace, or link the folder that contains the local b
 
 Success: the log shows `boot: ready (N tools, N plugins, N mcp)` and the window opens.
 
-With the OS sandbox on, agent shell commands run in Microsoft Execution Containers when the launcher is present. Installers include it; a source checkout stages it once with `node scripts/fetch-mxc.mjs --target win32-x64` (or `--target win32-arm64`). Without it, Settings → Permissions reports `binary-missing` and shells use the approved host route. See the architecture document, "Windows agent shells in Microsoft Execution Containers".
+See Settings → Permissions for isolation status.
 
 ## 3. What the Windows launcher sets
 
@@ -107,8 +107,7 @@ bun install
 ### Uninstall and remove local data
 
 Remove Ave from Settings → Apps → Installed apps. Uninstall removes the app,
-shortcuts, protocol registration and notification artifacts. See the [legacy
-Windows sandbox cleanup note](#5-windows-specific-features) for earlier installs.
+shortcuts, protocol registration and notification artifacts.
 It always keeps your chats, settings, memories, credentials and plugin data,
 without a data-deletion question. Silent uninstall and updates also keep data;
 `/KEEP_APP_DATA` remains accepted for compatibility and has no additional effect.
@@ -157,8 +156,7 @@ After rebuilding, choose **Reload local content**. Review changed executable byt
 ## 5. Windows-specific features
 
 - **Background shell commands** run under a Windows job object launched by `resources/windows-job/<arch>/ave-job.exe` (`src/main/windows-job-launcher.ts`). The executable is git-ignored, not checked in. Build it with `bun run build:windows-job`, which needs the C++ build tools. Without it, a background shell command fails with "Windows job launcher is missing". Foreground commands are unaffected.
-- **OS tool sandbox** is configured in Settings → Permissions. On supported PCs, Ave runs each confined shell command in a Microsoft Execution Container (MXC). Extension confinement is separately enabled and requires a verified build record. See [Sandbox isolation](../research/sandbox-isolation.md).
-- **Upgrading from older versions.** The current installer creates no sandbox account. Upgrading or uninstalling the current release leaves any legacy account, group, Windows Filtering Platform entries, registry entries and state directories from earlier installs in place. Legacy access-control entries on paths outside the removed application payload also stay in place. Application files and their access-control entries follow normal removal. To remove that state, run the separate legacy Windows sandbox cleanup script supplied outside Ave.
+- **Windows installer.** Some older installers, including 0.15.0, attempted to create a sandbox account. Installers after 0.15.0 create none.
 
 ## 6. Path-sensitive validation
 

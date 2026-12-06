@@ -81,12 +81,10 @@ export function Home({ locale }: { locale: Locale }) {
               <span>{c.close.hello}</span>
               {c.close.after}
             </h2>
-            <p>{c.close.body}</p>
             <a className="btn btn-lg btn-light" href={download.href}>
               <DownloadGlyph />
               {c.close.cta}
             </a>
-            <p className="closing-note">{c.close.note}</p>
           </div>
         </section>
       </main>
