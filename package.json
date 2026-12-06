@@ -124,14 +124,14 @@
     "@ai-sdk/azure": "^4.0.136",
     "@ai-sdk/google": "^4.0.130",
     "@ai-sdk/google-vertex": "^5.0.152",
-    "@ai-sdk/openai": "^4.0.128",
+    "@ai-sdk/openai": "4.0.123",
     "@ai-sdk/openai-compatible": "~3.0.98",
     "@ai-sdk/otel": "^1.0.188",
     "@ave/shell-parser-runtime": "file:resources/shell-parser",
     "@cosmos.gl/graph": "3.6.1",
     "@huggingface/tokenizers": "0.2.0",
     "@microsoft/mxc-sdk": "1.1.0",
-    "koffi": "3.4.0",
+    "koffi": "3.3.8",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -638,7 +638,7 @@
   "patchedDependencies": {
     "app-builder-lib@26.18.0": "patches/app-builder-lib@26.18.0.patch",
     "electron-updater@6.8.11": "patches/electron-updater@6.8.11.patch",
-    "electron@45.5.0": "patches/electron@45.5.0.patch",
+    "electron@45.6.0": "patches/electron@45.6.0.patch",
     "node-pty@1.1.0": "patches/node-pty@1.1.0.patch"
   }
 }

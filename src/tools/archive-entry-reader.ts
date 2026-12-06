@@ -62,7 +62,6 @@ function hasZeroSizeField(block: Buffer): boolean {
 function readPax(bytes: Buffer, previous: Pax | undefined, global: boolean): Pax {
   // Validate PAX byte-length boundaries before the decoder discards unknown fields.
   decodeMetadata(bytes);
-  let size = previous?.size;
   let nlink = previous?.nlink;
   let offset = 0;
   while (offset < bytes.length) {
@@ -85,15 +84,15 @@ function readPax(bytes: Buffer, previous: Pax | undefined, global: boolean): Pax
     if (/^GNU\.sparse(?:\.|$)/.test(key) || /^SCHILY\.(?:realsize|holes|sparse(?:\..*)?)$/.test(key) || key === "SUN.holesdata" || (key === "SCHILY.filetype" && value.toString("utf8") === "sparse")) {
       throw new FileTransferError("unsupported-entry", "Sparse archive entries are not supported");
     }
-    // Keep framing and link checks independent of the decoder's numeric syntax.
-    if (key === "size") {
-      const declared = Number(value.toString("utf8"));
-      if (declared >= 0) size = declared;
-    }
+    // Keep link checks independent of the decoder's normalization.
     if (key === "nlink" || key === "SCHILY.nlink") nlink = Number(value.toString("utf8"));
     offset = end;
   }
-  return Object.assign(Pax.parseBytes(bytes, previous, global), { size, nlink });
+  try {
+    return Object.assign(Pax.parseBytes(bytes, previous, global), { nlink });
+  } catch (error) {
+    throw invalid("Archive extended metadata is malformed", error);
+  }
 }
 
 function relativeMemberPath(raw: string, directory: boolean, limits: Readonly<FileTransferLimits>): string {

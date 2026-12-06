@@ -16,7 +16,7 @@
   },
   {
     "packageName": "@cosmos.gl/graph",
-    "version": "3.6.0",
+    "version": "3.6.1",
     "source": "LICENCE",
     "noticeFile": "cosmos.gl-graph-LICENCE",
     "sha256": "1ba46fcac7658d70105e8e10f3401515b792385744e12dae089ace3d450c9513"
