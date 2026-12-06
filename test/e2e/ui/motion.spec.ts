@@ -10,6 +10,7 @@ import {
   buildE2eBaseSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron,
   type SeededElectronContext,
 } from "./seeded-electron.js";
+import { anyByTestId } from "./live-locator.js";
 
 const SESSION_ID = "e2000000-bb11-4cc2-8dd3-eeeeeeeeeeee";
 /** `--motion-slow` plus four stagger steps: every non-loop animation ends within this of its trigger (Motion R8). */
@@ -191,6 +192,23 @@ test.describe("motion foundations", () => {
     expect(started.filter((name) => name === "ave-enter-rise")).toEqual([]);
     expect(await page.locator(".ave-anim-message-in").count()).toBe(0);
     await expectSettles(page);
+  });
+
+  test("a leaving node never matches a test-id locator, from the page, a locator or a frame", async () => {
+    const page = await launch();
+    await page.evaluate(() => {
+      const root = document.createElement("div");
+      root.dataset.testid = "hygiene-root";
+      root.innerHTML = '<div data-testid="hygiene-probe">live</div>'
+        + '<div data-motion-exiting=""><div data-testid="hygiene-probe">leaving inside</div></div>'
+        + '<div data-testid="hygiene-probe" data-motion-exiting="">leaving</div>';
+      document.body.append(root);
+    });
+    await expect(page.getByTestId("hygiene-probe")).toHaveText("live");
+    await expect(page.getByTestId("hygiene-root").getByTestId("hygiene-probe")).toHaveText("live");
+    await expect(page.mainFrame().getByTestId("hygiene-probe")).toHaveCount(1);
+    // A spec that means to look at the leaving node says so.
+    await expect(anyByTestId(page, "hygiene-probe")).toHaveCount(3);
   });
 
   test("popover, dialog, dock and press animate, finish in budget, and reduced motion keeps the layout", async () => {

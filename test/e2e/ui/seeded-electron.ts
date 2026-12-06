@@ -19,6 +19,7 @@ import { launchBaseEnv, windowsProfileEnv } from "./windows-e2e-profile.js";
 export { withNativeFocusDiagnostics } from "./native-focus.js";
 import { resolveE2eExecutable } from "./background-electron.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
+import { excludeExitingTestIds } from "./live-locator.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const electronProcesses = new WeakMap<ElectronApplication, ReturnType<ElectronApplication["process"]>>();
@@ -94,6 +95,9 @@ export async function launchElectron(options: Parameters<typeof electron.launch>
     args: [...E2E_CHROMIUM_SWITCHES, ...runtimeArgs, ...(options?.args ?? [])],
     env: { ...baseEnv, ...E2E_RUNTIME_ENV },
   });
+  // Locator hygiene by default: a leaving node never matches `getByTestId` (docs/DESIGN.md, Motion).
+  app.on("window", excludeExitingTestIds);
+  for (const window of app.windows()) excludeExitingTestIds(window);
   // The automation object releases its native implementation on close; retain the process before a spec closes or restarts it.
   const child = app.process();
   electronProcesses.set(app, child);
