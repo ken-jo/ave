@@ -1230,7 +1230,7 @@ export function CheckpointDivider({
  * The enter ids the transcript's cards ask for (`entry:<index>`, a tool group's `tool:<groupId>`, a standalone review's
  * `review:<toolUseId>`), for every entry whether or not its card is mounted.
  */
-export function transcriptEnterIds(entries: readonly ChatEntry[]): string[] {
+function transcriptEnterIds(entries: readonly ChatEntry[]): string[] {
   return entries.flatMap((entry, index) => {
     const ids = [`entry:${index}`];
     if (entry.kind === "tool_group") ids.push(`tool:${entry.groupId}`);
