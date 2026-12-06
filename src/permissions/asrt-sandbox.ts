@@ -24,7 +24,7 @@ import { getConfiguredHostResources } from "../main/host-resources.js";
 import { type AveHomeBoundarySnapshot, currentAveHomeBoundarySnapshot, inAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { EOL, homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
-import { foldPath } from "../shared/windows-path-containment.js";
+import { foldPath, isWindowsPathAtOrUnder } from "../shared/windows-path-containment.js";
 import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { isHomeAnchor, policyHomeAnchors } from "../shared/policy-home.js";
 import { aveHome, assertAveHomePrivacyForConfinement, getAveHomePrivacyFailure, isAveHomePrivacyApprovable, AVE_HOME_BOUNDARY_UNVERIFIED_ERROR_CODE } from "../shared/ave-home.js";
@@ -2350,8 +2350,7 @@ export function insideOwnWindowsSandboxHome(path: string, sandboxHome: string | 
   if (sandboxHome === undefined || !liveSandboxProcessHomes.has(sandboxHome)) return false;
   const home = win32.resolve(sandboxHome).toLowerCase();
   if (!appOwnedSandboxPrivateRoots().some(root => win32.dirname(home) === win32.join(root, "homes").toLowerCase())) return false;
-  const resolved = win32.resolve(path).toLowerCase();
-  return resolved === home || resolved.startsWith(home + win32.sep);
+  return isWindowsPathAtOrUnder(win32.resolve(path), home);
 }
 
 export { assertWindowsGrantBoundaries as _assertWindowsGrantBoundariesForTest };
