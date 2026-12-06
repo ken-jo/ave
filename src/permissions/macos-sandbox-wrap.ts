@@ -14,6 +14,7 @@ function assertMacSandboxWrapperSize(argv: readonly string[]): void {
 }
 
 const GIT_MARKER_FILTER = '(regex #"/\\.[gG][iI][tT]$")';
+// Not an Ave remnant: the external sandbox-runtime package still creates `srt-sock-*`, so the name stays denied.
 // The sandbox runtime's `srt-sock-*` directory holds the backend sockets of every egress proxy of a host process, under the host temp
 // directory (ensurePrivateSocketDir in its sandbox manager), which is a shell write root. Linux masks the directory in every wrap;
 // Seatbelt has no mask, so the name is write-denied wherever it appears. Create and unlink are named beside the wildcard here and
