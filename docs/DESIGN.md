@@ -67,7 +67,8 @@
 - Color:
   - Components consume semantic tokens (`bg-card`, `text-foreground`, `border-border`, `text-primary`, etc.).
   - Theme bundles map semantic tokens to palettes. Components do not consume primitive palette values directly.
-  - The new `executive-graphite` bundle is the reference restrained dark theme: warm graphite chrome, teal work accent, amber branch/caution accent, and limited secondary emphasis.
+  - Themes are colour schemes (`src/ui/renderer/theme/schemes/catalog.ts`, six per shell, chosen in Settings › Appearance). A scheme supplies only a terminal palette; `src/ui/renderer/theme/resolve-theme.ts` derives every semantic token from it — surfaces, status, diff and file-change colours — and enforces their contrast, so no scheme sets a component colour directly.
+  - Colour literals are not allowed in renderer source or in stylesheets under `src/`; `scripts/check-color-tokens.mjs` fails `bun run build` on them, with a short, reasoned allow-list (mask stops, the shell hairline ink).
 - Typography:
   - Use system UI text for renderer surfaces and monospace only for code, paths, commands, counters, and technical metadata.
   - Type scale: one name per step. Every step is rem-based, so it follows the user's appearance
@@ -533,7 +534,7 @@ Plugin UIs own their components and styles. The host provides standard MCP Apps 
 - Implemented direction:
   - Add product-wide motion tokens in `src/styles.css`.
   - Add surface/elevation tokens and utilities in `src/styles.css`.
-  - Add `executive-graphite` as a reference-quality restrained theme bundle.
+  - Derive every semantic colour per scheme in `theme/resolve-theme.ts` from the scheme catalog, with contrast enforced when a scheme resolves.
   - Update `docs/development/theme-system.md` so future work follows the new token contract.
 - Not needed now:
   - Replacing the theme bundle model.

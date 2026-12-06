@@ -118,6 +118,20 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     "action-view": palette.magenta, "action-branch": palette.yellow, "action-compact": palette.blue,
     "border-subtle": mix(0.10), "border-strong": strong,
   };
+  // File-change marks (created/deleted/modified files, session files, file references and the selected row) wash their
+  // palette hue over the surface for the badge, and keep the hue as text readable on that wash and on every surface.
+  const washOver = (color: string, amount: number) => `#${[1, 3, 5].map((offset) => Math.round(
+    Number.parseInt(color.slice(offset, offset + 2), 16) * amount
+    + Number.parseInt(surfaceHex.surface.slice(offset, offset + 2), 16) * (1 - amount),
+  ).toString(16).padStart(2, "0")).join("")}`;
+  for (const [kind, hue] of [["add", palette.green], ["delete", palette.red], ["modify", palette.yellow],
+    ["session", palette.magenta], ["reference", palette.blue]] as const) {
+    const wash = washOver(hue, 0.15);
+    colors[`file-${kind}-bg`] = wash;
+    colors[`file-${kind}-fg`] = readableColor(hue, [wash, ...surfaces], 4.5, dark, `${scheme.id}/file-${kind}`);
+  }
+  colors["file-selection-bg"] = washOver(palette.blue, 0.16);
+  if (contrastRatio(foreground, colors["file-selection-bg"]) < 4.5) throw new Error(`Unreadable selected file row: ${scheme.id}`);
   for (const state of ["success", "destructive"]) {
     for (const surface of surfaces) {
       const washed = "#" + [1, 3, 5].map((offset) => Math.round(

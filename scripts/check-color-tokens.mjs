@@ -1,11 +1,19 @@
 #!/usr/bin/env node
 // Require theme tokens for renderer colors and named opacity tokens for their alpha; only existing allow-listed
-// literals are exempt.
+// literals are exempt. Stylesheets under src are scanned too: a hex in CSS bypasses the scheme just as one in TSX does.
 import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { walkSourceFiles } from "./lib/source-walk.mjs";
 
-const SRC_DIR = join(process.cwd(), "src", "ui");
+// `--root <checkout>` scans another tree (the gate tests use fixtures); the default is the working directory.
+const rootFlag = process.argv.indexOf("--root");
+const ROOT = rootFlag === -1 ? process.cwd() : process.argv[rootFlag + 1];
+if (ROOT === undefined || ROOT.startsWith("--")) {
+  console.error("[color-token-check] FAIL — `--root` needs a directory, e.g. `--root /path/to/checkout`.");
+  process.exit(1);
+}
+const SRC_DIR = join(ROOT, "src", "ui");
+const CSS_DIR = join(ROOT, "src");
 
 const PATTERNS = [
   ["hsl-literal", /hsl\(\s*[0-9]/g],
@@ -13,6 +21,23 @@ const PATTERNS = [
   ["hex-literal", /['"]#[0-9a-fA-F]{3,8}['"]/g],
   ["tailwind-palette", /\b(?:from|via|to)-(?:sky|emerald|amber|violet|rose|red|blue|green|purple|orange|pink|indigo)-[0-9]{2,3}\b/g],
 ];
+
+// CSS colour literals: hex, and rgb()/hsl() with literal channels. Theme colours are `hsl(var(--token))`.
+const CSS_PATTERNS = [
+  ["css-hex-literal", /(?<![\w&-])#[0-9a-fA-F]{3,8}\b/g],
+  ["css-rgb-literal", /\brgba?\(\s*[0-9]/g],
+  ["css-hsl-literal", /\bhsla?\(\s*[0-9]/g],
+];
+
+// CSS lines whose literal is not a theme colour, by trimmed text. Keep this list shrink-only and give each a reason.
+const CSS_ALLOWED_LINES = new Map([
+  // Mask stops: a mask reads only alpha, so opaque black means "fully shown", not a colour on screen.
+  ["#000 0.875rem,", "mask stop"],
+  ["#000 calc(100% - 0.875rem),", "mask stop"],
+  // The card hairline is deliberately a fixed ink alpha per shell so it weighs the same over any scheme and over glass.
+  ["--hairline: rgb(9 9 11 / 0.07);", "shell hairline ink"],
+  ["--hairline: rgb(255 255 255 / 0.09);", "shell hairline ink"],
+]);
 
 // Keep this migration allow-list shrink-only.
 // Contract examples and fixed brand gradients are theme-independent exceptions.
@@ -58,7 +83,7 @@ function scan(dir) {
     extensions: [".ts", ".tsx"],
   });
   for (const p of files) {
-    const rel = toPosix(relative(process.cwd(), p));
+    const rel = toPosix(relative(ROOT, p));
     const checkColors = !GRANDFATHERED_FILES.has(rel) && !COLOR_SOURCE_FILES.has(rel);
     const lines = readFileSync(p, "utf8").split("\n");
     lines.forEach((line, i) => {
@@ -74,11 +99,41 @@ function scan(dir) {
   }
 }
 
+/** Blank comments in place so line numbers still match the file. */
+function stripCssComments(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+}
+
+function scanCss(dir) {
+  const files = walkSourceFiles(dir, {
+    skipDirs: new Set(["__tests__", "node_modules"]),
+    extensions: [".css"],
+  });
+  if (files.length === 0) throw new Error(`no stylesheets under ${toPosix(relative(ROOT, dir)) || "."}`);
+  for (const p of files) {
+    const rel = toPosix(relative(ROOT, p));
+    stripCssComments(readFileSync(p, "utf8")).split("\n").forEach((line, i) => {
+      if (CSS_ALLOWED_LINES.has(line.trim())) return;
+      for (const [label, re] of CSS_PATTERNS) {
+        for (const m of line.matchAll(re)) colorViolations.push(`${rel}:${i + 1}  [${label}] ${m[0]}`);
+      }
+    });
+  }
+}
+
 try {
   scan(SRC_DIR);
 } catch (e) {
   console.warn(`[color-token-check] skipped: ${e.message}`);
   process.exit(0);
+}
+
+// The stylesheet scan fails closed: a missing src means the gate saw nothing, not that the tree is clean.
+try {
+  scanCss(CSS_DIR);
+} catch (e) {
+  console.error(`[color-token-check] FAIL — cannot scan stylesheets: ${e.message}`);
+  process.exit(1);
 }
 
 if (colorViolations.length > 0) {

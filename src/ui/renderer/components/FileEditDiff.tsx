@@ -257,10 +257,10 @@ function ReviewHunk({
           aria-label={t("fileEditDiff.reviewReferenceHunk", { number: hunkNumber, path, start: reviewHunk.startLine, end: reviewHunk.endLine })}
           onClick={() => review.onReference?.({ path, startLine: reviewHunk.startLine, endLine: reviewHunk.endLine,
             turnId: review.turnId, hunkId: reviewHunk.id })}
-          className="group block w-full min-w-0 overflow-hidden rounded-lg border border-border bg-background text-left outline-none enabled:hover:border-(--file-reference-fg) focus-visible:border-(--file-reference-fg) focus-visible:ring-2 focus-visible:ring-(--file-reference-fg) disabled:cursor-default">
+          className="group block w-full min-w-0 overflow-hidden rounded-lg border border-border bg-background text-left outline-none enabled:hover:border-file-reference-fg focus-visible:border-file-reference-fg focus-visible:ring-2 focus-visible:ring-file-reference-fg disabled:cursor-default">
           <span className="flex min-w-0 items-center gap-2 bg-muted/(--opacity-muted) px-2.5 py-1.5 font-mono text-dense text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">@@ -{reviewHunk.oldStartLine},{preview.oldCount} +{reviewHunk.newStartLine},{preview.newCount} @@</span>
-            {!disabled && <span className="shrink-0 font-sans font-medium text-(--file-reference-fg) opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+            {!disabled && <span className="shrink-0 font-sans font-medium text-file-reference-fg opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
               {t("fileEditDiff.hunkReferenceCue", { start: reviewHunk.startLine, end: reviewHunk.endLine })}
             </span>}
           </span>

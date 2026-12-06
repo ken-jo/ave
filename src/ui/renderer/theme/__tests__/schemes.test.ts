@@ -96,6 +96,17 @@ describe("curated color schemes", () => {
       expect(Object.keys(theme.terminal)).toHaveLength(20);
       expect(theme.terminal).toEqual(scheme.terminal);
     });
+    it(`${scheme.id} keeps file-change marks readable on their badge and on every surface`, () => {
+      const { tokens, surfaces } = resolveTheme(scheme);
+      for (const kind of ["add", "delete", "modify", "session", "reference"] as const) {
+        const fg = rgbHex(tokens[`file-${kind}-fg`]);
+        expect(contrastRatio(fg, rgbHex(tokens[`file-${kind}-bg`])), `${kind} badge`).toBeGreaterThanOrEqual(4.45);
+        for (const key of ["surface-sunken", "surface", "surface-raised", "surface-overlay"] as const) {
+          expect(contrastRatio(fg, rgbHex(surfaces[key])), `${kind} on ${key}`).toBeGreaterThanOrEqual(4.45);
+        }
+      }
+      expect(contrastRatio(rgbHex(tokens.foreground), rgbHex(tokens["file-selection-bg"])), "selected row").toBeGreaterThanOrEqual(4.45);
+    });
     it(`${scheme.id} enforces status, control, selection, fill and diff contrast on every surface`, () => {
       const { tokens, surfaces } = resolveTheme(scheme);
       const backgrounds = ["background", "card", "popover", "muted", "secondary", "accent", "message-user-bg", "input-bar-bg", "code-bg"]
