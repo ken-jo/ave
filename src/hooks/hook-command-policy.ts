@@ -18,6 +18,7 @@ import type { RunnableHook } from "./script-hook-runner.js";
 import type { ScriptHookInvocationResult, ScriptHookStdin } from "./script-hook-types.js";
 import { DEFAULT_HOOK_TIMEOUT_MS } from "./script-hook-types.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { platformHost } from "../main/platform-host.js";
 
 export type HookCommandAuthorizer = (
   hook: RunnableHook,
@@ -185,8 +186,7 @@ export function createHookCommandAuthorizer(deps: {
       }
     };
     const assertAllowed = (): void => {
-      if (process.platform === "win32") withLocalityDecision(checkCurrent);
-      else checkCurrent();
+      platformHost.withLocality(checkCurrent);
     };
     const refreshAllowed = async (): Promise<void> => {
       if (!await refreshRemoteControllerBoundToSession(remoteControllerAuthority, payload.sessionId)) throw new Error("remote-controller-revoked");

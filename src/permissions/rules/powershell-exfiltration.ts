@@ -39,6 +39,7 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { resolveGuestShellPath, type ShellExecutionFacts } from "../../shared/shell-execution.js";
+import { platformHost } from "../../main/platform-host.js";
 
 class SharedPowerShellContext extends PowerShellAnalysisContext {
   readonly floor = new ShellFloorContext("powershell");
@@ -1549,7 +1550,7 @@ export function _inspectPowerShellForTest(input: ShellCommandInput, cwd?: string
     const result = applyStartupPolicy(inspectParsed(parsed, cwd, { tokens: { count: 0 }, depth: 0 }, work));
     return { ...result, limited: parsed.analysisLimited, visits: context.visits, shellVisits: work.visits, limits: POWERSHELL_ANALYSIS_LIMITS };
   };
-  return process.platform === "win32" ? withLocalityDecision(inspect) : inspect();
+  return platformHost.withLocality(inspect);
 }
 
 // Recursive traversal
