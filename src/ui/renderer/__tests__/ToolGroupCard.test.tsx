@@ -584,8 +584,8 @@ describe("ToolGroupCard", () => {
     const added = container.querySelector('[data-diff-kind="added"]');
     expect(removed?.className).toContain("text-foreground");
     expect(added?.className).toContain("text-foreground");
-    expect(removed?.getAttribute("style")).toContain("--diff-remove");
-    expect(added?.getAttribute("style")).toContain("--diff-add");
+    expect(removed?.getAttribute("style")).toContain("--diff-remove-bg");
+    expect(added?.getAttribute("style")).toContain("--diff-add-bg");
     expect(removed?.className).not.toContain("text-destructive-foreground");
     expect(added?.className).not.toContain("text-success-foreground");
   });

@@ -356,9 +356,9 @@ function DiffLine({
   // themes. Keep body text on the normal foreground pair and reserve the
   // status color for the redundant border state cue.
   const colors = kind === "added"
-    ? { background: "var(--diff-add)", accent: "var(--diff-add-fg)" }
+    ? { background: "var(--diff-add-bg)", accent: "var(--diff-add-fg)" }
     : kind === "removed"
-      ? { background: "var(--diff-remove)", accent: "var(--diff-remove-fg)" }
+      ? { background: "var(--diff-remove-bg)", accent: "var(--diff-remove-fg)" }
       : { background: "transparent", accent: "transparent" };
   const sigil = kind === "added" ? "+" : kind === "removed" ? "−" : " ";
   if (columns) {

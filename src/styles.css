@@ -375,11 +375,12 @@
   .ave-marquee-viewport:hover .ave-marquee-track,
   .ave-marquee-viewport:focus-within .ave-marquee-track { animation-play-state: paused; }
 
-  /* Height expand/collapse: works by toggling `data-expanded`. Consumer sets
-     `max-height: var(--expand-max-h, 1200px)` upper bound; animation
+  /* Height expand/collapse: works by toggling `data-expanded`. The upper bound
+     is `--expand-max-h` (1200px here; a consumer may set its own); animation
      interpolates between 0 and that bound. opacity tracks so collapsed
      content fades out instead of clipping. */
   .ave-anim-expand {
+    --expand-max-h: 1200px;
     overflow: hidden;
     max-height: 0;
     opacity: 0;
@@ -388,7 +389,7 @@
       opacity var(--motion-base) var(--motion-ease-out);
   }
   .ave-anim-expand[data-expanded="true"] {
-    max-height: var(--expand-max-h, 1200px);
+    max-height: var(--expand-max-h);
     opacity: 1;
   }
 
@@ -576,7 +577,7 @@
    *  adapt to each scheme without another token block.
    *
    *  Each value is a fully-formed CSS color/gradient (hsl() wrapper included)
-   *  so call sites reference `var(--diff-add)` / `var(--gradient-brand)`
+   *  so call sites reference `var(--diff-add-bg)` / `var(--gradient-brand)`
    *  directly. The alpha-bearing diff-fill tokens keep the hunk wash subtle
    *  while the -fg tokens carry the full-strength accent for diff borders.
    *  Diff body text must use `--foreground`: status foreground tokens
@@ -584,8 +585,8 @@
    * ─────────────────────────────────────────────────────────────────── */
   :root {
     /* Diff hunks — add/remove fills + border accents */
-    --diff-add:       hsl(var(--success) / 0.15);
-    --diff-remove:    hsl(var(--destructive) / 0.15);
+    --diff-add-bg:    hsl(var(--success) / 0.15);
+    --diff-remove-bg: hsl(var(--destructive) / 0.15);
     --diff-add-fg:    hsl(var(--success));
     --diff-remove-fg: hsl(var(--destructive));
 
