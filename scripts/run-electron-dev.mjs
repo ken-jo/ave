@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, watch, copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { waitForAllFirstBuilds } from "./lib/dev-watcher-gate.mjs";
 import { devRunnerExitCode, shouldRelaunchDevChild } from "./lib/dev-relaunch-policy.mjs";
+import { parseWindowsProcessList, staleDevLaunchers } from "./lib/dev-stale-processes.mjs";
 import { ensureGeneratedAssets } from "./lib/generated-assets.mjs";
 import { resolveBuildAssets } from "./lib/build-assets.mjs";
 import { ensureElectronNativeModules } from "./lib/electron-native-modules.mjs";
@@ -60,6 +61,32 @@ function runWindowsDevCleanup(name, reported, script) {
 // Concurrent sessions opt out of both the stale cleanup and the duplicate prune.
 const devCleanupDisabled = () => process.env.AVE_DEV_NO_CLEANUP === "1" || process.env.AVE_DEV_NO_CLEANUP === "true";
 
+// Launchers of this checkout (matched by absolute script path; checkout basenames can collide) other than this one and its
+// ancestors: `bun run dev` starts the launcher under a node wrapper whose command line names the same script.
+function stopStaleWindowsDevLaunchers() {
+  const listed = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+      "Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | ConvertTo-Json -Compress"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv(), maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (listed.error || listed.status !== 0) {
+    log("electron", `stale launcher cleanup skipped: ${listed.error?.message ?? `exit code ${listed.status}`}`);
+    return;
+  }
+  let processes;
+  try {
+    processes = parseWindowsProcessList(`${listed.stdout ?? ""}`);
+  } catch (err) {
+    log("electron", `stale launcher cleanup skipped: ${err.message}`);
+    return;
+  }
+  const launcherScriptPath = resolve(repoRoot, "scripts", "run-electron-dev.mjs");
+  const stale = staleDevLaunchers(processes, { selfPid: process.pid, launcherScriptPath });
+  for (const launcher of stale) spawnSync("taskkill", ["/PID", String(launcher.pid), "/T", "/F"], { stdio: "ignore" });
+  if (stale.length > 0) log("electron", `cleaned stale dev launchers (pids=${stale.map((launcher) => launcher.pid).join(",")})`);
+}
+
 function cleanupStaleWindowsDevProcesses(userDataDir) {
   if (process.platform !== "win32") return;
   if (devCleanupDisabled()) {
@@ -68,18 +95,11 @@ function cleanupStaleWindowsDevProcesses(userDataDir) {
   }
   const normalizedUserDataDir = String(userDataDir || "").trim();
   if (!normalizedUserDataDir) return;
+  stopStaleWindowsDevLaunchers();
   runWindowsDevCleanup("stale process cleanup", "cleaned stale dev processes", [
-    `$currentPid = ${process.pid}`,
     ...devElectronVars(normalizedUserDataDir),
     `$localIndexerWorkspace = ${psQuote(resolve(repoRoot, ".local-indexer-workspace"))}`,
-    `$launcherScriptPath = ${psQuote(resolve(repoRoot, "scripts", "run-electron-dev.mjs"))}`,
     "$killedPids = @()",
-    // Match launchers by absolute script path; checkout basenames can collide.
-    "$staleLaunchers = @(Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" | Where-Object { $_.ProcessId -ne $currentPid -and $_.CommandLine -like \"*$launcherScriptPath*\" })",
-    "foreach ($launcher in $staleLaunchers) {",
-    "  taskkill /PID $launcher.ProcessId /T /F | Out-Null",
-    "  $killedPids += \"node:$($launcher.ProcessId)\"",
-    "}",
     devElectronTargets(),
     "$targets += Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*local_indexer_worker.py*' -and $_.CommandLine -like \"*$localIndexerWorkspace*\" }",
     "$targets = @($targets | Group-Object ProcessId | ForEach-Object { $_.Group[0] })",
