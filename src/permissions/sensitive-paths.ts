@@ -817,9 +817,25 @@ export function policyMatchPaths(filePath: string): readonly string[] {
 }
 
 // Resolve only the primary session namespace, without materializing it.
+const sessionReadRootOwner = {};
+
+/** The session read root, resolved once per locality decision and Ave home. */
 export function getConfiguredSessionReadRoot(): string | undefined {
   return withLocalityDecision(() => {
-    const home = canonicalizePathForMatch(aveHome());
+    const memo = decisionMemo<{ root: string | undefined }>(sessionReadRootOwner);
+    const configured = aveHome();
+    let known = memo.get(configured);
+    if (known === undefined) {
+      known = { root: resolveSessionReadRoot(configured) };
+      memo.set(configured, known);
+    }
+    return known.root;
+  });
+}
+
+function resolveSessionReadRoot(configured: string): string | undefined {
+  return withLocalityDecision(() => {
+    const home = canonicalizePathForMatch(configured);
     const lexicalRoot = foldCanonicalPathSeparators(sessionStorePath(home));
     const canonicalRoot = canonicalizePathForMatch(lexicalRoot);
     // A relocated application root is valid. A sessions-directory link must not turn that single namespace into a grant for some other host directory.

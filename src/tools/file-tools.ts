@@ -49,7 +49,13 @@ import { PATCH_ENVELOPE_PATH_FIELD_SUFFIX } from "../shared/dotted-field-value.j
 import { globToRegExp } from "../lib/glob-matcher.js";
 import { writeDiffSidecar } from "./write-diff-cache.js";
 import { createLogger } from "../lib/logger.js";
-import { admissionDeniedFilePattern, createStageWorkspacesSkip, ensureFileAccess, sensitiveFilePattern } from "./file-access-policy.js";
+import {
+  admissionDeniedFilePattern,
+  createFilePathPolicy,
+  createStageWorkspacesSkip,
+  ensureFileAccess,
+  sensitiveFilePattern,
+} from "./file-access-policy.js";
 import {
   GREP_FILES_DESCRIPTION,
   GrepFilesInputSchema,
@@ -131,6 +137,8 @@ const DEFAULT_RESULT_LIMIT = 200;
 const MAX_RESULT_LIMIT = 1_000;
 const MAX_SCAN_FILES = 50_000;
 const MAX_SCAN_ENTRIES = 75_000;
+/** Directory entries judged under one locality decision while walking. */
+const WALK_JUDGE_CHUNK = 256;
 /** How many skipped paths a listing names; the count covers the rest. */
 const MAX_SKIPPED_PATHS_SHOWN = 5;
 const DEFAULT_LIST_DEPTH = 1;
@@ -2124,7 +2132,9 @@ async function walk(
     throw err;
   }
   dirents.sort((a, b) => a.name.localeCompare(b.name));
-  for (const dirent of dirents) {
+  const policy = createFilePathPolicy("read");
+  let passedOver: boolean[] = [];
+  for (const [index, dirent] of dirents.entries()) {
     if (output.length >= limit || state.truncated) return;
     state.visited += 1;
     if (state.visited > MAX_SCAN_ENTRIES) {
@@ -2132,12 +2142,16 @@ async function walk(
       return;
     }
     const full = join(current, dirent.name);
-    if (withLocalityDecision(() => {
-      opts.seal?.verify();
-      return admissionDeniedFilePattern(full) || (!(opts.secretRoot ?? sensitiveFilePattern(root)) && sensitiveFilePattern(full)) || opts.skip(full);
-    })) {
-      continue;
+    // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
+    if (index % WALK_JUDGE_CHUNK === 0) {
+      const chunk = dirents.slice(index, index + WALK_JUDGE_CHUNK).map(next => join(current, next.name));
+      passedOver = withLocalityDecision(() => {
+        const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
+        return chunk.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
+      });
     }
+    opts.seal?.verify();
+    if (passedOver[index % WALK_JUDGE_CHUNK]) continue;
     const rel = normalizeRelativePath(relative(root, full));
     const type = dirent.isDirectory()
       ? "directory"

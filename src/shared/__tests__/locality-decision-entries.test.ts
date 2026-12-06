@@ -39,7 +39,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/tools/file-access-policy.ts": ["admissionDeniedFilePattern(path, effect)", "resolvePathForPolicy(root)"],
   "src/tools/file-read-core.ts": ["assertReadableInDecision(inputPath"],
   "src/tools/guarded-file-transfer.ts": ["ensureFileAccess(path, context", "containsPath(source.path, lexicalDestination)", "containsPath(source.path, this.summary.destinationPath)"],
-  "src/tools/file-tools.ts": ["admissionDeniedFilePattern(full)", "opts.skip(full)"],
+  "src/tools/file-tools.ts": ["policy.admissionDenied(path)", "opts.skip(path)"],
   "src/tools/grep-search.ts": ["policy.admissionDenied(path)", "checkBoundSearchPath(path, cwd, roots, policy)", "judgedPathNamesOpenedFile(judged, opened)", "admissionDeniedFilePattern(root)", "localFs.stat(route)"],
   "src/ipc/domains/workspace.ts": ["isSensitiveEntry(sensitivePath)", "listedEntryType(ent, full)", "sanitizeRuntimeAllowedDirectories(additional)"],
   "src/ipc/domains/workspace-file-search.ts": ["assertReadableFilePath(match.path"],

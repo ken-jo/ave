@@ -553,6 +553,28 @@ describe("file native tools", () => {
     }
   });
 
+  it("list passes over secret names across a wide folder and keeps the limit", async () => {
+    // Secret names sort first and last, so they span the judged chunks of a 601-entry folder.
+    const wide = join(workDir, "wide");
+    mkdirSync(wide);
+    const kept = Array.from({ length: 300 }, (_, index) => `f${String(index).padStart(3, "0")}`);
+    for (const name of kept) writeFileSync(join(wide, name), "x", "utf8");
+    for (let index = 0; index < 300; index += 1) writeFileSync(join(wide, `.env.${String(index).padStart(3, "0")}`), "x", "utf8");
+    writeFileSync(join(wide, "id_rsa"), "x", "utf8");
+
+    const listed = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 1000 }, ctx());
+    expect(listed.isError, listed.output).toBe(false);
+    const entries = parse(listed.output).entries as Array<{ relativePath: string }>;
+    expect(entries.map((entry) => entry.relativePath)).toEqual(kept);
+
+    const limited = await new ListFilesTool().execute({ path: "wide", depth: 1, limit: 100 }, ctx());
+    expect(limited.isError, limited.output).toBe(false);
+    const page = parse(limited.output);
+    expect((page.entries as Array<{ relativePath: string }>).map((entry) => entry.relativePath))
+      .toEqual(kept.slice(0, 100));
+    expect(page.truncated).toBe(true);
+  });
+
   it.each([".ave", "custom-profile"])("refuses subscription runtime file access in %s", async (profileName) => {
     const profile = join(workDir, profileName);
     const runtime = join(profile, "subscription-runtimes", "codex-v3-home");
