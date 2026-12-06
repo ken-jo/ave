@@ -132,8 +132,6 @@ function hashFile(filePath) {
   }
 }
 
-// Set the code page in the same console as the launched process.
-
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 // Hash the absolute checkout path into the profile name to prevent sibling cleanup collisions.
@@ -369,28 +367,6 @@ function spawnWatcher(tag, cmd, args, opts = {}) {
   return child;
 }
 
-function runStep(tag, cmd, args, options = {}) {
-  // Merge environment defaults before caller overrides and keep the working-directory default outside rest options.
-  const { env: callerEnv, cwd: callerCwd, ...rest } = options;
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      stdio: "inherit",
-      shell: process.platform === "win32" && cmd.toLowerCase().endsWith(".cmd"),
-      ...rest,
-      cwd: callerCwd ?? repoRoot,
-      env: { ...process.env, AVE_DEV: "1", ...(callerEnv ?? {}) },
-    });
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`${tag} failed (exit=${code ?? "null"})`));
-      }
-    });
-  });
-}
-
 function copyAsset(asset) {
   try {
     mkdirSync(dirname(asset.out), { recursive: true });
@@ -455,21 +431,7 @@ function launchElectron() {
   const userDataDir = extractUserDataDir(electronArgs);
   cleanupStaleWindowsDevProcesses(userDataDir);
   log("electron", `launching ${mainOutput}`);
-  const env = launchEnv;
-  if (process.platform === "win32") {
-    electronProc = spawn(electronPath, electronArgs, {
-      cwd: repoRoot,
-      stdio: "inherit",
-      env,
-      windowsHide: false,
-    });
-  } else {
-    electronProc = spawn(electronPath, electronArgs, {
-      cwd: repoRoot,
-      stdio: "inherit",
-      env,
-    });
-  }
+  electronProc = spawn(electronPath, electronArgs, { cwd: repoRoot, stdio: "inherit", env: launchEnv });
   if (electronProc?.pid) {
     setTimeout(() => {
       pruneDuplicateMainElectronProcesses(userDataDir, electronProc?.pid ?? 0);
