@@ -660,11 +660,11 @@
 
     /* Surface/elevation: hierarchy reads through hairlines and tiny stacked
      * shadows, not heavy floating cards. These tokens are theme-relative. */
-    /* A card's edge is a hairline of the one depth ink: near-black on a light
-     * ground, the lip colour on a dark one (see the depth recipes below), so it
-     * reads the same weight over any scheme's surface and over glass. */
-    --hairline: hsl(var(--depth-edge-ink) / var(--depth-a-hairline));
-    --surface-hairline: var(--depth-hairline);
+    /* A card's edge is a hairline of ink, not a mid-grey line: ~7% near-black
+     * on light, ~9% white on dark, so it reads the same weight over any scheme's
+     * surface and over glass. The depth recipes keep their own hairline kind. */
+    --hairline: rgb(9 9 11 / 0.07);
+    --surface-hairline: inset 0 0 0 1px var(--hairline);
     --surface-hairline-strong: inset 0 0 0 1px hsl(var(--ui-line) / 0.42);
     /* A resting card: a tight contact shadow plus a soft one pulled in by its
      * negative spread, so the lift shows under the card and not around it. */
@@ -744,7 +744,7 @@
       inset 0 1px 0 hsl(var(--depth-lip) / var(--depth-a-primary-lip)),
       inset 0 0 0 0 transparent;
     /* Flat edges: a record, a chip or a done card. */
-    --depth-hairline: inset 0 0 0 1px var(--hairline);
+    --depth-hairline: inset 0 0 0 1px hsl(var(--depth-edge-ink) / var(--depth-a-hairline));
     /* The main session panel's light inner edge; the panel itself is flat. */
     --depth-frost-edge: inset 0 0 0 1px hsl(var(--depth-lip) / var(--depth-a-frost));
     /* Needs you: a soft glow (never a ring edge, so it cannot read as focus)
@@ -762,6 +762,7 @@
    * take a light 1px edge and stronger, darker drops; recesses get a faint
    * outer lip. Unmeasured against a dark mockup: signed off on renders. */
   :root[data-shell="dark"] {
+    --hairline: rgb(255 255 255 / 0.09);
     --depth-edge-ink: var(--depth-lip);
     --depth-a-contact: 0;
     --depth-a-ambient: 0.45;

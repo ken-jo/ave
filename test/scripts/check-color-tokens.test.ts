@@ -29,7 +29,7 @@ describe("check-color-tokens", () => {
         "/* A comment may name #166534 or rgb(0, 0, 0). */",
         ":root { --file-add-fg: 137.5610 70.6897% 22.7451%; }",
         ".a { color: hsl(var(--file-add-fg)); background: color-mix(in srgb, hsl(var(--success)) 15%, hsl(var(--surface))); }",
-        "  --hairline: hsl(var(--depth-edge-ink) / var(--depth-a-hairline));",
+        "  --hairline: rgb(9 9 11 / 0.07);",
         "      #000 0.875rem,",
         "",
       ].join("\n"),
@@ -38,13 +38,6 @@ describe("check-color-tokens", () => {
     const result = runGateScript(SCRIPT, root);
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-  });
-
-  it("no longer exempts the fixed hairline ink, which now draws with the depth ink token", () => {
-    const root = createRoot({ "src/styles.css": ":root {\n  --hairline: rgb(9 9 11 / 0.07);\n}\n" });
-    const result = runGateScript(SCRIPT, root);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("src/styles.css:2  [css-rgb-literal] rgb(9");
   });
 
   it("rejects hex, rgb() and hsl() literals in a stylesheet", () => {

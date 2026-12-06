@@ -236,7 +236,7 @@ the 1px edges take (`--depth-edge-ink`: the ink in light, the lip in dark). The 
 | `--depth-sink` | inner top blur plus a 1px inner hairline; also the `:active` press |
 | `--depth-sink-soft` | the shallower well for board columns and pending slots |
 | `--depth-primary` | the command button: lip plus a deeper drop |
-| `--depth-hairline` | the flat edge of a record, a chip or a done card (`--hairline`) |
+| `--depth-hairline` | the flat edge of a record, a chip or a done card, in the depth ink at `--depth-a-hairline` |
 | `--depth-frost-edge` | the main session panel's light inner edge |
 | `--signal-halo` | a soft glow in the signal graphic colour (`signal-fill`) plus the plane's drop; no ring edge |
 | `--signal-dot-ring` | a 3px wash of `signal-fill` around a signal dot |
