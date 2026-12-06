@@ -506,7 +506,7 @@ function PermissionQuickPicker({
                   disabled={busy}
                   data-testid={`permission-quick-picker-option:${opt.value}`}
                   title={opt.description}
-                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:opacity-50"
+                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:opacity-50"
                 >
                   <span className={`min-w-0 flex-1 truncate ${PERMISSION_TEXT_COLOR[opt.value]}`}>
                     {t(PERMISSION_LABEL_KEYS[opt.value])}
@@ -522,7 +522,7 @@ function PermissionQuickPicker({
             type="button"
             onClick={() => { setOpen(false); onOpenPermissions(); }}
             data-testid="permission-quick-picker-more"
-            className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
+            className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
           >
             <span>{t("inputActionBar.permissionPickerMore")}</span>
             <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -558,7 +558,7 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
           aria-describedby={detail === undefined ? undefined : detailId}
           onCheckedChange={(next) => void change(next === true ? "host" : "contained")}
         />
-        <label htmlFor={checkboxId} className="text-sm">{t("inputActionBar.conversationIsolationLabel")}</label>
+        <label htmlFor={checkboxId} className="text-body-sm">{t("inputActionBar.conversationIsolationLabel")}</label>
       </div>
       {detail === undefined ? null : <p id={detailId} className="mt-1 pl-6 text-caption text-muted-foreground">{detail}</p>}
       {checked || error === undefined ? null : (
@@ -704,7 +704,7 @@ function SandboxCheckboxRow({ onRestartRequired }: { onRestartRequired: () => vo
           data-testid="permission-quick-picker-sandbox-checkbox"
           onCheckedChange={() => void toggle()}
         />
-        <label htmlFor={checkboxId} className="text-sm">
+        <label htmlFor={checkboxId} className="text-body-sm">
           {t("inputActionBar.sandboxLabel")}
         </label>
       </div>
@@ -955,7 +955,7 @@ function ModelQuickPicker({
                 onClick={apiChoice ? () => void pick(apiChoice) : undefined}
                 disabled={!apiChoice}
                 data-testid={testId}
-                className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:cursor-default"
+                className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:cursor-default"
               >
                 <span className="max-w-[7rem] shrink-0 truncate text-caption text-muted-foreground">{vendorText}</span>
                 <span className="min-w-0 flex-1 truncate">{primaryText}</span>
@@ -980,7 +980,7 @@ function ModelQuickPicker({
           type="button"
           onClick={() => { setPickerOpen(false); onOpenModelSettings(); }}
           data-testid="model-quick-picker-more"
-          className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
+          className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
         >
           <span>{t("bottomActionRow.modelPickerMore")}</span>
           <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -1109,7 +1109,7 @@ function ShortcutRow({ id, label }: { id: ShortcutId; label: string }) {
 
 function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-4 min-w-[16px] items-center justify-center rounded border border-border border-b-2 bg-muted px-1 font-mono text-micro text-muted-foreground">
+    <kbd className="inline-flex h-4 min-w-[16px] items-center justify-center rounded border border-border border-b-2 bg-muted px-1 font-mono text-micro tracking-(--type-tracking-wide) text-muted-foreground">
       {children}
     </kbd>
   );

@@ -99,7 +99,7 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
     }
   }
 
-  if (saved) return <div className="px-3 text-sm">
+  if (saved) return <div className="px-3 text-body-sm">
     <p role="status" tabIndex={-1} ref={savedStatus}>{t("workflowTemplates.saved")}</p>
     <WorkflowUnattendedMark qualification={saved} />
   </div>;
@@ -120,8 +120,8 @@ export function WorkflowTemplateProposalCard({ name, result, completed }: {
           ) : (
             <>
               {proposal && <WorkflowTemplateDetails {...proposal} />}
-              {busy && <p role="status" className="text-sm">{t(proposal ? "workflowTemplates.saving" : "workBoard.loadingLabel")}</p>}
-              {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
+              {busy && <p role="status" className="text-body-sm">{t(proposal ? "workflowTemplates.saving" : "workBoard.loadingLabel")}</p>}
+              {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
             </>
           )}
           <DialogFooter>

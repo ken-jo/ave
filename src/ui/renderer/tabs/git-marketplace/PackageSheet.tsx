@@ -73,7 +73,7 @@ function Sha({ commit }: { commit: string }) {
   const { t } = useTranslation();
   return (
     <span className="inline-flex items-center gap-1">
-      <code className="font-mono text-xs" title={commit}>{shortSha(commit)}</code>
+      <code className="font-mono text-micro" title={commit}>{shortSha(commit)}</code>
       <button
         type="button"
         className="text-dense text-muted-foreground underline-offset-2 hover:underline"
@@ -89,8 +89,8 @@ function Sha({ commit }: { commit: string }) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="space-y-1.5 border-t border-border/(--opacity-medium) pt-3 first:border-t-0 first:pt-0">
-      <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</h4>
-      <div className="text-sm">{children}</div>
+      <h4 className="text-micro font-semibold uppercase tracking-wide text-muted-foreground">{title}</h4>
+      <div className="text-body-sm">{children}</div>
     </section>
   );
 }
@@ -147,7 +147,7 @@ function ComponentsList({ components }: { components: AgentPluginComponents }) {
   return <ul className="space-y-0.5">{items.map((item) => (
     <li key={`${item.kind}:${item.name}`}>
       {t(`gitMarketplace.components.${item.kind}`)} · <span className="font-mono">{item.name}</span>
-      {" · "}<code className="text-xs text-muted-foreground" title={item.digest}>{item.digest.slice(0, 12)}</code>
+      {" · "}<code className="text-micro text-muted-foreground" title={item.digest}>{item.digest.slice(0, 12)}</code>
     </li>
   ))}</ul>;
 }
@@ -393,7 +393,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
           {loadFailure && <MarketplaceProblem failure={loadFailure} subject={failureSubject} />}
           {stage.stage === "detail" && installedDiagnostics.length > 0 && (
             <Section title={t("gitMarketplace.mcpDiagnostic.title")}>
-              <ul className="list-disc space-y-1 pl-5 text-xs" data-testid="git-marketplace:mcp-diagnostics">
+              <ul className="list-disc space-y-1 pl-5 text-micro" data-testid="git-marketplace:mcp-diagnostics">
                 {installedDiagnostics.map((item) => (
                   <li key={`${item.stage}:${item.subject}:${item.reason}`}><code>{item.subject}</code>{" "}
                     {t(`gitMarketplace.mcpDiagnostic.${item.reason}`)}
@@ -406,15 +406,15 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
           {stage.stage === "detail" && detail && (
             <>
               <Section title={t("gitMarketplace.detail.provenance")}>
-                <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-sm">
+                <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-body-sm">
                   <dt className="text-muted-foreground">{t("gitMarketplace.detail.source")}</dt>
                   <dd>{detail.provenance.sourceLabel}</dd>
                   {detail.provenance.folder === null ? (
                     <>
                       <dt className="text-muted-foreground">{t("gitMarketplace.detail.repository")}</dt>
-                      <dd className="break-all font-mono text-xs">{detail.provenance.repository}</dd>
+                      <dd className="break-all font-mono text-micro">{detail.provenance.repository}</dd>
                       <dt className="text-muted-foreground">{t("gitMarketplace.detail.path")}</dt>
-                      <dd className="font-mono text-xs">{detail.provenance.path || "/"}</dd>
+                      <dd className="font-mono text-micro">{detail.provenance.path || "/"}</dd>
                       <dt className="text-muted-foreground">{t("gitMarketplace.detail.commit")}</dt>
                       <dd><Sha commit={detail.provenance.versionCommit ?? detail.provenance.snapshotCommit} /></dd>
                     </>
@@ -422,15 +422,15 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                     // A folder's provenance (§18.4.8): where it is read, when, and the digest of what this package installs.
                     <>
                       <dt className="text-muted-foreground">{t("gitMarketplace.detail.folder")}</dt>
-                      <dd className="break-all font-mono text-xs" data-testid="git-marketplace:provenance:folder">{detail.provenance.folder.path}</dd>
+                      <dd className="break-all font-mono text-micro" data-testid="git-marketplace:provenance:folder">{detail.provenance.folder.path}</dd>
                       <dt className="text-muted-foreground">{t("gitMarketplace.detail.path")}</dt>
-                      <dd className="font-mono text-xs">{detail.provenance.path || "/"}</dd>
+                      <dd className="font-mono text-micro">{detail.provenance.path || "/"}</dd>
                       <dt className="text-muted-foreground">{t("gitMarketplace.detail.folderRead")}</dt>
                       <dd title={new Date(detail.provenance.folder.readAt).toLocaleString(locale)} data-testid="git-marketplace:provenance:read">{relativeTime(detail.provenance.folder.readAt, locale)}</dd>
                       {detail.provenance.folder.contents !== null && (
                         <>
                           <dt className="text-muted-foreground">{t("gitMarketplace.detail.contents")}</dt>
-                          <dd><code className="font-mono text-xs" title={detail.provenance.folder.contents} data-testid="git-marketplace:provenance:contents">{detail.provenance.folder.contents.slice(0, 12)}</code></dd>
+                          <dd><code className="font-mono text-micro" title={detail.provenance.folder.contents} data-testid="git-marketplace:provenance:contents">{detail.provenance.folder.contents.slice(0, 12)}</code></dd>
                         </>
                       )}
                     </>
@@ -470,14 +470,14 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               {detail.rungs.length > 0 && (
                 <Section title={t("gitMarketplace.detail.delivery")}>
                   <RungList rungs={detail.rungs} />
-                  <p className="mt-1 text-xs text-muted-foreground" data-testid="git-marketplace:delivery-help">
+                  <p className="mt-1 text-micro text-muted-foreground" data-testid="git-marketplace:delivery-help">
                     {detail.provenance.folder !== null ? t("gitMarketplace.detail.deliveryHelpFolder") : t("gitMarketplace.detail.deliveryHelp")}
                   </p>
                 </Section>
               )}
               {(state?.state !== "unavailable" || detail.versions.length > 0) && <Section title={t("gitMarketplace.detail.versions")}>
                 {detail.provenance.folder !== null && (
-                  <p className="mb-1 text-xs text-muted-foreground" data-testid="git-marketplace:versions:folder">{t("gitMarketplace.detail.versionsFolder")}</p>
+                  <p className="mb-1 text-micro text-muted-foreground" data-testid="git-marketplace:versions:folder">{t("gitMarketplace.detail.versionsFolder")}</p>
                 )}
                 <ul className="space-y-1">
                   {detail.versions.map((version) => {
@@ -486,8 +486,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                       && version.excluded.every((reason) => reason === "rollout" || reason === "prerelease");
                     return (
                       <li key={version.version} className="flex flex-wrap items-center gap-1.5" data-testid={`git-marketplace:version:${version.version}`}>
-                        {version.authoredVersion !== null && <span className="font-mono text-xs">{version.authoredVersion ?? version.version}</span>}
-                        {version.generatedReceipt && <span className="break-all text-xs text-muted-foreground">
+                        {version.authoredVersion !== null && <span className="font-mono text-micro">{version.authoredVersion ?? version.version}</span>}
+                        {version.generatedReceipt && <span className="break-all text-micro text-muted-foreground">
                           {t("gitMarketplace.version.generatedReceipt", { receipt: version.generatedReceipt })}
                         </span>}
                         {version.candidate && <Badge className="h-5 px-1.5 text-tiny">{t("gitMarketplace.version.latest")}</Badge>}
@@ -503,7 +503,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                           </Badge>
                         ))}
                         {choosable && target && (
-                          <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={busy} onClick={() => void plan(target.key, { version: version.version })}>
+                          <Button size="sm" variant="ghost" className="h-6 px-2 text-micro" disabled={busy} onClick={() => void plan(target.key, { version: version.version })}>
                             {t("gitMarketplace.version.installThis")}
                           </Button>
                         )}
@@ -517,10 +517,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
 
           {reviewPlan && (
             <div className="space-y-3" data-testid="git-marketplace:review">
-              <p className="text-sm">
+              <p className="text-body-sm">
                 {actionLabel(t, reviewPlan.action)} · <span className="font-mono">{reviewPlan.displayName} {reviewPlan.version}</span>
               </p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-micro text-muted-foreground">
                 {/* A folder's pin is its contents revision (`local-…`, §18.4.3), not a commit. */}
                 {reviewPlan.versionCommit.startsWith("local-")
                   ? t("gitMarketplace.review.boundToFolder", { revision: shortSha(reviewPlan.versionCommit) })
@@ -530,11 +530,11 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               {isUpdatePlan(reviewPlan) && (
                 <>
                   {reviewPlan.historyRewritten && (
-                    <div className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-xs text-warning" data-testid="git-marketplace:rewritten">
+                    <div className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-micro text-warning" data-testid="git-marketplace:rewritten">
                       {t("gitMarketplace.review.rewritten", { candidate: shortSha(reviewPlan.historyRewritten.candidate), pinned: reviewPlan.historyRewritten.pinned ? shortSha(reviewPlan.historyRewritten.pinned) : "—" })}
                     </div>
                   )}
-                  <p className="text-xs">
+                  <p className="text-micro">
                     {t("gitMarketplace.review.versionChange", { from: reviewPlan.from ?? "—", to: reviewPlan.version })} ·{" "}
                     {t("gitMarketplace.review.commitRange", { from: reviewPlan.commitRange.from ? shortSha(reviewPlan.commitRange.from) : "—", to: shortSha(reviewPlan.commitRange.to) })}
                   </p>
@@ -574,10 +574,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               )}
               {!isUpdatePlan(reviewPlan) && reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && Object.keys(reviewPlan.components.mcpServers).length > 0 && (
                 <Section title={t("gitMarketplace.review.mcpConsentTitle")}>
-                  <p className="text-xs text-muted-foreground">{t("gitMarketplace.review.mcpConsentHelp")}</p>
+                  <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.mcpConsentHelp")}</p>
                   <div className="space-y-2 pt-2">
                     {Object.entries(reviewPlan.components.mcpServers).map(([name, server]) => (
-                      <label key={name} className="flex items-start gap-2 text-xs" data-testid={`git-marketplace:mcp-consent:${name}`}>
+                      <label key={name} className="flex items-start gap-2 text-micro" data-testid={`git-marketplace:mcp-consent:${name}`}>
                         <Checkbox checked={Object.hasOwn(approvedMcpServers, name) && approvedMcpServers[name] === true}
                           onCheckedChange={(checked) => setApprovedMcpServers((current) => ({ ...current, [name]: checked === true }))} />
                         <span className="space-y-1">
@@ -594,11 +594,11 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               )}
               {!isUpdatePlan(reviewPlan) && reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && reviewPlan.components.hooks.length > 0 && (
                 <Section title={t("gitMarketplace.review.hookConsentTitle")}>
-                  <p className="text-xs text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
-                  <p className="text-xs text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${reviewPlan.hookConfinement}`)}</p>
+                  <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
+                  <p className="text-micro text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${reviewPlan.hookConfinement}`)}</p>
                   <div className="space-y-2 pt-2">
                     {reviewPlan.components.hooks.map((hook, index) => (
-                      <label key={index} className="flex items-start gap-2 text-xs" data-testid={`git-marketplace:hook-consent:${index}`}>
+                      <label key={index} className="flex items-start gap-2 text-micro" data-testid={`git-marketplace:hook-consent:${index}`}>
                         <Checkbox checked={approvedHooks[index] === true}
                           onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
                         <span className="space-y-1">
@@ -622,14 +622,14 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                 <Section title={t("gitMarketplace.detail.delivery")}>
                   <RungList rungs={reviewPlan.rungs} />
                   {reviewPlan.notInstalled.length > 0 && (
-                    <p className="mt-1 break-words text-xs text-muted-foreground" data-testid="git-marketplace:review:not-installed">
+                    <p className="mt-1 break-words text-micro text-muted-foreground" data-testid="git-marketplace:review:not-installed">
                       {t("gitMarketplace.review.notInstalled", { entries: reviewPlan.notInstalled.join(", ") })}
                     </p>
                   )}
                 </Section>
               )}
               {isSwitch && reviewPlan.action.action === "switch" && (
-                <label className="flex items-start gap-2 text-xs">
+                <label className="flex items-start gap-2 text-micro">
                   <Checkbox checked={switchConsent} onCheckedChange={(checked) => setSwitchConsent(checked === true)} data-testid="git-marketplace:switch-consent" />
                   <span>
                     {reviewPlan.key.kind === "plugin"
@@ -639,19 +639,19 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                 </label>
               )}
               {needsRewriteTrust && (
-                <label className="flex items-start gap-2 text-xs">
+                <label className="flex items-start gap-2 text-micro">
                   <Checkbox checked={trustRewrite} onCheckedChange={(checked) => setTrustRewrite(checked === true)} data-testid="git-marketplace:trust-rewrite" />
                   <span>{t("gitMarketplace.review.trustRewrite", { source: reviewPlan.key.sourceId })}</span>
                 </label>
               )}
-              {reviewPlan.runsCode && <p className="text-xs text-muted-foreground">{t("gitMarketplace.review.runsCode")}</p>}
+              {reviewPlan.runsCode && <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.runsCode")}</p>}
             </div>
           )}
 
           {stage.stage === "installing" && (
-            <div className="space-y-1 text-sm" aria-live="polite" data-testid="git-marketplace:installing">
+            <div className="space-y-1 text-body-sm" aria-live="polite" data-testid="git-marketplace:installing">
               <p>{t("gitMarketplace.install.installing", { name: stage.plan.displayName, version: stage.plan.version })}</p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-micro text-muted-foreground">
                 {stage.progress === null || stage.progress.phase === "resolving"
                   ? t("gitMarketplace.install.phaseResolving")
                   : stage.progress.phase === "downloading"
@@ -666,16 +666,16 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
           )}
 
           {stage.stage === "done" && (
-            <div className="space-y-1 text-sm" data-testid="git-marketplace:done">
+            <div className="space-y-1 text-body-sm" data-testid="git-marketplace:done">
               <p>{t("gitMarketplace.install.done", { name: stage.result.key.name, version: stage.result.version ?? "" })}</p>
               {stage.result.key.kind === "plugin" && alertsApi && onOpenPluginSettings && <InstalledPluginAlerts api={alertsApi} pluginId={stage.result.key.name} onOpen={(id) => { onClose(); onOpenPluginSettings(id); }} />}
               {stage.result.connectionWarning && (
-                <p className="text-xs text-warning" data-testid="git-marketplace:done:connection">
+                <p className="text-micro text-warning" data-testid="git-marketplace:done:connection">
                   {t("gitMarketplace.install.notConnected", { message: scrubDiagnosticSecrets(stage.result.connectionWarning) })}
                 </p>
               )}
               {stage.result.rungs.length > 0 && (
-                <ol className="text-xs text-muted-foreground">
+                <ol className="text-micro text-muted-foreground">
                   {stage.result.rungs.map((rung) => (
                     <li key={rung.rung}>
                       {rung.rung} · {rung.outcome === "used" ? t("gitMarketplace.rung.used") : rung.outcome === "skipped" ? t("gitMarketplace.rung.skipped", { reason: rung.reason }) : t("gitMarketplace.rung.failed", { code: rung.code, message: scrubDiagnosticSecrets(rung.message) })}
@@ -715,7 +715,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
           {stage.stage === "detail" && target && !required && ((state && installedHere) || repair && target.key.sourceId === null || installedWithoutDetail !== null && state?.state !== "unavailable") && (
             <div className="mr-auto flex items-center gap-2">
               {!repair && (target.key.kind === "mcp" || target.key.kind === "agent-plugin") && (
-                <label className="flex items-center gap-1.5 text-xs">
+                <label className="flex items-center gap-1.5 text-micro">
                   <Checkbox checked={removeData} onCheckedChange={(checked) => setRemoveData(checked === true)} />
                   {t(target.key.kind === "agent-plugin" ? "gitMarketplace.uninstall.removePluginData" : "gitMarketplace.uninstall.removeData")}
                 </label>
@@ -725,7 +725,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               </Button>
             </div>
           )}
-          {required && <span className="mr-auto text-xs text-muted-foreground" data-testid="git-marketplace:sheet:required">{t("gitMarketplace.state.required")}</span>}
+          {required && <span className="mr-auto text-micro text-muted-foreground" data-testid="git-marketplace:sheet:required">{t("gitMarketplace.state.required")}</span>}
           {stage.stage === "detail" && target && state && (reinstall || state.state === "install" || state.state === "update" || state.state === "installed-elsewhere") && (
             <Button
               size="sm"

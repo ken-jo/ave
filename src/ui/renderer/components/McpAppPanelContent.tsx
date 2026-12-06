@@ -12,7 +12,7 @@ export function McpAppPanelContent({ view, authStatus, authError, preparing = fa
 }) {
   const { t } = useTranslation();
   const authRevision = usePluginAuthRevision(authStatus);
-  if (authError) return <div className="p-3 text-xs text-destructive">{authError}</div>;
-  if (!view) return <div className="p-3 text-xs text-muted-foreground">{t(preparing ? "be_pluginUiHost.pluginUiLoadingDesc" : "be_pluginUiHost.pluginViewNotFound")}</div>;
+  if (authError) return <div className="p-3 text-micro text-destructive">{authError}</div>;
+  if (!view) return <div className="p-3 text-micro text-muted-foreground">{t(preparing ? "be_pluginUiHost.pluginUiLoadingDesc" : "be_pluginUiHost.pluginViewNotFound")}</div>;
   return <McpAppView key={authRevision} payload={view.payload} originSessionId="" />;
 }

@@ -37,23 +37,23 @@ export function ProjectHomeView({ project, projects, projectName, surfaces, onOp
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4" data-testid="project-home">
       <header className="min-w-0">
-        <h2 className="truncate text-base font-semibold" title={title} data-testid="project-home-title">{title}</h2>
+        <h2 className="truncate text-body font-semibold" title={title} data-testid="project-home-title">{title}</h2>
         {project ? (
-          <p className="truncate font-mono text-xs text-muted-foreground" title={project.projectRoot} data-testid="project-home-path">
+          <p className="truncate font-mono text-micro text-muted-foreground" title={project.projectRoot} data-testid="project-home-path">
             {project.projectRoot}
           </p>
         ) : (
-          <p className="text-xs text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
+          <p className="text-micro text-muted-foreground">{t("projectHome.allProjectsCount", { count: projects.length })}</p>
         )}
       </header>
       <div className="flex min-w-0 flex-wrap items-start gap-4">
         <div className="flex min-w-[16rem] flex-1 flex-col gap-4">
           <section aria-labelledby="project-home-open" className="rounded-xl border border-border p-3" data-testid="project-home-surfaces">
-            <h3 id="project-home-open" className="mb-2 text-xs font-medium text-muted-foreground">
+            <h3 id="project-home-open" className="mb-2 text-micro font-medium text-muted-foreground">
               {t("projectHome.openSurfaces", { count: openCount })}
             </h3>
             {openCount === 0 ? (
-              <p className="text-sm text-muted-foreground">{t(project ? "projectHome.noOpenSurfaces" : "projectHome.noOpenSurfacesAll")}</p>
+              <p className="text-body-sm text-muted-foreground">{t(project ? "projectHome.noOpenSurfaces" : "projectHome.noOpenSurfacesAll")}</p>
             ) : groups.map((group) => (
               <div key={group.project.projectRoot} className="min-w-0">
                 {project ? null : (
@@ -64,7 +64,7 @@ export function ProjectHomeView({ project, projects, projectName, surfaces, onOp
                     <li key={surface.tabId} className="min-w-0">
                       <button
                         type="button"
-                        className="flex w-full min-w-0 items-center rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        className="flex w-full min-w-0 items-center rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         onClick={() => onOpenSurface(surface.tabId)}
                         data-testid={`project-home-surface-${surface.tabId}`}
                       >
@@ -84,7 +84,7 @@ export function ProjectHomeView({ project, projects, projectName, surfaces, onOp
               <button
                 key={view}
                 type="button"
-                className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 onClick={() => onOpenView(view)}
                 data-testid={`project-home-open-${view}`}
               >

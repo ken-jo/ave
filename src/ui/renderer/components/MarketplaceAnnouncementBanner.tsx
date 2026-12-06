@@ -35,7 +35,7 @@ export function MarketplaceAnnouncementBanner({
 
   return (
     <div
-      className={`flex h-11 items-center justify-between gap-2 overflow-hidden text-sm px-4 py-1.5 rounded-md mx-2 mt-2 shadow-lg ave-anim-slide-down border bg-popover ${palette.container}`}
+      className={`flex h-11 items-center justify-between gap-2 overflow-hidden text-body-sm px-4 py-1.5 rounded-md mx-2 mt-2 shadow-lg ave-anim-slide-down border bg-popover ${palette.container}`}
       data-testid="marketplace-announcement-banner"
       data-level={current.level}
       // Severity sets the role, as for every notice: a critical announcement is an alert, the rest are status.
@@ -64,7 +64,7 @@ export function MarketplaceAnnouncementBanner({
             variant="outline"
             size="sm"
             onClick={() => onAction(action.target)}
-            className={`h-auto px-2 py-0.5 text-xs ${palette.action}`}
+            className={`h-auto px-2 py-0.5 text-micro ${palette.action}`}
             data-testid={`marketplace-announcement-action-${index}`}
           >
             {announcementActionLabel(action, locale)}

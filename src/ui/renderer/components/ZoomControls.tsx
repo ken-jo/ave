@@ -54,7 +54,7 @@ export function ZoomControls() {
     });
   };
   return <div className="space-y-1" data-testid="zoom-controls" data-setting-id="appearance.zoomLevel">
-    <fieldset className="flex items-center gap-2 text-sm" aria-label={t("appearanceTab.zoom")}>
+    <fieldset className="flex items-center gap-2 text-body-sm" aria-label={t("appearanceTab.zoom")}>
       <Button type="button" variant="outline" size="icon" aria-label={t("appearanceTab.shortcutLabel", { label: t("be_main.menuZoomOut"), shortcut: zoomShortcut("menu.zoomOut") })} disabled={level === MIN_ZOOM_LEVEL} onClick={() => run("out")}>−</Button>
       <span className="min-w-12 text-center tabular-nums">{Math.round(zoomLevelToZoomFactor(level) * 100)}%</span>
       <Button type="button" variant="outline" size="icon" aria-label={t("appearanceTab.shortcutLabel", { label: t("be_main.menuZoomIn"), shortcut: zoomShortcut("menu.zoomIn") })} disabled={level === MAX_ZOOM_LEVEL} onClick={() => run("in")}>+</Button>

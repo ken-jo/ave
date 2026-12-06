@@ -122,7 +122,7 @@ export function ApprovalDecisionBar({
   };
   const lockAll = disabled[0] && disabled[1] && disabled[2];
   // Compact (a terminal banner) keeps the row short but never fixes the height: a label that wraps grows its button instead of overflowing it.
-  const buttonSize = compact ? "min-h-7 px-2 py-1 text-xs" : "";
+  const buttonSize = compact ? "min-h-7 px-2 py-1 text-micro" : "";
   const slot = (index: 0 | 1 | 2): SlotProps => slotProps?.(index) ?? {};
   const menuItem = (choice: RememberingChoice | "deny-once") => {
     const option = choice === "deny-once" ? null : model.options[choice];
@@ -136,7 +136,7 @@ export function ApprovalDecisionBar({
         className="flex-col items-start gap-0.5"
         onSelect={() => state.select(choice === "deny-once" ? null : choice)}
       >
-        <span className="text-xs">{t(option?.labelKey ?? DECISION_LABEL_KEYS["deny-once"])}</span>
+        <span className="text-micro">{t(option?.labelKey ?? DECISION_LABEL_KEYS["deny-once"])}</span>
         {reason ? <span className="text-tiny text-muted-foreground" data-testid={`approval-choice-${choice}-reason`}>{reason}</span> : null}
         {option?.offered === true && option.noteKey !== undefined
           ? <span className="text-tiny text-muted-foreground" data-testid={`approval-choice-${choice}-note`}>{t(option.noteKey)}</span> : null}
@@ -167,19 +167,19 @@ export function ApprovalDecisionBar({
               {selectedOption?.rule !== null && selectedOption?.rule !== undefined && !editorOpen ? (
                 <>
                   {t("toolApprovalDialog.ruleToSave")}{" "}
-                  <code className="font-mono text-xs text-foreground" data-testid="approval-rule-pattern">{selectedOption.rule}</code>
+                  <code className="font-mono text-micro text-foreground" data-testid="approval-rule-pattern">{selectedOption.rule}</code>
                 </>
               ) : editing === "settings" ? t("toolApprovalDialog.exactDenyInSettings") : null}
             </p>
             {editing === "inline" && !editorOpen ? (
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={lockAll}
+              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={lockAll}
                 data-testid="approval-edit-rule"
                 onClick={() => state.setDraft(selectedOption?.rule ?? "")}>
                 {t("toolApprovalDialog.editRule")}
               </Button>
             ) : null}
             {editing === "settings" ? (
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={editInSettingsDisabled || !onEditInSettings}
+              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={editInSettingsDisabled || !onEditInSettings}
                 data-testid={TEST_IDS.openPermanentDenySettings}
                 onClick={() => onEditInSettings?.()}>
                 {t("toolApprovalDialog.editRule")}
@@ -191,7 +191,7 @@ export function ApprovalDecisionBar({
               <label className="block text-dense text-muted-foreground" htmlFor={inputId}>{t("toolApprovalDialog.editRuleLabel")}</label>
               <Input
                 id={inputId}
-                className="h-7 font-mono text-xs"
+                className="h-7 font-mono text-micro"
                 value={draftText}
                 disabled={lockAll}
                 spellCheck={false}

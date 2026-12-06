@@ -178,7 +178,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
       <ViewerHeader entry={entry} subtitle={t("folderView.linkSubtitle")} actions={exits} back={back} />
       {alertStrip}
       <div className="flex flex-1 items-start justify-center p-6">
-        <div role="note" className="flex max-w-sm gap-2 rounded-lg border px-3 py-2 text-xs leading-5" data-testid="folder-link-note">
+        <div role="note" className="flex max-w-sm gap-2 rounded-lg border px-3 py-2 text-micro leading-5" data-testid="folder-link-note">
           <Link2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{t(entry.outside ? "folderView.linkOutsideNote" : "folderView.linkInsideNote", { name: entry.name })}</span>
         </div>
@@ -269,9 +269,9 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
     </div>
   ) : null;
   const body = state.phase === "loading" ? (
-    <div className="p-4 text-xs text-muted-foreground" data-testid="folder-viewer-loading">{t("folderView.loading")}</div>
+    <div className="p-4 text-micro text-muted-foreground" data-testid="folder-viewer-loading">{t("folderView.loading")}</div>
   ) : state.phase === "error" ? (
-    <div role="alert" className="p-4 text-xs text-destructive" data-testid="folder-viewer-error">{t(readFailureKey(state.code))}</div>
+    <div role="alert" className="p-4 text-micro text-destructive" data-testid="folder-viewer-error">{t(readFailureKey(state.code))}</div>
   ) : state.phase === "image" ? (
     <ImageViewer src={state.dataUrl} alt={entry.name} />
   ) : (

@@ -64,7 +64,7 @@ export function ApprovalEditDiff({ request }: { request: ApprovalRequest }) {
           <span className="sr-only">{t("fileEditDiff.removedLinesAriaLabel", { count: String(view.removed) })}</span>
         </span>
       </div>
-      <div className={`font-mono text-xs leading-[1.55] ${expanded ? "max-h-72 overflow-y-auto" : ""}`}>
+      <div className={`font-mono text-micro leading-[1.55] ${expanded ? "max-h-72 overflow-y-auto" : ""}`}>
         <FileDiffRows view={expanded || !collapsible ? view : firstRows(view, COLLAPSED_ROWS)} numbered={false} />
         {view.added === 0 && view.removed === 0 ? (
           <p className="px-3 py-1 font-sans text-tiny text-muted-foreground">

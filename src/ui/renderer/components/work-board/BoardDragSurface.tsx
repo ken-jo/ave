@@ -63,7 +63,7 @@ export function BoardDragSurface({ children, items, onMove }: { children: ReactN
         }}>
         <BoardDropFeedback />
         {children}
-        <DragOverlay dropAnimation={null}>{dragTitle !== null && <div className="rounded-lg border bg-background p-3 text-sm shadow-lg">{dragTitle}</div>}</DragOverlay>
+        <DragOverlay dropAnimation={null}>{dragTitle !== null && <div className="rounded-lg border bg-background p-3 text-body-sm shadow-lg">{dragTitle}</div>}</DragOverlay>
       </DndContext>
       </BoardItemsContext.Provider>
     </BoardMoveContext.Provider>

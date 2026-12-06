@@ -51,7 +51,7 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
   };
 
   return (
-    <section data-testid="hook-trust-review" className="space-y-3 rounded-lg border p-3 text-sm">
+    <section data-testid="hook-trust-review" className="space-y-3 rounded-lg border p-3 text-body-sm">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-semibold">{t("permissionsTab.hookReviewTitle")}</h3>
@@ -69,17 +69,17 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
           return (
             <li key={`${row.sourceId ?? source}:${row.fileName}`} data-testid="hook-trust-row" data-state={row.state}
               className="space-y-2 rounded border p-3 [overflow-wrap:anywhere]">
-              <p className="font-mono text-xs">{row.fileName}</p>
+              <p className="font-mono text-micro">{row.fileName}</p>
               <p className="text-muted-foreground">{t("permissionsTab.hookReviewSource", { source: t(SOURCE_KEYS[source]) })}</p>
               {source === "project" && row.sourceId && (
-                <p data-testid="hook-trust-project-identity" className="font-mono text-xs text-muted-foreground">{row.sourceId}</p>
+                <p data-testid="hook-trust-project-identity" className="font-mono text-micro text-muted-foreground">{row.sourceId}</p>
               )}
               <p data-testid="hook-trust-state">{t(STATE_KEYS[row.state])}
                 {row.hashState && row.hashState !== row.state ? ` · ${t(STATE_KEYS[row.hashState])}` : ""}</p>
-              <p data-testid="hook-trust-hash" className="font-mono text-xs">SHA-256: {row.sha256}</p>
-              {row.previousSha256 && <p className="font-mono text-xs text-muted-foreground">
+              <p data-testid="hook-trust-hash" className="font-mono text-micro">SHA-256: {row.sha256}</p>
+              {row.previousSha256 && <p className="font-mono text-micro text-muted-foreground">
                 {t("permissionsTab.hookReviewPreviousHash", { hash: row.previousSha256 })}</p>}
-              {row.entries?.map((entry) => <p key={entry.id ?? `${entry.event}:${entry.matcher ?? ""}:${entry.command}`} className="font-mono text-xs">
+              {row.entries?.map((entry) => <p key={entry.id ?? `${entry.event}:${entry.matcher ?? ""}:${entry.command}`} className="font-mono text-micro">
                 {entry.event}{entry.matcher ? ` (${entry.matcher})` : ""}: {entry.command}
               </p>)}
               {row.hookSource === "project" && row.projectTrusted === false && (

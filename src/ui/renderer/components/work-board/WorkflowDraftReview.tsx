@@ -37,7 +37,7 @@ function VersionChanges({ previous, draft }: { previous: TemplateVersion; draft:
     changes.push({ id: "", label: t("workflowTemplates.dependenciesEdited") });
   }
   return (
-    <section className="space-y-2 rounded-md border p-3 text-sm">
+    <section className="space-y-2 rounded-md border p-3 text-body-sm">
       <h3 className="font-semibold">{t("workflowTemplates.graphChanges", { version: previous.version })}</h3>
       {changes.length > 0
         ? <ul className="list-disc space-y-1 pl-5">{changes.map(change => <li key={change.id}>{change.label}</li>)}</ul>
@@ -132,8 +132,8 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
     <div className="min-w-0 space-y-3">
       {review && reviewed ? (
         <>
-          <h2 className="text-base font-semibold" tabIndex={-1} ref={reviewHeading}>{t("workflowTemplates.reviewVersion")}</h2>
-          <p className="text-sm text-muted-foreground">{t("workflowTemplates.confirmationDescription")}</p>
+          <h2 className="text-body font-semibold" tabIndex={-1} ref={reviewHeading}>{t("workflowTemplates.reviewVersion")}</h2>
+          <p className="text-body-sm text-muted-foreground">{t("workflowTemplates.confirmationDescription")}</p>
           {previous && <VersionChanges previous={previous} draft={reviewed} />}
           <WorkflowTemplateDetails draft={reviewed} graphHash={reviewed.graphHash} />
           <div className="flex flex-wrap justify-end gap-2">
@@ -147,8 +147,8 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
         </>
       ) : <WorkflowTemplateEditor draft={draft} projects={projects} profiles={profiles} profilesUnavailable={profilesUnavailable}
         onChange={setDraft} onReview={input => void handleReview(input)} disabled={busy} />}
-      {busy && <p role="status" className="text-sm text-muted-foreground">{t("workflowTemplates.saving")}</p>}
-      {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
+      {busy && <p role="status" className="text-body-sm text-muted-foreground">{t("workflowTemplates.saving")}</p>}
+      {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
     </div>
   );
 }

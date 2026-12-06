@@ -94,7 +94,7 @@ export function hostOf(url: string | null): string | null {
 type FrameProps = Omit<ComponentProps<typeof PaneFrame>, "title" | "icon" | "children" | "description" | "asideSlot">;
 
 type SurfacePanelTab = "chat" | "changes";
-const PANEL_TAB_CLASS = "flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
+const PANEL_TAB_CLASS = "flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-micro transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
 
 /** The composer group of the chat docked to a surface pane; a terminal block attached from that pane can go to it. */
 export function surfacePaneChatGroup(paneId: string): string {

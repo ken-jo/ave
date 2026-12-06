@@ -153,13 +153,13 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
 
   const shown = items.filter((r) => r.targetSessionId === sessionId && r.id !== pendingDelete);
   const undo = pendingDelete ? (
-    <span role="status" className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" data-testid="schedule-chip-undo">
+    <span role="status" className="flex shrink-0 items-center gap-2 text-micro text-muted-foreground" data-testid="schedule-chip-undo">
       {t("schedulePanel.deleted")}
       <button type="button" className="font-semibold text-foreground underline" onClick={() => setPendingDelete(null)}>{t("schedulePanel.undo")}</button>
     </span>
   ) : null;
   const noticeRow = notice ? (
-    <span role="alert" className="max-w-56 shrink truncate text-xs text-destructive" title={notice} data-testid="schedule-chip-notice">{notice}</span>
+    <span role="alert" className="max-w-56 shrink truncate text-micro text-destructive" title={notice} data-testid="schedule-chip-notice">{notice}</span>
   ) : null;
   if (shown.length === 0) return undo || noticeRow ? <>{undo}{noticeRow}</> : null;
 
@@ -190,7 +190,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className={`flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium ${tone}`}
+            className={`flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-micro font-medium ${tone}`}
             aria-label={t("schedulePanel.chipAriaLabel", { label })}
             data-testid="schedule-chat-chip"
           >
@@ -208,20 +208,20 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
               <Fragment key={routine.id}>
                 {index > 0 && <DropdownMenuSeparator />}
                 <div className="space-y-0.5 px-2 py-1.5">
-                  <div className="flex items-center gap-1 text-sm font-semibold text-info">
+                  <div className="flex items-center gap-1 text-body-sm font-semibold text-info">
                     <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
                     <span className="truncate">{routineTitle(routine)} · {chipSchedule(routine)}</span>
                   </div>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-micro text-muted-foreground">
                     {routine.dismissedAt ? t("schedulePanel.runDone") : routine.pausedAt ? t("schedulePanel.nextRunPaused")
                       : routine.schedule?.at ? t("schedulePanel.chipNext", { when: formatMediumDateTime(routine.schedule.at) })
                       : describeSchedule(routine)}
                     {" · "}{t("schedulePanel.chipConnected")}
                   </p>
                   {routine.chatDeletionStatus === "failed" && (
-                    <p className="text-xs text-warning" role="status">{t("schedulePanel.chatDeletionFailed")}</p>
+                    <p className="text-micro text-warning" role="status">{t("schedulePanel.chatDeletionFailed")}</p>
                   )}
-                  {routine.prePrompt ? <p className="line-clamp-2 text-xs text-foreground">{routine.prePrompt}</p> : null}
+                  {routine.prePrompt ? <p className="line-clamp-2 text-micro text-foreground">{routine.prePrompt}</p> : null}
                 </div>
                 <ScheduleLastResult routine={routine} last={runs[0]} runningAt={runningAt}
                   onRun={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}
@@ -232,7 +232,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                 <div className="px-2 py-1.5">
                   <ScheduleRecentRuns runs={runs} runningAt={runningAt} limit={4}
                     renderAction={() => (
-                      <DropdownMenuItem className="px-0 py-0 text-xs underline" onSelect={() => onOpenRoutine(routine.id)}>
+                      <DropdownMenuItem className="px-0 py-0 text-micro underline" onSelect={() => onOpenRoutine(routine.id)}>
                         {t("schedulePanel.viewRun")}
                       </DropdownMenuItem>
                     )} />
@@ -243,7 +243,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={Boolean(routine.pausedAt || routine.orphanedAt || routine.chatDeletionStatus || runningAt)} onSelect={() => void runAction(() => api.triggerRoutineNow(routine.id, sessionId ?? undefined))}>
                   <Play className="mr-2 h-4 w-4" aria-hidden />
-                  <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
+                  <span className="flex flex-col"><span>{t("schedulePanel.chipRunNow")}</span><span className="text-micro text-muted-foreground">{t("schedulePanel.chipRunNowHint")}</span></span>
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={Boolean(routine.dismissedAt)} onSelect={() => void runAction(() => routine.pausedAt ? api.resumeRoutine(routine.id) : api.pauseRoutine(routine.id))}>
                   {routine.pausedAt ? <Play className="mr-2 h-4 w-4" aria-hidden /> : <Pause className="mr-2 h-4 w-4" aria-hidden />}
@@ -254,11 +254,11 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={Boolean(routine.dismissedAt)} onSelect={() => void runAction(() => api.updateRoutine(routine.id, { targetSessionId: null }))}>
                   <Unlink className="mr-2 h-4 w-4" aria-hidden />
-                  <span className="flex flex-col"><span>{t("schedulePanel.chipUnlink")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipUnlinkHint")}</span></span>
+                  <span className="flex flex-col"><span>{t("schedulePanel.chipUnlink")}</span><span className="text-micro text-muted-foreground">{t("schedulePanel.chipUnlinkHint")}</span></span>
                 </DropdownMenuItem>
                 <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => startDelete(routine.id)}>
                   <Trash2 className="mr-2 h-4 w-4" aria-hidden />
-                  <span className="flex flex-col"><span>{t("schedulePanel.chipDelete")}</span><span className="text-xs text-muted-foreground">{t("schedulePanel.chipDeleteHint")}</span></span>
+                  <span className="flex flex-col"><span>{t("schedulePanel.chipDelete")}</span><span className="text-micro text-muted-foreground">{t("schedulePanel.chipDeleteHint")}</span></span>
                 </DropdownMenuItem>
               </Fragment>
             );
@@ -302,8 +302,8 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
     : status === "done" ? t("schedulePanel.runDone") : t("schedulePanel.neverRun");
   return (
     <div className="space-y-1 px-2 py-1.5" data-testid="schedule-last-result">
-      <div className="text-xs font-medium text-muted-foreground">{t("schedulePanel.lastResult")}</div>
-      <div className="flex items-start gap-1.5 break-words text-xs">
+      <div className="text-micro font-medium text-muted-foreground">{t("schedulePanel.lastResult")}</div>
+      <div className="flex items-start gap-1.5 break-words text-micro">
         {status && <ScheduleRunIcon status={status} />}
         <span>
           {label}
@@ -313,7 +313,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
         </span>
       </div>
       {previousFailure && (
-        <div className="flex items-start gap-1.5 break-words text-xs" data-testid="schedule-previous-failure">
+        <div className="flex items-start gap-1.5 break-words text-micro" data-testid="schedule-previous-failure">
           <ScheduleRunIcon status="failed" />
           <span>
             {t("schedulePanel.previousFailure", { when: formatMediumDateTime(previousFailure.firedAt) })}{" "}
@@ -328,7 +328,7 @@ function ScheduleLastResult({ routine, last, runningAt, onRun, onDismiss, onReve
         </div>
       )}
       {status === "done" && last && (
-        <DropdownMenuItem className="px-0 py-0 text-xs underline" onSelect={() => onReveal(last.firedAt)}>
+        <DropdownMenuItem className="px-0 py-0 text-micro underline" onSelect={() => onReveal(last.firedAt)}>
           {t("schedulePanel.viewResultInChat")}
         </DropdownMenuItem>
       )}
@@ -360,7 +360,7 @@ export function ScheduleToolResultLine({ name, input, result, failed, onOpenRout
     ...(at ? [t("schedulePanel.chipNext", { when: formatMediumDateTime(at) })] : []),
   ];
   return (
-    <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-subtle) px-2 py-1 text-xs text-info">
+    <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-subtle) px-2 py-1 text-micro text-info">
       <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate" data-testid="schedule-tool-line">{parts.join(" · ")}</span>
       {onOpenRoutine ? (

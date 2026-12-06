@@ -22,10 +22,8 @@ describe("cn — theme type scale vs colour", () => {
     expect(cn("text-body", "text-caption")).toBe("text-caption");
   });
 
-  it("does not regress the stock font-size scale", () => {
-    const merged = cn("bg-primary text-primary-foreground", "text-xs");
-    expect(merged).toContain("text-primary-foreground");
-    expect(merged).toContain("text-xs");
-    expect(cn("text-xs", "text-lg")).toBe("text-lg");
+  it("still merges a scale step against the stock title steps above it", () => {
+    expect(cn("text-micro", "text-lg")).toBe("text-lg");
+    expect(cn("text-xl", "text-body-sm")).toBe("text-body-sm");
   });
 });

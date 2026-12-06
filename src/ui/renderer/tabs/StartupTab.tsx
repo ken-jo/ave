@@ -305,8 +305,8 @@ export function StartupTab() {
         description={t("startupTab.description")}
       />
 
-      {saveError !== null ? <p role="alert" className="text-sm text-destructive" data-testid="startup-save-error">{saveError}</p> : null}
-      {bootReadError ? <p role="alert" className="text-sm text-destructive">{t("settingsRestart.readFailed")}</p> : null}
+      {saveError !== null ? <p role="alert" className="text-body-sm text-destructive" data-testid="startup-save-error">{saveError}</p> : null}
+      {bootReadError ? <p role="alert" className="text-body-sm text-destructive">{t("settingsRestart.readFailed")}</p> : null}
       <RestartRequiredRow pending={loaded && bootSettings !== null && (
         bootSettings.hardwareAcceleration !== hardwareAcceleration || bootSettings.corpCaEnabled !== corpCaEnabled
         || bootSettings.corpCaCommonName !== corpCaCommonName || bootSettings.corpCaDebugLog !== corpCaDebugLog
@@ -319,7 +319,7 @@ export function StartupTab() {
       >
         <div className="flex items-center justify-between gap-4" data-setting-row="shortcuts.enabled">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-0 text-sm font-medium">
+            <span className="min-w-0 text-body-sm font-medium">
               {t("startupTab.shortcutEnabledLabel")}
             </span>
           </div>
@@ -334,7 +334,7 @@ export function StartupTab() {
         </div>
 
         <div className="mt-4 min-w-0 space-y-2" data-setting-id="shortcuts.toggleWindow">
-          <div className="text-sm font-medium">
+          <div className="text-body-sm font-medium">
             {t("startupTab.shortcutAcceleratorLabel")}
           </div>
           <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
@@ -348,7 +348,7 @@ export function StartupTab() {
               data-testid="startup-accelerator-capture"
               data-settings-transient="true"
               className={[
-                "flex h-9 w-full min-w-0 items-center rounded-md border px-3 text-sm sm:w-auto sm:min-w-[220px]",
+                "flex h-9 w-full min-w-0 items-center rounded-md border px-3 text-body-sm sm:w-auto sm:min-w-[220px]",
                 capturing
                   ? "border-primary ring-2 ring-primary/(--opacity-medium) text-foreground"
                   : "border-input text-muted-foreground",
@@ -382,9 +382,9 @@ export function StartupTab() {
               </Button>
             </div>
           </div>
-          {captureError !== null ? <p role="alert" className="text-xs text-warning">{captureError}</p> : null}
+          {captureError !== null ? <p role="alert" className="text-micro text-warning">{captureError}</p> : null}
           {enabled && toggleWindow === null ? (
-            <p className="text-xs text-warning">
+            <p className="text-micro text-warning">
               {t("startupTab.shortcutEnabledNoAccelerator")}
             </p>
           ) : null}
@@ -399,7 +399,7 @@ export function StartupTab() {
       >
         <div className="flex items-center justify-between gap-4" data-setting-row="system.launchAtStartup">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-0 text-sm font-medium">
+            <span className="min-w-0 text-body-sm font-medium">
               {t("startupTab.launchAtStartupLabel")}
             </span>
           </div>
@@ -415,7 +415,7 @@ export function StartupTab() {
 
         <div className="mt-4 flex items-center justify-between gap-4" data-setting-row="system.launchMinimized">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-0 text-sm font-medium">
+            <span className="min-w-0 text-body-sm font-medium">
               {t("startupTab.launchMinimizedLabel")}
             </span>
           </div>
@@ -440,7 +440,7 @@ export function StartupTab() {
       >
         <div className="flex items-center justify-between gap-4" data-setting-row="system.hardwareAcceleration">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-0 text-sm font-medium">
+            <span className="min-w-0 text-body-sm font-medium">
               {t("startupTab.hardwareAccelerationLabel")}
               <RestartRequiredChip pending={loaded && bootSettings !== null && bootSettings.hardwareAcceleration !== hardwareAcceleration} />
             </span>
@@ -455,7 +455,7 @@ export function StartupTab() {
           />
         </div>
         <p
-          className="mt-2 text-xs text-muted-foreground"
+          className="mt-2 text-micro text-muted-foreground"
           data-testid="startup-hardware-acceleration-help"
           data-setting-row="system.hardwareAcceleration"
         >
@@ -480,7 +480,7 @@ export function StartupTab() {
         description={t("startupTab.corpCaSectionDesc")}
       >
         <div className="flex items-center justify-between gap-4" data-setting-row="system.corpCaEnabled">
-          <span className="min-w-0 text-sm font-medium">
+          <span className="min-w-0 text-body-sm font-medium">
             {t("startupTab.corpCaEnabledLabel")}
             <RestartRequiredChip pending={loaded && bootSettings !== null && bootSettings.corpCaEnabled !== corpCaEnabled} />
           </span>
@@ -493,7 +493,7 @@ export function StartupTab() {
             data-setting-id="system.corpCaEnabled"
           />
         </div>
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="startup-corp-ca-help" data-setting-row="system.corpCaEnabled">
+        <p className="mt-2 text-micro text-muted-foreground" data-testid="startup-corp-ca-help" data-setting-row="system.corpCaEnabled">
           {t("startupTab.corpCaEnabledHelp")}
         </p>
         <EnvForcedNotice
@@ -527,7 +527,7 @@ export function StartupTab() {
         </div>
 
         <div className="mt-4 flex items-center justify-between gap-4" data-setting-row="system.corpCaDebugLog">
-          <span className="min-w-0 text-sm font-medium">
+          <span className="min-w-0 text-body-sm font-medium">
             {t("startupTab.corpCaDebugLabel")}
             <RestartRequiredChip pending={loaded && bootSettings !== null && bootSettings.corpCaDebugLog !== corpCaDebugLog} />
           </span>
@@ -540,7 +540,7 @@ export function StartupTab() {
             data-setting-id="system.corpCaDebugLog"
           />
         </div>
-        <p className="mt-2 text-xs text-muted-foreground" data-testid="startup-corp-ca-debug-help" data-setting-row="system.corpCaDebugLog">
+        <p className="mt-2 text-micro text-muted-foreground" data-testid="startup-corp-ca-debug-help" data-setting-row="system.corpCaDebugLog">
           {t("startupTab.corpCaDebugHelp")}
         </p>
         <EnvForcedNotice
@@ -574,7 +574,7 @@ export function StartupTab() {
               <div className="font-medium">
                 {t("generalTab.hideToTrayLabel")}
               </div>
-              <div className="text-xs text-muted-foreground">
+              <div className="text-micro text-muted-foreground">
                 {t("generalTab.hideToTrayDescription")}
               </div>
             </Label>
@@ -583,7 +583,7 @@ export function StartupTab() {
             <RadioGroupItem value="quit" id="close-quit" className="mt-0.5" />
             <Label htmlFor="close-quit" className="cursor-pointer">
               <div className="font-medium">{t("generalTab.quitLabel")}</div>
-              <div className="text-xs text-muted-foreground">
+              <div className="text-micro text-muted-foreground">
                 {t("generalTab.quitDescription")}
               </div>
             </Label>
@@ -615,7 +615,7 @@ export function StartupTab() {
             ))}
           </NativeSelect>
           <p
-            className="mt-2 text-xs text-muted-foreground"
+            className="mt-2 text-micro text-muted-foreground"
             data-testid="startup-shutdown-timeout-help"
           >
             {t("startupTab.shutdownTimeoutHelp")}

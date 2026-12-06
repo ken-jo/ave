@@ -264,7 +264,7 @@ function FontFamilyCustomInput({
             (e.target as HTMLInputElement).blur();
           }
         }}
-        className="mt-2 w-full rounded border border-input bg-background px-2 py-1 font-mono text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+        className="mt-2 w-full rounded border border-input bg-background px-2 py-1 font-mono text-micro text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         aria-label={label ?? t("appearanceTab.fontFamilyCustomAriaLabel")}
       />
       <p className="mt-1 text-tiny">
@@ -292,7 +292,7 @@ function LanguageSection() {
       title={t("settings.appearance.language.title")}
       description={t("settings.appearance.language.description")}
     >
-      {(localeError ?? error) !== null && <p role="alert" className="text-sm text-destructive">{localeError ?? error}</p>}
+      {(localeError ?? error) !== null && <p role="alert" className="text-body-sm text-destructive">{localeError ?? error}</p>}
       <div role="radiogroup" data-setting-id="appearance.language" onKeyDown={handleRadioGroupKeyDown} aria-label={t("settings.appearance.language.title")} className="flex flex-wrap gap-2">
         {visibleLocales.map((code) => {
           const selected = locale === code;
@@ -308,7 +308,7 @@ function LanguageSection() {
                   void save(() => setLocale(code));
                 }
               }}
-              className={`rounded-md border px-3 py-2 text-sm transition-colors ${
+              className={`rounded-md border px-3 py-2 text-body-sm transition-colors ${
                 selected
                   ? "border-primary bg-primary/(--opacity-subtle) text-foreground"
                   : "border-border text-muted-foreground hover:bg-muted"
@@ -346,7 +346,7 @@ export function AppearanceTab() {
         description={t("appearanceTab.pageDescription")}
       />
 
-      {(themeError ?? choiceError) !== null && <p role="alert" className="text-sm text-destructive">{themeError ?? choiceError}</p>}
+      {(themeError ?? choiceError) !== null && <p role="alert" className="text-body-sm text-destructive">{themeError ?? choiceError}</p>}
       {/* ── Language ──────────────────────────────────── */}
       <LanguageSection />
 
@@ -359,7 +359,7 @@ export function AppearanceTab() {
           {(["system", "dark", "light"] as const).map((value) => (
             <button key={value} type="button" role="radio" aria-checked={mode === value} tabIndex={mode === value ? 0 : -1}
               data-testid={`appearance-mode-${value}`}
-              className={`rounded-md border px-4 py-2 text-sm ${mode === value ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}
+              className={`rounded-md border px-4 py-2 text-body-sm ${mode === value ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}
               onClick={() => { void saveChoice(() => setMode(value)); }}>
               {t(`appearanceTab.mode.${value}`)}
             </button>
@@ -367,7 +367,7 @@ export function AppearanceTab() {
         </div>
         {(["dark", "light"] as const).filter((shell) => mode === "system" || mode === shell).map((shell) => (
           <div key={shell} data-setting-row={shell === "dark" ? "appearance.darkScheme" : "appearance.lightScheme"} className="space-y-2">
-            <h3 className="text-sm font-medium">{t(`appearanceTab.scheme.${shell}`)}</h3>
+            <h3 className="text-body-sm font-medium">{t(`appearanceTab.scheme.${shell}`)}</h3>
             <div role="radiogroup" data-setting-id={`appearance.${shell}Scheme`} onKeyDown={handleRadioGroupKeyDown} aria-label={t(`appearanceTab.scheme.${shell}`)} className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {SCHEMES.filter((scheme) => scheme.shell === shell).map((scheme) => {
                 const selected = scheme.id === (shell === "dark" ? darkScheme : lightScheme);
@@ -377,11 +377,11 @@ export function AppearanceTab() {
                   onClick={() => { void saveChoice(() => setScheme(shell, scheme.id)); }}>
                   <span aria-hidden="true" className="flex h-12 w-16 shrink-0 flex-col justify-center gap-2 rounded px-2"
                     style={{ background: scheme.terminal.background, color: scheme.terminal.foreground }}>
-                    <span className="font-mono text-base leading-none">Aa</span>
+                    <span className="font-mono text-body leading-none">Aa</span>
                     <span className="flex gap-1">{(["red", "yellow", "green", "cyan", "blue", "magenta"] as const).map((key) =>
                       <span key={key} className="size-1 rounded-full" style={{ background: scheme.terminal[key] }} />)}</span>
                   </span>
-                  <span className="min-w-0 text-xs">{scheme.name}</span>
+                  <span className="min-w-0 text-micro">{scheme.name}</span>
                 </button>;
               })}
             </div>
@@ -390,7 +390,7 @@ export function AppearanceTab() {
         <GlassTintControl />
       </SettingsSection>
 
-      <div data-testid="font-chat-preview" className="space-y-3 rounded-md border border-border p-3 text-sm"
+      <div data-testid="font-chat-preview" className="space-y-3 rounded-md border border-border p-3 text-body-sm"
         style={{ fontFamily: family === "system" ? HOST_FONT_STACK : family,
           fontSize: `calc(var(--type-size-14) * ${sizeScale / (appearance.font?.sizeScale ?? FONT_SIZE_SCALE_DEFAULT)})` }}>
         <p className="ml-auto w-fit max-w-full rounded-md bg-message-user px-3 py-2 text-message-user-foreground">{t("appearanceTab.previewUser")}</p>
@@ -403,8 +403,8 @@ export function AppearanceTab() {
         title={t("appearanceTab.fontSectionTitle")}
         description={t("appearanceTab.fontSectionDescription")}
       >
-        {fontLoadFailed && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{t("appearanceTab.fontLoadFailed")}</p><Button type="button" size="sm" variant="outline" onClick={retryFonts}>{t("settingsEditor.retry")}</Button></div>}
-        {fontSaveFailed && <p role="alert" className="text-sm text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
+        {fontLoadFailed && <div role="alert" className="space-y-2 text-body-sm text-destructive"><p>{t("appearanceTab.fontLoadFailed")}</p><Button type="button" size="sm" variant="outline" onClick={retryFonts}>{t("settingsEditor.retry")}</Button></div>}
+        {fontSaveFailed && <p role="alert" className="text-body-sm text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
         <fieldset disabled={!fontLoaded} aria-label={t("appearanceTab.fontSectionTitle")} data-testid="appearance-font-controls" className="space-y-4">
         {/* 폰트 패밀리 */}
         <div className="space-y-2" data-setting-row="appearance.font.family">
@@ -429,7 +429,7 @@ export function AppearanceTab() {
                   data-value={opt.value}
                   style={{ fontFamily: opt.stack || HOST_FONT_STACK }}
                   onClick={() => setFamily(opt.stack)}
-                  className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                  className={`rounded-full border px-3 py-1 text-micro transition-colors ${
                     checked
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
@@ -471,7 +471,7 @@ export function AppearanceTab() {
                   tabIndex={checked ? 0 : -1}
                   data-value={String(opt.value)}
                   onClick={() => setSizeScale(opt.value)}
-                  className={`min-w-0 border-r border-border px-1 py-2 text-sm last:border-r-0 transition-colors ${
+                  className={`min-w-0 border-r border-border px-1 py-2 text-body-sm last:border-r-0 transition-colors ${
                     checked
                       ? "border-primary bg-primary text-primary-foreground"
                       : "border-border text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"
@@ -537,7 +537,7 @@ function GlassTintControl() {
   return (
     <div className="space-y-2" data-setting-row="appearance.glassTint" data-testid="appearance-glass-tint">
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor="appearance-glass-tint-input" className="text-sm font-medium">{t("appearanceTab.glassTintLabel")}</label>
+        <label htmlFor="appearance-glass-tint-input" className="text-body-sm font-medium">{t("appearanceTab.glassTintLabel")}</label>
         <span className="font-mono text-dense text-muted-foreground">{tint}%</span>
       </div>
       <input
@@ -563,8 +563,8 @@ function GlassTintControl() {
         <span>{t("appearanceTab.glassTintMin")}</span>
         <span>{t("appearanceTab.glassTintMax")}</span>
       </div>
-      {error !== null && !persistenceError && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <p id="appearance-glass-tint-hint" className="text-xs text-muted-foreground">
+      {error !== null && !persistenceError && <p role="alert" className="text-micro text-destructive">{error}</p>}
+      <p id="appearance-glass-tint-hint" className="text-micro text-muted-foreground">
         {t(available ? "appearanceTab.glassTintHint" : "appearanceTab.glassTintReducedHint")}
       </p>
     </div>
@@ -628,7 +628,7 @@ function TerminalFontSection({ font, failed, updateFont }: ReturnType<typeof use
   const { t } = useTranslation();
   const activePreset = presetForStack(font.family, CODE_FONT_PRESETS);
   return <SettingsSection data-settings-section="appearance-terminal" title={t("appearanceTab.terminalTitle")}>
-    {failed && <p role="alert" className="text-sm text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
+    {failed && <p role="alert" className="text-body-sm text-destructive">{t("appearanceTab.fontSaveFailed")}</p>}
     <div className="space-y-2" data-setting-row="appearance.terminalFont.family">
       <label className="text-dense text-muted-foreground">{t("appearanceTab.terminalFamily")}</label>
       <div role="radiogroup" data-setting-id="appearance.terminalFont.family" aria-label={t("appearanceTab.terminalFamily")} data-testid="code-font-presets"
@@ -638,7 +638,7 @@ function TerminalFontSection({ font, failed, updateFont }: ReturnType<typeof use
           <button key={preset.value} type="button" role="radio"
           aria-checked={activePreset === preset.value} tabIndex={activePreset === preset.value || (activePreset === "custom" && index === 0) ? 0 : -1}
           style={{ fontFamily: preset.stack }} onClick={() => updateFont({ family: preset.stack })}
-          className={activePreset === preset.value ? "rounded-full border border-primary bg-primary px-3 py-1 text-xs transition-colors text-primary-foreground" : "rounded-full border border-border px-3 py-1 text-xs transition-colors text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"}>
+          className={activePreset === preset.value ? "rounded-full border border-primary bg-primary px-3 py-1 text-micro transition-colors text-primary-foreground" : "rounded-full border border-border px-3 py-1 text-micro transition-colors text-muted-foreground hover:bg-muted/(--opacity-half) hover:text-foreground"}>
           {t(preset.label)}
         </button>))}
       </div>
@@ -664,7 +664,7 @@ function FontMetricStepper({ label, value, step, validate, format, onChange, set
   const next = Math.round((value + step) * 10) / 10;
   return <fieldset aria-label={label} data-setting-id={settingId} className="space-y-1">
     <legend className="text-dense text-muted-foreground">{label}</legend>
-    <div className="flex items-center gap-2 text-sm">
+    <div className="flex items-center gap-2 text-body-sm">
       <button type="button" aria-label={`${label} −`} disabled={!validate(previous)} onClick={() => onChange(previous)}
         className="rounded border border-input px-2 py-1 disabled:opacity-(--opacity-half)">−</button>
       <span className="min-w-12 text-center tabular-nums">{format(value)}</span>

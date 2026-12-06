@@ -119,7 +119,7 @@ function MessagingConnectionCatalog({ api, connection, rowId }: {
         <Button
           size="sm"
           variant="ghost"
-          className="h-7 px-2 text-xs"
+          className="h-7 px-2 text-micro"
           onClick={() => void api.openExternalUrl(docsUrl)}
           data-testid={`${rowId}:docs`}
         >

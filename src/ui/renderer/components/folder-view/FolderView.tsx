@@ -391,7 +391,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
 
   const crumb = (each: { dir: string; name: string }, last: boolean) => (
     <button key={each.dir} type="button" onClick={() => goToDir(each.dir)} title={each.dir}
-      className={cn("max-w-40 truncate rounded px-1 text-xs hover:bg-muted", last ? "font-semibold text-foreground" : "text-muted-foreground")}>
+      className={cn("max-w-40 truncate rounded px-1 text-micro hover:bg-muted", last ? "font-semibold text-foreground" : "text-muted-foreground")}>
       {each.name}
     </button>
   );
@@ -410,7 +410,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
               {separator("s-hidden")}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button type="button" className="rounded border px-1 text-xs text-muted-foreground" aria-label={t("folderView.pathHidden")}
+                  <button type="button" className="rounded border px-1 text-micro text-muted-foreground" aria-label={t("folderView.pathHidden")}
                     data-testid="folder-path-ellipsis">…</button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
@@ -430,7 +430,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
         <div className="relative w-48 shrink-0">
           <Search aria-hidden="true" className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("folderView.searchPlaceholder")}
-            aria-label={t("folderView.searchPlaceholder")} className="h-7 pl-7 text-xs" data-testid="folder-search"
+            aria-label={t("folderView.searchPlaceholder")} className="h-7 pl-7 text-micro" data-testid="folder-search"
             onKeyDown={(event) => {
               if (event.key === "Escape") { setQuery(""); setMatches(null); return; }
               if (event.key !== "ArrowDown" || event.nativeEvent.isComposing) return;
@@ -445,7 +445,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
               {matches.length === 0 ? <EmptyState className="px-2 py-1.5" title={t("folderView.searchNone")} />
                 : matches.map((match) => (
                   <button key={match.path} type="button" role="option" aria-selected={false} tabIndex={-1} onClick={() => reveal(match.path)}
-                    className="flex w-full min-w-0 items-center gap-2 rounded px-2 py-1 text-left text-xs outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                    className="flex w-full min-w-0 items-center gap-2 rounded px-2 py-1 text-left text-micro outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                     <FileText aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate" title={match.path}>{match.relativePath}</span>
                   </button>
@@ -500,7 +500,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
             />
           </div>
         ) : !viewing && state.columns.length === 1 && rootColumn?.status === "ok" && rootColumn.entries.length > 0 ? (
-          <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 text-xs text-muted-foreground" data-testid="folder-hint">
+          <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 text-micro text-muted-foreground" data-testid="folder-hint">
             <FileText aria-hidden="true" className="h-4 w-4" />
             <div className="text-body-sm text-foreground">{t("folderView.hintTitle")}</div>
             <div>{t("folderView.hintKeys")}</div>

@@ -18,7 +18,7 @@ export function NotificationsTab({ api }: { api: AveApi }) {
     <SettingsPageHeader title={t("settingsContent.tabNotifications")} description={t("notificationsTab.description")} />
     <AccessibilitySignalsSettings />
     <SettingsSection data-settings-section="notifications-delivery" title={t("notificationsTab.delivery")}>
-      {alerts.failed && <div role="alert" className="text-sm text-destructive">
+      {alerts.failed && <div role="alert" className="text-body-sm text-destructive">
         {t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button>
       </div>}
       {alerts.loaded && alertsApi && <>

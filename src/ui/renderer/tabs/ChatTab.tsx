@@ -116,7 +116,7 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">{t("chatTab.autoCompactLabel")}</p>
+            <p className="text-body-sm font-medium">{t("chatTab.autoCompactLabel")}</p>
             <p className="text-dense text-muted-foreground">{t("chatTab.autoCompactHint")}</p>
           </div>
         </div>
@@ -129,7 +129,7 @@ export function ChatTab({
       >
         <RadioGroup
           data-setting-id="llm.streamSmoothing"
-          className="flex gap-4 text-sm"
+          className="flex gap-4 text-body-sm"
           value={streamSmoothing}
           disabled={!settingsLoaded}
           onValueChange={(value) => {
@@ -195,7 +195,7 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">{t("chatTab.idleRefreshLabel")}</p>
+            <p className="text-body-sm font-medium">{t("chatTab.idleRefreshLabel")}</p>
             <p className="text-dense text-muted-foreground">
               {t("chatTab.idleRefreshHint")}
             </p>
@@ -214,7 +214,7 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">{t("chatTab.idleMemoryConsolidationLabel")}</p>
+            <p className="text-body-sm font-medium">{t("chatTab.idleMemoryConsolidationLabel")}</p>
             <p className="text-dense text-muted-foreground">
               {t("chatTab.idleMemoryConsolidationHint")}
             </p>
@@ -233,7 +233,7 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">{t("chatTab.automaticSkillMemoryLabel")}</p>
+            <p className="text-body-sm font-medium">{t("chatTab.automaticSkillMemoryLabel")}</p>
             <p className="text-dense text-muted-foreground">
               {t("chatTab.automaticSkillMemoryHint")}
             </p>
@@ -252,7 +252,7 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">{t("chatTab.subAgentWakeLabel")}</p>
+            <p className="text-body-sm font-medium">{t("chatTab.subAgentWakeLabel")}</p>
             <p className="text-dense text-muted-foreground">
               {t("chatTab.subAgentWakeHint")}
             </p>
@@ -282,7 +282,7 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-sm font-medium">{t("chatTab.subAgentMaxRoundsLabel")}</p>
+            <p className="text-body-sm font-medium">{t("chatTab.subAgentMaxRoundsLabel")}</p>
             <p id="subagent-round-budget-hint" className="text-dense text-muted-foreground">
               {t("chatTab.subAgentMaxRoundsHint", { min: SUBAGENT_MAX_ROUNDS_MIN, max: SUBAGENT_MAX_ROUNDS_MAX })}
               {roundError && <span role="alert" className="block text-destructive">{t("chatTab.subAgentRoundsInvalid", { min: SUBAGENT_MAX_ROUNDS_MIN, max: SUBAGENT_MAX_ROUNDS_MAX })}</span>}

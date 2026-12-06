@@ -103,7 +103,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
       className="fixed right-4 top-14 z-50 w-[360px] rounded-lg border bg-card p-4 ave-surface-floating"
     >
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{t("devToolsPanel.title")}</h3>
+        <h3 className="text-body-sm font-semibold">{t("devToolsPanel.title")}</h3>
         <Button
           type="button"
           variant="ghost"
@@ -126,7 +126,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           for a control that is off almost all of the time. */}
       <div className="mt-3 flex items-center justify-between gap-2 rounded-md border p-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-xs font-medium">
+          <div className="flex items-center gap-1.5 text-micro font-medium">
             <Tags className="h-3 w-3 shrink-0" />
             <span className="truncate">{t("devToolsPanel.componentLabelsLabel")}</span>
           </div>
@@ -138,7 +138,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           type="button"
           variant={labelsOn ? "default" : "outline"}
           size="sm"
-          className="h-7 shrink-0 px-3 text-xs"
+          className="h-7 shrink-0 px-3 text-micro"
           onClick={onToggleLabels}
           aria-pressed={labelsOn}
           data-testid="dev-labels-toggle"
@@ -149,8 +149,8 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
 
       <div className="mt-4 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <label className="text-xs font-medium">{t("devToolsPanel.preflightThresholdLabel")}</label>
-          <span className="text-xs font-mono tabular-nums">
+          <label className="text-micro font-medium">{t("devToolsPanel.preflightThresholdLabel")}</label>
+          <span className="text-micro font-mono tabular-nums">
             {t("devToolsPanel.tokensValue", { count: formatTokensExact(sliderValue) })}
           </span>
         </div>
@@ -190,7 +190,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           type="button"
           variant="outline"
           size="sm"
-          className="h-7 flex-1 text-xs"
+          className="h-7 flex-1 text-micro"
           onClick={handleClear}
           aria-label={t("devToolsPanel.clearOverrideAriaLabel")}
         >
@@ -200,7 +200,7 @@ export function DevToolsPanel({ api, open, onClose, labelsOn, onToggleLabels }: 
           type="button"
           variant="outline"
           size="sm"
-          className="h-7 flex-1 text-xs"
+          className="h-7 flex-1 text-micro"
           onClick={() => void refreshStatus()}
           aria-label={t("devToolsPanel.refreshAriaLabel")}
         >

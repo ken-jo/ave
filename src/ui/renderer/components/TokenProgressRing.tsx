@@ -129,7 +129,7 @@ export function TokenProgressRing({
       <PopoverContent
         side="top"
         align="start"
-        className="min-w-[220px] p-3 text-xs tabular-nums"
+        className="min-w-[220px] p-3 text-micro tabular-nums"
         data-testid="token-progress-ring-detail"
       >
         <div className="mb-1 text-tiny uppercase tracking-wider opacity-60">

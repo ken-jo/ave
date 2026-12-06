@@ -518,13 +518,13 @@ export function RolesTab({ api }: { api: AveApi }) {
       >
         <div className="space-y-3" data-testid="roles-tab:agents-section">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
-            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+            <span className="min-w-0 truncate font-mono text-micro text-muted-foreground">
               {keepLatest
                 ? homeDocs?.customDisplayPath ?? ""
                 : homeDocs?.agentsDisplayPath ?? ""}
             </span>
             <div className="flex shrink-0 items-center gap-2">
-              <span className="text-xs text-muted-foreground">
+              <span className="text-micro text-muted-foreground">
                 {t("rolesTab.keepLatestLabel")}
               </span>
               <Switch
@@ -537,7 +537,7 @@ export function RolesTab({ api }: { api: AveApi }) {
               />
             </div>
           </div>
-          <p className="text-xs text-muted-foreground">{t("rolesTab.keepLatestHint")}</p>
+          <p className="text-micro text-muted-foreground">{t("rolesTab.keepLatestHint")}</p>
 
           <Textarea
             data-setting-id={agentsDocumentId}
@@ -548,7 +548,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                 ? setCustomDraft(event.target.value)
                 : setAgentsDraft(event.target.value)
             }
-            className="min-h-[320px] font-mono text-xs"
+            className="min-h-[320px] font-mono text-micro"
             data-testid="roles-tab:agents-editor"
           />
           <div className="flex justify-end">
@@ -567,7 +567,7 @@ export function RolesTab({ api }: { api: AveApi }) {
             <div className="space-y-2" data-testid="roles-tab:packaged-view">
               <div className="flex min-w-0 items-center gap-2">
                 <Badge variant="secondary">{t("rolesTab.packagedBadge")}</Badge>
-                <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                <span className="min-w-0 truncate font-mono text-micro text-muted-foreground">
                   {homeDocs?.agentsDisplayPath ?? ""}
                 </span>
               </div>
@@ -576,14 +576,14 @@ export function RolesTab({ api }: { api: AveApi }) {
                 aria-label={t("rolesTab.packagedAgents")}
             value={agentsDraft}
                 readOnly
-                className="min-h-[160px] font-mono text-xs"
+                className="min-h-[160px] font-mono text-micro"
               />
             </div>
           ) : null}
 
           {markers.length > 0 ? (
             <div className="space-y-2" data-testid="roles-tab:upgrade-markers">
-              <div className="text-xs font-medium text-foreground">
+              <div className="text-micro font-medium text-foreground">
                 {t("rolesTab.upgradeMarkersTitle", { count: String(markers.length) })}
               </div>
               {markers.map((marker) => (
@@ -591,7 +591,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                   key={marker.markerPath}
                   className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2"
                 >
-                  <span className="min-w-0 truncate font-mono text-xs">
+                  <span className="min-w-0 truncate font-mono text-micro">
                     {marker.markerDisplayPath}
                   </span>
                   {marker.actionable ? (
@@ -624,7 +624,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                       </Button>
                     </div>
                   ) : (
-                    <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="shrink-0 text-micro text-muted-foreground">
                       {t("rolesTab.markerReadOnlyNote")}
                     </span>
                   )}
@@ -659,7 +659,7 @@ export function RolesTab({ api }: { api: AveApi }) {
 
           {merged !== null ? (
             <div className="space-y-2" data-testid="roles-tab:merged-result">
-              <div className="text-xs font-medium text-foreground">
+              <div className="text-micro font-medium text-foreground">
                 {t("rolesTab.mergedTitle")}
               </div>
               <Textarea
@@ -667,7 +667,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                 aria-label={t("rolesTab.mergedTitle")}
             value={merged}
                 readOnly
-                className="min-h-[240px] font-mono text-xs"
+                className="min-h-[240px] font-mono text-micro"
               />
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
@@ -700,7 +700,7 @@ export function RolesTab({ api }: { api: AveApi }) {
             aria-label={t("rolesTab.sectionMemory")}
             value={memoryIndex}
             onChange={(event) => setMemoryIndex(event.target.value)}
-            className="min-w-0 min-h-[420px] font-mono text-xs"
+            className="min-w-0 min-h-[420px] font-mono text-micro"
           />
           <div className="min-w-0 space-y-4">
             <div className="min-w-0 space-y-2">
@@ -711,7 +711,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                 maxLength={520}
                 onChange={(event) => setQuickMemory(event.target.value)}
                 placeholder={t("rolesTab.quickMemoryPlaceholder")}
-                className="min-w-0 min-h-[120px] text-xs"
+                className="min-w-0 min-h-[120px] text-micro"
               />
               <div className="text-right text-dense text-muted-foreground">
                 {quickMemory.length}/520
@@ -722,7 +722,7 @@ export function RolesTab({ api }: { api: AveApi }) {
             value={quickLinks}
                 onChange={(event) => setQuickLinks(event.target.value)}
                 placeholder={t("rolesTab.referenceLinkPlaceholder")}
-                className="min-w-0 min-h-[70px] text-xs"
+                className="min-w-0 min-h-[70px] text-micro"
               />
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
@@ -772,7 +772,7 @@ export function RolesTab({ api }: { api: AveApi }) {
             aria-label={t("rolesTab.sectionPreferences")}
             value={userPrefsDraft}
             onChange={(event) => setUserPrefsDraft(event.target.value)}
-            className="min-h-[320px] font-mono text-xs"
+            className="min-h-[320px] font-mono text-micro"
           />
           <div className="flex justify-end gap-2">
             <Button
@@ -809,7 +809,7 @@ export function RolesTab({ api }: { api: AveApi }) {
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">
+                    <div className="truncate text-body-sm font-medium">
                       {preset.name}
                       {preset.isDefault ? (
                         <Badge variant="secondary" className="ml-2 text-tiny">
@@ -817,7 +817,7 @@ export function RolesTab({ api }: { api: AveApi }) {
                         </Badge>
                       ) : null}
                     </div>
-                    <div className="mt-1 line-clamp-2 text-xs text-muted-foreground">
+                    <div className="mt-1 line-clamp-2 text-micro text-muted-foreground">
                       {preset.systemPromptAdd || t("rolesTab.noRolePrompt")}
                     </div>
                   </div>
@@ -848,7 +848,7 @@ export function RolesTab({ api }: { api: AveApi }) {
             ))}
           </div>
           <div className="rounded-md border border-border/(--opacity-stronger) p-3">
-            <div className="mb-2 text-sm font-medium">
+            <div className="mb-2 text-body-sm font-medium">
               {editingId
                 ? t("rolesTab.editPromptHeading")
                 : t("rolesTab.newRolePromptHeading")}
@@ -899,16 +899,16 @@ export function RolesTab({ api }: { api: AveApi }) {
       </SettingsSection>
 
       <SettingsSection data-settings-section="roles-preview" title={t("rolesTab.sectionPreview")}>
-        <pre className="overflow-auto rounded-md bg-muted/(--opacity-half) p-3 text-xs leading-5">
+        <pre className="overflow-auto rounded-md bg-muted/(--opacity-half) p-3 text-micro leading-5">
           {t("rolesTab.contextFlow")}
         </pre>
       </SettingsSection>
 
       {status ? (
-        <div className="text-xs text-muted-foreground">{status}</div>
+        <div className="text-micro text-muted-foreground">{status}</div>
       ) : null}
       {error ? (
-        <div className="whitespace-pre-line text-xs text-destructive">
+        <div className="whitespace-pre-line text-micro text-destructive">
           {error}
         </div>
       ) : null}

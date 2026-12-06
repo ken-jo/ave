@@ -54,8 +54,8 @@ function NoteRow({ note, selected, summary, onSelect }: {
     <div className="flex min-w-0 items-start gap-2">
       {(summary?.kind ?? note.kind) && <span className="shrink-0 rounded border px-1 text-tiny text-muted-foreground">{t(`memorySearchPanel.kind.${summary?.kind ?? note.kind!}`)}</span>}
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2"><span className="min-w-0 truncate text-sm font-semibold">{note.title}</span>{isGlobalMemory(note) && <span className="shrink-0 rounded bg-muted px-1 text-tiny text-muted-foreground">{t("memorySearchPanel.global")}</span>}</div>
-        <p className="mt-1 truncate text-xs text-muted-foreground">{idle ? `${t("memorySearchPanel.idleDays", { days: idleDays })} · ` : ""}{source}</p>
+        <div className="flex items-baseline gap-2"><span className="min-w-0 truncate text-body-sm font-semibold">{note.title}</span>{isGlobalMemory(note) && <span className="shrink-0 rounded bg-muted px-1 text-tiny text-muted-foreground">{t("memorySearchPanel.global")}</span>}</div>
+        <p className="mt-1 truncate text-micro text-muted-foreground">{idle ? `${t("memorySearchPanel.idleDays", { days: idleDays })} · ` : ""}{source}</p>
       </div>
       {summary && !idle && <span className="shrink-0 text-tiny text-muted-foreground">{t("memorySearchPanel.useCount", { count: summary.useCount })}{summary.lastUsedAt ? ` · ${formatRelativeTime(summary.lastUsedAt, RELATIVE_TIME_LABELS)}` : ""}</span>}
     </div>
@@ -103,7 +103,7 @@ function SessionRow({
       aria-label={t("memorySearchPanel.openChatAriaLabel", { title: sessionDisplayTitle(session.sessionId, session.title, t) ?? shortSessionId(session.sessionId) })}
     >
       <div className="flex min-w-0 items-baseline justify-between gap-2">
-        <span className="min-w-0 flex-1 line-clamp-1 text-sm font-semibold leading-snug text-foreground">
+        <span className="min-w-0 flex-1 line-clamp-1 text-body-sm font-semibold leading-snug text-foreground">
           {sessionDisplayTitle(session.sessionId, session.title, t) || t("memorySearchPanel.sessionFallbackTitle", { id: shortSessionId(session.sessionId) })}
         </span>
         <span className="shrink-0 text-tiny text-muted-foreground">{formatRelativeTime(session.timestamp, RELATIVE_TIME_LABELS)}</span>
@@ -116,7 +116,7 @@ function SessionRow({
           {loading ? t("memorySearchPanel.loading") : failed ? t("memorySearchPanel.loadFailed") : onOpenSession ? t("memorySearchPanel.clickToOpen") : t("memorySearchPanel.clickToExpand")}
         </span>
       </div>
-      <p className={`mt-1 text-xs text-muted-foreground ${expanded ? "whitespace-pre-wrap break-words" : "line-clamp-1"}`}>
+      <p className={`mt-1 text-micro text-muted-foreground ${expanded ? "whitespace-pre-wrap break-words" : "line-clamp-1"}`}>
         {session.matchedMessage}
       </p>
     </button>
@@ -303,7 +303,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
   if (summaries && !summaries.ok) {
     return (
       <div className="mx-auto w-full max-w-6xl" data-testid="memory-search-panel">
-        <p role="alert" className="text-xs text-destructive">{t("memorySearchPanel.summaryFailed")}</p>
+        <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.summaryFailed")}</p>
       </div>
     );
   }
@@ -312,17 +312,17 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
       className="@container mx-auto flex min-h-0 min-w-0 flex-1 w-full max-w-6xl flex-col overflow-hidden"
       data-testid="memory-search-panel"
     >
-      <p className="pb-4 text-sm text-muted-foreground">{t("memorySearchPanel.panelDescription")}</p>
+      <p className="pb-4 text-body-sm text-muted-foreground">{t("memorySearchPanel.panelDescription")}</p>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
         <Input
           placeholder={t("memorySearchPanel.searchPlaceholder")}
           value={query}
           onChange={(e) => { setQuery(e.target.value); setOriginFilter(null); }}
-          className="text-sm"
+          className="text-body-sm"
           aria-label={t("memorySearchPanel.searchAriaLabel")}
         />
         {toast ? (
-          <div role="status" className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-xs" data-testid="memory-panel-toast">
+          <div role="status" className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-micro" data-testid="memory-panel-toast">
             <span className="min-w-0 flex-1 truncate">
               {toast.kind === "deleted"
                 ? toast.undoFailed
@@ -345,31 +345,31 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </button>
           </div>
         ) : null}
-        {summaries?.ok && (summaries.incomplete || summaries.limited) && <p role="status" className="text-xs text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
+        {summaries?.ok && (summaries.incomplete || summaries.limited) && <p role="status" className="text-micro text-muted-foreground">{t("memorySearchPanel.useIncomplete")}</p>}
         {summaries?.ok && <section className="grid grid-cols-2 gap-2 @[700px]:grid-cols-3" aria-label={t("memorySearchPanel.scopes")}>
           <button type="button" aria-pressed={scope !== "global"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "global" ? "border-primary" : ""}`} onClick={() => { setScope(scope === "project" ? "all" : "project"); setSelectedKey(null); }}>
-            <span className="flex justify-between gap-2 text-xs font-semibold"><span className="truncate">{project?.projectName ?? t("memorySearchPanel.currentProject")}</span><span>{summaries.scopeCounts.project}</span></span>
+            <span className="flex justify-between gap-2 text-micro font-semibold"><span className="truncate">{project?.projectName ?? t("memorySearchPanel.currentProject")}</span><span>{summaries.scopeCounts.project}</span></span>
             <span className="mt-1 block text-tiny text-muted-foreground">{t("memorySearchPanel.projectScopeDescription")}</span>
           </button>
           <button type="button" aria-pressed={scope !== "project"} className={`min-w-0 rounded-lg border p-3 text-left ${scope !== "project" ? "border-primary" : ""}`} onClick={() => { setScope(scope === "global" ? "all" : "global"); setSelectedKey(null); }}>
-            <span className="flex justify-between gap-2 text-xs font-semibold"><span>{t("memorySearchPanel.global")}</span><span>{summaries.scopeCounts.global}</span></span>
+            <span className="flex justify-between gap-2 text-micro font-semibold"><span>{t("memorySearchPanel.global")}</span><span>{summaries.scopeCounts.global}</span></span>
             <span className="mt-1 block text-tiny text-muted-foreground">{t("memorySearchPanel.globalScopeDescription")}</span>
           </button>
           {defaultProject && !projectRootEquals(defaultProject.projectRoot, project?.projectRoot) && <div className="min-w-0 rounded-lg border p-3 text-left text-muted-foreground">
-            <span className="flex justify-between gap-2 text-xs font-semibold"><span>{t("memorySearchPanel.defaultProject")}</span><span>{summaries.scopeCounts.defaultProject}</span></span>
+            <span className="flex justify-between gap-2 text-micro font-semibold"><span>{t("memorySearchPanel.defaultProject")}</span><span>{summaries.scopeCounts.defaultProject}</span></span>
             <span className="mt-1 block text-tiny">{t("memorySearchPanel.defaultScopeDescription")}</span>
             {!summaries.scopeCounts.defaultProjectApplicable && <span className="block text-tiny">{t("memorySearchPanel.notAppliedHere")}</span>}
           </div>}
         </section>}
         {recent.length > 0 && !query.trim() && !filtersActive && !originFilter ? (
           <section className="min-w-0 rounded-lg border bg-muted/(--opacity-subtle) p-3" aria-label={t("memorySaveNotice.recentTitle")} data-testid="memory-recent-strip">
-            <h3 className="pb-2 text-xs font-semibold">{t("memorySaveNotice.recentTitle")} {recent.length} <span className="font-normal text-muted-foreground">{t("memorySearchPanel.recentDescription")}</span></h3>
+            <h3 className="pb-2 text-micro font-semibold">{t("memorySaveNotice.recentTitle")} {recent.length} <span className="font-normal text-muted-foreground">{t("memorySearchPanel.recentDescription")}</span></h3>
             <ul className="space-y-1">
               {recent.map((note) => {
                 const summary = note.id ? summaryById.get(note.id) : undefined;
                 return <li key={note.filename}>
                   <button type="button" className="flex w-full min-w-0 items-center gap-3 rounded-md px-1 py-1 text-left hover:bg-muted" onClick={() => selectNote(note)}>
-                    <span className="min-w-0 flex-1"><span className="block truncate text-xs font-medium">{note.title}</span>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-micro font-medium">{note.title}</span>
                       {summary?.origin.status === "recorded" && <span className="block truncate text-tiny text-muted-foreground">{summary.origin.title || shortSessionId(summary.origin.sessionId)}</span>}
                     </span>
                     <span className="shrink-0 text-tiny text-muted-foreground">{formatRelativeTime(note.updatedAt!, RELATIVE_TIME_LABELS)}</span>
@@ -402,7 +402,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             <div className="space-y-2 border-b p-3">
               <fieldset className="flex min-w-0 flex-wrap items-center gap-1">
                 <legend className="sr-only">{t("memorySearchPanel.filterKind")}</legend>
-                <span aria-hidden="true" className="mr-1 text-xs text-muted-foreground">{t("memorySearchPanel.filterKind")}</span>
+                <span aria-hidden="true" className="mr-1 text-micro text-muted-foreground">{t("memorySearchPanel.filterKind")}</span>
                 {[null, ...KIND_FILTERS].map((value) => <Button key={value ?? "all"} size="sm" variant={kindFilter === value ? "secondary" : "ghost"} aria-pressed={kindFilter === value}
                   onClick={() => { setKindFilter(value); setSelectedKey(null); }}>
                   {value ? t(`memorySearchPanel.kind.${value}`) : t("memorySearchPanel.filterAll")} <span className="ml-1 tabular-nums text-muted-foreground">{filterNotes.filter((note) => matchesSource(note) && (value === null || (note.kind ?? "note") === value)).length}</span>
@@ -410,7 +410,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
               </fieldset>
               <fieldset className="flex min-w-0 flex-wrap items-center gap-1">
                 <legend className="sr-only">{t("memorySearchPanel.filterSource")}</legend>
-                <span aria-hidden="true" className="mr-1 text-xs text-muted-foreground">{t("memorySearchPanel.filterSource")}</span>
+                <span aria-hidden="true" className="mr-1 text-micro text-muted-foreground">{t("memorySearchPanel.filterSource")}</span>
                 {[null, ...SOURCE_FILTERS].map((value) => <Button key={value ?? "all"} size="sm" variant={sourceFilter === value ? "secondary" : "ghost"} aria-pressed={sourceFilter === value}
                   onClick={() => { setSourceFilter(value); setSelectedKey(null); }}>
                   {value ? t(`memorySearchPanel.source.${value}`) : t("memorySearchPanel.filterAll")} <span className="ml-1 tabular-nums text-muted-foreground">{filterNotes.filter((note) => matchesKind(note) && (value === null || (note.source ?? "unknown") === value)).length}</span>
@@ -420,9 +420,9 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </div>
             {noteResults.length > 0 && !loading && (
               <div className="flex items-center rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
-                <span className="flex-1 text-xs font-semibold text-muted-foreground">{t("memorySearchPanel.notesTab")}</span>
+                <span className="flex-1 text-micro font-semibold text-muted-foreground">{t("memorySearchPanel.notesTab")}</span>
                 <div className="flex flex-wrap gap-1">
-                  {(["recent", "kind", "origin"] as const).map((value) => <button key={value} type="button" aria-pressed={sort === value} onClick={() => setSort(value)} className={`rounded border px-2 py-1 text-xs ${sort === value ? "bg-background text-foreground" : "text-muted-foreground"}`}>{t(`memorySearchPanel.sort.${value}`)}</button>)}
+                  {(["recent", "kind", "origin"] as const).map((value) => <button key={value} type="button" aria-pressed={sort === value} onClick={() => setSort(value)} className={`rounded border px-2 py-1 text-micro ${sort === value ? "bg-background text-foreground" : "text-muted-foreground"}`}>{t(`memorySearchPanel.sort.${value}`)}</button>)}
                 </div>
               </div>
             )}
@@ -430,18 +430,18 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             <ScrollArea className={selected ? "h-full min-w-0 flex-1 hidden @[850px]:block" : "h-full min-w-0 flex-1"}>
               <div className="flex flex-col gap-2 p-3">
                 {loading ? (
-                  <p className="py-4 text-xs text-muted-foreground">{t("memorySearchPanel.searching")}</p>
+                  <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
                 ) : visibleNotes.length === 0 && (filtersActive || originFilter) ? (
                   <EmptyState align="center" className="px-4 py-8" title={t("memorySearchPanel.noFilterResults")}
                     action={{ label: t("memorySearchPanel.clearFilters"), onClick: () => { setKindFilter(null); setSourceFilter(null); setOriginFilter(null); } }} />
                 ) : (projectEmpty || visibleNotes.filter((note) => !note.isIndex).length === 0) && !query.trim() ? (
                   <EmptyState align="center" className="min-h-64 px-4 py-8" title={t("memorySearchPanel.noNotesEmpty")}
                     action={{ label: t("memorySearchPanel.startConversation"), disabled: busy || !onStartConversation, onClick: () => void startConversation() }} />
-                ) : visibleNotes.length === 0 ? <p className="py-4 text-xs text-muted-foreground">{t("memorySearchPanel.noResults")}</p> : (
+                ) : visibleNotes.length === 0 ? <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.noResults")}</p> : (
                   visibleNotes.map((note, index) => {
                     const summary = note.id ? summaryById.get(note.id) : undefined;
                     return <div key={(note.filename ?? note.title) + note.updatedAt}>
-                      {sort === "origin" && (index === 0 || note.origin?.sessionId !== visibleNotes[index - 1]?.origin?.sessionId) && <h3 className="pb-2 pt-3 text-xs font-medium text-muted-foreground">{summary?.origin.status === "recorded" ? summary.origin.title || shortSessionId(summary.origin.sessionId) : summary?.origin.status === "unavailable" ? t("memorySearchPanel.originUnavailable") : t("memorySearchPanel.noOrigin")}</h3>}
+                      {sort === "origin" && (index === 0 || note.origin?.sessionId !== visibleNotes[index - 1]?.origin?.sessionId) && <h3 className="pb-2 pt-3 text-micro font-medium text-muted-foreground">{summary?.origin.status === "recorded" ? summary.origin.title || shortSessionId(summary.origin.sessionId) : summary?.origin.status === "unavailable" ? t("memorySearchPanel.originUnavailable") : t("memorySearchPanel.noOrigin")}</h3>}
                       <NoteRow note={note} selected={(note.filename ?? note.title) === selectedKey} summary={summary} onSelect={() => selectNote(note)} />
                     </div>;
                   })
@@ -450,8 +450,8 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </ScrollArea>
             {projectEmpty && !selected && globalNotes.length > 0 && <ScrollArea className="h-full min-w-0 flex-1 border-l">
               <aside className="space-y-3 p-4" aria-label={t("memorySearchPanel.globalMemories")}>
-                <h2 className="text-xs font-semibold">{t("memorySearchPanel.globalMemories")} {globalNotes.length}</h2>
-                <p className="text-xs text-muted-foreground">{t("memorySearchPanel.globalMemoryExplanation")}</p>
+                <h2 className="text-micro font-semibold">{t("memorySearchPanel.globalMemories")} {globalNotes.length}</h2>
+                <p className="text-micro text-muted-foreground">{t("memorySearchPanel.globalMemoryExplanation")}</p>
                 <ul className="space-y-2">{globalNotes.map((note) => <li key={note.filename}><NoteRow note={note} selected={false} summary={note.id ? summaryById.get(note.id) : undefined} onSelect={() => selectNote(note)} /></li>)}</ul>
                 <Button size="sm" variant="ghost" onClick={() => setScope("global")}>{t("memorySearchPanel.manageGlobal")}</Button>
               </aside>
@@ -460,8 +460,8 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
               <aside className="space-y-4 p-4" aria-label={t("memorySearchPanel.detailLabel", { title: selected.title })}>
                 <Button size="sm" variant="ghost" onClick={() => setSelectedKey(null)}>{t("memorySearchPanel.backToList")}</Button>
                 <div className="space-y-2">
-                  <h2 className="break-words text-base font-semibold">{selected.title}</h2>
-                  <p className="whitespace-pre-wrap break-words text-sm">{selected.content ? stripTopHeading(selected.content) : selected.excerpt}</p>
+                  <h2 className="break-words text-body font-semibold">{selected.title}</h2>
+                  <p className="whitespace-pre-wrap break-words text-body-sm">{selected.content ? stripTopHeading(selected.content) : selected.excerpt}</p>
                   {isActionable(selected) && <div className="flex flex-wrap gap-2">
                     {selected.id && <Button size="sm" variant="outline" disabled={busy} aria-label={t("memorySaveNotice.askAveToFixAriaLabel", { title: selected.title })} onClick={() => void handleAskAveToFix({ ...selected, id: selected.id! })}>{t("memorySaveNotice.askAveToFix")}</Button>}
                     <Button size="sm" variant="outline" disabled={busy} aria-label={t("memorySaveNotice.deleteAriaLabel", { title: selected.title })} onClick={() => void handleDelete(selected)}>{t("memorySaveNotice.delete")}</Button>
@@ -475,7 +475,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
           <TabsContent value="sessions" className="mt-2 flex-1 min-h-0 overflow-hidden rounded-lg border">
             {sessionResults.length > 0 && !loading && (
               <div className="flex items-center rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("memorySearchPanel.sessionsTab")}
                 </span>
               </div>
@@ -483,7 +483,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             <ScrollArea className="h-full pr-2">
               <div className="flex flex-col gap-2 p-3">
                 {loading ? (
-                  <p className="py-4 text-xs text-muted-foreground">{t("memorySearchPanel.searching")}</p>
+                  <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
                 ) : sessionResults.length === 0 ? (
                   <EmptyState className="px-0 py-4" title={query === "" ? t("memorySearchPanel.noSessionsEmpty") : t("memorySearchPanel.noResults")} />
                 ) : (

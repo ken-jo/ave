@@ -194,7 +194,7 @@ export function ShortcutsTab() {
       <SettingsPageHeader title={t("shortcutsTab.title")} description={t("shortcutsTab.description")} />
       {replacement !== null ? (
         <div className="space-y-2 rounded-md border border-warning p-3" role="alert" data-testid="shortcuts:replacement">
-          <p className="text-sm">{t("shortcutsTab.usedBy", { labels: replacement.conflicts.map((row) => t(row.definition.labelKey)).join(", ") })}</p>
+          <p className="text-body-sm">{t("shortcutsTab.usedBy", { labels: replacement.conflicts.map((row) => t(row.definition.labelKey)).join(", ") })}</p>
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => {
               const bindings: Record<string, string | null> = Object.fromEntries(replacement.conflicts.map((row) => [row.id, ""]));
@@ -205,7 +205,7 @@ export function ShortcutsTab() {
           </div>
         </div>
       ) : null}
-      {pageError !== null ? <p role="alert" className="text-sm text-destructive">{pageError}</p> : null}
+      {pageError !== null ? <p role="alert" className="text-body-sm text-destructive">{pageError}</p> : null}
       <Button variant="outline" size="sm" disabled={counts.modified === 0} onClick={() => {
         void persistBindings(Object.fromEntries(rows.filter((row) => row.modified).map((row) => [row.id, null])));
       }} data-testid="shortcuts:reset-all">{t("shortcutsTab.resetAll")}</Button>
@@ -231,7 +231,7 @@ export function ShortcutsTab() {
                 onClick={() => setFilter(id)}
                 data-testid={`shortcuts:filter-${id}`}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs",
+                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-micro",
                   filter === id ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -248,10 +248,10 @@ export function ShortcutsTab() {
         </div>
 
         <div ref={listRef} className="mt-4 space-y-5" data-testid="shortcuts:list">
-          {groups.length === 0 ? <p className="text-sm text-muted-foreground">{t("shortcutsTab.empty")}</p> : null}
+          {groups.length === 0 ? <p className="text-body-sm text-muted-foreground">{t("shortcutsTab.empty")}</p> : null}
           {groups.map((group) => (
             <section key={group.scope} aria-labelledby={`shortcuts-scope-${group.scope}`}>
-              <h3 id={`shortcuts-scope-${group.scope}`} className="mb-1 text-xs font-medium text-muted-foreground">
+              <h3 id={`shortcuts-scope-${group.scope}`} className="mb-1 text-micro font-medium text-muted-foreground">
                 {t(SHORTCUT_SCOPE_LABEL_KEYS[group.scope])}
               </h3>
               <ul className="divide-y divide-border rounded-md border border-border">
@@ -261,13 +261,13 @@ export function ShortcutsTab() {
                   const conflict = conflicts.has(row.id);
                   const rowNotice = notice?.id === row.id ? notice.notice : null;
                   const keys = row.accelerator === null
-                    ? <span className="text-xs text-muted-foreground">{t("shortcutsTab.unset")}</span>
+                    ? <span className="text-micro text-muted-foreground">{t("shortcutsTab.unset")}</span>
                     : <Keycaps accelerator={row.accelerator} platform={platform} />;
                   return (
                     <li key={row.id} data-setting-row={`shortcuts.bindings.${row.id}`} data-setting-id={row.rebindable ? `shortcuts.bindings.${row.id}` : undefined} className="flex min-w-0 items-center gap-3 px-3 py-2" data-testid={`shortcuts:row-${row.id}`}>
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="min-w-0 truncate text-sm">{label}</span>
+                          <span className="min-w-0 truncate text-body-sm">{label}</span>
                           {conflict ? (
                             <span
                               className="shrink-0 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-1 text-tiny text-warning"
@@ -303,7 +303,7 @@ export function ShortcutsTab() {
                               recording ? "border-primary ring-2 ring-primary/(--opacity-medium)" : "border-transparent hover:border-border",
                             )}
                           >
-                            {recording ? <span className="px-1 text-xs text-foreground">{t("shortcutsTab.recording")}</span> : keys}
+                            {recording ? <span className="px-1 text-micro text-foreground">{t("shortcutsTab.recording")}</span> : keys}
                           </button>
                           <Button type="button" variant="ghost" size="sm" disabled={row.accelerator === null}
                             onClick={() => { void persist(row.id, ""); }}

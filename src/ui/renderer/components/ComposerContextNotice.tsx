@@ -15,7 +15,7 @@ export function ComposerContextNotice({
   const blocked = percent > 1 && autoCompactEnabled === false;
   return (
     <div
-      className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 items-start gap-2 px-3 py-2 text-xs text-foreground`}
+      className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 items-start gap-2 px-3 py-2 text-micro text-foreground`}
       data-testid="composer-context-notice"
       data-severity={blocked ? "error" : "warning"}
       role="status"

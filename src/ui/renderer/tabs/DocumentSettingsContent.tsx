@@ -115,14 +115,14 @@ export function DocumentSettingsContent() {
           <Label key={option.value} htmlFor={`document-open-${option.value}`} className="flex items-start gap-3 rounded-md border border-border px-3 py-2">
             <RadioGroupItem id={`document-open-${option.value}`} value={option.value} data-value={option.value} />
             <span className="space-y-1">
-              <span className="block text-sm font-medium">{t(option.label)}</span>
-              <span className="block text-xs text-muted-foreground">{t(option.hint)}</span>
+              <span className="block text-body-sm font-medium">{t(option.label)}</span>
+              <span className="block text-micro text-muted-foreground">{t(option.hint)}</span>
             </span>
           </Label>
         ))}
       </RadioGroup>
       <div data-setting-id="documents.editorCommand" className="mt-4 space-y-1.5">
-        <Label htmlFor="document-editor-command" className="text-sm font-medium">{t("documentSettings.editorCommandLabel")}</Label>
+        <Label htmlFor="document-editor-command" className="text-body-sm font-medium">{t("documentSettings.editorCommandLabel")}</Label>
         <Input
           id="document-editor-command"
           data-testid="document-editor-command"
@@ -135,7 +135,7 @@ export function DocumentSettingsContent() {
           disabled={!loaded || saving}
           aria-invalid={editorInvalid || undefined}
           aria-describedby="document-editor-command-hint"
-          className="font-mono text-xs"
+          className="font-mono text-micro"
           onChange={(event) => { setEditorDraft(event.target.value); setEditorInvalid(false); }}
           onBlur={() => void saveEditorCommand()}
           onKeyDown={(event) => {
@@ -143,12 +143,12 @@ export function DocumentSettingsContent() {
             if (event.key === "Escape") { setEditorDraft(editorCommand); setEditorInvalid(false); }
           }}
         />
-        <p id="document-editor-command-hint" className="text-xs text-muted-foreground">
+        <p id="document-editor-command-hint" className="text-micro text-muted-foreground">
           {t("documentSettings.editorCommandHint", { file: "{file}", line: "{line}" })}
         </p>
-        {editorInvalid && <p role="alert" className="text-sm text-destructive" data-testid="document-editor-command-invalid">{t("documentSettings.editorCommandInvalid")}</p>}
+        {editorInvalid && <p role="alert" className="text-body-sm text-destructive" data-testid="document-editor-command-invalid">{t("documentSettings.editorCommandInvalid")}</p>}
       </div>
-      {failed && <p role="alert" className="mt-2 text-sm text-destructive">{t("documentSettings.saveFailed")}</p>}
+      {failed && <p role="alert" className="mt-2 text-body-sm text-destructive">{t("documentSettings.saveFailed")}</p>}
     </SettingsSection>
   );
 }

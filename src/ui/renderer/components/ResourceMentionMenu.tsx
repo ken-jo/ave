@@ -78,7 +78,7 @@ export function ResourceMentionMenu({
             ) : (
               <Database className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             )}
-            <span className={`truncate text-xs${item.unavailableReason ? " opacity-(--opacity-strong)" : ""}`}>
+            <span className={`truncate text-micro${item.unavailableReason ? " opacity-(--opacity-strong)" : ""}`}>
               {item.label}
             </span>
             {item.target.kind === "template" ? (

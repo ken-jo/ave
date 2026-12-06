@@ -210,7 +210,7 @@ function PluginPreparationStatusPanel({ plugin }: { plugin: PluginCardSummary })
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <div className="text-tiny font-medium uppercase text-warning">{t("pluginConfigTab.preparationStatusLabel")}</div>
-          <div className="text-xs font-medium text-foreground">{phaseLabel}</div>
+          <div className="text-micro font-medium text-foreground">{phaseLabel}</div>
           <div className="break-words text-dense text-muted-foreground">{message}</div>
         </div>
         {progressPct !== null && (
@@ -829,7 +829,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       />
       <NoticeLiveRegion toast={banner} />
       {(configRead.error || Object.values(otherSettings).some((snapshot) => snapshot.error)) && (
-        <p role="alert" className="text-xs text-destructive">{t("pluginConfigTab.errorLoadConfig")}
+        <p role="alert" className="text-micro text-destructive">{t("pluginConfigTab.errorLoadConfig")}
           <Button size="sm" variant="outline" onClick={() => setRegistryRevision((revision) => revision + 1)}>{t("common.retry")}</Button>
         </p>
       )}
@@ -843,7 +843,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         <Button
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7 text-micro"
           data-testid="plugin-config:install-folder"
           onClick={() => {
             requestDirectInstall();
@@ -855,9 +855,9 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       </div>
 
       {loading ? (
-        <p className="text-xs text-muted-foreground">{t("pluginConfigTab.loading")}</p>
+        <p className="text-micro text-muted-foreground">{t("pluginConfigTab.loading")}</p>
       ) : plugins.length === 0 ? (
-        <div className="rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
+        <div className="rounded-md border border-dashed p-4 text-center text-micro text-muted-foreground">
           {t("pluginConfigTab.noPluginsInstalled")}
         </div>
       ) : (
@@ -879,7 +879,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                     type="button"
                     data-testid={`plugin-config:row:${p.id}`}
                     onClick={() => setSelectedId(p.id)}
-                    className={`w-full text-left rounded px-2 py-1.5 text-xs hover:bg-accent ${
+                    className={`w-full text-left rounded px-2 py-1.5 text-micro hover:bg-accent ${
                       selectedId === p.id ? "bg-accent font-semibold" : ""
                     }`}
                   >
@@ -965,7 +965,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                 <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1">
-                      <h3 className="min-w-0 break-words text-sm font-semibold">{selectedPlugin.name}</h3>
+                      <h3 className="min-w-0 break-words text-body-sm font-semibold">{selectedPlugin.name}</h3>
                       {selectedPlugin.loadStatus && (
                         selectedPlugin.loadStatus === "loaded" ? (
                           <span
@@ -1005,7 +1005,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                       )}
                     </div>
                     {selectedPlugin.description && (
-                      <p className="mt-1 break-words text-xs text-muted-foreground">{selectedPlugin.description}</p>
+                      <p className="mt-1 break-words text-micro text-muted-foreground">{selectedPlugin.description}</p>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1013,7 +1013,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                       <span
                         role="status"
                         data-testid={`plugin-config:stopping:${selectedPlugin.id}`}
-                        className="text-xs text-muted-foreground"
+                        className="text-micro text-muted-foreground"
                       >
                         {t("pluginConfigTab.stopping")}
                       </span>
@@ -1042,7 +1042,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-7 text-xs px-2"
+                          className="h-7 text-micro px-2"
                           data-testid={`plugin-config:protocol-update-button:${selectedPlugin.id}`}
                           onClick={() => {
                             requestUpdateReview([{ key: protocolUpdatePath.key }]);
@@ -1055,7 +1055,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-7 text-xs px-2"
+                          className="h-7 text-micro px-2"
                           data-testid={`plugin-config:doctor:${selectedPlugin.id}`}
                           onClick={() => void handleDoctorPlugin(selectedPlugin)}
                           disabled={doctoringId === selectedPlugin.id}
@@ -1069,7 +1069,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                     <Button
                       size="sm"
                       variant="destructive"
-                      className="h-7 text-xs px-2"
+                      className="h-7 text-micro px-2"
                       data-testid={`plugin-config:remove:${selectedPlugin.id}`}
                       onClick={() => setUninstallTarget(selectedPlugin)}
                       disabled={saving}
@@ -1100,7 +1100,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-xs font-medium text-destructive">
+                        <p className="text-micro font-medium text-destructive">
                           {selectedPlugin.installFailureKind === "incompatible-app-version"
                             ? t("pluginConfigTab.doctorIncompatibleAppTitle")
                             : selectedPlugin.installFailureKind === "process-entry-unconfined"
@@ -1158,7 +1158,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                           </div>
                         ) : null}
                         {selectedPlugin.installFailureKind === "incompatible-host-protocol" && protocolUpdatePath && protocolUpdatePath.kind !== "catalog" && (
-                          <div className="mt-2 text-xs" data-testid={`plugin-config:protocol-update:${selectedPlugin.id}`}>
+                          <div className="mt-2 text-micro" data-testid={`plugin-config:protocol-update:${selectedPlugin.id}`}>
                             {protocolUpdatePath.kind === "repository" ? (
                               <>
                                 <p>{t("pluginConfigTab.protocolUpdateRepository", { source: protocolUpdatePath.sourceLabel })}</p>
@@ -1214,7 +1214,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                       {backgroundPending.reviewable && (
                         <Button
                           size="sm"
-                          className="h-7 px-2 text-xs"
+                          className="h-7 px-2 text-micro"
                           onClick={() => requestPluginBackgroundEffectsReview(selectedPlugin.id)}
                         >
                           {t("pluginConfigTab.backgroundEffectsReview")}
@@ -1261,7 +1261,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                             <Button
                               size="sm"
                               variant={approved ? "outline" : "default"}
-                              className="h-7 px-2 text-xs"
+                              className="h-7 px-2 text-micro"
                               disabled={trustUpdating === key}
                               onClick={() => void handleContributionTrust(row, !approved)}
                             >
@@ -1439,20 +1439,20 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                     <ScrollArea className="w-full rounded-md border bg-background/(--opacity-medium) p-2" style={{ maxHeight: 220 }}>
                       <div className="space-y-1.5 pr-2">
                         {entries.length === 0 && (
-                          <p className="text-xs text-muted-foreground">
+                          <p className="text-micro text-muted-foreground">
                             {t("pluginConfigTab.noEntriesHint")}
                           </p>
                         )}
                         {entries.map((entry) => (
                           <div key={entry.key} className="flex items-center gap-2">
                             <Input
-                              className="h-7 text-xs font-mono flex-[0_0_30%]"
+                              className="h-7 text-micro font-mono flex-[0_0_30%]"
                               data-settings-transient="true"
                               value={entry.key}
                               readOnly
                             />
                             <Input
-                              className="h-7 text-xs font-mono flex-1"
+                              className="h-7 text-micro font-mono flex-1"
                               {...(Object.hasOwn(savedConfig, entry.key)
                                 ? { "data-setting-id": `pluginConfig.${selectedPlugin.id}.${entry.key}` }
                                 : { "data-settings-transient": "true" })}
@@ -1462,7 +1462,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                             <Button
                               variant="outline"
                               size="sm"
-                              className="h-7 text-xs px-2 text-destructive border-destructive/(--opacity-medium)"
+                              className="h-7 text-micro px-2 text-destructive border-destructive/(--opacity-medium)"
                               onClick={() => handleRemoveEntry(entry.key)}
                             >
                               {t("pluginConfigTab.deleteButton")}
@@ -1476,20 +1476,20 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
 
                     <div className="flex items-center gap-2">
                       <Input
-                        className="h-7 text-xs font-mono flex-[0_0_30%]"
+                        className="h-7 text-micro font-mono flex-[0_0_30%]"
                         data-settings-transient="true"
                         placeholder="key"
                         value={newKey}
                         onChange={(e) => setNewKey(e.target.value)}
                       />
                       <Input
-                        className="h-7 text-xs font-mono flex-1"
+                        className="h-7 text-micro font-mono flex-1"
                         data-settings-transient="true"
                         placeholder={t("pluginConfigTab.valuePlaceholder")}
                         value={newValue}
                         onChange={(e) => setNewValue(e.target.value)}
                       />
-                      <Button size="sm" className="h-7 text-xs px-2" onClick={handleAddEntry}>
+                      <Button size="sm" className="h-7 text-micro px-2" onClick={handleAddEntry}>
                         {t("pluginConfigTab.addButton")}
                       </Button>
                     </div>
@@ -1503,13 +1503,13 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                 )}
               </>
             ) : (
-              <p className="text-xs text-muted-foreground">{t("pluginConfigTab.selectPluginHint")}</p>
+              <p className="text-micro text-muted-foreground">{t("pluginConfigTab.selectPluginHint")}</p>
             )}
           </div>
         </div>
       )}
       <SettingsControlActions section="plugin-config-installed" />
-      {alerts.failed && <div role="alert" className="text-xs text-destructive">{t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
+      {alerts.failed && <div role="alert" className="text-micro text-destructive">{t("alerts.loadFailed")} <Button size="sm" variant="outline" onClick={() => void alerts.refresh()}>{t("alerts.retry")}</Button></div>}
       {/* Performance section — the former standalone plugin-perf tab was
           merged here ("성능만 병합"); it renders as a section below the
           config content and pulls its own perf stats via the api. */}

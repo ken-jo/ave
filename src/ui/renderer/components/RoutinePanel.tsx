@@ -51,8 +51,8 @@ export function InvalidRoutineRow({ routine, onRemove }: { routine: InvalidRouti
     <div className="rounded-lg border border-destructive/(--opacity-strong) bg-destructive/(--opacity-subtle) p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="invalid-routine-row" data-routine-id={routine.id} tabIndex={-1} role="alert">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <span className="text-sm font-semibold leading-snug text-foreground">{routine.id.slice(0, 8)}</span>
-          <p className="mt-1 break-words text-xs text-destructive">
+          <span className="text-body-sm font-semibold leading-snug text-foreground">{routine.id.slice(0, 8)}</span>
+          <p className="mt-1 break-words text-micro text-destructive">
             {t("routinePanel.invalidPluginId", { value: routine.value, field: routine.field })}
           </p>
         </div>
@@ -287,20 +287,20 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent size="md" data-testid="add-routine-modal">
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
-          <DialogTitle className="text-base">{t("routinePanel.addRoutineTitle")}</DialogTitle>
+          <DialogTitle className="text-body">{t("routinePanel.addRoutineTitle")}</DialogTitle>
           <DialogClose asChild>
             <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("routinePanel.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
         {template?.suggestedScope && (
-          <p className="mb-3 text-xs text-muted-foreground" data-testid="routine-template-scope-suggestion">
+          <p className="mb-3 text-micro text-muted-foreground" data-testid="routine-template-scope-suggestion">
             {t("routinePanel.templateSuggestedScope", { plugins: template.suggestedScope.pluginIds.join(", ") })}
           </p>
         )}
 
         <Label className="mb-3 space-y-1">
-          <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.triggerLabel")}</div>
+          <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.triggerLabel")}</div>
           <NativeSelect value={trigger} onChange={(event) => { setTrigger(event.target.value as "schedule" | "shutdown"); if (event.target.value === "shutdown") setTab("form"); }}>
             <NativeSelectOption value="schedule">{t("routinePanel.triggerSchedule")}</NativeSelectOption>
             <NativeSelectOption value="shutdown">{t("routinePanel.onShutdown")}</NativeSelectOption>
@@ -315,7 +315,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               type="button"
               role="tab"
               aria-selected={tab === tabKey}
-              className={`flex-1 rounded px-3 py-1.5 text-sm transition-colors ${
+              className={`flex-1 rounded px-3 py-1.5 text-body-sm transition-colors ${
                 tab === tabKey ? "bg-background font-medium shadow-sm" : "text-muted-foreground"
               }`}
               onClick={() => setTab(tabKey)}
@@ -329,7 +329,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         {tab !== "natural" && (
           <div className="mb-3 grid gap-3 sm:grid-cols-2">
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.executionModeLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.executionModeLabel")}</div>
               <NativeSelect
                 className="w-full"
                 value={execution}
@@ -340,7 +340,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               </NativeSelect>
             </Label>
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.titleLabel")}</div>
               <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("routinePanel.titlePlaceholder")} />
             </Label>
           </div>
@@ -351,16 +351,16 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
           <div className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <Label className="space-y-1">
-                <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</div>
+                <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.dateLabel")}</div>
                 <Input type="date" value={atDate} onChange={(e) => setAtDate(e.target.value)} />
               </Label>
               <Label className="space-y-1">
-                <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</div>
+                <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.timeLabel")}</div>
                 <Input type="time" value={atTime} onChange={(e) => setAtTime(e.target.value)} />
               </Label>
             </div>
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</div>
+              <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.repeatLabel")}</div>
               <NativeSelect
                 className="w-full"
                 value={repeatKind}
@@ -373,7 +373,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
             </Label>
             {repeatKind === "interval" && (
               <Label className="space-y-1">
-                <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.intervalMinutesLabel")}</div>
+                <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.intervalMinutesLabel")}</div>
                 <Input
                   type="number"
                   min="1"
@@ -389,7 +389,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         {trigger === "schedule" && tab === "cron" && (
           <div className="space-y-3">
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">
+              <div className="text-micro font-medium text-muted-foreground">
                 {t("routinePanel.cronExpressionLabel")}
               </div>
               <Input
@@ -403,7 +403,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                 aria-invalid={cronError ? "true" : undefined}
               />
               {cronError && (
-                <p className="text-sm text-destructive" data-testid="cron-error">{cronError}</p>
+                <p className="text-body-sm text-destructive" data-testid="cron-error">{cronError}</p>
               )}
               <div className="text-dense text-muted-foreground">
                 {t("routinePanel.cronExamplePrefix")} <code>0 9 * * 1-5</code> = {t("routinePanel.cronExample1")} &nbsp;·&nbsp;
@@ -418,7 +418,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         {trigger === "schedule" && tab === "natural" && (
           <div className="space-y-3">
             <Label className="space-y-1">
-              <div className="text-xs font-medium text-muted-foreground">
+              <div className="text-micro font-medium text-muted-foreground">
                 {t("routinePanel.naturalLanguageLabel")}
               </div>
               <Textarea
@@ -433,7 +433,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               {t("routinePanel.naturalLanguageHint")}
             </div>
             {naturalError && (
-              <p className="text-sm text-destructive">{naturalError}</p>
+              <p className="text-body-sm text-destructive">{naturalError}</p>
             )}
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="outline" onClick={onClose}>{t("routinePanel.cancelButton")}</Button>
@@ -454,7 +454,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
             {execution === "llm-session" ? (
               <div className="space-y-3">
                 <Label className="space-y-1">
-                  <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.llmPromptLabel")}</div>
+                  <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.llmPromptLabel")}</div>
                   <Textarea
                     data-skill-memory-source="routine"
                     value={prePrompt}
@@ -466,7 +466,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                 </Label>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.allowedPluginsLabel")}</div>
+                    <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.allowedPluginsLabel")}</div>
                     {allowedPluginIds.length > 0 && (
                       <Button
                         type="button"
@@ -481,7 +481,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                     )}
                   </div>
                   {pluginScopeError ? (
-                    <p className="text-sm text-destructive">{pluginScopeError}</p>
+                    <p className="text-body-sm text-destructive">{pluginScopeError}</p>
                   ) : pluginCards.length === 0 ? (
                     <p className="text-dense text-muted-foreground">{t("routinePanel.noPluginsAvailable")}</p>
                   ) : (
@@ -489,7 +489,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                       {pluginCards.map((plugin) => (
                         <Label
                           key={plugin.id}
-                          className="flex min-w-0 items-center gap-2 rounded px-2 py-1 text-xs hover:bg-muted/(--opacity-strong)"
+                          className="flex min-w-0 items-center gap-2 rounded px-2 py-1 text-micro hover:bg-muted/(--opacity-strong)"
                         >
                           <Checkbox
                             checked={allowedPluginIds.includes(plugin.id)}
@@ -509,7 +509,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
             ) : (
               <div className="space-y-2">
                 <Label className="space-y-1">
-                  <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.notificationTitleLabel")}</div>
+                  <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.notificationTitleLabel")}</div>
                   <Input
                     value={notificationTitle}
                     onChange={(e) => setNotificationTitle(e.target.value)}
@@ -517,7 +517,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                   />
                 </Label>
                 <Label className="space-y-1">
-                  <div className="text-xs font-medium text-muted-foreground">{t("routinePanel.notificationBodyLabel")}</div>
+                  <div className="text-micro font-medium text-muted-foreground">{t("routinePanel.notificationBodyLabel")}</div>
                   <Input
                     value={notificationBody}
                     onChange={(e) => setNotificationBody(e.target.value)}
@@ -531,7 +531,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               <ChatLinkField value={targetSessionId} onChange={setTargetSessionId} chats={chats} disabled={execution !== "llm-session"} />
             )}
 
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && <p className="text-body-sm text-destructive">{error}</p>}
 
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="outline" onClick={onClose}>{t("routinePanel.cancelButton")}</Button>

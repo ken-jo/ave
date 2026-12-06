@@ -132,15 +132,15 @@ function PairingStepRow({ step, number, title, reason, children }: {
     <li data-testid={`tailnet-access-step-${number}`} data-status={step.status} data-reason={step.reason}
       aria-current={step.status === "current" ? "step" : undefined}
       className="flex gap-3 rounded-md border p-3">
-      <span aria-hidden="true" className="grid size-6 shrink-0 place-content-center rounded-full bg-muted text-xs">{number}</span>
+      <span aria-hidden="true" className="grid size-6 shrink-0 place-content-center rounded-full bg-muted text-micro">{number}</span>
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-medium">{title}</h3>
-          <span className={step.status === "blocked" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+          <h3 className="text-body-sm font-medium">{title}</h3>
+          <span className={step.status === "blocked" ? "text-micro text-destructive" : "text-micro text-muted-foreground"}>
             {t(STEP_STATUS[step.status])}
           </span>
         </div>
-        {reason ? <p className={step.status === "blocked" ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{reason}</p> : null}
+        {reason ? <p className={step.status === "blocked" ? "text-micro text-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
         {children}
       </div>
     </li>
@@ -352,7 +352,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
   return (
     <div className="space-y-4" data-testid="tailnet-access-content" data-settings-section="remote-tailnet" tabIndex={-1}>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="max-w-prose space-y-1 text-sm text-muted-foreground">
+        <div className="max-w-prose space-y-1 text-body-sm text-muted-foreground">
           <p>{t("tailnetAccessTab.pageDescription")}</p>
           <p>{t("tailnetAccessTab.pairingIsNotAccess")}</p>
         </div>
@@ -364,8 +364,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           {t("tailnetAccessTab.refresh")}
         </Button>
       </div>
-      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-sm text-destructive" : "text-sm"}>{feedback.text}</p> : null}
-      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-sm text-destructive">{errorText(identityError, t)}</p> : null}
+      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm text-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
+      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-body-sm text-destructive">{errorText(identityError, t)}</p> : null}
       <div className="flex flex-wrap items-start gap-4">
         <ol className="min-w-0 flex-[3_1_26rem] space-y-2" aria-label={t("tailnetAccessTab.stepsLabel")}>
           <PairingStepRow step={steps.setup} number={1} title={t("tailnetAccessTab.detectedTitle")} reason={reason(steps.setup)}>
@@ -382,7 +382,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           <PairingStepRow step={steps.invite} number={2} title={t("tailnetAccessTab.inviteTitle")} reason={reason(steps.invite)}>
             {snapshot ? <>
             <div className="flex flex-wrap items-end gap-3">
-              <label htmlFor={invitationDurationId} className="grid gap-1 text-xs font-medium">
+              <label htmlFor={invitationDurationId} className="grid gap-1 text-micro font-medium">
                 <span>{t("tailnetAccessTab.inviteDurationLabel")}</span>
                 <NativeSelect
                   id={invitationDurationId}
@@ -413,10 +413,10 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               <div className="mt-3 flex flex-wrap gap-3 rounded-md border bg-card p-3" data-testid="tailnet-access-issued-invitation">
                 {qrOrigin ? <TailnetOriginQr origin={qrOrigin} label={t("tailnetAccessTab.qrLabel")} /> : null}
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs font-medium">{t("tailnetAccessTab.createdInvitationTitle")}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{t("tailnetAccessTab.createdInvitationDescription")}</p>
+                  <p className="text-micro font-medium">{t("tailnetAccessTab.createdInvitationTitle")}</p>
+                  <p className="mt-1 text-micro text-muted-foreground">{t("tailnetAccessTab.createdInvitationDescription")}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs" data-testid="tailnet-access-invitation-code">
+                    <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro" data-testid="tailnet-access-invitation-code">
                       {visibleInvitation.code}
                     </code>
                     <Button size="sm" variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
@@ -441,9 +441,9 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 {pendingPairings.map(pairing => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                     <div className="min-w-0">
-                      <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
-                      <code className="font-mono text-xs">Tailnet · {pairing.actorFingerprint}</code>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="break-words text-micro font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
+                      <code className="font-mono text-micro">Tailnet · {pairing.actorFingerprint}</code>
+                      <p className="text-micro text-muted-foreground">
                         {t("tailnetAccessTab.claimedAt", { time: formatPairingTime(pairing.claimedAt, t("tailnetAccessTab.unknownTime")) })}
                       </p>
                     </div>
@@ -458,9 +458,9 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
 
           <PairingStepRow step={steps.share} number={4} title={t("tailnetAccessTab.shareTitle")} reason={reason(steps.share)}>
             {activePairings.length > 0 ? <>
-              <p className="mb-2 text-xs text-muted-foreground">{t("tailnetAccessTab.shareDescription")}</p>
+              <p className="mb-2 text-micro text-muted-foreground">{t("tailnetAccessTab.shareDescription")}</p>
             <div className="mb-3 flex flex-wrap items-end gap-3">
-              <label htmlFor={sharePermissionId} className="grid gap-1 text-xs font-medium">
+              <label htmlFor={sharePermissionId} className="grid gap-1 text-micro font-medium">
                 <span>{t("tailnetAccessTab.sharePermissionLabel")}</span>
                 <NativeSelect
                   id={sharePermissionId}
@@ -479,7 +479,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                   <NativeSelectOption value="control">{t("tailnetAccessTab.control")}</NativeSelectOption>
                 </NativeSelect>
               </label>
-              <label htmlFor={shareDurationId} className="grid gap-1 text-xs font-medium">
+              <label htmlFor={shareDurationId} className="grid gap-1 text-micro font-medium">
                 <span>{t("tailnetAccessTab.shareDurationLabel")}</span>
                 <NativeSelect
                   id={shareDurationId}
@@ -500,7 +500,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               <ul className="space-y-2" data-testid="tailnet-access-active-pairings">
                 {activePairings.map((pairing) => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
-                    <code className="font-mono text-xs">Tailnet · {pairing.actorFingerprint}</code>
+                    <code className="font-mono text-micro">Tailnet · {pairing.actorFingerprint}</code>
                     {controlShareToConfirm === pairing.id ? (
                       <div
                         className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2"
@@ -543,13 +543,13 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
             </> : null}
             {snapshot ? <div className="mt-4">
               {snapshot.shares.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t("tailnetAccessTab.noShares")}</p>
+                <p className="text-body-sm text-muted-foreground">{t("tailnetAccessTab.noShares")}</p>
               ) : (
                 <ul className="space-y-2" data-testid="tailnet-access-shares">
                   {snapshot.shares.map((share) => (
                     <li key={share.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
                       <div className="min-w-0">
-                                                <p className="text-xs font-medium">
+                                                <p className="text-micro font-medium">
                           {t(share.isCurrentConversation ? "tailnetAccessTab.currentConversation" : "tailnetAccessTab.otherConversation")}
                           {" · "}<code className="font-mono">Tailnet · {share.actorFingerprint}</code>
                         </p>
@@ -574,13 +574,13 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 {snapshot.pairings.map(pairing => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                     <div className="min-w-0">
-                      <p className="break-words text-xs font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="break-words text-micro font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
+                      <p className="text-micro text-muted-foreground">
                         <code className="font-mono">Tailnet · {pairing.actorFingerprint}</code>
                         {" · "}{t(pairing.state === "active" ? "tailnetAccessTab.active" : "tailnetAccessTab.pending")}
                         {" · "}{t("tailnetAccessTab.shareCount", { count: snapshot.shares.filter(share => share.pairingId === pairing.id).length })}
                       </p>
-                      <p className="text-xs text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
+                      <p className="text-micro text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
                         time: formatPairingTime(pairing.lastSeenAt, t("tailnetAccessTab.unknownTime")),
                       })}</p>
                     </div>
@@ -595,8 +595,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
         </ol>
 
         <aside className="min-w-0 flex-[1_1_12rem] rounded-2xl border bg-card p-3">
-          <p className="text-xs font-medium">{t("tailnetAccessTab.phonePreview")}</p>
-          <p className="mt-2 text-sm text-muted-foreground" data-testid="tailnet-access-phone-preview">
+          <p className="text-micro font-medium">{t("tailnetAccessTab.phonePreview")}</p>
+          <p className="mt-2 text-body-sm text-muted-foreground" data-testid="tailnet-access-phone-preview">
             {t(PHONE_PREVIEW[preview])}
           </p>
         </aside>

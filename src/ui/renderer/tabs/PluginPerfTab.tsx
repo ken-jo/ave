@@ -86,7 +86,7 @@ export function PluginPerfTab({ api }: { api: AveApi }) {
         }
       >
         {error && (
-          <p className="rounded-md border border-destructive px-3 py-2 text-xs text-destructive">
+          <p className="rounded-md border border-destructive px-3 py-2 text-micro text-destructive">
             {error}
           </p>
         )}
@@ -98,7 +98,7 @@ export function PluginPerfTab({ api }: { api: AveApi }) {
         {rows.length > 0 && (
           <>
             <div className="overflow-x-auto rounded-md border">
-              <table className="w-full text-xs">
+              <table className="w-full text-micro">
                 <thead className="border-b bg-muted/(--opacity-medium)">
                   <tr>
                     <th className="px-3 py-2 text-left font-medium">{t("pluginPerfTab.colPlugin")}</th>
@@ -137,7 +137,7 @@ export function PluginPerfTab({ api }: { api: AveApi }) {
             </div>
 
             <div className="space-y-1">
-              <p className="text-xs font-medium">{t("pluginPerfTab.chartLabel")}</p>
+              <p className="text-micro font-medium">{t("pluginPerfTab.chartLabel")}</p>
               <BarChart rows={rows} ariaLabel={t("pluginPerfTab.chartAriaLabel")} />
             </div>
           </>

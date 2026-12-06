@@ -111,7 +111,7 @@ export function ConnectionRow({
         >
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate text-sm font-medium">{label}</span>
+              <span className="truncate text-body-sm font-medium">{label}</span>
               {state === null ? null : (
                 <span
                   className={cn(

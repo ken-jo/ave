@@ -184,7 +184,7 @@ export function AttachmentChip({
       <span data-testid="attachment-chip" className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-lg bg-(--file-reference-bg) py-0.5 pl-2 pr-0.5 text-(--file-reference-fg)"
         title={attachment.location ? t("attachmentChip.locationSourceTurn", { turn: attachment.location.turnId }) : label}>
         <Link2 aria-hidden="true" className="h-3 w-3 shrink-0" />
-        <span data-testid="chip-count-badge" className="min-w-0 truncate font-mono text-xs">@{label}</span>
+        <span data-testid="chip-count-badge" className="min-w-0 truncate font-mono text-micro">@{label}</span>
         <button type="button" onClick={onRemove} aria-label={t("attachmentChip.removeReference", { label })}
           className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md hover:bg-primary/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-(--file-reference-fg)">
           <X aria-hidden="true" className="h-3 w-3" />
@@ -339,7 +339,7 @@ export function AttachmentOverlay({
   return (
     <div data-testid="attachment-overlay-body">
       <div className="mb-2 flex items-center justify-between border-b border-border pb-1.5">
-        <span className="text-xs font-semibold text-muted-foreground">
+        <span className="text-micro font-semibold text-muted-foreground">
           {t("attachmentChip.overlayCount", { count: attachments.length })}
         </span>
         <span className="text-tiny text-muted-foreground/(--opacity-stronger)">
@@ -371,7 +371,7 @@ export function AttachmentOverlay({
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium">
+              <div className="text-micro font-medium">
                 {attachmentTitle(att, t)}
               </div>
               <div

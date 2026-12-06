@@ -310,7 +310,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       : routine.lastTemplateSkip ? t("workflowSchedule.skippedUnavailable", { tool: routine.lastTemplateSkip.tool.name })
       : routine.lastFailure ? t("workflowSchedule.failed") : undefined;
     return (
-      <div key={routine.id} className="flex flex-wrap items-center gap-2 px-2 py-1 text-xs" data-routine-id={routine.id} tabIndex={-1}>
+      <div key={routine.id} className="flex flex-wrap items-center gap-2 px-2 py-1 text-micro" data-routine-id={routine.id} tabIndex={-1}>
         <span className="min-w-0 flex-1 truncate font-semibold">{routineTitle(routine)}</span>
         {status && <span role="status" className="text-warning">{status}</span>}
         {breakerPaused && (
@@ -428,7 +428,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const today = now();
   const timeGrid = (days: readonly Date[]) => (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="grid border-b text-xs" style={{ gridTemplateColumns: `3.5rem repeat(${days.length}, minmax(0, 1fr))` }}>
+      <div className="grid border-b text-micro" style={{ gridTemplateColumns: `3.5rem repeat(${days.length}, minmax(0, 1fr))` }}>
         <div className="py-2 text-center text-tiny text-muted-foreground">{gmtLabel(today)}</div>
         {days.map((d) => {
           const count = scheduledEntries.filter((e) => sameDay(new Date(e.atMs), d)).length;
@@ -474,7 +474,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                 {/* The slot click is a pointer shortcut; keyboard users add through this button, shown when focused. */}
                 <button
                   type="button"
-                  className="pointer-events-none absolute left-1 top-1 z-20 rounded border bg-background px-2 py-1 text-xs opacity-0 shadow-sm focus-visible:pointer-events-auto focus-visible:opacity-100"
+                  className="pointer-events-none absolute left-1 top-1 z-20 rounded border bg-background px-2 py-1 text-micro opacity-0 shadow-sm focus-visible:pointer-events-auto focus-visible:opacity-100"
                   onClick={(e) => { e.stopPropagation(); setCreate({ at: new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) }); }}
                   data-testid="schedule-day-add"
                 >
@@ -509,7 +509,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                       </button>
                     </PopoverTrigger>
                     <PopoverContent className="w-64" align="end" collisionPadding={16} onClick={(e) => e.stopPropagation()}>
-                      <div className="mb-2 text-xs font-semibold">{t("schedulePanel.hiddenItems", { count: String(o.keys.length) })}</div>
+                      <div className="mb-2 text-micro font-semibold">{t("schedulePanel.hiddenItems", { count: String(o.keys.length) })}</div>
                       <div className="flex flex-col gap-1" data-testid="schedule-more-list">
                         {o.keys.map((key) => chip(entryByKey.get(key)!, "more", { height: CHIP_PX }, false))}
                       </div>
@@ -550,8 +550,8 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     const list = entries.filter((e) => sameDay(new Date(e.atMs), day));
     return (
       <aside className="flex w-72 shrink-0 flex-col border-l" data-testid="schedule-day-list">
-        <div className="border-b px-3 py-2 text-xs font-semibold">{t("schedulePanel.dayListTitle", { count: String(list.length) })}</div>
-        <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-xs">
+        <div className="border-b px-3 py-2 text-micro font-semibold">{t("schedulePanel.dayListTitle", { count: String(list.length) })}</div>
+        <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2 text-micro">
           {list.map((e) => (
             <li key={e.key}>
               {withPopover(e, "list", (
@@ -588,7 +588,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
   const monthGrid = (days: readonly Date[]) => (
     <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-[auto_repeat(6,minmax(0,1fr))] overflow-hidden text-dense" data-testid="schedule-month">
       {days.slice(0, 7).map((d) => (
-        <div key={`h${d.getDay()}`} className="border-b py-1.5 text-center text-xs text-muted-foreground">{weekdayLabel(d)}</div>
+        <div key={`h${d.getDay()}`} className="border-b py-1.5 text-center text-micro text-muted-foreground">{weekdayLabel(d)}</div>
       ))}
       {days.map((d, index) => {
         const list = scheduledEntries.filter((e) => sameDay(new Date(e.atMs), d));
@@ -606,7 +606,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                   </button>
                 </PopoverTrigger>
                 <PopoverContent className="w-72" collisionPadding={16}>
-                  <div className="mb-2 text-sm font-semibold">
+                  <div className="mb-2 text-body-sm font-semibold">
                     {t("schedulePanel.dayPopoverTitle", { month: String(d.getMonth() + 1), day: String(d.getDate()), weekday: weekdayLabel(d), count: String(list.length) })}
                   </div>
                   <div className="flex flex-col gap-1">{list.map((e) => chip(e, "day-popover", { height: CHIP_PX }, false))}</div>
@@ -639,7 +639,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
             <button key={m} type="button" role="tab" id={`${tabIds}-tab-${m}`} aria-selected={mode === m} aria-controls={`${tabIds}-panel`}
               tabIndex={mode === m ? 0 : -1}
               ref={(el) => { tabRefs.current[m] = el; }}
-              className={`rounded px-2 py-1 text-sm ${mode === m ? "border-b-2 border-foreground font-semibold" : "text-muted-foreground"}`}
+              className={`rounded px-2 py-1 text-body-sm ${mode === m ? "border-b-2 border-foreground font-semibold" : "text-muted-foreground"}`}
               onClick={() => setMode(m)}>
               {t(`schedulePanel.view_${m}`)}
             </button>
@@ -651,7 +651,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           </Button>
           <Popover open={focusedRoutine !== undefined} onOpenChange={(open) => { if (!open) setFocusedDetail(null); }}>
             <PopoverAnchor asChild>
-              <span className="min-w-0 truncate px-1 text-sm font-semibold" data-testid="schedule-range-label">{rangeLabel(mode, range.days, anchor)}</span>
+              <span className="min-w-0 truncate px-1 text-body-sm font-semibold" data-testid="schedule-range-label">{rangeLabel(mode, range.days, anchor)}</span>
             </PopoverAnchor>
             {focusedRoutine && (
               <PopoverContent className="w-[min(360px,calc(100vw-32px))]" align="start" collisionPadding={16}>
@@ -664,9 +664,9 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           </Button>
           <Button size="sm" variant="outline" className="h-7" onClick={() => setAnchor(now())}>{todayLabel}</Button>
         </div>
-        <span className="rounded-full border px-2 text-xs text-muted-foreground" data-testid="schedule-count">{t("schedulePanel.count", { count: String(visibleCount) })}</span>
-        {!narrow && mode !== "month" && <span className="min-w-0 truncate text-xs text-muted-foreground">{t("schedulePanel.slotHint")}</span>}
-        <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
+        <span className="rounded-full border px-2 text-micro text-muted-foreground" data-testid="schedule-count">{t("schedulePanel.count", { count: String(visibleCount) })}</span>
+        {!narrow && mode !== "month" && <span className="min-w-0 truncate text-micro text-muted-foreground">{t("schedulePanel.slotHint")}</span>}
+        <span className="ml-auto flex items-center gap-1 text-micro text-muted-foreground">
           <span className="inline-block h-3 w-3 rounded-sm border border-dashed border-muted-foreground" aria-hidden="true" />
           {t("schedulePanel.legendScheduled")}
         </span>
@@ -676,7 +676,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
         <div className="space-y-2 border-b py-2" data-testid="schedule-attention">
           {invalid.map((r) => <InvalidRoutineRow key={r.id} routine={r} onRemove={(id) => void commitDelete(id)} />)}
           {attention.map((r) => (
-            <div key={r.id} className="flex items-start justify-between gap-2 rounded-lg border p-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <div key={r.id} className="flex items-start justify-between gap-2 rounded-lg border p-2 text-micro outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="schedule-attention-row" data-routine-id={r.id} tabIndex={-1}>
               <div className="min-w-0">
                 <div className="font-semibold">{routineTitle(r)}</div>
@@ -710,13 +710,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       )}
 
       {pendingDelete && (
-        <div role="status" className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full bg-foreground px-4 py-1.5 text-sm text-background shadow-lg" data-testid="schedule-undo-toast">
+        <div role="status" className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full bg-foreground px-4 py-1.5 text-body-sm text-background shadow-lg" data-testid="schedule-undo-toast">
           <span>{t("schedulePanel.deleted")}</span>
           <button type="button" className="font-semibold underline" onClick={() => setPendingDelete(null)}>{t("schedulePanel.undo")}</button>
         </div>
       )}
       {notice && (
-        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md border bg-background px-3 py-2 text-xs shadow-lg">
+        <div role="alert" className="absolute bottom-3 right-3 z-30 flex max-w-sm items-center gap-2 rounded-md border bg-background px-3 py-2 text-micro shadow-lg">
           <span className="min-w-0 flex-1">{notice}</span>
           <button type="button" aria-label={t("routinePanel.closeAriaLabel")} onClick={() => setNotice("")}>✕</button>
         </div>

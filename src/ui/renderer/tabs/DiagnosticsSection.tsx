@@ -206,7 +206,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
       <SettingsSection data-settings-section="diagnostics-bundle" title={t("diagnosticsTab.bundleSectionTitle")}>
         <p className="text-dense text-muted-foreground">{t("diagnosticsTab.bundleSectionDesc")}</p>
         <p data-testid="diagnostics-export-range" className="text-dense text-muted-foreground">{t("diagnosticsTab.bundleDateRange", { from: defaultDateFrom || t("diagnosticsTab.bundleAllDates"), to: defaultDateTo || t("diagnosticsTab.bundleAllDates") })}</p>
-        <label className="flex items-center gap-2 text-xs">
+        <label className="flex items-center gap-2 text-micro">
           <input
             {...crashDumpConsentControl}
             type="checkbox"
@@ -235,7 +235,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
           {exportMsg && <span className="text-dense text-muted-foreground">{exportMsg}</span>}
         </div>
         {exportErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive">
+          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
             {exportErr}
           </div>
         )}
@@ -269,7 +269,7 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         }
       >
         {logErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive">
+          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
             {logErr}
           </div>
         )}
@@ -293,14 +293,14 @@ export function DiagnosticsSection({ defaultDateFrom, defaultDateTo }: Diagnosti
         }
       >
         {crashErr && (
-          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive">
+          <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive">
             {crashErr}
           </div>
         )}
         {crashes.length === 0 && !crashErr ? (
           <EmptyState align="center" className="px-0 py-3" title={t("diagnosticsTab.crashEmpty")} />
         ) : (
-          <div className="rounded-md border text-xs">
+          <div className="rounded-md border text-micro">
             <table className="w-full">
               <thead>
                 <tr className="border-b bg-muted/(--opacity-medium)">

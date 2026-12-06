@@ -42,7 +42,7 @@ function StatCard({ label, count, icon: Icon, onClick, loading, testId }: StatCa
     >
       <div className="flex items-center gap-2 text-muted-foreground">
         <Icon className="size-4" aria-hidden={true} />
-        <span className="text-xs font-medium uppercase tracking-wide">{label}</span>
+        <span className="text-micro font-medium uppercase tracking-wide">{label}</span>
       </div>
       <span className="text-2xl font-semibold tabular-nums text-foreground">
         {loading ? "–" : count}
@@ -83,7 +83,7 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
           <Button
             size="sm"
             variant="outline"
-            className="h-7 px-2 text-xs"
+            className="h-7 px-2 text-micro"
             onClick={() => void refresh()}
             disabled={loading}
             aria-label={t("generalTab.refreshStatsAriaLabel")}
@@ -149,7 +149,7 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
         <div className="flex items-center gap-3">
           <Store className="size-4 text-muted-foreground" aria-hidden={true} />
           <div>
-            <p className="text-sm font-medium">{t("generalTab.marketplaceLabel")}</p>
+            <p className="text-body-sm font-medium">{t("generalTab.marketplaceLabel")}</p>
             <p className="text-dense text-muted-foreground">
               {stats.marketplace.configured
                 ? t("generalTab.marketplaceConnectedHint")
@@ -159,7 +159,7 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
         </div>
         <div className="flex items-center gap-2">
           <span className={`inline-block size-2.5 rounded-full ${marketplaceStatus.dot}`} aria-hidden={true} />
-          <span className="text-sm font-medium">{marketplaceStatus.label}</span>
+          <span className="text-body-sm font-medium">{marketplaceStatus.label}</span>
         </div>
       </button>
     </SettingsSection>

@@ -77,7 +77,7 @@ export function ProjectCombobox({ ariaLabel, placeholder, sectionsFor, initialAc
           placeholder={placeholder}
           onChange={(event) => { setQuery(event.target.value); setActiveKey(undefined); }}
           onKeyDown={onKeyDown}
-          className="h-8 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          className="h-8 min-w-0 flex-1 bg-transparent text-body-sm outline-none placeholder:text-muted-foreground"
           data-testid="project-combobox-search"
         />
       </div>
@@ -87,7 +87,7 @@ export function ProjectCombobox({ ariaLabel, placeholder, sectionsFor, initialAc
         aria-label={ariaLabel}
         className="mt-1 max-h-80 min-h-0 overflow-y-auto"
       >
-        {options.length === 0 ? <p className="px-2 py-3 text-sm text-muted-foreground">{emptyText}</p> : null}
+        {options.length === 0 ? <p className="px-2 py-3 text-body-sm text-muted-foreground">{emptyText}</p> : null}
         {sections.map((section) => (
           <div key={section.key} role="group" aria-label={section.heading} className="border-b border-border py-1 last:border-b-0">
             {section.heading ? <p className="px-2 pb-1 pt-1.5 text-dense font-medium text-muted-foreground">{section.heading}</p> : null}
@@ -103,7 +103,7 @@ export function ProjectCombobox({ ariaLabel, placeholder, sectionsFor, initialAc
                 // Keep focus in the search field; a click picks like Enter.
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={option.onPick}
-                className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm data-[active=true]:bg-accent"
+                className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-body-sm data-[active=true]:bg-accent"
               >
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center">{option.icon}</span>
                 <span className="min-w-0 flex-1 truncate" title={option.label}>{option.label}</span>

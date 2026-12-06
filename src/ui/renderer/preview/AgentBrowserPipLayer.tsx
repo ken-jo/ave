@@ -18,7 +18,7 @@ import { planBrowserPipStack, type BrowserPipPresentation } from "./browser-pip-
 
 const LAYOUT_POLL_MS = 250;
 const CARD_CLASS = "pointer-events-auto relative shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground shadow-(--elevation-floating)";
-const HEADER_CLASS = "flex h-10 w-full items-center gap-2 pl-2 pr-8 text-xs";
+const HEADER_CLASS = "flex h-10 w-full items-center gap-2 pl-2 pr-8 text-micro";
 type BrowserPipEvent = BrowserObservationEvent & { kind: "action" };
 interface PipMeasurements { width: number; previewHeight: number; chipHeight: number; gap: number; bounds: BrowserPipArea }
 function turnBindingOf(event: BrowserPipEvent): string { return JSON.stringify([event.sessionId, event.target.id]); }
@@ -127,7 +127,7 @@ function AgentBrowserPipCard({ tabId, event, child, onOpen, onHide, mode, measur
         </span>
         {!compact ? <><div className="relative w-full shrink-0 overflow-hidden" style={{ aspectRatio: "16 / 9" }} data-testid="agent-browser-pip-picture"><div className="absolute inset-0">
           <BrowserObservationPreview tabId={tabId} sessionId={event.sessionId} observeHidden thumbnail>
-            <span className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("agentBrowser.observationPreviewUpdating")}</span>
+            <span className="flex h-full items-center justify-center text-micro text-muted-foreground">{t("agentBrowser.observationPreviewUpdating")}</span>
           </BrowserObservationPreview>
         </div></div><div className="w-full overflow-hidden"><BrowserObservationLiveStrip tabId={tabId} sessionId={event.sessionId} /></div></> : null}
       </button>

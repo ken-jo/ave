@@ -49,10 +49,10 @@ export function PlannedScheduleCardView({ card, onOpen }: { card: PlannedSchedul
       <div className="flex items-center gap-1.5">
         <ScheduleBadge />
         {card.routine.targetSessionId && <AlarmClock className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden="true" />}
-        <span className="min-w-0 truncate text-sm font-semibold">{routineTitle(card.routine)}</span>
+        <span className="min-w-0 truncate text-body-sm font-semibold">{routineTitle(card.routine)}</span>
       </div>
-      <p className="mt-1 truncate text-xs text-foreground">{t("workBoard.scheduleNextRun", { when: formatMediumDateTime(card.nextAt) })}</p>
-      <p className="truncate text-xs text-muted-foreground">{ruleLine(card.routine)}</p>
+      <p className="mt-1 truncate text-micro text-foreground">{t("workBoard.scheduleNextRun", { when: formatMediumDateTime(card.nextAt) })}</p>
+      <p className="truncate text-micro text-muted-foreground">{ruleLine(card.routine)}</p>
     </button>
   );
 }
@@ -82,14 +82,14 @@ export function RunningScheduleCardView({ card, onOpenSession }: { card: Running
       data-testid={`board-schedule-running-${card.routine.id}`} data-connected={card.routine.targetSessionId ? "true" : undefined}>
       <div className="flex items-center gap-1.5">
         <ScheduleBadge />
-        <span className="min-w-0 truncate text-sm font-semibold">{routineTitle(card.routine)}</span>
+        <span className="min-w-0 truncate text-body-sm font-semibold">{routineTitle(card.routine)}</span>
       </div>
-      <p className="mt-1 flex items-center gap-1 text-xs text-foreground">
+      <p className="mt-1 flex items-center gap-1 text-micro text-foreground">
         <Loader size={12} />
         <span className="truncate">{`${t("workBoard.scheduleRunning")} · ${t("workBoard.scheduleStartedAt", { time: formatLocalClock(card.firedAt) })} · ${
           t("workBoard.scheduleElapsed", { minutes: String(elapsedMinutes) })}`}</span>
       </p>
-      <p className="truncate text-xs text-muted-foreground">{ruleLine(card.routine)}</p>
+      <p className="truncate text-micro text-muted-foreground">{ruleLine(card.routine)}</p>
       {sessionId && onOpenSession && (
         <Button type="button" size="sm" variant="outline" className="mt-2 h-7" onClick={() => onOpenSession(sessionId)}>
           {t("schedulePanel.openChat")}
@@ -112,11 +112,11 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
       >
         {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
         <ScheduleBadge />
-        <span className="min-w-0 truncate text-sm font-semibold">{t("workBoard.scheduleWeekRuns", { count: String(week.total) })}</span>
+        <span className="min-w-0 truncate text-body-sm font-semibold">{t("workBoard.scheduleWeekRuns", { count: String(week.total) })}</span>
         {failed > 0 && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={t("workBoard.scheduleFailedCount", { count: String(failed) })} />}
       </button>
       {open && (
-        <ul className="mt-2 space-y-1 text-xs">
+        <ul className="mt-2 space-y-1 text-micro">
           {week.rows.map((row) => (
             <li key={row.routine.id} className="flex items-center gap-2" data-testid={`board-schedule-week-row-${row.routine.id}`}>
               <button type="button" className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => onOpen?.(row.routine.id)}>

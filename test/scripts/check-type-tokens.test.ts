@@ -58,6 +58,24 @@ describe("check-type-tokens", () => {
     expect(result.stderr).toContain("src/studio/page.html:1  text-[0.75rem]");
   });
 
+  it("rejects the retired stock spellings of a scale step, with their canonical name", () => {
+    const root = createRoot({
+      "src/ui/renderer/Row.tsx": `const a = "text-xs text-muted-foreground";\nconst b = cn("sm:text-sm", "!text-base");\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/ui/renderer/Row.tsx:1  text-xs (use text-micro)");
+    expect(result.stderr).toContain("src/ui/renderer/Row.tsx:2  text-sm (use text-body-sm)");
+    expect(result.stderr).toContain("src/ui/renderer/Row.tsx:2  text-base (use text-body)");
+  });
+
+  it("leaves CSS variables and longer utilities that contain a retired name alone", () => {
+    const root = createRoot({
+      "src/ui/renderer/theme/vars.ts": `const a = { "--ave-text-xs": "--type-size-12", "--font-text-sm-size": "x" };\nconst b = "text-base-content text-xs-foo prose-sm";\n`,
+    });
+    expect(runGateScript(SCRIPT, root).status).toBe(0);
+  });
+
   it("leaves arbitrary colour forms alone", () => {
     const root = createRoot({
       "src/ui/renderer/Banner.tsx": "const a = \"text-[hsl(var(--action-view))]\";\nconst b = \"text-[CanvasText]\";\nconst c = \"text-[var(--x)]\";\nconst d = `text-[hsl(var(--" + "$" + "{token}))]`;\n",

@@ -139,7 +139,7 @@ function InvalidEgressRequest({ request, locked, onDecide }: { request: Approval
   const model = oneShotDecisionModel("toolApprovalDialog.networkRuleUnavailable");
   const disabled = decisionSlotsDisabled(model, state, { locked });
   return (
-    <div className="space-y-2 p-3 text-xs" data-testid="egress-approval-card" role="alert">
+    <div className="space-y-2 p-3 text-micro" data-testid="egress-approval-card" role="alert">
       <p className="text-destructive">{t("egressApprovalCard.invalid")}</p>
       <ApprovalDecisionBar model={model} state={state} disabled={disabled} hideAllows
         onCommit={(choice) => { if (choice === "deny-once") onDecide("deny-once"); }} />
@@ -182,30 +182,30 @@ export function EgressHostApprovalCard({
       data-egress-port={payload.port}
     >
       <div className="min-w-0 space-y-1">
-        <h3 className="text-sm font-semibold">{t("egressApprovalCard.title")}</h3>
-        <p className="min-w-0 break-words text-xs text-muted-foreground">
+        <h3 className="text-body-sm font-semibold">{t("egressApprovalCard.title")}</h3>
+        <p className="min-w-0 break-words text-micro text-muted-foreground">
           {t("egressApprovalCard.body", { tool })}
         </p>
-        <code className="block min-w-0 break-all font-mono text-xs font-semibold" data-testid="egress-approval-target">
+        <code className="block min-w-0 break-all font-mono text-micro font-semibold" data-testid="egress-approval-target">
           {target}
         </code>
         {payload.network === "local" ? (
-          <p role="note" className="min-w-0 break-words text-xs font-medium text-warning" data-testid="egress-approval-local-warning">
+          <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid="egress-approval-local-warning">
             {t("egressApprovalCard.localWarning")}
           </p>
         ) : null}
         {payload.network === "unverified" ? (
-          <p role="note" className="min-w-0 break-words text-xs font-medium text-warning" data-testid="egress-approval-unverified-warning">
+          <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid="egress-approval-unverified-warning">
             {t("egressApprovalCard.unverifiedWarning")}
           </p>
         ) : null}
-        <p className="min-w-0 break-words text-xs text-muted-foreground">
+        <p className="min-w-0 break-words text-micro text-muted-foreground">
           {t("egressApprovalCard.conversation", { conversation: conversationLabel })}
         </p>
       </div>
       <NetworkDecisionRow request={request} locked={interactionLocked} decide={onDecide} />
       {payload.scopes.includes("project") || payload.scopes.includes("always") ? (
-        <p className="min-w-0 break-words text-xs text-muted-foreground">
+        <p className="min-w-0 break-words text-micro text-muted-foreground">
           {t("egressApprovalCard.revokeHint")}
         </p>
       ) : null}

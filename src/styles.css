@@ -80,18 +80,24 @@
   --text-dense: var(--type-size-dense);
   --text-dense--line-height: var(--type-leading-dense);
   --text-dense--letter-spacing: var(--type-tracking-normal);
+  /* One name per step. `micro`, `body-sm` and `body` replace Tailwind's stock
+   * `text-xs`, `text-sm` and `text-base` (scripts/check-type-tokens.mjs bans
+   * those) and compute exactly what the stock steps did: the same rem size, a
+   * unitless line-height ratio (16/12, 20/14, 24/16 — the --type-leading-*
+   * value at this size, inherited as a ratio like the stock step), and no
+   * letter-spacing of their own. Wide tracking is opt-in with
+   * `tracking-(--type-tracking-wide)`.
+   * `caption` stays a separate 12px step: its 18px line is taller than
+   * micro's 16px, and it is for wrapping copy where that leading matters. */
   --text-micro: var(--type-size-12);
-  --text-micro--line-height: var(--type-leading-16);
-  --text-micro--letter-spacing: var(--type-tracking-wide);
+  --text-micro--line-height: calc(16 / 12);
   --text-caption: var(--type-size-12);
   --text-caption--line-height: var(--type-leading-18);
   --text-caption--letter-spacing: var(--type-tracking-normal);
   --text-body-sm: var(--type-size-14);
-  --text-body-sm--line-height: var(--type-leading-20);
-  --text-body-sm--letter-spacing: var(--type-tracking-normal);
+  --text-body-sm--line-height: calc(20 / 14);
   --text-body: var(--type-size-16);
-  --text-body--line-height: var(--type-leading-24);
-  --text-body--letter-spacing: var(--type-tracking-normal);
+  --text-body--line-height: calc(24 / 16);
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));

@@ -84,7 +84,7 @@ export function AccessibilitySignalsSettings() {
           return (
             <div key={id} className="flex flex-col items-stretch gap-3 rounded-md border px-3 py-3 @min-[30rem]:flex-row @min-[30rem]:items-center" data-testid={`accessibility-signal:${id}`}>
               <div className="min-w-0 flex-1 space-y-0.5">
-                <p className="text-sm font-medium">{label}</p>
+                <p className="text-body-sm font-medium">{label}</p>
                 <p className="text-dense text-muted-foreground">{t(SIGNAL_LABEL_KEYS[id].hint)}</p>
                 {playFailed === id && <p role="alert" className="text-dense text-destructive">{t("accessibilitySignals.playFailed")}</p>}
               </div>

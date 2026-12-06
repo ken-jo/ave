@@ -63,21 +63,21 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
         onOpenAll={() => { handleOpenChange(false); workApprovals?.onOpenAll(); }} />
       <section data-testid="notification-history">
         <header className="flex items-baseline justify-between gap-2 border-y px-3 py-2">
-          <h2 className="text-sm font-semibold">{t("notificationCenter.notices")}</h2>
-          <button type="button" disabled={records.length === 0} className="text-xs text-muted-foreground disabled:opacity-50 hover:underline"
+          <h2 className="text-body-sm font-semibold">{t("notificationCenter.notices")}</h2>
+          <button type="button" disabled={records.length === 0} className="text-micro text-muted-foreground disabled:opacity-50 hover:underline"
             data-testid="notification-history-clear-all" onClick={history.clearAll}>{t("notificationCenter.clearAll")}</button>
         </header>
-        {records.length === 0 && <p className="px-3 py-4 text-sm text-muted-foreground">{t("notificationCenter.empty")}</p>}
+        {records.length === 0 && <p className="px-3 py-4 text-body-sm text-muted-foreground">{t("notificationCenter.empty")}</p>}
         <ul className="divide-y">
           {records.map((notice) => <li key={notice.id} data-testid="notification-history-row" data-notice-id={notice.id} data-severity={notice.severity} className="flex items-start gap-2 px-3 py-3">
             <span aria-hidden="true" className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT[notice.severity]}`} />
             <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-sm [overflow-wrap:anywhere]">{notice.message}</p>
-              <p className="text-xs text-muted-foreground">{t(`notificationCenter.source.${notice.source}`)} · <time dateTime={new Date(notice.createdAt).toISOString()}>{approvalAge(new Date(notice.createdAt).toISOString(), clock)}</time></p>
+              <p className="text-body-sm [overflow-wrap:anywhere]">{notice.message}</p>
+              <p className="text-micro text-muted-foreground">{t(`notificationCenter.source.${notice.source}`)} · <time dateTime={new Date(notice.createdAt).toISOString()}>{approvalAge(new Date(notice.createdAt).toISOString(), clock)}</time></p>
               <div className="flex flex-wrap gap-2">
-                {notice.notification && onOpenNotification && <button type="button" className="text-xs underline" onClick={() => navigate(() => onOpenNotification(notice))}>{t("statusBar.toastDetailsAction")}</button>}
+                {notice.notification && onOpenNotification && <button type="button" className="text-micro underline" onClick={() => navigate(() => onOpenNotification(notice))}>{t("statusBar.toastDetailsAction")}</button>}
                 {(notice.actions ?? (notice.action ? [notice.action] : [])).map((action) => <button key={action.key ?? action.label} type="button" disabled={action.disabled}
-                  className="text-xs underline disabled:opacity-50" onClick={() => navigate(action.run)}>{action.label}</button>)}
+                  className="text-micro underline disabled:opacity-50" onClick={() => navigate(action.run)}>{action.label}</button>)}
               </div>
             </div>
             <button type="button" className="shrink-0 rounded p-1 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" data-testid="notification-history-clear"

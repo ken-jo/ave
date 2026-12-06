@@ -32,7 +32,7 @@ export function SearchInput({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={placeholder}
-          className="h-8 w-full pl-7 text-xs"
+          className="h-8 w-full pl-7 text-micro"
         />
       </div>
     </div>
@@ -73,7 +73,7 @@ export function TargetRows({
           key={target.id}
           type="button"
           data-testid={rowTestId}
-          className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-xs hover:bg-muted/(--opacity-muted) ${
+          className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-micro hover:bg-muted/(--opacity-muted) ${
             selectedId === target.id ? "bg-accent text-accent-foreground" : ""
           }`}
           onClick={() => onSelect(target.id)}

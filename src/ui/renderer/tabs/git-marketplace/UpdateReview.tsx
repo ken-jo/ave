@@ -79,7 +79,7 @@ function DeltaRow({ entry, approve }: { entry: ConsentDeltaEntry; approve?: { ch
     </span>
   );
   return (
-    <li className="text-xs" data-testid={`git-marketplace:consent-row:${entry.field}`}>
+    <li className="text-micro" data-testid={`git-marketplace:consent-row:${entry.field}`}>
       {approve ? (
         <label className="flex items-start gap-2">
           <Checkbox checked={approve.checked} disabled={approve.disabled} onCheckedChange={(checked) => approve.onChange(checked === true)} data-testid={`git-marketplace:consent-approve:${entry.field}`} />
@@ -127,7 +127,7 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
   if (plan.codeFreeChange) {
     const files = [...new Set(plan.consentDelta.flatMap((entry) => entry.changedFiles?.nonCode ?? []))].sort();
     return (
-      <div className="space-y-1 rounded-md border px-3 py-2 text-xs" data-testid="git-marketplace:code-free">
+      <div className="space-y-1 rounded-md border px-3 py-2 text-micro" data-testid="git-marketplace:code-free">
         <p className="font-medium">{t("gitMarketplace.consent.codeFree")}</p>
         <ul className="list-disc space-y-0.5 pl-4 font-mono">
           {files.map((file) => <li key={file} className="break-all">{file}</li>)}
@@ -136,12 +136,12 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
     );
   }
   if (plan.consentDelta.length === 0) {
-    return <p className="text-xs text-muted-foreground" data-testid="git-marketplace:consent-unchanged">{t("gitMarketplace.consent.unchanged")}</p>;
+    return <p className="text-micro text-muted-foreground" data-testid="git-marketplace:consent-unchanged">{t("gitMarketplace.consent.unchanged")}</p>;
   }
   return (
     <div className="space-y-1" data-testid="git-marketplace:consent-review">
-      <p className="text-xs font-medium">{t("gitMarketplace.consent.title")}</p>
-      {plan.reviewComponents.length > 0 && <p className="text-xs text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
+      <p className="text-micro font-medium">{t("gitMarketplace.consent.title")}</p>
+      {plan.reviewComponents.length > 0 && <p className="text-micro text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
       <ConsentDeltaRows
         delta={plan.consentDelta}
         approvable={new Set(plan.reviewComponents.map((component) => component.field))}
@@ -219,7 +219,7 @@ export function ComponentApprovalDialog({ api, update, onClose, onReload }: {
             disabled={busy}
           />
         ) : (
-          <p className="text-xs text-muted-foreground" data-testid="git-marketplace:approval:none">{t("gitMarketplace.approval.none")}</p>
+          <p className="text-micro text-muted-foreground" data-testid="git-marketplace:approval:none">{t("gitMarketplace.approval.none")}</p>
         )}
         <DialogFooter className="gap-2">
           <Button variant="outline" size="sm" onClick={onClose}>{t("common.cancel")}</Button>

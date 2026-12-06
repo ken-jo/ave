@@ -13,7 +13,7 @@ export function DocumentToolLink({ name, result, sessionId, failed }: { name: st
   let url: URL;
   try { url = new URL(value.fileLink); } catch { return null; }
   if (url.protocol !== "file:") return null;
-  return <a href={url.href} className="mx-3 my-1 inline-block max-w-full break-all text-xs underline"
+  return <a href={url.href} className="mx-3 my-1 inline-block max-w-full break-all text-micro underline"
     data-testid="document-tool-link"
     onClick={(event) => {
       event.preventDefault();

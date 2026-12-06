@@ -200,21 +200,21 @@ function MemoryBuildScope(props: ViewProps & { scope?: MemoryMapScope }) {
       </div>}
     </div>
     {tab !== 'manage' && refusals.map(({ id }) => <div key={id} className="flex flex-wrap items-center gap-2">
-      <p role="alert" className="text-xs text-destructive">{t('memoryMap.error.build-exit-unconfirmed')}{refusals.length > 1 && <> <code>{id}</code></>}</p>
+      <p role="alert" className="text-micro text-destructive">{t('memoryMap.error.build-exit-unconfirmed')}{refusals.length > 1 && <> <code>{id}</code></>}</p>
       <Button size="sm" variant="outline" disabled={cancelPending.has(id)} onClick={() => void handleCancel(id)}>{t('memoryMap.retryCancel')}</Button>
     </div>)}
     {tab !== 'manage' && <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border @[640px]:flex-row">
       <aside aria-label={t('memoryMap.filters')} className="w-full shrink-0 space-y-4 overflow-auto border-b p-3 @[640px]:w-48 @[640px]:border-b-0 @[640px]:border-r">
-        <p role="status" className="text-xs font-medium">{t('memoryMap.totals', { memories: visiblePoints.length, links: linkCount })}</p>
-        <fieldset className="space-y-1"><legend className="mb-2 text-xs font-semibold">{t('memoryMap.sources')}</legend>
-          {facets.sources.map(source => <button type="button" key={source.sourceKind} aria-label={`${t(`memoryMap.source.${source.sourceKind}`)} ${source.count}`} aria-pressed={filters.sources?.includes(source.sourceKind) ?? false} className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-muted aria-pressed:bg-accent" onClick={() => toggleSource(source.sourceKind)}>
+        <p role="status" className="text-micro font-medium">{t('memoryMap.totals', { memories: visiblePoints.length, links: linkCount })}</p>
+        <fieldset className="space-y-1"><legend className="mb-2 text-micro font-semibold">{t('memoryMap.sources')}</legend>
+          {facets.sources.map(source => <button type="button" key={source.sourceKind} aria-label={`${t(`memoryMap.source.${source.sourceKind}`)} ${source.count}`} aria-pressed={filters.sources?.includes(source.sourceKind) ?? false} className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-micro hover:bg-muted aria-pressed:bg-accent" onClick={() => toggleSource(source.sourceKind)}>
             <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: `var(--${MEMORY_SOURCE_TOKENS[source.sourceKind]})` }} />
             <span className="flex-1">{t(`memoryMap.source.${source.sourceKind}`)}</span><span>{source.count}</span>
           </button>)}
         </fieldset>
-        {facets.projects.length > 0 && <fieldset><legend className="mb-2 text-xs font-semibold">{t('memoryMap.projects')}</legend><div className="flex flex-wrap gap-1">{facets.projects.map(project => <button type="button" key={project.projectId} aria-pressed={filters.projectIds?.includes(project.projectId) ?? false} className="max-w-full truncate rounded-full border px-2 py-1 text-xs aria-pressed:bg-accent" onClick={() => toggleProject(project.projectId)}>{project.name} {project.count}</button>)}</div></fieldset>}
+        {facets.projects.length > 0 && <fieldset><legend className="mb-2 text-micro font-semibold">{t('memoryMap.projects')}</legend><div className="flex flex-wrap gap-1">{facets.projects.map(project => <button type="button" key={project.projectId} aria-pressed={filters.projectIds?.includes(project.projectId) ?? false} className="max-w-full truncate rounded-full border px-2 py-1 text-micro aria-pressed:bg-accent" onClick={() => toggleProject(project.projectId)}>{project.name} {project.count}</button>)}</div></fieldset>}
         <Button size="sm" variant="ghost" onClick={() => setFilters({})}>{t('memoryMap.clearFilters')}</Button>
-        <p className="text-xs text-muted-foreground">{t('memoryMap.filterHint')}</p>
+        <p className="text-micro text-muted-foreground">{t('memoryMap.filterHint')}</p>
       </aside>
       <div className="relative min-h-80 min-w-0 flex-1 bg-background">
         {state === 'ready' && snapshot ? <>
@@ -223,22 +223,22 @@ function MemoryBuildScope(props: ViewProps & { scope?: MemoryMapScope }) {
             {!unavailable && <div className="pointer-events-none absolute inset-x-3 bottom-3 max-h-[60%]"><MemoryQuestionBox api={api.memoryMap} snapshot={snapshot} scope={scope} filters={filters} onMatches={setMatched} onSelect={handleSelect} /></div>}
           </TabsContent>
           <TabsContent value="cards" className="absolute inset-0 m-0 flex flex-col overflow-auto p-3">
-            <ul className="grid gap-2 @[700px]:grid-cols-2">{visiblePoints.slice(page * CARD_PAGE_SIZE, (page + 1) * CARD_PAGE_SIZE).map(point => <li key={point.memoryId}><button type="button" aria-label={`${point.title} ${t(`memoryMap.source.${point.sourceKind}`)}${point.projectName ? ` · ${point.projectName}` : ''}`} aria-pressed={selected === point.memoryId} onClick={() => handleSelect(point.memoryId)} className="h-full w-full space-y-2 rounded-lg border p-3 text-left hover:bg-muted aria-pressed:bg-accent"><span className="block break-words text-sm font-medium">{point.title}</span><span className="block text-xs text-muted-foreground">{t(`memoryMap.source.${point.sourceKind}`)}{point.projectName ? ` · ${point.projectName}` : ''}</span></button></li>)}</ul>
-            <nav aria-label={t('memoryMap.pages')} className="mt-3 flex items-center justify-between gap-2"><Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(value => value - 1)}>{t('memoryMap.previous')}</Button><span className="text-xs">{t('memoryMap.page', { page: page + 1, total: Math.max(1, Math.ceil(visiblePoints.length / CARD_PAGE_SIZE)) })}</span><Button size="sm" variant="outline" disabled={(page + 1) * CARD_PAGE_SIZE >= visiblePoints.length} onClick={() => setPage(value => value + 1)}>{t('memoryMap.next')}</Button></nav>
+            <ul className="grid gap-2 @[700px]:grid-cols-2">{visiblePoints.slice(page * CARD_PAGE_SIZE, (page + 1) * CARD_PAGE_SIZE).map(point => <li key={point.memoryId}><button type="button" aria-label={`${point.title} ${t(`memoryMap.source.${point.sourceKind}`)}${point.projectName ? ` · ${point.projectName}` : ''}`} aria-pressed={selected === point.memoryId} onClick={() => handleSelect(point.memoryId)} className="h-full w-full space-y-2 rounded-lg border p-3 text-left hover:bg-muted aria-pressed:bg-accent"><span className="block break-words text-body-sm font-medium">{point.title}</span><span className="block text-micro text-muted-foreground">{t(`memoryMap.source.${point.sourceKind}`)}{point.projectName ? ` · ${point.projectName}` : ''}</span></button></li>)}</ul>
+            <nav aria-label={t('memoryMap.pages')} className="mt-3 flex items-center justify-between gap-2"><Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(value => value - 1)}>{t('memoryMap.previous')}</Button><span className="text-micro">{t('memoryMap.page', { page: page + 1, total: Math.max(1, Math.ceil(visiblePoints.length / CARD_PAGE_SIZE)) })}</span><Button size="sm" variant="outline" disabled={(page + 1) * CARD_PAGE_SIZE >= visiblePoints.length} onClick={() => setPage(value => value + 1)}>{t('memoryMap.next')}</Button></nav>
           </TabsContent>
-          {!visiblePoints.length && <p role="status" className="pointer-events-none absolute inset-x-4 top-16 rounded bg-background p-3 text-sm">{t('memoryMap.noFiltered')}</p>}
+          {!visiblePoints.length && <p role="status" className="pointer-events-none absolute inset-x-4 top-16 rounded bg-background p-3 text-body-sm">{t('memoryMap.noFiltered')}</p>}
         </> : <div className="space-y-3 p-6" role="status">
-          {error !== 'local-inference-disabled' && <p className="text-sm">{t(state === 'unavailable' && error ? MEMORY_MAP_ERROR_KEYS[error]
+          {error !== 'local-inference-disabled' && <p className="text-body-sm">{t(state === 'unavailable' && error ? MEMORY_MAP_ERROR_KEYS[error]
             : state === 'empty' && snapshot?.status === 'ready' ? 'memoryMap.noMemories' : `memoryMap.state.${state}`)}</p>}
-          {error && state === 'failed' && <p role="alert" className="text-xs text-destructive">{t(MEMORY_MAP_ERROR_KEYS[error])}</p>}
+          {error && state === 'failed' && <p role="alert" className="text-micro text-destructive">{t(MEMORY_MAP_ERROR_KEYS[error])}</p>}
           {(state === 'unconfigured' || state === 'unavailable') && <Button size="sm" onClick={onOpenEmbeddingSettings}>{t('memoryMap.openSettings')}</Button>}
-          {activeId && <><p className="text-xs">{shownProgress ? t(`memoryMap.phase.${shownProgress.phase}`, { completed: shownProgress.completed, total: shownProgress.total }) : snapshot?.status === 'building' ? t('memoryMap.phase.embedding', { completed: snapshot.coverage.embedded, total: snapshot.coverage.eligible }) : t('memoryMap.preparing')}</p>{shownProgress && <progress aria-label={t('memoryMap.state.building')} value={shownProgress.completed} max={Math.max(1, shownProgress.total)} />}<Button size="sm" variant="outline" disabled={cancelPending.has(activeId)} onClick={() => void handleCancel(activeId)}>{t('memoryMap.cancelBuild')}</Button></>}
+          {activeId && <><p className="text-micro">{shownProgress ? t(`memoryMap.phase.${shownProgress.phase}`, { completed: shownProgress.completed, total: shownProgress.total }) : snapshot?.status === 'building' ? t('memoryMap.phase.embedding', { completed: snapshot.coverage.embedded, total: snapshot.coverage.eligible }) : t('memoryMap.preparing')}</p>{shownProgress && <progress aria-label={t('memoryMap.state.building')} value={shownProgress.completed} max={Math.max(1, shownProgress.total)} />}<Button size="sm" variant="outline" disabled={cancelPending.has(activeId)} onClick={() => void handleCancel(activeId)}>{t('memoryMap.cancelBuild')}</Button></>}
           {['failed', 'stale', 'empty'].includes(state) && <Button size="sm" disabled={disableBuild} onClick={() => void handleBuild()}>{t(state === 'failed' ? 'memoryMap.retry' : 'memoryMap.rebuild')}</Button>}
         </div>}
         {selectedPoint && state === 'ready' && <aside aria-label={t('memoryMap.detail')} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); handleClose(); } }} className="absolute inset-y-0 right-0 z-10 w-full max-w-sm space-y-4 overflow-auto border-l bg-background p-4 shadow-lg">
           <Button ref={closeButton} size="sm" variant="outline" onClick={handleClose}>{t('memoryMap.closeDetail')}</Button>
-          <h2 className="break-words text-base font-semibold">{selectedPoint.title}</h2>
-          {body !== null && <p className="whitespace-pre-wrap break-words text-sm">{body}</p>}
+          <h2 className="break-words text-body font-semibold">{selectedPoint.title}</h2>
+          {body !== null && <p className="whitespace-pre-wrap break-words text-body-sm">{body}</p>}
           <MemoryDetailContent key={selectedPoint.memoryId} detail={detail} onOpenSession={onOpenSession} />
         </aside>}
       </div>

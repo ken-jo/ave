@@ -37,7 +37,7 @@ export function SidePanelTerminal({ api, tabId, tabLabel, visible, showChanges, 
   if (showChanges) {
     return (
       <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-        <button type="button" className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3 text-left text-xs text-primary"
+        <button type="button" className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3 text-left text-micro text-primary"
           onClick={() => onShowChanges(false)} data-testid="terminal-changes-back">
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />{t("terminalFileReview.backToTerminal")}
         </button>

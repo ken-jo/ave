@@ -640,7 +640,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
           <div className="space-y-2">
             <NoticeToast key={banner.id} toast={banner} onDismiss={dismissBanner} wrap />
             {policyGuidanceFor === banner.message && (
-              <div className="space-y-2 text-sm text-destructive">
+              <div className="space-y-2 text-body-sm text-destructive">
                 <p>{t("mcpTab.policyApprovalGuidance", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>
                 {onNavigate && (
                   <Button size="sm" variant="outline" onClick={() => onNavigate("permissions")}>
@@ -654,17 +654,17 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
 
         {/* 에러 */}
         {error && (
-          <div className="rounded-md bg-destructive/(--opacity-soft) px-3 py-2 text-sm text-destructive">{error}</div>
+          <div className="rounded-md bg-destructive/(--opacity-soft) px-3 py-2 text-body-sm text-destructive">{error}</div>
         )}
 
-        {management && <div data-testid="mcp-policy-state" className="rounded-md border p-3 text-sm space-y-1">
+        {management && <div data-testid="mcp-policy-state" className="rounded-md border p-3 text-body-sm space-y-1">
           <p>{t(management.policyStatus === "pending-review" ? "mcpTab.policyPendingReview"
             : management.policyStatus === "invalid" ? "mcpTab.policyInvalid"
               : management.userServersAllowed ? "mcpTab.policyUserTrustAllowed" : "mcpTab.policyUserTrustBlocked")}</p>
-          <code className="text-xs [overflow-wrap:anywhere]">{management.policyPath}</code>
+          <code className="text-micro [overflow-wrap:anywhere]">{management.policyPath}</code>
           {management.managedServerIds.length > 0 && <p>{t("mcpTab.managedServers", { ids: management.managedServerIds.join(", ") })}</p>}
         </div>}
-        {removedServerId && <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+        {removedServerId && <div role="status" className="flex flex-wrap items-center gap-2 text-body-sm">
           <span>{t("mcpTab.removeSuccess", { id: removedServerId })}</span>
           <Button variant="outline" size="sm" onClick={() => void handleUndoRemove()}>{t("mcpTab.undoRemove")}</Button>
         </div>}
@@ -686,12 +686,12 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
         </div>
 
         {loading ? (
-          <p className="text-xs text-muted-foreground">{t("mcpTab.loading")}</p>
+          <p className="text-micro text-muted-foreground">{t("mcpTab.loading")}</p>
         ) : allIds.size === 0 ? (
-          <div className="min-w-0 rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground">
+          <div className="min-w-0 rounded-md border border-dashed p-4 text-center text-micro text-muted-foreground">
             {t("mcpTab.emptyState")}
             <br />
-            <span className="text-xs">
+            <span className="text-micro">
               {t("mcpTab.configFileLabel")} <code className="[overflow-wrap:anywhere]">{configPath}</code>
             </span>
           </div>
@@ -712,7 +712,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-semibold line-clamp-1 min-w-0">{cfg?.bundled
+                          <span className="font-mono text-micro font-semibold line-clamp-1 min-w-0">{cfg?.bundled
                             ? cfg.bundled.kind === "local-agent-plugin"
                               ? `${t("pluginStudio.localDevelopment")} · ${cfg.bundled.server}`
                               : `${t(cfg.bundled.kind === "agent-plugin" ? "gitMarketplace.server.plugin" : "gitMarketplace.server.extension")}: ${cfg.bundled.name}/${cfg.bundled.server}`
@@ -780,7 +780,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-6 text-xs px-2"
+                            className="h-6 text-micro px-2"
                             disabled={authenticatingId !== null || authStatus === "authenticating"}
                             onClick={() => void handleAuthenticate(id)}
                           >
@@ -791,7 +791,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-6 text-xs px-2"
+                            className="h-6 text-micro px-2"
                             onClick={() => {
                               setCredentialTargetId((current) => (current === id ? null : id));
                               setCredentialApiKey("");
@@ -801,11 +801,11 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           </Button>
                         )}
                         {!cfg?.bundled && launch && status !== "connected" && <Button variant="outline" size="sm"
-                          className="h-6 text-xs px-2" disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined || cfg?.auth === "api-key" && hasApiKey === false}
+                          className="h-6 text-micro px-2" disabled={policyBlocked || startingServerId !== null || st?.containedQuarantined || cfg?.auth === "api-key" && hasApiKey === false}
                           onClick={() => launch.trusted ? void handleStart(id) : setReviewingServerId(id)}>
                           {t(launch.trusted ? "mcpTab.reconnect" : "mcpTab.reviewAndStart")}
                         </Button>}
-                        {cfg?.auth === "api-key" && hasApiKey === true && <Button size="sm" variant="outline" className="h-6 text-xs px-2"
+                        {cfg?.auth === "api-key" && hasApiKey === true && <Button size="sm" variant="outline" className="h-6 text-micro px-2"
                           onClick={() => { void handleClearApiKey(id).catch((clearError) => showBanner("error", managementError(clearError, "mcpTab.clearApiKeyFailed"))); }}>
                           {t("mcpTab.clearApiKey")}
                         </Button>}
@@ -813,7 +813,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-6 text-xs px-2 text-warning border-warning/(--opacity-medium)"
+                            className="h-6 text-micro px-2 text-warning border-warning/(--opacity-medium)"
                             onClick={() => void handleKill(id)}
                           >
                             {t("mcpTab.killButton")}
@@ -822,7 +822,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         {!cfg?.bundled && <Button
                           variant="outline"
                           size="sm"
-                          className="h-6 text-xs px-2 text-destructive border-destructive/(--opacity-medium)"
+                          className="h-6 text-micro px-2 text-destructive border-destructive/(--opacity-medium)"
                           disabled={loading || removingId !== null}
                           onClick={() => void handleRemove(id)}
                         >
@@ -831,10 +831,10 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                       </div>
                     </div>
                     {reviewingServerId === id && cfg && launch && <fieldset className="mt-3 min-w-0 space-y-2 border-t pt-3" aria-label={t("mcpTab.trustReviewTitle")}>
-                      <p className="text-sm">{t("mcpTab.trustReviewDescription")}</p>
-                      <code className="block whitespace-pre-wrap break-all text-xs">{cfg.transport === "stdio"
+                      <p className="text-body-sm">{t("mcpTab.trustReviewDescription")}</p>
+                      <code className="block whitespace-pre-wrap break-all text-micro">{cfg.transport === "stdio"
                         ? [cfg.command, ...launch.arguments.map((argument) => JSON.stringify(argument))].join(" ") : cfg.url}</code>
-                      <p className="text-xs">{t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}</p>
+                      <p className="text-micro">{t("mcpTab.launchSummary", { count: String(launch.argumentCount), names: launch.environmentKeys.join(", ") || t("mcpTab.noEnvironmentKeys") })}</p>
                       <div className="flex flex-wrap gap-2">
                         <Button size="sm" disabled={policyBlocked || startingServerId !== null}
                           onClick={() => void handleStart(id, launch.fingerprint)}>{t("mcpTab.trustAndStart")}</Button>
@@ -844,14 +844,14 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                     {credentialTargetId === id && (
                       <div className="mt-3 flex items-end gap-2 border-t pt-3">
                         <div className="min-w-0 flex-1 space-y-1">
-                          <Label htmlFor={`${id}-api-key-update`} className="text-xs">
+                          <Label htmlFor={`${id}-api-key-update`} className="text-micro">
                             {t("mcpTab.apiKeyWriteOnlyLabel")}
                           </Label>
                           <Input
                             id={`${id}-api-key-update`}
                             data-setting-id={`mcp.apiKey.${id}`} data-setting-registered="true"
                             type="password"
-                            className="h-7 text-xs font-mono"
+                            className="h-7 text-micro font-mono"
                             placeholder={
                               cfg?.transport === "stdio" && cfg.apiKeyEnv
                                   ? `${cfg.apiKeyEnv}=...`
@@ -865,7 +865,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                         </div>
                         <Button
                           size="sm"
-                          className="h-7 px-2 text-xs"
+                          className="h-7 px-2 text-micro"
                           disabled={credentialBusy}
                           onClick={() => void handleSetApiKey()}
                         >
@@ -885,17 +885,17 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
           <>
             <Separator />
             <div className="space-y-3 rounded-md border bg-muted/(--opacity-medium) p-4" data-settings-transient="mcp-server-draft">
-              <h4 className="text-xs font-semibold text-foreground">{t("mcpTab.addFormTitle")}</h4>
+              <h4 className="text-micro font-semibold text-foreground">{t("mcpTab.addFormTitle")}</h4>
 
               <div className="grid grid-cols-2 gap-3">
                 {/* ID */}
                 <div className="space-y-1">
-                  <Label htmlFor={formIds.id} className="text-xs">
+                  <Label htmlFor={formIds.id} className="text-micro">
                     {t("mcpTab.serverIdLabel")}
                   </Label>
                   <Input
                     id={formIds.id}
-                    className="h-7 text-xs"
+                    className="h-7 text-micro"
                     placeholder="my-mcp-server"
                     value={form.id}
                     onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
@@ -904,7 +904,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
 
                 {/* Transport */}
                 <div className="space-y-1">
-                  <Label htmlFor={formIds.transport} className="text-xs">
+                  <Label htmlFor={formIds.transport} className="text-micro">
                     {t("mcpTab.transportLabel")}
                   </Label>
                   <NativeSelect
@@ -924,7 +924,7 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <Label htmlFor={formIds.auth} className="text-xs">
+                  <Label htmlFor={formIds.auth} className="text-micro">
                     {t("mcpTab.authLabel")}
                   </Label>
                   <NativeSelect
@@ -943,13 +943,13 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                   </NativeSelect>
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor={formIds.apiKey} className="text-xs">
+                  <Label htmlFor={formIds.apiKey} className="text-micro">
                     {t("mcpTab.apiKeyWriteOnlyLabel")}
                   </Label>
                   <Input
                     id={formIds.apiKey}
                     type="password"
-                    className="h-7 text-xs font-mono"
+                    className="h-7 text-micro font-mono"
                     placeholder={t("mcpTab.apiKeyPlaceholder")}
                     disabled={form.auth === "oauth"}
                     value={form.apiKey}
@@ -959,10 +959,10 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
               </div>
 
               {form.auth === "api-key" && <div className="space-y-1">
-                <Label htmlFor={form.transport === "stdio" ? formIds.apiKeyEnv : formIds.apiKeyHeader} className="text-xs">
+                <Label htmlFor={form.transport === "stdio" ? formIds.apiKeyEnv : formIds.apiKeyHeader} className="text-micro">
                   {t(form.transport === "stdio" ? "mcpTab.apiKeyEnvironmentName" : "mcpTab.apiKeyHeaderName")}
                 </Label>
-                <Input id={form.transport === "stdio" ? formIds.apiKeyEnv : formIds.apiKeyHeader} className="h-7 text-xs font-mono"
+                <Input id={form.transport === "stdio" ? formIds.apiKeyEnv : formIds.apiKeyHeader} className="h-7 text-micro font-mono"
                   value={form.transport === "stdio" ? form.apiKeyEnv : form.apiKeyHeader}
                   onChange={(event) => setForm((current) => ({ ...current, [form.transport === "stdio" ? "apiKeyEnv" : "apiKeyHeader"]: event.target.value }))} />
                 {form.transport === "http" && <p className="text-tiny text-muted-foreground">{t("mcpTab.apiKeyHeaderHint")}</p>}
@@ -970,12 +970,12 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
 
               {form.transport === "http" && form.auth === "oauth" && (
                 <div className="space-y-1">
-                  <Label htmlFor={formIds.oauthClientId} className="text-xs">
+                  <Label htmlFor={formIds.oauthClientId} className="text-micro">
                     {t("mcpTab.oauthClientIdLabel")}
                   </Label>
                   <Input
                     id={formIds.oauthClientId}
-                    className="h-7 text-xs font-mono"
+                    className="h-7 text-micro font-mono"
                     autoComplete="off"
                     spellCheck={false}
                     maxLength={MAX_OAUTH_CLIENT_ID_LEN}
@@ -989,12 +989,12 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
               {form.transport === "stdio" ? (
                 <>
                   <div className="space-y-1">
-                    <Label htmlFor={formIds.command} className="text-xs">
+                    <Label htmlFor={formIds.command} className="text-micro">
                       {t("mcpTab.commandRequiredLabel")}
                     </Label>
                     <Input
                       id={formIds.command}
-                      className="h-7 text-xs font-mono"
+                      className="h-7 text-micro font-mono"
                       placeholder="uvx my-mcp-server"
                       value={form.command}
                       onChange={(e) => setForm((f) => ({ ...f, command: e.target.value }))}
@@ -1004,24 +1004,24 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                     </p>
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor={formIds.args} className="text-xs">
+                    <Label htmlFor={formIds.args} className="text-micro">
                       {t("mcpTab.argsLabel")}
                     </Label>
                     <Input
                       id={formIds.args}
-                      className="h-7 text-xs font-mono"
+                      className="h-7 text-micro font-mono"
                       placeholder="--port 3000 --profile 'team alpha'"
                       value={form.args}
                       onChange={(e) => setForm((f) => ({ ...f, args: e.target.value }))}
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor={formIds.env} className="text-xs">
+                    <Label htmlFor={formIds.env} className="text-micro">
                       {t("mcpTab.envWriteOnlyLabel")}
                     </Label>
                     <Textarea
                       id={formIds.env}
-                      className="min-h-[88px] text-xs font-mono"
+                      className="min-h-[88px] text-micro font-mono"
                       placeholder={"OPENAI_API_KEY=...\nMCP_PROFILE=team-alpha"}
                       value={form.env}
                       onChange={(e) => setForm((f) => ({ ...f, env: e.target.value }))}
@@ -1031,12 +1031,12 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
               ) : (
                 <>
                   <div className="space-y-1">
-                    <Label htmlFor={formIds.url} className="text-xs">
+                    <Label htmlFor={formIds.url} className="text-micro">
                       {t("mcpTab.urlRequiredLabel")}
                     </Label>
                     <Input
                       id={formIds.url}
-                      className="h-7 text-xs font-mono"
+                      className="h-7 text-micro font-mono"
                       placeholder="https://example.com/mcp"
                       value={form.url}
                       onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
@@ -1051,17 +1051,17 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                       }
                       className="size-3.5"
                     />
-                    <Label htmlFor={formIds.allowPrivateNetworks} className="text-xs">
+                    <Label htmlFor={formIds.allowPrivateNetworks} className="text-micro">
                       {t("mcpTab.allowPrivateNetworksLabel")}
                     </Label>
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor={formIds.headers} className="text-xs">
+                    <Label htmlFor={formIds.headers} className="text-micro">
                       {t("mcpTab.headersWriteOnlyLabel")}
                     </Label>
                     <Textarea
                       id={formIds.headers}
-                      className="min-h-[88px] text-xs font-mono"
+                      className="min-h-[88px] text-micro font-mono"
                       placeholder={"Authorization: Bearer ...\nX-Team: alpha"}
                       value={form.headers}
                       onChange={(e) => setForm((f) => ({ ...f, headers: e.target.value }))}

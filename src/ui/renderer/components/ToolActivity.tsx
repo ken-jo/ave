@@ -177,7 +177,7 @@ function ActivitySection({
               {item.target && onOpenItem ? (
                 <button
                   type="button"
-                  className="flex w-full min-w-0 items-start gap-2 rounded-md bg-muted/(--opacity-faint) px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex w-full min-w-0 items-start gap-2 rounded-md bg-muted/(--opacity-faint) px-2 py-1.5 text-left text-micro hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   data-testid={"tool-activity-item-" + item.id}
                   title={titleText}
                   onClick={() => onOpenItem(item.target!, web)}
@@ -198,7 +198,7 @@ function ActivitySection({
                 </button>
               ) : (
                 <div
-                  className="flex min-w-0 items-start gap-2 rounded-md bg-muted/(--opacity-faint) px-2 py-1.5 text-xs"
+                  className="flex min-w-0 items-start gap-2 rounded-md bg-muted/(--opacity-faint) px-2 py-1.5 text-micro"
                   data-testid={`tool-activity-item-${item.id}`}
                   title={titleText}
                 >
@@ -323,7 +323,7 @@ export function ToolActivityBody({
             type="button"
             variant="ghost"
             size="sm"
-            className="w-full justify-start gap-2 text-xs"
+            className="w-full justify-start gap-2 text-micro"
             data-testid="tool-activity-open-tab"
             onClick={onOpenActivityTab}
           >
@@ -362,7 +362,7 @@ function ToolCallRow({ call }: { call: ToolCallActivityItem }) {
   ].filter((part): part is string => Boolean(part));
   return (
     <li
-      className="flex min-w-0 items-start gap-2 rounded-md bg-muted/(--opacity-faint) px-2 py-1.5 text-xs"
+      className="flex min-w-0 items-start gap-2 rounded-md bg-muted/(--opacity-faint) px-2 py-1.5 text-micro"
       data-testid="chat-side-panel-activity-tool-row"
       title={call.argument ? `${call.name}\n${call.argument}` : call.name}
     >
@@ -406,7 +406,7 @@ export function ToolActivityWorkspace({ activity }: { activity: ToolActivityStat
             <h3 className="mb-1 text-dense font-semibold uppercase text-muted-foreground">
               {t("toolActivity.pluginCallsTitle")}
             </h3>
-            <p className="text-xs text-muted-foreground">{t("toolActivity.noPluginCalls")}</p>
+            <p className="text-micro text-muted-foreground">{t("toolActivity.noPluginCalls")}</p>
           </section>
         )}
       </div>
@@ -429,7 +429,7 @@ export function ToolActivityWorkspace({ activity }: { activity: ToolActivityStat
             ))}
           </ul>
         ) : (
-          <p className="text-xs text-muted-foreground">{t("toolActivity.noToolCalls")}</p>
+          <p className="text-micro text-muted-foreground">{t("toolActivity.noToolCalls")}</p>
         )}
       </section>
     </div>

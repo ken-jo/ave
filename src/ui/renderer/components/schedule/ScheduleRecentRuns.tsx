@@ -35,8 +35,8 @@ export function ScheduleRecentRuns({ runs, runningAt, limit, renderAction }: {
   if (runs.length === 0 && !runningAt) return null;
   return (
     <div className="space-y-1">
-      <div className="text-xs font-medium text-muted-foreground">{t("schedulePanel.recentRuns")}</div>
-      <ul className="space-y-1 text-xs" data-testid="schedule-recent-runs">
+      <div className="text-micro font-medium text-muted-foreground">{t("schedulePanel.recentRuns")}</div>
+      <ul className="space-y-1 text-micro" data-testid="schedule-recent-runs">
         {runningAt && (
           <li className="flex items-center gap-2">
             <ScheduleRunIcon status="running" />

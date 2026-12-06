@@ -77,7 +77,7 @@ export function InlineSlashMenu({
             }`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className={`${item.category === "command" ? "font-mono " : ""}text-xs`}>
+            <span className={`${item.category === "command" ? "font-mono " : ""}text-micro`}>
               {item.label}
             </span>
             {item.hint && (

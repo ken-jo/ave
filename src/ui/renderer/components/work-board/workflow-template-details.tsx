@@ -6,7 +6,7 @@ import { stageGateKey } from "./workflow-template-graph.js";
 export function WorkflowTemplateDetails({ draft, graphHash }: { draft: WorkflowTemplateDraftInput; graphHash: string }) {
   const { t } = useTranslation();
   return (
-    <div className="max-h-[55vh] space-y-3 overflow-auto break-words text-sm">
+    <div className="max-h-[55vh] space-y-3 overflow-auto break-words text-body-sm">
       {draft.description && <p className="whitespace-pre-wrap">{revealHiddenCharacters(draft.description, { lineBreaks: false })}</p>}
       <p>{draft.scope.kind === "all" ? t("workflowTemplates.allProjects") : revealHiddenCharacters(draft.scope.projectRoot, { lineBreaks: true })}</p>
       <ul className="space-y-2">
@@ -26,7 +26,7 @@ export function WorkflowTemplateDetails({ draft, graphHash }: { draft: WorkflowT
       </ul>
       <details>
         <summary>{t("workflowTemplates.graphDetails")}</summary>
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border p-2 text-xs">
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded border p-2 text-micro">
           {revealHiddenCharacters(JSON.stringify(draft, null, 2), { lineBreaks: false })}
         </pre>
       </details>

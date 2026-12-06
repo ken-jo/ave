@@ -207,7 +207,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
         data-settings-section="remote-tailnet-observer"
         title={t("tailnetSetup.sectionTitle")}
       >
-        <p className="text-sm text-muted-foreground" data-testid="tailnet-setup-loading">
+        <p className="text-body-sm text-muted-foreground" data-testid="tailnet-setup-loading">
           {t("tailnetObserver.loading")}
         </p>
       </SettingsSection>
@@ -220,7 +220,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
         data-settings-section="remote-tailnet-observer"
         title={t("tailnetSetup.sectionTitle")}
       >
-        <p className="text-sm text-destructive" data-testid="tailnet-setup-error">
+        <p className="text-body-sm text-destructive" data-testid="tailnet-setup-error">
           {error === null
             ? t("tailnetObserver.errorUnavailable")
             : tailnetObserverErrorText(error, t)}
@@ -245,12 +245,12 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
   const portBlockText = tailnetObserverPortBlockText(snapshot, t);
   const failure = error === null || (error === TAILNET_OBSERVER_PORT_BLOCKED && portBlockText !== null) ? null : (
     <>
-      <p className="text-sm text-destructive" data-testid="tailnet-setup-error">
+      <p className="text-body-sm text-destructive" data-testid="tailnet-setup-error">
         {tailnetObserverErrorText(error, t)}
       </p>
       {errorOutput === null ? null : (
         <pre
-          className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
+          className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
           data-testid="tailnet-setup-error-output"
         >
           {errorOutput}
@@ -300,13 +300,13 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </Button>
         )}
       </div>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-micro text-muted-foreground">
         {snapshot.ownDeviceAdmission
           ? t("tailnetSetup.ownDeviceAdmissionOnDescription")
           : t("tailnetSetup.ownDeviceAdmissionOffDescription")}
       </p>
       {admissionError === null ? null : (
-        <p className="text-sm text-destructive" data-testid="tailnet-own-device-admission-error">
+        <p className="text-body-sm text-destructive" data-testid="tailnet-own-device-admission-error">
           {tailnetObserverErrorText(admissionError, t)}
         </p>
       )}
@@ -341,26 +341,26 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
     >
       {admissionTarget ? createPortal(ownDeviceAdmissionControl, admissionTarget) : null}
       {portBlockText !== null && !showManualForm ? (
-        <p className="mb-3 text-sm text-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
+        <p className="mb-3 text-body-sm text-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
           {portBlockText}
         </p>
       ) : null}
       {!showSetup ? (
         <div className="min-w-0 space-y-3" data-testid="tailnet-setup-status">
-          <p className="text-sm font-medium">{t("tailnetSetup.statusTitle")}</p>
+          <p className="text-body-sm font-medium">{t("tailnetSetup.statusTitle")}</p>
           <p
-            className="text-sm break-words text-muted-foreground"
+            className="text-body-sm break-words text-muted-foreground"
             data-testid="tailnet-setup-status-environment"
           >
             {tailnetEnvironmentText(snapshot.environment, t)}
           </p>
           {derivedOrigin === null ? null : (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="text-sm text-muted-foreground">
+              <span className="text-body-sm text-muted-foreground">
                 {t("tailnetSetup.webUrlLabel")}
               </span>
               <code
-                className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs"
+                className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro"
                 data-testid="tailnet-setup-status-url"
               >
                 {derivedOrigin}
@@ -375,11 +375,11 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
               </Button>
             </div>
           )}
-          <p className="text-sm text-muted-foreground" data-testid="tailnet-setup-status-port">
+          <p className="text-body-sm text-muted-foreground" data-testid="tailnet-setup-status-port">
             {`${t("tailnetObserver.portLabel")}: ${listeningPort ?? chosenPort ?? ""}`}
             {snapshot.provenance.port === "unset" ? ` (${t("tailnetSetup.statusPortAuto")})` : ""}
           </p>
-          <p className="text-sm text-muted-foreground" data-testid="tailnet-setup-status-serve">
+          <p className="text-body-sm text-muted-foreground" data-testid="tailnet-setup-status-serve">
             {serveStatus}
           </p>
           {admissionTarget === undefined ? ownDeviceAdmissionControl : null}
@@ -398,14 +398,14 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
         </div>
       ) : completed ? (
         <div className="min-w-0 space-y-3" data-testid="tailnet-setup-done">
-          <p className="text-sm font-medium">{t("tailnetSetup.doneTitle")}</p>
+          <p className="text-body-sm font-medium">{t("tailnetSetup.doneTitle")}</p>
           {derivedOrigin === null ? null : (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="text-sm text-muted-foreground">
+              <span className="text-body-sm text-muted-foreground">
                 {t("tailnetSetup.webUrlLabel")}
               </span>
               <code
-                className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-xs"
+                className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro"
                 data-testid="tailnet-setup-done-url"
               >
                 {derivedOrigin}
@@ -421,11 +421,11 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
             </div>
           )}
           {chosenPort === null ? null : (
-            <p className="text-sm text-muted-foreground">
+            <p className="text-body-sm text-muted-foreground">
               {`${t("tailnetObserver.portLabel")}: ${chosenPort}`}
             </p>
           )}
-          <p className="text-sm text-muted-foreground">{t("tailnetSetup.doneOwnDevice")}</p>
+          <p className="text-body-sm text-muted-foreground">{t("tailnetSetup.doneOwnDevice")}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
@@ -456,12 +456,12 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
               {/* The node name is one unbreakable token, and at the narrow pane
                   floor it runs past the card's edge without this. */}
               <p
-                className="text-sm break-words text-muted-foreground"
+                className="text-body-sm break-words text-muted-foreground"
                 data-testid="tailnet-setup-ready-facts"
               >
                 {tailnetEnvironmentText(snapshot.environment, t)}
               </p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-micro text-muted-foreground">
                 {t("tailnetSetup.connectDescription")}
               </p>
             </div>
@@ -476,14 +476,14 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
       ) : (
         <div className="min-w-0 space-y-3" data-testid="tailnet-setup-not-ready">
           <div
-            className="rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-sm break-words text-muted-foreground"
+            className="rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-body-sm break-words text-muted-foreground"
             data-testid="tailnet-setup-environment"
           >
             {tailnetEnvironmentText(snapshot.environment, t)}
           </div>
           {snapshot.environment.detail === null ? null : (
             <pre
-              className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-xs text-muted-foreground"
+              className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-card/(--opacity-half) px-3 py-2 text-micro text-muted-foreground"
               data-testid="tailnet-setup-environment-detail"
             >
               {snapshot.environment.detail}

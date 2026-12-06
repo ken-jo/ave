@@ -126,7 +126,7 @@ export function PricingOverridesSection() {
       title={t("llmTab.pricingOverridesTitle")}
       description={t("llmTab.pricingOverridesDesc")}
     >
-      <p className="text-xs text-muted-foreground" data-testid="llm-pricing-overrides-help">
+      <p className="text-micro text-muted-foreground" data-testid="llm-pricing-overrides-help">
         {t("llmTab.pricingOverridesHelp")}
       </p>
       <EnvForcedNotice
@@ -224,7 +224,7 @@ export function PricingOverridesSection() {
         >
           {t("common.save")}
         </Button>
-        {persistence.error && <p role="alert" className="text-xs text-destructive">{persistence.error}</p>}
+        {persistence.error && <p role="alert" className="text-micro text-destructive">{persistence.error}</p>}
         {incomplete && (
           <Label className="text-dense text-warning" data-testid="llm-pricing-override-incomplete">
             {t("llmTab.pricingOverridesIncomplete")}

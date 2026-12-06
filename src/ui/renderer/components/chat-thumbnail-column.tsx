@@ -43,7 +43,7 @@ export function ChatThumbnailColumn(props: ChatThumbnailColumnProps) {
   const owner = useRoutineThumbnailOwner(sessionId, visible);
   if (!visible) return null;
   const routines = queue.filter((item) => routineThumbnailOwner(item, thumbnailSessions) === owner);
-  return <section aria-label={t("chatThumbnails.title")} data-testid="chat-thumbnail-content" className="h-full w-full min-h-0 overflow-y-auto p-2 text-xs">
+  return <section aria-label={t("chatThumbnails.title")} data-testid="chat-thumbnail-content" className="h-full w-full min-h-0 overflow-y-auto p-2 text-micro">
     <div className="space-y-2">
       {routines.map((item) => {
         if (item.source.kind !== "routine") return null;

@@ -79,7 +79,7 @@ export function PluginAuthSection({
         <div className="flex min-w-0 items-center gap-2">
           {renderBadge(state, t)}
           <div className="min-w-0">
-            <p className="truncate text-xs font-medium">{label}</p>
+            <p className="truncate text-micro font-medium">{label}</p>
             {state.kind === "authed" && state.account && (
               <p className="truncate text-tiny text-muted-foreground">{state.account}</p>
             )}
@@ -97,7 +97,7 @@ export function PluginAuthSection({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 text-xs"
+                className="h-7 text-micro"
                 onClick={() => void handleLogout()}
                 disabled={working}
                 data-testid={`plugin-auth-logout-${pluginId}`}
@@ -118,7 +118,7 @@ export function PluginAuthSection({
             <Button
               size="sm"
               variant="default"
-              className="h-7 text-xs"
+              className="h-7 text-micro"
               onClick={() => void handleLogin()}
               disabled={working}
               data-testid={`plugin-auth-login-${pluginId}`}

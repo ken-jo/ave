@@ -57,14 +57,14 @@ export function WorkflowStageGraph({ graph, selection, stageStatus }: {
     <ol aria-label={t("workflowTemplates.stageGraph")} className="space-y-2">
       {stageLayers(graph).map((layer, step) => (
         <li key={layer[0].id} className={layer.length > 1 ? "space-y-2 rounded-lg border border-dashed p-2" : "space-y-2 p-2"}>
-          <p className="text-xs font-medium text-muted-foreground">
+          <p className="text-micro font-medium text-muted-foreground">
             {t(layer.length > 1 ? "workflowTemplates.parallelGroup" : "workflowTemplates.stageGroup", { step: step + 1 })}
           </p>
           <ul className="grid gap-2 sm:grid-cols-2">
             {layer.map(stage => {
               const prerequisites = graph.edges.filter(edge => edge.to === stage.id).map(edge => names.get(edge.from)).join(", ");
               const status = stageStatus?.(stage.id);
-              return <li key={stage.id} className="min-w-0 space-y-1 rounded-md border bg-background p-2 text-sm">
+              return <li key={stage.id} className="min-w-0 space-y-1 rounded-md border bg-background p-2 text-body-sm">
                 {selection ? (
                   <Button type="button" size="sm" variant={selection.id === stage.id ? "secondary" : "ghost"}
                     className="h-auto whitespace-normal text-left" aria-pressed={selection.id === stage.id}
@@ -74,7 +74,7 @@ export function WorkflowStageGraph({ graph, selection, stageStatus }: {
                   <Badge variant="outline">{t(stageGateKey(stage.gate))}</Badge>
                   {status && <Badge variant="secondary">{status}</Badge>}
                 </div>
-                {prerequisites && <p className="break-words text-xs text-muted-foreground">{t("workflowTemplates.afterStages", { stages: prerequisites })}</p>}
+                {prerequisites && <p className="break-words text-micro text-muted-foreground">{t("workflowTemplates.afterStages", { stages: prerequisites })}</p>}
               </li>;
             })}
           </ul>

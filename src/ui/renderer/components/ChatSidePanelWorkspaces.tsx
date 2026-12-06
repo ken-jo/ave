@@ -544,7 +544,7 @@ function ProjectRootsBrowser({
             role="treeitem" aria-expanded={isDir ? isOpen : undefined} aria-selected={opened ? true : undefined}
             aria-level={depth + 1} aria-setsize={entries.length} aria-posinset={index + 1} tabIndex={entry.path === rovingPath ? 0 : -1}
             data-testid={isDir ? "chat-side-panel-fs-folder" : "chat-side-panel-fs-file"}
-            className={cn("flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-left text-xs outline-none hover:bg-muted/(--opacity-muted) focus-visible:ring-1 focus-visible:ring-ring", opened && FILE_CHANGE_SELECTED_CLASS)}
+            className={cn("flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-left text-micro outline-none hover:bg-muted/(--opacity-muted) focus-visible:ring-1 focus-visible:ring-ring", opened && FILE_CHANGE_SELECTED_CLASS)}
             style={{ paddingLeft: `min(${childPad}px, 14%)` }}
             onFocus={() => setActiveItemPath(entry.path)}
             onClick={() => { setActiveItemPath(entry.path); if (isDir) toggleFolder(entry.path); else onOpenFile(entry.path, entry.file, activeRoot ?? undefined); }}
@@ -600,7 +600,7 @@ function ProjectRootsBrowser({
           <select
             aria-label={t("chatPreviewRail.rootSelectLabel")}
             data-testid="chat-side-panel-root-select"
-            className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1 text-xs"
+            className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1 text-micro"
             value={activeRoot ?? ""}
             onChange={(event) => setActiveRoot(event.target.value)}
           >
@@ -770,7 +770,7 @@ function MatchedFileList({ files, changes, query, selectedPath, onOpenFile }: {
       const label = root && node.path.startsWith(`${root.replace(/\/$/, "")}/`) ? node.path.slice(root.replace(/\/$/, "").length + 1) : node.path;
       return <button key={node.path} type="button" role="listitem" aria-current={opened ? true : undefined} title={node.path}
         data-testid="chat-side-panel-fs-file" onClick={() => onOpenFile(node.path, node.file, root ?? undefined)}
-        className={cn("flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-xs outline-none hover:bg-muted/(--opacity-muted) focus-visible:ring-1 focus-visible:ring-ring", opened && FILE_CHANGE_SELECTED_CLASS)}>
+        className={cn("flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-micro outline-none hover:bg-muted/(--opacity-muted) focus-visible:ring-1 focus-visible:ring-ring", opened && FILE_CHANGE_SELECTED_CLASS)}>
         {createElement(fileIcon(node.name), { className: "h-3 w-3 shrink-0 text-muted-foreground" })}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {node.change ? <FileChangeBadge change={node.change} operationTitle={t("chatPreviewRail.fileOperation." + node.change.operation)} /> : null}
@@ -906,7 +906,7 @@ export function FileBrowserWorkspace({
       data-testid="chat-side-panel-file-detail" onKeyDown={(event) => {
         if (event.key === "F6") { event.preventDefault(); narrow ? goBack() : focusTree(); }
       }}>
-      {narrow ? <button type="button" className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3 text-left text-xs text-primary" onClick={goBack} data-testid="chat-side-panel-file-back"><ArrowLeft className="h-3.5 w-3.5" />{t("chatPreviewRail.fileTreeBack")}</button> : null}
+      {narrow ? <button type="button" className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3 text-left text-micro text-primary" onClick={goBack} data-testid="chat-side-panel-file-back"><ArrowLeft className="h-3.5 w-3.5" />{t("chatPreviewRail.fileTreeBack")}</button> : null}
       {selectedChange?.review && selectedChange.turnId && (selectedChange.review.referenceable || selectedChange.review.hunks.length > 0 || selectedChange.review.operation === "delete") ? <TurnChangeDetail file={selectedChange.review} turnId={selectedChange.turnId} onReference={onReference} onFileReference={onFileReference}
         onDecide={changes.onDecide} deciding={changes.deciding} decisionError={changes.decisionError} />
         : emptyDetail !== undefined ? <EmptyState title={selectedPath ? emptyDetail : t("chatPreviewRail.emptyState")} />

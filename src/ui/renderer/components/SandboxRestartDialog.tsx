@@ -23,7 +23,7 @@ export function SandboxRestartDialog({ open, onOpenChange }: {
         <DialogTitle>{t("permissionsTab.sandboxRestartTitle")}</DialogTitle>
         <DialogDescription>{t("permissionsTab.sandboxRestartDescription")}</DialogDescription>
       </DialogHeader>
-      {error && <p role="alert" className="text-sm text-destructive">{t(APP_RESTART_ERROR_KEYS[error])}</p>}
+      {error && <p role="alert" className="text-body-sm text-destructive">{t(APP_RESTART_ERROR_KEYS[error])}</p>}
       <DialogFooter>
         <Button ref={laterButton} variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>{t("permissionsTab.sandboxRestartLater")}</Button>
         <Button disabled={busy} onClick={() => void relaunch()}>{t("permissionsTab.sandboxRestartNow")}</Button>

@@ -44,13 +44,13 @@ export function TerminalFindBar({ live, onClose }: { live: LiveTerminal; onClose
 
   return (
     <search aria-label={t("ptyTerminal.findLabel")} data-testid="terminal-find-bar"
-      className="absolute right-3 top-1 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded border border-border bg-popover px-1.5 py-1 text-xs text-popover-foreground shadow-md"
+      className="absolute right-3 top-1 z-10 flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded border border-border bg-popover px-1.5 py-1 text-micro text-popover-foreground shadow-md"
       onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
       }}>
       <input ref={inputRef} type="text" value={query} spellCheck={false} autoComplete="off" data-testid="terminal-find-input"
         aria-label={t("ptyTerminal.findLabel")} placeholder={t("ptyTerminal.findPlaceholder")} aria-invalid={none}
-        className="h-6 w-40 min-w-0 rounded border border-input bg-background px-1.5 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
+        className="h-6 w-40 min-w-0 rounded border border-input bg-background px-1.5 font-mono text-micro outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
         onChange={(event) => { setQuery(event.target.value); search(event.target.value, "next", caseSensitive, true); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;

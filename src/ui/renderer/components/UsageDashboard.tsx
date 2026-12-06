@@ -150,7 +150,7 @@ export function UsageDashboard({
           the report lands. */}
       <Card data-settings-section="usage-summary" tabIndex={-1}>
         <CardHeader className="pb-1 pt-3 px-3 flex-row items-center justify-between">
-          <CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.periodSelect")}</CardTitle>
+          <CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.periodSelect")}</CardTitle>
           <div className="flex gap-1 flex-wrap">
             {(["7d", "30d", "90d", "all", "custom"] as Preset[]).map((p) => (
               <Button data-settings-transient="true" key={p} size="sm" variant={preset === p ? "default" : "outline"} onClick={() => setPreset(p)} className="h-6 px-2 text-dense">
@@ -161,9 +161,9 @@ export function UsageDashboard({
         </CardHeader>
         {preset === "custom" && (
           <CardContent className="px-3 pb-3 flex gap-2 items-center">
-            <Input data-settings-transient="true" type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-7 w-auto px-2 py-1 text-xs" aria-label={t("usageDashboard.dateFrom")} />
-            <span className="text-xs text-muted-foreground">~</span>
-            <Input data-settings-transient="true" type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-7 w-auto px-2 py-1 text-xs" aria-label={t("usageDashboard.dateTo")} />
+            <Input data-settings-transient="true" type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-7 w-auto px-2 py-1 text-micro" aria-label={t("usageDashboard.dateFrom")} />
+            <span className="text-micro text-muted-foreground">~</span>
+            <Input data-settings-transient="true" type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-7 w-auto px-2 py-1 text-micro" aria-label={t("usageDashboard.dateTo")} />
           </CardContent>
         )}
       </Card>
@@ -176,7 +176,7 @@ export function UsageDashboard({
         {header}
         {workspaceStats}
         {periodPicker}
-        <div className="py-6 text-center text-sm text-muted-foreground">{t("usageDashboard.loading")}</div>
+        <div className="py-6 text-center text-body-sm text-muted-foreground">{t("usageDashboard.loading")}</div>
       </div>
     );
   }
@@ -186,7 +186,7 @@ export function UsageDashboard({
         {header}
         {workspaceStats}
         {periodPicker}
-        <div role="alert" className="py-6 text-center text-sm text-destructive">{loadError ?? t("usageDashboard.loadError")}</div>
+        <div role="alert" className="py-6 text-center text-body-sm text-destructive">{loadError ?? t("usageDashboard.loadError")}</div>
         <Button data-settings-transient="true" variant="outline" onClick={load}>{t("usageDashboard.retry")}</Button>
       </div>
     );
@@ -206,8 +206,8 @@ export function UsageDashboard({
       {header}
       {workspaceStats}
       {periodPicker}
-      {summary.auditIncomplete && <p className="text-xs text-muted-foreground">{t("usageDashboard.savedSessionsCoverage")}</p>}
-      {exportError && <p role="alert" className="text-sm text-destructive">{exportError}</p>}
+      {summary.auditIncomplete && <p className="text-micro text-muted-foreground">{t("usageDashboard.savedSessionsCoverage")}</p>}
+      {exportError && <p role="alert" className="text-body-sm text-destructive">{exportError}</p>}
 
       <div className="grid grid-cols-3 gap-2">
         {([
@@ -216,34 +216,34 @@ export function UsageDashboard({
           { label: t("usageDashboard.thisMonth"), v: summary.thisMonth },
         ] as const).map(({ label, v }) => (
           <Card key={label}>
-            <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-muted-foreground">{label}</CardTitle></CardHeader>
+            <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{label}</CardTitle></CardHeader>
             <CardContent className="space-y-0.5 px-3 pb-3">
               <div className="text-lg font-semibold">{formatTokens(v.totalTokens)}</div>
-              <div className="text-xs text-muted-foreground">
+              <div className="text-micro text-muted-foreground">
                 {t("usageDashboard.tokenInOut", {
                   input: formatTokens(v.inputTokens),
                   output: formatTokens(v.outputTokens),
                 })}
               </div>
-              <div className="text-xs text-muted-foreground">{formatCacheBreakdown(v)}</div>
-              <div className="text-xs font-medium">{displayCost(v)}</div>
+              <div className="text-micro text-muted-foreground">{formatCacheBreakdown(v)}</div>
+              <div className="text-micro font-medium">{displayCost(v)}</div>
             </CardContent>
           </Card>
         ))}
       </div>
 
       <Card>
-        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.tokenTrend")}</CardTitle></CardHeader>
+        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.tokenTrend")}</CardTitle></CardHeader>
         <CardContent className="px-3 pb-3"><Sparkline points={sparkPoints} /></CardContent>
       </Card>
 
       <Card>
-        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.monthlyProjection")}</CardTitle></CardHeader>
+        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.monthlyProjection")}</CardTitle></CardHeader>
         <CardContent className="px-3 pb-3">
-          <div className="text-sm">{t("usageDashboard.projectionRate")} <span className="font-semibold">
+          <div className="text-body-sm">{t("usageDashboard.projectionRate")} <span className="font-semibold">
             {dailyCost === undefined ? t("be_costEstimator.costUnknown") : formatCost(dailyCost * 30)}
           </span></div>
-          <div className="text-xs text-muted-foreground mt-0.5">
+          <div className="text-micro text-muted-foreground mt-0.5">
             {t("usageDashboard.dailyAverage", { cost: dailyCost === undefined ? t("be_costEstimator.costUnknown") : formatCost(dailyCost) })}
             {projectionEndpointPriceUnavailable && <div>{t("pricing.endpointPriceUnavailable")}</div>}
             {projectionLegacyRouteUnrecorded && <div>{t("pricing.legacyRouteUnrecorded")}</div>}
@@ -252,10 +252,10 @@ export function UsageDashboard({
       </Card>
 
       <Card>
-        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.perVendor")}</CardTitle></CardHeader>
+        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.perVendor")}</CardTitle></CardHeader>
         <CardContent className="px-3 pb-3">
-          {summary.perVendor.length === 0 ? <div className="text-xs text-muted-foreground">{t("usageDashboard.noData")}</div> : (
-            <table className="w-full text-xs">
+          {summary.perVendor.length === 0 ? <div className="text-micro text-muted-foreground">{t("usageDashboard.noData")}</div> : (
+            <table className="w-full text-micro">
               <thead><tr className="text-left text-muted-foreground"><th className="py-1">{t("usageDashboard.colVendor")}</th><th>{t("usageDashboard.colTokens")}</th><th>{t("usageDashboard.colCache")}</th><th>{t("usageDashboard.colCost")}</th></tr></thead>
               <tbody>
                 {summary.perVendor.map((v) => (
@@ -273,10 +273,10 @@ export function UsageDashboard({
       </Card>
 
       <Card>
-        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.perModel")}</CardTitle></CardHeader>
+        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.perModel")}</CardTitle></CardHeader>
         <CardContent className="px-3 pb-3">
-          {summary.perModel.length === 0 ? <div className="text-xs text-muted-foreground">{t("usageDashboard.noData")}</div> : (
-            <table className="w-full text-xs">
+          {summary.perModel.length === 0 ? <div className="text-micro text-muted-foreground">{t("usageDashboard.noData")}</div> : (
+            <table className="w-full text-micro">
               <thead><tr className="text-left text-muted-foreground"><th className="py-1">{t("usageDashboard.colModel")}</th><th>{t("usageDashboard.colTokens")}</th><th>{t("usageDashboard.colCache")}</th><th>{t("usageDashboard.colCost")}</th></tr></thead>
               <tbody>
                 {summary.perModel.map((m) => (
@@ -296,15 +296,15 @@ export function UsageDashboard({
       </Card>
 
       <Card>
-        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.topConversations")}</CardTitle></CardHeader>
+        <CardHeader className="pb-1 pt-3 px-3"><CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.topConversations")}</CardTitle></CardHeader>
         <CardContent className="px-3 pb-3">
           {unpricedRequests > 0 && (
-            <p className="mb-2 text-xs text-muted-foreground">
+            <p className="mb-2 text-micro text-muted-foreground">
               {t("usageDashboard.unpricedRequestsExcluded", { count: unpricedRequests })}
             </p>
           )}
-          {summary.topConversations.length === 0 ? <div className="text-xs text-muted-foreground">{t("usageDashboard.noData")}</div> : (
-            <table className="w-full text-xs">
+          {summary.topConversations.length === 0 ? <div className="text-micro text-muted-foreground">{t("usageDashboard.noData")}</div> : (
+            <table className="w-full text-micro">
               <thead><tr className="text-left text-muted-foreground"><th className="py-1">{t("usageDashboard.colSession")}</th><th>{t("usageDashboard.colTurns")}</th><th>{t("usageDashboard.colTokens")}</th><th>{t("usageDashboard.colCache")}</th><th>{t("usageDashboard.colCost")}</th></tr></thead>
               <tbody>
                 {summary.topConversations.map((c) => (
@@ -325,10 +325,10 @@ export function UsageDashboard({
       {hasSubscriptionUsage(subscription) && (
         <Card data-testid="subscription-usage-dashboard">
           <CardHeader className="pb-1 pt-3 px-3">
-            <CardTitle className="text-xs text-muted-foreground">{t("usageDashboard.subscriptionUsageTitle")}</CardTitle>
+            <CardTitle className="text-micro text-muted-foreground">{t("usageDashboard.subscriptionUsageTitle")}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4 px-3 pb-3">
-            <div className="text-xs text-muted-foreground">
+            <div className="text-micro text-muted-foreground">
               {t("usageDashboard.subscriptionUsageNotice")}
             </div>
 
@@ -339,23 +339,23 @@ export function UsageDashboard({
                 { label: t("usageDashboard.thisMonth"), v: subscription.thisMonth },
               ] as const).map(({ label, v }) => (
                 <div key={label} className="rounded border p-2">
-                  <div className="text-xs text-muted-foreground">{label}</div>
-                  <div className="text-sm font-semibold">{formatTokens(v.totalTokens)}</div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="text-micro text-muted-foreground">{label}</div>
+                  <div className="text-body-sm font-semibold">{formatTokens(v.totalTokens)}</div>
+                  <div className="text-micro text-muted-foreground">
                     {t("usageDashboard.tokenInOut", {
                       input: formatTokens(v.inputTokens),
                       output: formatTokens(v.outputTokens),
                     })}
                   </div>
-                  <div className="text-xs text-muted-foreground">{formatCacheBreakdown(v)}</div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="text-micro text-muted-foreground">{formatCacheBreakdown(v)}</div>
+                  <div className="text-micro text-muted-foreground">
                     {t("usageDashboard.subscriptionSegments", { count: String(v.segments) })}
                   </div>
                 </div>
               ))}
             </div>
 
-            <div className="grid gap-1 text-xs sm:grid-cols-2">
+            <div className="grid gap-1 text-micro sm:grid-cols-2">
               <div>
                 <span className="font-medium">{t("usageDashboard.subscriptionReported")}</span>: {formatSubscriptionSource(subscription.sources["provider-reported"])}
               </div>
@@ -365,13 +365,13 @@ export function UsageDashboard({
             </div>
 
             <div>
-              <div className="mb-1 text-xs text-muted-foreground">{t("usageDashboard.subscriptionTrend")}</div>
+              <div className="mb-1 text-micro text-muted-foreground">{t("usageDashboard.subscriptionTrend")}</div>
               <Sparkline points={subscription.trend.map((point) => point.totalTokens)} />
             </div>
 
             <div>
-              <div className="mb-1 text-xs text-muted-foreground">{t("usageDashboard.subscriptionByRuntime")}</div>
-              <table className="w-full text-xs">
+              <div className="mb-1 text-micro text-muted-foreground">{t("usageDashboard.subscriptionByRuntime")}</div>
+              <table className="w-full text-micro">
                 <thead>
                   <tr className="text-left text-muted-foreground">
                     <th className="py-1">{t("usageDashboard.subscriptionRuntime")}</th>
@@ -394,8 +394,8 @@ export function UsageDashboard({
             </div>
 
             <div>
-              <div className="mb-1 text-xs text-muted-foreground">{t("usageDashboard.subscriptionByModel")}</div>
-              <table className="w-full text-xs">
+              <div className="mb-1 text-micro text-muted-foreground">{t("usageDashboard.subscriptionByModel")}</div>
+              <table className="w-full text-micro">
                 <thead>
                   <tr className="text-left text-muted-foreground">
                     <th className="py-1">{t("usageDashboard.colVendor")}</th>

@@ -29,7 +29,7 @@ export function PermissionEvaluationContextPanel({
   if (!context) {
     return (
       <section
-        className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-3 py-2 text-xs"
+        className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) px-3 py-2 text-micro"
         data-testid="permission-evaluation-context-missing"
       >
         {t("permissionEvaluationContextPanel.missingPayload")}
@@ -42,7 +42,7 @@ export function PermissionEvaluationContextPanel({
       className="min-w-0 rounded-md border bg-muted/(--opacity-light)"
       data-testid="permission-evaluation-context"
     >
-      <summary className="cursor-pointer px-3 py-2 text-xs font-semibold">
+      <summary className="cursor-pointer px-3 py-2 text-micro font-semibold">
         {t("permissionEvaluationContextPanel.title")}
       </summary>
       <div className="border-t">

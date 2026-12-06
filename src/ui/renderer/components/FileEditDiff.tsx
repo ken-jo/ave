@@ -87,7 +87,7 @@ export function FileEditDiff({ data: toolData, review, source }: { data: FileEdi
           <ReviewHunk key={review.hunks[index]?.id ?? index} hunk={hunk} reviewHunk={requireReviewHunk(review, index)} review={review}
             path={data.path} hunkNumber={(review.hunkOffset ?? 0) + index + 1} />
         ))}
-        {data.hunks.length === 0 && <p className="text-xs text-muted-foreground">{t("fileEditDiff.noChanges")}</p>}
+        {data.hunks.length === 0 && <p className="text-micro text-muted-foreground">{t("fileEditDiff.noChanges")}</p>}
       </div>
     );
   }
@@ -187,7 +187,7 @@ export function FileEditDiff({ data: toolData, review, source }: { data: FileEdi
         </div>
       )}
       {open && (
-        <div id={contentId} className="font-mono text-xs leading-[1.55]">
+        <div id={contentId} className="font-mono text-micro leading-[1.55]">
           <FileDiffRows view={view} numbered={data.view !== undefined} />
           {stored.state === "error" ? (
             <div className="flex items-center gap-2 px-3 py-2 font-sans text-tiny text-destructive" data-testid="file-diff-load-error">
@@ -264,7 +264,7 @@ function ReviewHunk({
               {t("fileEditDiff.hunkReferenceCue", { start: reviewHunk.startLine, end: reviewHunk.endLine })}
             </span>}
           </span>
-          <span className="block font-mono text-xs leading-5">
+          <span className="block font-mono text-micro leading-5">
             {removed.map((text, index) => <DiffLine key={`r-${index}`} kind="removed" lineNo={oldLine++} text={text} columns />)}
             {added.map((text, index) => <DiffLine key={`a-${index}`} kind="added" lineNo={newLine++} text={text} columns />)}
           </span>
