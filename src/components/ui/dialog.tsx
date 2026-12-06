@@ -152,6 +152,7 @@ const DialogContent = React.forwardRef<
   // The wrapper renders while the dialog is closed too; only the content NODE exists while it is open (Radix unmounts it
   // after the exit animation), so the node's attach and detach are what count as the modal opening and closing.
   const attach = React.useContext(HoldContext)?.attach;
+  const open = React.useContext(DialogOpenContext);
   const releaseRef = React.useRef<(() => void) | null>(null);
   const contentRef = React.useCallback((node: HTMLDivElement | null) => {
     releaseRef.current?.();
@@ -173,6 +174,8 @@ const DialogContent = React.forwardRef<
         ref={contentRef}
         className={cn(dialogContentVariants({ size }), className)}
         {...props}
+        // An exiting dialog is no longer the target of anything, keyboard included (Motion: never block input).
+        inert={!open}
       />
     </DialogPortal>
   );
