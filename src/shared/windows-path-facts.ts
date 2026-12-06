@@ -714,12 +714,15 @@ export function admitWindowsReparse(facts: WindowsPathFacts, use: "grant" | "evi
   return follow ? "resolve" : true;
 }
 
+export const WINDOWS_ADMINISTRATORS_SID = "S-1-5-32-544";
+/** FILE_ALL_ACCESS: the owner's single allow on an owner-only DACL. */
+export const WINDOWS_FILE_ALL_ACCESS = 0x1f01ff;
+/** GENERIC_READ/WRITE/EXECUTE/ALL and the file rights each maps to; host checks and the embedded verifier share it. */
+export const WINDOWS_FILE_GENERIC_MAPPING = [[0x80000000, 0x120089], [0x40000000, 0x120116], [0x20000000, 0x1200a0], [0x10000000, WINDOWS_FILE_ALL_ACCESS]] as const;
+
 export function mapWindowsGenericRights(mask: number): number {
   let mapped = mask & 0x0fffffff;
-  if ((mask & 0x80000000) !== 0) mapped |= 0x120089;
-  if ((mask & 0x40000000) !== 0) mapped |= 0x120116;
-  if ((mask & 0x20000000) !== 0) mapped |= 0x1200a0;
-  if ((mask & 0x10000000) !== 0) mapped |= 0x1f01ff;
+  for (const [generic, rights] of WINDOWS_FILE_GENERIC_MAPPING) if ((mask & generic) !== 0) mapped |= rights;
   return mapped >>> 0;
 }
 
@@ -788,10 +791,10 @@ export function windowsGrantingRules<T extends { accessControlType: number }>(ru
 }
 
 export function isOwnerOnlyDacl(descriptor: { ownerSid?: string; elevated?: boolean; rules?: WindowsOwnerAccessRule[] }, sid: string): boolean {
-  const ownerValid = descriptor.ownerSid === sid || (descriptor.elevated === true && descriptor.ownerSid === "S-1-5-32-544");
+  const ownerValid = descriptor.ownerSid === sid || (descriptor.elevated === true && descriptor.ownerSid === WINDOWS_ADMINISTRATORS_SID);
   const rules = descriptor.rules === undefined ? undefined : windowsGrantingRules(descriptor.rules);
   const rule = rules?.[0];
-  return ownerValid && rules?.length === 1 && rule?.sid === sid && rule.accessControlType === 0 && rule.fileSystemRights === 2032127
+  return ownerValid && rules?.length === 1 && rule?.sid === sid && rule.accessControlType === 0 && rule.fileSystemRights === WINDOWS_FILE_ALL_ACCESS
     && rule.inheritanceFlags === 3 && rule.propagationFlags === 0 && rule.isInherited === false;
 }
 
@@ -801,9 +804,8 @@ export interface WindowsPolicyDescriptor {
   rules: { sid: string; mask: number; allow: boolean; inheritOnly: boolean }[];
 }
 
-const ADMINISTRATORS_SID = "S-1-5-32-544";
 const SYSTEM_SID = "S-1-5-18";
-const TRUSTED_WRITERS = new Set([ADMINISTRATORS_SID, SYSTEM_SID, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"]);
+const TRUSTED_WRITERS = new Set([WINDOWS_ADMINISTRATORS_SID, SYSTEM_SID, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"]);
 
 export function windowsPolicyDescriptor(dacl: WindowsDacl): WindowsPolicyDescriptor {
   return { ownerSid: dacl.owner, nullDacl: dacl.nullDacl, rules: dacl.aces.map(ace => {
@@ -813,7 +815,7 @@ export function windowsPolicyDescriptor(dacl: WindowsDacl): WindowsPolicyDescrip
 }
 
 export function windowsPolicyTrustFailure(file: WindowsPolicyDescriptor, parent: WindowsPolicyDescriptor): string | null {
-  if (file.ownerSid !== ADMINISTRATORS_SID && file.ownerSid !== SYSTEM_SID) return `owner ${file.ownerSid}`;
+  if (file.ownerSid !== WINDOWS_ADMINISTRATORS_SID && file.ownerSid !== SYSTEM_SID) return `owner ${file.ownerSid}`;
   if (!TRUSTED_WRITERS.has(parent.ownerSid)) return `parent owner ${parent.ownerSid}`;
   for (const [descriptor, label, mask] of [[file, "file", 0x500d0116], [parent, "parent", 0x500d0040]] as const) {
     if (descriptor.nullDacl) return `${label} has an unrestricted DACL`;

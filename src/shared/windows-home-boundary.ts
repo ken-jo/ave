@@ -1,5 +1,6 @@
-import { isOwnerOnlyDacl, mapWindowsGenericRights, windowsGrantingRules, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
+import { isOwnerOnlyDacl, mapWindowsGenericRights, WINDOWS_ADMINISTRATORS_SID, WINDOWS_FILE_ALL_ACCESS, WINDOWS_FILE_GENERIC_MAPPING, windowsGrantingRules, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 
+// FILE_GENERIC_READ | FILE_GENERIC_EXECUTE (including SYNCHRONIZE), with no mutating rights.
 export const WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS = 0x1200a9;
 
 /**
@@ -13,7 +14,7 @@ export function isWindowsHomeRootForeignTraversal(rule: { accessControlType: num
 }
 
 /** Besides the user, the principals that may write to the workspace: SYSTEM and Administrators (lead decision 2026-11-02). */
-export const WINDOWS_WORKSPACE_TRUSTED_WRITERS: ReadonlySet<string> = new Set(["S-1-5-18", "S-1-5-32-544"]);
+export const WINDOWS_WORKSPACE_TRUSTED_WRITERS: ReadonlySet<string> = new Set(["S-1-5-18", WINDOWS_ADMINISTRATORS_SID]);
 
 /**
  * The workspace is the cwd, the default workspace root and the in-project auto-write scope, so any other principal that can write to
@@ -298,7 +299,7 @@ public static class HomeDirectoryDacl {
   }
   public static bool OwnerValid(DirectorySecurity security, SecurityIdentifier user, bool elevated) {
     string owner = security.GetOwner(typeof(SecurityIdentifier)).Value;
-    return owner == user.Value || (elevated && owner == "S-1-5-32-544");
+    return owner == user.Value || (elevated && owner == "${WINDOWS_ADMINISTRATORS_SID}");
   }
   // A deny entry never grants access (srt-win confines its sandbox account with them), so both shapes evaluate allow entries alone.
   public static bool OwnerOnly(DirectorySecurity security, SecurityIdentifier user, bool elevated) {
@@ -311,7 +312,7 @@ public static class HomeDirectoryDacl {
       rule = entry;
     }
     return granting == 1 && rule.IdentityReference.Value == user.Value && rule.AccessControlType == AccessControlType.Allow &&
-      (int)rule.FileSystemRights == 2032127 && (int)rule.InheritanceFlags == 3 && (int)rule.PropagationFlags == 0 && !rule.IsInherited;
+      (int)rule.FileSystemRights == ${WINDOWS_FILE_ALL_ACCESS} && (int)rule.InheritanceFlags == 3 && (int)rule.PropagationFlags == 0 && !rule.IsInherited;
   }
   public static bool RootSafe(DirectorySecurity security, SecurityIdentifier user, bool elevated, int readMask) {
     if (!OwnerValid(security, user, elevated) || !security.AreAccessRulesProtected) return false;
@@ -320,7 +321,7 @@ public static class HomeDirectoryDacl {
       if (rule.AccessControlType == AccessControlType.Deny) continue;
       if (rule.IdentityReference.Value == user.Value) {
         ownRules++;
-        if (rule.AccessControlType != AccessControlType.Allow || (int)rule.FileSystemRights != 2032127 ||
+        if (rule.AccessControlType != AccessControlType.Allow || (int)rule.FileSystemRights != ${WINDOWS_FILE_ALL_ACCESS} ||
           (int)rule.InheritanceFlags != 3 || (int)rule.PropagationFlags != 0 || rule.IsInherited) return false;
       } else if (rule.AccessControlType != AccessControlType.Allow || (int)rule.InheritanceFlags != 0 ||
         (MapFileGenericRights((int)rule.FileSystemRights) & ~readMask) != 0) return false;
@@ -329,9 +330,7 @@ public static class HomeDirectoryDacl {
   }
   private static int MapFileGenericRights(int mask) {
     uint rights = unchecked((uint)mask);
-    return (int)((rights & 0x0fffffff) | ((rights & 0x80000000) != 0 ? 0x120089u : 0) |
-      ((rights & 0x40000000) != 0 ? 0x120116u : 0) | ((rights & 0x20000000) != 0 ? 0x1200a0u : 0) |
-      ((rights & 0x10000000) != 0 ? 0x1f01ffu : 0));
+    return (int)((rights & 0x0fffffff)${WINDOWS_FILE_GENERIC_MAPPING.map(([generic, mapped]) => ` | ((rights & 0x${generic.toString(16)}) != 0 ? 0x${mapped.toString(16)}u : 0)`).join("")});
   }
   private static string[] RepairEntries(SafeFileHandle handle) {
     var entries = new System.Collections.Generic.List<string>();
@@ -438,7 +437,7 @@ public static class HomeDirectoryDacl {
   public static bool RecoverConfigurationCommit(string path, SecurityIdentifier user, bool elevated) {
     using (var home = OpenHome(path, user, false, true)) {
       if (home == null) return false;
-      if (!RootSafe(Read(home), user, elevated, 0x1200a9)) throw new InvalidOperationException("Configuration home protection is unverified");
+      if (!RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Configuration home protection is unverified");
       using (var directory = OpenRelative(home, "config", user, 1, true, true, true, false, 3u)) {
         if (directory == null) return false;
         if (!OwnerOnly(Read(directory), user, elevated)) throw new InvalidOperationException("Configuration boundary protection is unverified");
@@ -457,7 +456,7 @@ public static class HomeDirectoryDacl {
   public static string[] CleanupConfiguration(string path, string directory, string[] names, SecurityIdentifier user, bool elevated) {
     var diagnostics = new System.Collections.Generic.List<string>();
     using (var home = OpenHome(path, user, false)) {
-      if (home == null || !RootSafe(Read(home), user, elevated, 0x1200a9)) throw new InvalidOperationException("Configuration home protection is unverified");
+      if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Configuration home protection is unverified");
       using (var boundary = OpenRelative(home, directory, user, 1, true, true, true, true)) {
         if (boundary == null || !OwnerOnly(Read(boundary), user, elevated) || !HasMarker(boundary, ConfigurationMarker, user)) throw new InvalidOperationException("Committed configuration protection is unverified");
         string manifest = "";
@@ -535,7 +534,7 @@ public static class HomeDirectoryDacl {
   public static string[] CommitConfiguration(string path, string directory, string[] names, SecurityIdentifier user, bool elevated, string[] contents, string manifest) {
     var diagnostics = new System.Collections.Generic.List<string>();
     using (var home = OpenHome(path, user, false)) {
-      if (home == null || !RootSafe(Read(home), user, elevated, 0x1200a9)) throw new InvalidOperationException("Configuration home protection is unverified");
+      if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Configuration home protection is unverified");
       using (var destination = OpenRelative(home, directory, user, 1, true, true, true)) {
         if (destination == null || !OwnerOnly(Read(destination), user, elevated)) throw new InvalidOperationException("Configuration boundary protection is unverified");
         var absent = new bool[names.Length];
@@ -814,7 +813,7 @@ public static class HomeDirectoryDacl {
   }
   public static void AcknowledgeRepair(string path, string name, SecurityIdentifier user, bool elevated) {
     using (var home = OpenHome(path, user, false)) {
-      if (home == null || !RootSafe(Read(home), user, elevated, 0x1200a9)) throw new InvalidOperationException("Notice home protection is unverified");
+      if (home == null || !RootSafe(Read(home), user, elevated, ${WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS})) throw new InvalidOperationException("Notice home protection is unverified");
       using (var boundary = OpenRelative(home, name, user, 1, true, true, true)) {
         if (boundary == null || !OwnerOnly(Read(boundary), user, elevated)) throw new InvalidOperationException("Notice boundary protection is unverified");
         if (!HasMarker(boundary, NoticeMarker, user)) return;
