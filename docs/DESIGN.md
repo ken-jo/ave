@@ -49,8 +49,8 @@
    - Prefer whitespace, hairlines, semantic surfaces, and restrained elevation. Avoid box-in-box layouts unless the inner box is a distinct repeated item, modal, or framed tool.
 3. Accent color means work.
    - Reserve primary accent for active work, selected state, send/confirm actions, and important live state. Status colors remain literal: success, warning, destructive, info.
-4. Motion acknowledges, it does not perform.
-   - Motion should confirm state changes and help orientation. It should not distract from text, code, or tool output.
+4. Motion explains change.
+   - Every state or structure change moves, briefly, and nothing moves for its own sake. It never distracts from text, code, or tool output.
 5. Token-first implementation.
    - New colors, shadows, focus rings, and motion values must enter through shared tokens when they represent reusable UI language.
 6. Localization is a product requirement.
@@ -122,22 +122,76 @@
   - Hidden agent browser tabs have one window-level floating preview each at `z-30` inside the canvas stacking context, below approvals/questions (`z-40`) and floating decision lanes (`z-50`). The inset, padded bottom-right stack reserves visible composer and decision controls. Pictures use a fixed 16:9 thumbnail box, about 240×135px, cropping the frame from the top-left; the live badge belongs to the picture. Below 480px they become favicon/title chips. The stack never scrolls: newest tabs keep full pictures, older tabs become chips, and a +N chip opens the first hidden tab when individual chips cannot fit. The measured pane body keeps cards below its header and above composer, approval and question controls, including during dragging. Enter or click reveals the tab, including retained surfaces without an assigned pane. Delete or × hides a card for the acting turn; actual activation or a subsequent turn's first use re-arms it. Position and dismissal last only in memory. The [observation contract](architecture/architecture.md#agent-activity-observation) owns capture and visibility; the composer has no browser preview row.
   - Dev-only tier: `--z-dev-overlay` (60, `z-(--z-dev-overlay)`) sits above the overlay band so development tooling such as the component labels stays on top of dialogs. Product UI never uses it.
   - Arbitrary escapes (`z-[9000]`-style) are drift, not a tier.
-- Motion:
-  - Use `--motion-fast`, `--motion-base`, `--motion-slow`, `--motion-layout`, `--motion-ease-out`, and `--motion-ease-standard`
-    (`duration-[var(--motion-fast)]`), never raw `duration-200` or `300ms ease`: the reduced-motion rule collapses the tokens, not literals.
-  - Transition the properties that change (`transition-colors`, `transition-[width]`), not `transition-all`.
-  - `prefers-reduced-motion` is authoritative.
-  - Motion budget: a UI transition (enter, exit, hover, state swap) takes at most about 200ms —
-    `--motion-fast` (120ms) or `--motion-base` (180ms) — and animates `transform` and `opacity`
-    only. `--motion-slow` and `--motion-layout` are the only steps above it and are kept for
-    in-flow size changes.
+- Motion: one source, `MOTION_MS` and `MOTION_EASE` in `src/ui/renderer/theme/design-tokens.ts`, writes the CSS
+  tokens, the numbers script animations use (`timing()` in `src/components/ui/motion/motion-tokens.ts`) and the
+  plugin `--ave-motion-*` names (only ever added to; the old ones keep publishing).
+  - Durations:
+
+    | Token | Value | Use |
+    |---|---|---|
+    | `--motion-instant` | 0ms | focus ring, selection state, anything that must be immediate |
+    | `--motion-fast` | 120ms | hover, press-down, small fades, exits of small things, count swap |
+    | `--motion-base` | 200ms | component, popover and menu enter, depth crossfade, short reorder |
+    | `--motion-slow` | 320ms | panel and dock enter, long moves, number tween, track fill |
+    | `--motion-stagger` | 24ms | per-item delay in a group, at most 4 steps |
+    | `--motion-loop` | 1200ms | the period of a "working now" loop |
+
+    Classes write `duration-(--motion-fast|base|slow|instant)`.
+  - Curves: `ease-standard` (`--motion-ease-standard`) moves on screen and carries every effect (colour, shadow,
+    opacity); `ease-enter` (`--motion-ease-out`, strong decelerate) is for arrivals and press-down; `ease-exit`
+    (`--motion-ease-in`, accelerate) is for departures; `ease-spring` (`--motion-ease-spring`, a `linear()` spring with
+    1.5% overshoot) moves transforms only. Effects never overshoot.
+  - Enter and exit: an exit is one step shorter than its enter (slow→base, base→fast, fast→fast), travels half the
+    distance (8px in, 4px out; scale 0.96 in, 0.98 out), and accelerates where the enter decelerates.
+  - Choreography:
+
+    | Interaction | Motion | Duration | Curve |
+    |---|---|---|---|
+    | Press (`.ave-press`) | raise→sink shadow and plate ground, 0.5px down; release springs back | down `fast`, release `base` | down `enter`; release `spring` (transform), `standard` (depth) |
+    | Hover | tint, or flat→raise on a ghost | `fast` | `standard` |
+    | Docked work panel, sidebar | the column takes its width in one step; the panel slides 16px and fades in, 8px out | `slow` / `base` | `spring` + `standard` / `exit` |
+    | Card arrives (message, tool group, board card, approval) | rises 8px and fades in; leaves 4px up | `base` / `fast` | `enter` / `exit` |
+    | Popover, menu, select, tooltip (`.ave-float`) | fades and grows from 0.96 at the Radix origin, 4px from its side | `base` / `fast` (tooltip `fast`) | `enter` / `exit` |
+    | Dialog (`.ave-dialog-*`) | overlay fades; content grows from 0.96, leaves to 0.98 | `base` / `fast` | `enter` / `exit` |
+    | List reorder (`<Reorder>`) | each moved item travels from its old rect; leavers exit as inert ghosts | `base` ≤ 120px, else `slow` | `spring` |
+    | Selection plate (`useSelectionPlate`) | one plate slides to the new row; text colour changes at once | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
+    | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
+    | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
+    | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
+    | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
+    | Focus ring | never animated | `instant` | — |
+
+  - Rules:
+    - Interruptible: state drives targets and a new state retargets from where the motion is. Keyframes are only for
+      mount, unmount and loops; never chain one animation's end into the next.
+    - No motion on first paint: `:root[data-motion="ready"]` is set two frames after the first commit, and every mount
+      enter waits for it. A surface's first population is what was already there: a restored transcript, a session
+      switch or a reopened list does not animate (`EnterScope`, `<Reorder>`). Only arrivals after that enter, once.
+    - Never block input: nothing entering or present ignores the pointer; an exiting node is `inert`; no state waits
+      on an animation.
+    - Focus is never animated away: when a focused element leaves, focus moves to its successor before the exit starts.
+      `outline` is never in a transition.
+    - Signal marks (`[data-signal]`) have no motion of their own; they move only with the element that carries them.
+    - Loops say "working now" and nothing else: the `Loader` spin, `.ave-working-pulse` (running marks and dots, the
+      boot splash dots, unknown progress), the browser loading line and skeleton placeholders. Text never scrolls on
+      its own; a long line ends in an ellipsis with the whole text as its tooltip.
+    - No expression: no scale above 1.06, no rotation but the loader, no confetti, bursts or shared-element screen
+      transitions.
+    - Layout properties do not animate. A width or height change happens in one step and the content moves; the
+      expand/collapse rule is the one named exception. Motion is `transform` and `opacity`, with box-shadow and the
+      plate ground only on the one element being pressed or selected.
+    - `prefers-reduced-motion` is authoritative: every token but the loop period collapses (durations to 1ms so
+      exits still end, curves to linear, stagger to 0), every loop stops in its own rule with a static cue, and the
+      layout is the same.
+  - Gates: `scripts/check-motion-tokens.mjs` fails `bun run build` on a literal or off-scale duration, a delay that is
+    not the stagger step, a stock or arbitrary curve, the broad `transition`/`transition-all`, a transition of a layout
+    property outside the named exception, a spring on an effect, literal timings in stylesheets and served `<style>`
+    blocks, and literal options beside `.animate()`. `loader.test.tsx` pins the reduced-motion collapse, the first-paint
+    gate on every mount enter, the loop allowlist, and still signal marks. This motion system supersedes the earlier
+    plan to keep motion at fades only (plan Q4, PR3 step 5).
   - One loader: every in-progress spin is the `Loader` primitive (`src/components/ui/loader.tsx`),
     at the 12/14/16 icon steps, never a raw `animate-spin`. Under `prefers-reduced-motion` it
-    stands still and the adjacent label or disabled control carries the busy state; pulses on
-    skeletons and activity dots stop the same way (`motion-reduce:animate-none`, a `motion-safe:`
-    prefix, or the motion branch of a conditional on the preference); `loader.test.tsx` fails on
-    any other, and on any endless stylesheet animation without a reduced-motion rule for the same
-    selector that ends it.
+    stands still and the adjacent label or disabled control carries the busy state.
   - A loading state that usually resolves at once (a local folder listing, a cached file) goes
     through `useLoadingReveal` (`src/components/ui/loader.tsx`): nothing but an empty `aria-busy`
     region for the first 100ms, then the loading state as a `role="status"` `aria-busy` region for
@@ -736,7 +790,7 @@ Plugin UIs own their components and styles. The host provides standard MCP Apps 
 - Keyboard/focus behavior: every visible command must be reachable by keyboard and expose a clear focus state.
 - Contrast/readability: theme contrast tests are required for every shipped bundle.
 - Screen-reader semantics: panels use landmarks/labels when they carry independent meaning.
-- Reduced motion: all nonessential motion must collapse to near-zero duration under reduced-motion preference.
+- Reduced motion: every motion collapses to near-zero duration under the reduced-motion preference, every loop stops with a static cue, and the layout stays the same (see Motion).
 - Localization: UI must remain stable for Japanese, Chinese, Korean, English, Spanish, French, and German strings.
 
 ## Responsive behavior
@@ -776,7 +830,7 @@ determine whether a tile can split or a panel can dock.
   title (`text-body-sm`, medium) over a muted `text-dense` secondary line with a small gap; at
   most one primary button, and every other action is a link.
 - Error: use destructive semantics and include the next actionable recovery when available.
-- Success: use success semantics sparingly; avoid celebratory motion.
+- Success: use success semantics sparingly; success is a state change with the ordinary arrival or fill motion, never a celebration.
 - Disabled: preserve legibility and explain disabled controls through tooltip or adjacent status only when the reason is not obvious.
 - Highlight: a highlight is carried by the element it marks — the element takes the mark and the ring is drawn on it — never by a separate box placed at coordinates copied from it. A copied rect goes stale on every layout change its copier did not subscribe to, and most in-app shifts fire neither resize nor scroll; a surface anchored to the element (the shared popover) keeps the relation for free.
 - Offline/slow network: keep local app navigation responsive and isolate remote failure to the affected operation.
