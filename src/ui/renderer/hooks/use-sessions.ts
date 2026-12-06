@@ -8,6 +8,7 @@ import { projectRootEquals } from "../../../shared/project-identity.js";
 import {
   SESSION_FAMILIES,
   SESSION_LIST_MAX_LIMIT,
+  type SessionKind,
   type SessionListRow,
   type SessionListQuery,
   type SessionListResult,
@@ -34,7 +35,7 @@ export interface SessionProjectSummary {
 }
 
 function sessionProjectFromHistory(
-  history: { projectRoot?: string; projectName?: string; projectIsDefault?: boolean },
+  history: { projectRoot?: string | null; projectName?: string | null; projectIsDefault?: boolean },
 ): SessionProjectSummary {
   return {
     ...(history.projectRoot ? { projectRoot: history.projectRoot } : {}),
@@ -161,7 +162,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     appliedSessionIdRef.current = sessionId;
     setCurrentSessionId(sessionId);
   }, []);
-  const [currentSessionKind, setCurrentSessionKind] = useState<"main" | "routine">("main");
+  const [currentSessionKind, setCurrentSessionKind] = useState<SessionKind>("main");
   const [currentSessionTitle, setCurrentSessionTitle] = useState<string | undefined>(undefined);
   const [currentSessionProject, setCurrentSessionProject] = useState<SessionProjectSummary>({});
   const sessionReadTokenRef = useRef(0);

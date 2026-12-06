@@ -37,6 +37,7 @@ import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admi
 import { listCustomCommands } from "../../core/custom-commands.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
+import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
@@ -1311,7 +1312,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       error: STREAMING_ACTIVE,
     };
   });
-  ipcMain.handle(CHANNELS.chat.getHistory, (e, chatGroupId?: unknown) => {
+  ipcMain.handle(CHANNELS.chat.getHistory, (e, chatGroupId?: unknown): LiveChatHistoryReply => {
     if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return [];
     if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return []; }
     return handleChatGetHistory(groupOf(e, chatGroupId, CHANNELS.chat.getHistory).deps);
@@ -1322,7 +1323,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     return memoryManager.sessions.loadMainActiveSessionState();
   });
 
-  ipcMain.handle(CHANNELS.chat.sessionHistory, (e, sessionId: string) => {
+  ipcMain.handle(CHANNELS.chat.sessionHistory, (e, sessionId: string): SavedChatHistory => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionHistory)) {
       // Unauthorized history replies must retain messages and ok fields expected by callers.
       return { ok: false, messages: [], error: "unauthorized-frame" as const };

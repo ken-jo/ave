@@ -33,7 +33,7 @@ import type { McpAuthErrorCode, McpAuthenticationResult, McpConfigMutationResult
 import type { McpUiMessageOutcome } from "../../mcp/mcp-ui-message.js";
 import type { McpUiDownloadOutcome } from "../../mcp/mcp-app-download.js";
 import type { McpUiModelContextOutcome } from "../../mcp/mcp-app-model-context.js";
-import type { SerializedHistoryMessage } from "../../shared/chat-history.js";
+import type { LiveChatHistory, SavedChatHistory, SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
 import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
@@ -217,20 +217,6 @@ export type PluginCardSummary = {
   /** Marketplace request slugs that should collapse onto this installed plugin. */
   installAliases?: string[];
 };
-
-/**
- * One sub-agent row rebuilt from persisted metadata by a session-load handler.
- * The panel's live `agent_spawn` event stream does not survive an app restart,
- * so these rows are the only way a reopened conversation shows its agents.
- */
-interface RestoredSubAgentPayload {
-  spawnId: string;
-  childSessionId: string;
-  title: string;
-  modifiedAt: string;
-  taskState?: string;
-  toolUseId?: string;
-}
 
 /**
  * Mirror of host-side `PluginAuthSpec` for renderer consumption — kept as a
@@ -719,22 +705,9 @@ export type AvePreloadApi = {
    */
   chatGroupRelease: () => Promise<{ ok: boolean; released?: boolean; error?: string }>;
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
-  chatGetHistory: () => Promise<{ restoredSubAgents?: RestoredSubAgentPayload[]; sessionId: string; sessionTitle?: string; sessionKind: "main" | "routine"; routineId?: string; routineTitle?: string; projectRoot?: string; projectName?: string; projectIsDefault?: boolean; messages: SerializedHistoryMessage[] }>;
+  chatGetHistory: () => Promise<LiveChatHistory>;
   chatMainActiveState: () => Promise<{ mainActiveSessionId: string | null; mainActiveMode: "resume" | "fresh"; updatedAt: string } | null>;
-  chatSessionHistory: (sessionId: string) => Promise<{
-    ok: boolean;
-    restoredSubAgents?: RestoredSubAgentPayload[];
-    sessionTitle?: string;
-    sessionKind?: "main" | "routine";
-    routineId?: string;
-    routineTitle?: string;
-    routineFiredAt?: string;
-    projectRoot?: string;
-    projectName?: string;
-    messages: SerializedHistoryMessage[];
-    /** Chars in the rolling summary preamble applied to this session. 0 = no preamble. */
-    preambleChars?: number;
-  }>;
+  chatSessionHistory: (sessionId: string) => Promise<SavedChatHistory>;
   /**
    * Replace one user message and re-run the conversation from it. `messageId`
    * is the row's durable identity (see ChatEntry.messageId) — a position would

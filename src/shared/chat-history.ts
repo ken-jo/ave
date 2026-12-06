@@ -7,6 +7,7 @@ import {
   normalizeProviderToolAliasText,
 } from "./tool-name-aliases.js";
 import type { ToolCategory, ToolSource } from "./permission-review-status.js";
+import type { SessionKind } from "./session-lookup.js";
 
 type SerializedHistoryToolCall = {
   id: string;
@@ -69,6 +70,51 @@ export type SerializedHistoryMessage = {
   /** The host's row that resumes an interrupted turn; not the user's own words. */
   resumesInterruptedTurn?: true;
 };
+
+/** A sub-agent row rebuilt from persisted metadata; live spawn events do not survive restart. */
+export interface RestoredSubAgentRow {
+  spawnId: string;
+  childSessionId: string;
+  title: string;
+  modifiedAt: string;
+  taskState?: string;
+  toolUseId?: string;
+}
+
+/** The active loop's history. A refused sender gets `[]` instead (compatibility reply). */
+export interface LiveChatHistory {
+  sessionId: string;
+  sessionTitle?: string;
+  sessionKind: SessionKind;
+  routineId?: string | null;
+  routineTitle?: string | null;
+  projectRoot?: string | null;
+  projectName?: string | null;
+  /** Live bindings only; persisted metadata cannot tell the default workspace apart. */
+  projectIsDefault?: boolean;
+  restoredSubAgents?: RestoredSubAgentRow[];
+  messages: SerializedHistoryMessage[];
+}
+
+/** What the getHistory channel returns: the live history, or `[]` for a refused sender. */
+export type LiveChatHistoryReply = LiveChatHistory | [];
+
+/** A saved session's history; refusals and unreadable sessions keep `ok: false` with no messages. */
+export interface SavedChatHistory {
+  ok: boolean;
+  error?: "unauthorized-frame";
+  sessionTitle?: string;
+  sessionKind?: SessionKind;
+  routineId?: string;
+  routineTitle?: string;
+  routineFiredAt?: string;
+  projectRoot?: string;
+  projectName?: string;
+  restoredSubAgents?: RestoredSubAgentRow[];
+  messages: SerializedHistoryMessage[];
+  /** Chars in the rolling summary preamble applied to this session. 0 = no preamble. */
+  preambleChars?: number;
+}
 
 export function serializeHistoryMessage(
   m: GenericMessage,
