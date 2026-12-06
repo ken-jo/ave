@@ -78,6 +78,24 @@ describe("Reorder", () => {
     expect(moved(waapi.calls)).toHaveLength(4);
   });
 
+  it("stops an enter still running before it reads where the item now is", () => {
+    const view = render(<List ids={["a", "b"]} />);
+    view.rerender(<List ids={["a", "b", "x"]} />);
+    const enter = waapi.calls.find((c) => c.target.textContent === "x" && c.keyframes[0]?.transform === "translateY(8px)");
+    expect(enter?.cancelled).toBe(false);
+    // Record, for each read of x's rect, whether its enter was still offsetting it.
+    const node = view.container.querySelector<HTMLElement>('[data-flip-id="x"]');
+    if (!node || !enter) throw new Error("x did not enter");
+    const read = node.getBoundingClientRect.bind(node);
+    const offsetAtRead: boolean[] = [];
+    node.getBoundingClientRect = () => { offsetAtRead.push(!enter.cancelled); return read(); };
+    view.rerender(<List ids={["x", "a", "b"]} />);
+    expect(enter.cancelled).toBe(true);
+    // The snapshot read happens before the update (through the transform, by design); the read after it does not.
+    expect(offsetAtRead.at(-1)).toBe(false);
+    expect(moved(waapi.calls).map((c) => c.target.textContent)).toContain("x");
+  });
+
   it("treats a new scope as a new population", () => {
     const view = render(<List ids={["a", "b"]} scopeKey="one" />);
     view.rerender(<List ids={["b", "a"]} scopeKey="two" />);

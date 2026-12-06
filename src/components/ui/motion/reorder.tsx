@@ -21,6 +21,7 @@ const MAX_MOVING = 40;
 /** A move this far or shorter takes the base step; a longer one takes the slow step. */
 const SHORT_MOVE_PX = 120;
 const FLIP_ANIMATION = "ave-flip";
+const ENTER_ANIMATION = "ave-flip-enter";
 /** A plate slide longer than this takes the slow step. */
 const LONG_SLIDE_PX = 240;
 
@@ -83,8 +84,11 @@ export class Reorder extends Component<{
     const win = root.ownerDocument.defaultView;
     if (!win || prefersReducedMotion(win) || !isMotionReady(root.ownerDocument)) return;
 
-    // One batched write (cancel), one batched read (measure), then the writes that start each animation.
-    for (const node of current) for (const running of node.getAnimations()) if (running.id === FLIP_ANIMATION) running.cancel();
+    // One batched write (cancel), one batched read (measure), then the writes that start each animation. A move or an enter
+    // still running offsets the item by its transform, so both stop before its new place is read.
+    for (const node of current) {
+      for (const running of node.getAnimations()) if (running.id === FLIP_ANIMATION || running.id === ENTER_ANIMATION) running.cancel();
+    }
     const moves: { node: HTMLElement; dx: number; dy: number }[] = [];
     const entering: HTMLElement[] = [];
     const present = new Set<string>();
@@ -117,10 +121,11 @@ export class Reorder extends Component<{
       animation.id = FLIP_ANIMATION;
     }
     entering.forEach((node, index) => {
-      node.animate(
+      const animation = node.animate(
         [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }],
         timing("base", "enter", false, { stagger: index, fill: "backwards" }),
       );
+      animation.id = ENTER_ANIMATION;
     });
     const rootRect = root.getBoundingClientRect();
     for (const [, { node, rect }] of leaving) this.playGhost(root, rootRect, node, rect);
