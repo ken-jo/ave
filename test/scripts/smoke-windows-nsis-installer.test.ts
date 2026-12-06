@@ -86,7 +86,7 @@ describe("uninstall dialog observations", () => {
     const smoke = readRepoFile("scripts/smoke-windows-nsis-installer.mjs");
     expect(smoke).toContain('await runLimitedUninstaller(machineInstall, args.filter((arg) => arg !== "/S"), timeoutMs, true)');
     expect(smoke).toContain('await runLimitedUninstaller(machineInstall, args, timeoutMs)');
-    expect(smoke).toContain("assertUninstallDialogReport(observed.report, { gui: gui === true })");
+    expect(smoke).toContain("assertUninstallDialogReport(dialogs, { gui: gui === true })");
     expect(smoke).toMatch(/assertUserDataTargetsExist\(\);\s+assertUninstallDialogReport/);
     expect(smoke).toContain("dataState");
     expect(smoke).not.toContain("guiReply");
