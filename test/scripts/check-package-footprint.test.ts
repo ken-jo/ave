@@ -13,7 +13,7 @@ const { resolveBuildAssets } = require("../../scripts/lib/build-assets.mjs") as 
   resolveBuildAssets(root: string, category: string): Array<{ out: string }>;
 };
 const { assertPackagedUv } = require("../../scripts/lib/packaged-uv.cjs") as {
-  assertPackagedUv(resourcesDir: string, platform?: string): string;
+  assertPackagedUv(resourcesDir: string, expected?: string): string;
 };
 const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
 const roots: string[] = [];
@@ -107,11 +107,17 @@ describe("packaged uv inspector", () => {
     return { resources, dir, bin };
   }
 
-  it("accepts one consistent target and keeps the optional platform precondition", () => {
+  it("accepts one consistent target and binds the expected target exactly", () => {
     const { resources } = uvResources("linux-arm64");
     expect(assertPackagedUv(resources)).toBe("linux-arm64");
-    expect(assertPackagedUv(resources, "linux")).toBe("linux-arm64");
-    expect(() => assertPackagedUv(resources, "win32")).toThrow("packaged uv target linux-arm64 does not match win32");
+    expect(assertPackagedUv(resources, "linux-arm64")).toBe("linux-arm64");
+    expect(() => assertPackagedUv(resources, "win32-x64")).toThrow("packaged uv target linux-arm64 does not match win32-x64");
+  });
+
+  it("rejects a target built for the wrong arch", () => {
+    const { resources } = uvResources("linux-arm64");
+    expect(() => assertPackagedUv(resources, "linux-x64")).toThrow("packaged uv target linux-arm64 does not match linux-x64");
+    expect(() => assertPackagedUv(resources, "linux")).toThrow("packaged uv target linux-arm64 does not match linux");
   });
 
   it("rejects a damaged binary, a raw binary and a missing notice", () => {

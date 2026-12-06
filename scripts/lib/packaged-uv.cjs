@@ -9,8 +9,8 @@ function packagedUvError(message, samples = []) {
 
 // Checks resources/uv holds exactly one target with only the compressed binary, its metadata
 // digest matches the inflated binary, and the uv notice ships. Returns the target name.
-// `platform`, when given, requires the target to be built for it.
-function assertPackagedUv(resourcesDir, platform) {
+// `expected`, when given, is the exact platform-arch target the package must hold.
+function assertPackagedUv(resourcesDir, expected) {
   const uvDir = join(resourcesDir, "uv");
   if (!existsSync(uvDir)) throw packagedUvError(`packaged uv resource missing: ${uvDir}`);
   const targets = readdirSync(uvDir, { withFileTypes: true })
@@ -20,8 +20,8 @@ function assertPackagedUv(resourcesDir, platform) {
     throw packagedUvError(`packaged uv resource must contain exactly one target; found ${targets.join(", ")}`, targets);
   }
   const [target] = targets;
-  if (platform && !target.startsWith(`${platform}-`)) {
-    throw packagedUvError(`packaged uv target ${target} does not match ${platform}`);
+  if (expected && target !== expected) {
+    throw packagedUvError(`packaged uv target ${target} does not match ${expected}`);
   }
 
   const targetDir = join(uvDir, target);

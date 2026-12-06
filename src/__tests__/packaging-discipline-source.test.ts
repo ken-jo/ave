@@ -2577,7 +2577,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(buildInstallers).toContain("staged uv runtime must contain only");
     expect(buildInstallers).toContain("compressed uv archive missing from staged runtime");
     expect(buildInstallers).toContain("staged uv binary SHA mismatch");
-    expect(afterPack).toContain("assertPackagedUv(electronResourcesDir(context), context.electronPlatformName)");
+    expect(afterPack).toContain("assertPackagedUv(electronResourcesDir(context), packagedUvTarget(context))");
+    expect(afterPack).toContain("packaged uv: unsupported arch enum");
     expect(packageFootprint).toContain("assertPackagedUv(resourcesDir)");
     const packagedUv = readRepoFile("scripts/lib/packaged-uv.cjs");
     expect(packagedUv).toContain("packaged uv resource must contain exactly one target");

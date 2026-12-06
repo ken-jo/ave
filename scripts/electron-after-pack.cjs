@@ -19,6 +19,13 @@ function electronResourcesDir(context) {
   return join(context.appOutDir, "resources");
 }
 
+// Unknown arch enums fail closed instead of skipping the exact target check.
+function packagedUvTarget(context) {
+  const arch = ARCH_DIR_BY_ENUM[context.arch];
+  if (!arch) throw new Error(`packaged uv: unsupported arch enum ${context.arch} for ${context.electronPlatformName}`);
+  return `${context.electronPlatformName}-${arch}`;
+}
+
 // Prune vendor binaries after unpacking: per-platform file arrays replace the root allow-list.
 // Assert that target executables remain and foreign-platform binaries are absent.
 function resolveNodePtyBindingDir(context) {
@@ -175,7 +182,7 @@ module.exports = async function afterPack(context) {
   const { assertMemoryRuntimeFiles, assertMemoryNotices } = require('./lib/memory-runtime-files.cjs');
   assertMemoryRuntimeFiles(join(electronResourcesDir(context), 'app.asar.unpacked', 'node_modules'), context.electronPlatformName, ARCH_DIR_BY_ENUM[context.arch]);
   assertMemoryNotices(electronResourcesDir(context));
-  assertPackagedUv(electronResourcesDir(context), context.electronPlatformName);
+  assertPackagedUv(electronResourcesDir(context), packagedUvTarget(context));
   assertNodePtyBinary(context);
   assertBetterSqlite3Binary(context);
   assertImageRuntimeFiles(join(electronResourcesDir(context), "app.asar.unpacked", "node_modules"), context.electronPlatformName, ARCH_DIR_BY_ENUM[context.arch]);
