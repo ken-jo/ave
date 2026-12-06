@@ -318,15 +318,21 @@ export function pluginGrantPathsBeyondOwnRoots(pluginId: string, paths: readonly
     const rel = relative(fold(root), fold(path));
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
   };
-  const roots = pluginOwnedReadRoots();
   const { pluginsRoot, cacheRoot } = resolvePluginPaths();
-  const own = [join(pluginsRoot, pluginId), join(cacheRoot, pluginId)];
+  // The roots are compared in the same drive spelling as the grants; a root with none refuses every grant.
+  const roots = pluginOwnedReadRoots().map(windowsDriveSpelling);
+  const own = [join(pluginsRoot, pluginId), join(cacheRoot, pluginId)].map(windowsDriveSpelling);
+  if (!isDefinedList(roots) || !isDefinedList(own)) return [...paths];
   return paths.filter((spelled) => {
     const path = windowsDriveSpelling(spelled);
     return path === undefined
       || roots.some((root) => within(root, path))
       || (roots.some((root) => within(path, root)) && !own.some((ownRoot) => within(path, ownRoot)));
   });
+}
+
+function isDefinedList(values: readonly (string | undefined)[]): values is string[] {
+  return values.every(value => value !== undefined);
 }
 
 // The plain drive spelling of a `\\?\`, `\\.\` or loopback-share alias, so a lexical check compares it with drive paths; the path

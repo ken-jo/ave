@@ -177,6 +177,15 @@ describe("contained plugin worker", () => {
     }
     await start(`\\\\?\\${join(pluginsRoot, "example-plugin", "dist")}`);
     expect(holders).toHaveLength(1);
+
+    // A verbatim Ave home spells the roots the same way the grants are compared.
+    const home = process.env.AVE_HOME;
+    process.env.AVE_HOME = `\\\\?\\${home}`;
+    try {
+      await expect(start(`\\\\?\\${other}`)).rejects.toThrow("refusing a container grant beyond the plugin's own roots");
+    } finally {
+      process.env.AVE_HOME = home;
+    }
   });
 
   it("reads a folder named `..x` as a child, not a parent", async () => {
