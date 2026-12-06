@@ -16,6 +16,7 @@ import { validatePermissionRule } from "./rule-files.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./shell-prefix-values.js";
 import { projectRuleRoot } from "./project-rule-files.js";
 import { decodePowerShellEncodedCommands } from "./powershell-encoded-command.js";
+import { isPowerShellStartupPinned } from "../../shared/powershell-startup-policy.js";
 
 interface CommandSyntax { bash?: ParsedShellCommand; powershell?: ParsedPowerShellCommand }
 
@@ -71,7 +72,7 @@ type ExactRuleOutcome = { readonly rule: string; readonly unavailable?: undefine
 
 function exactRuleOf(dialect: ShellRuleDialect, command: string, cwd: string, syntax: CommandSyntax, plan?: HostShellExecutionPlan): ExactRuleOutcome {
   if (command.length > MAX_LITERAL_COMMAND_LENGTH) return { rule: null };
-  const candidate = dialect === "bash" ? exactBashRule(syntax.bash!, cwd) : { rule: exactPowerShellRule(syntax.powershell!, cwd, plan) };
+  const candidate = dialect === "bash" ? exactBashRule(syntax.bash!, cwd) : exactPowerShellRule(syntax.powershell!, cwd, plan);
   // The rule must cover this whole invocation and disclose no secret.
   return candidate.rule === null || maskSensitiveData(candidate.rule).masked === candidate.rule && suggestionCovers(dialect, candidate.rule, "allow", command, cwd, syntax, plan)
     ? candidate : { rule: null };
@@ -120,22 +121,25 @@ function exactBashRule(parsed: ParsedShellCommand, projectCwd: string): ExactRul
   } catch { return { rule: null }; }
 }
 
-function exactPowerShellRule(parsed: ParsedPowerShellCommand, projectCwd: string, plan?: HostShellExecutionPlan): string | null {
+function exactPowerShellRule(parsed: ParsedPowerShellCommand, projectCwd: string, plan?: HostShellExecutionPlan): ExactRuleOutcome {
   const command = parsed.command;
   const signals = inspectPowerShellCommand(parsed, projectCwd, undefined, plan);
   if (signals.sensitive !== null || signals.analysisLimited
-    || (signals.exactLiteralEvaluation !== true && isDestructiveShellText(command))
-    || (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true)) return null;
+    || (signals.exactLiteralEvaluation !== true && isDestructiveShellText(command))) return { rule: null };
+  // Past every floor on a pinned startup, a command Ave cannot prove statically (a program or cmdlet with no argument grammar) needs runtime evaluation.
+  if (signals.outcome === "unproven" && signals.exactLiteralEvaluation !== true) {
+    return isPowerShellStartupPinned(process.platform, plan) ? { rule: null, unavailable: "runtime-evaluation" } : { rule: null };
+  }
   const proof = proveLiteralPowerShell(parsed, plan);
-  if (!proof.proven || proof.commands.length !== 1) return null;
+  if (!proof.proven || proof.commands.length !== 1) return { rule: null };
   const tokens = literalTokens(proof.commands[0]!);
-  if (tokens === null) return null;
+  if (tokens === null) return { rule: null };
   try {
     const pattern = formatRuleSpecifier({ kind: "powershell", tokens, wildcard: false });
     // The literal argv must also be a storable rule (no syntax the grammar refuses).
-    return canonicalRuleSpecifier(pattern) === pattern ? pattern : null;
+    return canonicalRuleSpecifier(pattern) === pattern ? { rule: pattern } : { rule: null };
   } catch {
-    return null;
+    return { rule: null };
   }
 }
 

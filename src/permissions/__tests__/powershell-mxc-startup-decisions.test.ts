@@ -164,6 +164,16 @@ describe("pinned reusable exact authority", () => {
     manager.setRules([withCurrentShellRuleVersion({ pattern: "PowerShell(Invoke-Expression *)", action: "allow" })]);
     expect(run(MXC_PLAN).decision).toBe("ask");
   });
+
+  it("names runtime evaluation when a native program has no argument grammar, on the pinned route", () => {
+    setProcessPlatform("win32");
+    expect(buildShellRuleApproval("powershell", "git log -3 --oneline", project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN))
+      .toMatchObject({ exactRule: null, persistentAllowed: false, exactRuleUnavailable: "runtime-evaluation" });
+    expect(buildShellRuleApproval("powershell", "Get-ChildItem -Path src", project, { allow: true, deny: true }, "fixture", undefined, MXC_PLAN))
+      .toMatchObject({ exactRule: "PowerShell(Get-ChildItem -Path src)", persistentAllowed: true });
+    // An unpinned startup proves no command, so its card keeps the general reason.
+    expect(buildShellRuleApproval("powershell", "git log -3 --oneline", project, { allow: true, deny: true }, "fixture").exactRuleUnavailable).toBeUndefined();
+  });
 });
 
 it("keeps the plan host-only through the card and saved-rule validation", async () => {
