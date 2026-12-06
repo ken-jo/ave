@@ -1,6 +1,7 @@
 import type { AttachTextResult } from "../preview/composer-targets.js";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from "react";
 import { cn } from "../../../lib/utils.js";
+import { projectRootEquals } from "../../../shared/project-identity.js";
 import {
   ArrowLeft,
   ChevronDown,
@@ -218,8 +219,8 @@ function ProjectRootsBrowser({
       setRoots(next);
       setActiveRoot((prev) => {
         const keep = preferred ?? prev;
-        if (keep && next.some((r) => r.path === keep)) return keep;
-        return next[0]?.path ?? null;
+        const kept = keep ? next.find((r) => projectRootEquals(r.path, keep)) : undefined;
+        return kept?.path ?? next[0]?.path ?? null;
       });
     },
     [],

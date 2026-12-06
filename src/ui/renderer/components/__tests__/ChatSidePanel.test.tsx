@@ -979,6 +979,35 @@ describe("ChatSidePanel", () => {
     await waitFor(() => expect(pickRoot).toHaveBeenCalledTimes(1));
   });
 
+  it("shows the folder it just added even when the host spells the added root differently", async () => {
+    const pickRoot = vi.fn(async () => ({
+      ok: true as const,
+      added: "d:/ws/proj",
+      roots: [
+        { path: "D:\\ws", isDefault: true },
+        { path: "D:\\ws\\proj", isDefault: false },
+      ],
+    }));
+    const currentAve = (window as unknown as { ave?: Record<string, unknown> }).ave ?? {};
+    (window as unknown as { ave: unknown }).ave = {
+      ...currentAve,
+      attach: { openExternal: vi.fn(async () => ({ ok: true })) },
+      preview: { ...makeMockAveNamespace().ns.preview, onAgentObservation: vi.fn(() => () => {}) },
+      workspace: {
+        listRoots: vi.fn(async () => ({ ok: true, defaultRoot: "D:\\ws", roots: [{ path: "D:\\ws", isDefault: true }] })),
+        pickRoot,
+        listDir: vi.fn(async (path: string) => ({ ok: true, path, entries: [], truncated: false })),
+      },
+    };
+
+    renderPanel(
+      <HarnessPanel api={api()} sessionId="session-1" targets={[]} files={[]} initialSelectedId={null} />,
+    );
+    fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("file-browser")));
+    fireEvent.click(screen.getByTestId("chat-side-panel-add-root"));
+    await waitFor(() => expect(screen.getByTestId("chat-side-panel-root-select")).toHaveValue("D:\\ws\\proj"));
+  });
+
   it("dropping a folder resolves the path via the preload bridge and routes through dropPrepare → ack panel (#1458)", async () => {
     // Renderer-wiring lock: the drop MUST go through the webUtils bridge and the
     // main-side dropPrepare gate, then surface the acknowledgement panel — it can
