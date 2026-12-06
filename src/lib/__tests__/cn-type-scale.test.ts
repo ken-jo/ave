@@ -27,3 +27,27 @@ describe("cn — theme type scale vs colour", () => {
     expect(cn("text-xl", "text-body-sm")).toBe("text-body-sm");
   });
 });
+
+describe("cn — elevation steps are shadows", () => {
+  for (const step of ["shadow-e1", "shadow-e2", "shadow-e3", "shadow-e4"]) {
+    it(`lets shadow-none replace ${step}`, () => {
+      expect(cn(step, "shadow-none")).toBe("shadow-none");
+      expect(cn("shadow-none", step)).toBe(step);
+    });
+
+    it(`keeps ${step} beside a shadow colour`, () => {
+      expect(cn(step, "shadow-black/20")).toBe(`${step} shadow-black/20`);
+    });
+  }
+
+  it("collapses two elevation steps down to the last one", () => {
+    expect(cn("shadow-e1", "shadow-e3")).toBe("shadow-e3");
+  });
+});
+
+describe("cn — named radius tokens are radii", () => {
+  it("merges rounded-control-sm with the other corner steps", () => {
+    expect(cn("rounded-control-sm", "rounded-none")).toBe("rounded-none");
+    expect(cn("rounded-lg", "rounded-control-sm")).toBe("rounded-control-sm");
+  });
+});

@@ -68,7 +68,7 @@
   - Components consume semantic tokens (`bg-card`, `text-foreground`, `border-border`, `text-primary`, etc.).
   - Theme bundles map semantic tokens to palettes. Components do not consume primitive palette values directly.
   - Themes are colour schemes (`src/ui/renderer/theme/schemes/catalog.ts`, six per shell, chosen in Settings › Appearance). A scheme supplies only a terminal palette; `src/ui/renderer/theme/resolve-theme.ts` derives every semantic token from it — surfaces, status, diff and file-change colours — and enforces their contrast, so no scheme sets a component colour directly.
-  - Colour literals are not allowed in renderer source or in stylesheets under `src/`; `scripts/check-color-tokens.mjs` fails `bun run build` on them, with a short, reasoned allow-list (mask stops, the shell hairline ink).
+  - Colour literals are not allowed in renderer source or in stylesheets under `src/`: hex, named colours, and `rgb()`/`hsl()`/`oklch()`/`oklab()`/`lab()`/`lch()`/`hwb()`/`color()` with literal channels. A relative colour built from a token and `color-mix()` of tokens are fine. `scripts/check-color-tokens.mjs` fails `bun run build` on them, with a short, reasoned allow-list (mask stops, the shell hairline ink), and fails closed when it cannot read the trees it checks.
 - Typography:
   - Use system UI text for renderer surfaces and monospace only for code, paths, commands, counters, and technical metadata.
   - Type scale: one name per step. Every step is rem-based, so it follows the user's appearance
@@ -90,7 +90,8 @@
     (`src/**`): a fixed length ignores the user's font-size setting and splits the ladder. Add a
     step to the scale instead; a new step also needs a `TYPE_SCALE` entry in `src/lib/utils.ts`,
     or `cn()` reads it as a text colour and drops the real one. `scripts/check-type-tokens.mjs`
-    fails `bun run build` on any of them and on the retired stock names.
+    fails `bun run build` on any of them and on the retired stock names, including with a
+    line-height modifier (`text-sm/6`) and inside a stylesheet's `@apply`.
   - No viewport-scaled type and no negative letter spacing in app UI.
   - Compact panels use compact headings; hero-scale type belongs only to real hero surfaces, which the app generally should not need.
 - Spacing/layout rhythm:
@@ -103,8 +104,13 @@
   - Elevation uses `--surface-hairline`, `--elevation-raised`, and `--elevation-floating`, or the
     `shadow-e1`…`shadow-e4` ladder (scheme overlay colour), never Tailwind's stock `shadow`/`shadow-sm`…`shadow-2xl`.
   - Radii come from the scale (`rounded-sm`/`md`/`lg`, `rounded-xl` for floating surfaces) or a
-    `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`.
-    `scripts/check-shape-tokens.mjs` fails `bun run build` on either.
+    `--shape-radius-*` token; no literal `rounded-[10px]` and nothing above `rounded-xl`. An
+    arbitrary radius is built from tokens alone: a token mixed with a length
+    (`rounded-[min(var(--radius-md),10px)]`) gets its own `--radius-*` name in `src/styles.css`
+    (`rounded-control-sm`) and a `RADIUS` entry in `src/lib/utils.ts`.
+    `scripts/check-shape-tokens.mjs` fails `bun run build` on any of these, on a stock shadow with
+    an opacity modifier (`shadow-md/20`), on the bare `shadow` class, and inside `@apply`.
+    Elevation steps are registered as shadows in `src/lib/utils.ts`, so `shadow-none` replaces them.
 - Stacking (z-order ladder):
   - Canvas content stays at `z-0`–`z-30` (sticky headers/rails at `z-10`–`z-30`).
   - Conversation notices use `z-30`, below request cards and docked auxiliary panels at `z-40`. Other floating overlays (dialog, popover, command picker, tooltip) share `z-50` and rely on portal/mount order within it.

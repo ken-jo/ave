@@ -76,6 +76,33 @@ describe("check-type-tokens", () => {
     expect(runGateScript(SCRIPT, root).status).toBe(0);
   });
 
+  it("rejects a retired step that carries a line-height modifier", () => {
+    const root = createRoot({ "src/ui/renderer/Lead.tsx": `const a = "text-sm/6";\nconst b = "text-xs/[1.1] text-base/(--leading-x)";\n` });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/ui/renderer/Lead.tsx:1  text-sm (use text-body-sm)");
+    expect(result.stderr).toContain("src/ui/renderer/Lead.tsx:2  text-xs (use text-micro)");
+    expect(result.stderr).toContain("src/ui/renderer/Lead.tsx:2  text-base (use text-body)");
+  });
+
+  it("checks type utilities a stylesheet pulls in with @apply, not its comments or variables", () => {
+    const root = createRoot({
+      "src/styles.css": [
+        "/* @apply text-xs would be wrong here */",
+        ":root { --ave-text-xs: 0.75rem; font-size: var(--text-sm); }",
+        ".hint { @apply text-xs text-muted-foreground; }",
+        ".tag { @apply text-[11px]; }",
+        "",
+      ].join("\n"),
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/styles.css:3  text-xs (use text-micro)");
+    expect(result.stderr).toContain("src/styles.css:4  text-[11px]");
+    expect(result.stderr).not.toContain("src/styles.css:1");
+    expect(result.stderr).not.toContain("src/styles.css:2");
+  });
+
   it("leaves arbitrary colour forms alone", () => {
     const root = createRoot({
       "src/ui/renderer/Banner.tsx": "const a = \"text-[hsl(var(--action-view))]\";\nconst b = \"text-[CanvasText]\";\nconst c = \"text-[var(--x)]\";\nconst d = `text-[hsl(var(--" + "$" + "{token}))]`;\n",

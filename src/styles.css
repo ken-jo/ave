@@ -169,6 +169,8 @@
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);
+  /* A small control (h-7 select) takes the md corner but never rounder than 10px at a large font scale. */
+  --radius-control-sm: min(var(--radius-md), 10px);
 
   /* Every `transition-*` utility without its own duration runs on the one
    * fast motion step (120ms), so hover, focus and surface swaps share a pace.

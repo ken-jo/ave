@@ -22,12 +22,46 @@ const PATTERNS = [
   ["tailwind-palette", /\b(?:from|via|to)-(?:sky|emerald|amber|violet|rose|red|blue|green|purple|orange|pink|indigo)-[0-9]{2,3}\b/g],
 ];
 
-// CSS colour literals: hex, and rgb()/hsl() with literal channels. Theme colours are `hsl(var(--token))`.
+// CSS colour literals: hex, named colours, and every colour function with literal channels. Theme colours are
+// `hsl(var(--token))`; relative colours built from a token (`oklch(from var(--x) …)`) and `color-mix()` stay legal.
+// Named colours are checked only in declaration values, so `white-space`, selectors and custom-property names pass.
+const CSS_NAMED_COLORS = [
+  "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black", "blanchedalmond", "blue", "blueviolet", "brown",
+  "burlywood", "cadetblue", "chartreuse", "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod",
+  "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon", "darkseagreen", "darkslateblue",
+  "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen",
+  "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow", "grey", "honeydew", "hotpink", "indianred",
+  "indigo", "ivory", "khaki", "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan", "lightgoldenrodyellow", "lightgray",
+  "lightgreen", "lightgrey", "lightpink", "lightsalmon", "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue", "lightyellow", "lime", "limegreen",
+  "linen", "magenta", "maroon", "mediumaquamarine", "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen", "mediumturquoise", "mediumvioletred",
+  "midnightblue", "mintcream", "mistyrose", "moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange", "orangered", "orchid",
+  "palegoldenrod", "palegreen", "paleturquoise", "palevioletred", "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple",
+  "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna", "silver", "skyblue", "slateblue",
+  "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet", "wheat",
+  "white", "whitesmoke", "yellow", "yellowgreen",
+];
 const CSS_PATTERNS = [
   ["css-hex-literal", /(?<![\w&-])#[0-9a-fA-F]{3,8}\b/g],
-  ["css-rgb-literal", /\brgba?\(\s*[0-9]/g],
-  ["css-hsl-literal", /\bhsla?\(\s*[0-9]/g],
+  ["css-rgb-literal", /\brgba?\(\s*[0-9.]/g],
+  ["css-hsl-literal", /\bhsla?\(\s*[0-9.]/g],
+  ["css-color-function-literal", /\b(?:oklch|oklab|lch|lab|hwb)\(\s*[0-9.]/g],
+  ["css-color-space-literal", /\bcolor\(\s*[a-z0-9-]+\s+[0-9.]/g],
 ];
+const CSS_NAMED_COLOR = new RegExp(`(?<![\\w-])(?:${CSS_NAMED_COLORS.join("|")})(?![\\w-])`, "gi");
+
+/** Named colours in declaration values (a value may span lines), with line numbers; quoted strings and url()s are skipped. */
+function namedColorsIn(text) {
+  const hits = [];
+  // A declaration value ends at `;` or `}`; a match that runs into `{` was a selector such as `a:hover`.
+  for (const m of text.matchAll(/(?<![\w-])(?:--)?[A-Za-z][\w-]*\s*:(?!:)([^;{}]*)(?=[;}])/g)) {
+    const start = m.index + m[0].length - m[1].length;
+    const value = m[1].replace(/"[^"]*"|'[^']*'|url\([^)]*\)/g, (q) => " ".repeat(q.length));
+    for (const c of value.matchAll(CSS_NAMED_COLOR)) {
+      hits.push({ line: text.slice(0, start + c.index).split("\n").length, name: c[0] });
+    }
+  }
+  return hits;
+}
 
 // CSS lines whose literal is not a theme colour, by trimmed text. Keep this list shrink-only and give each a reason.
 const CSS_ALLOWED_LINES = new Map([
@@ -112,23 +146,28 @@ function scanCss(dir) {
   if (files.length === 0) throw new Error(`no stylesheets under ${toPosix(relative(ROOT, dir)) || "."}`);
   for (const p of files) {
     const rel = toPosix(relative(ROOT, p));
-    stripCssComments(readFileSync(p, "utf8")).split("\n").forEach((line, i) => {
+    const text = stripCssComments(readFileSync(p, "utf8"));
+    const lines = text.split("\n");
+    lines.forEach((line, i) => {
       if (CSS_ALLOWED_LINES.has(line.trim())) return;
       for (const [label, re] of CSS_PATTERNS) {
         for (const m of line.matchAll(re)) colorViolations.push(`${rel}:${i + 1}  [${label}] ${m[0]}`);
       }
     });
+    for (const { line, name } of namedColorsIn(text)) {
+      if (!CSS_ALLOWED_LINES.has(lines[line - 1].trim())) colorViolations.push(`${rel}:${line}  [css-named-color] ${name}`);
+    }
   }
 }
 
+// Both scans fail closed: a missing src/ui or src means the gate saw nothing, not that the tree is clean.
 try {
   scan(SRC_DIR);
 } catch (e) {
-  console.warn(`[color-token-check] skipped: ${e.message}`);
-  process.exit(0);
+  console.error(`[color-token-check] FAIL — cannot scan renderer sources: ${e.message}`);
+  process.exit(1);
 }
 
-// The stylesheet scan fails closed: a missing src means the gate saw nothing, not that the tree is clean.
 try {
   scanCss(CSS_DIR);
 } catch (e) {

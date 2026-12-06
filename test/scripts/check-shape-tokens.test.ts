@@ -27,10 +27,11 @@ describe("check-shape-tokens", () => {
       "src/ui/renderer/Card.tsx": [
         `const a = "rounded-lg border bg-card shadow-e1 hover:shadow-e2";`,
         `const b = "shadow-none shadow-(--elevation-pane) shadow-[var(--elevation-raised)] shadow-spotlight";`,
-        `const c = "rounded-(--shape-radius-xs) rounded-[inherit] rounded-[min(var(--radius-md),10px)] rounded-xl";`,
+        `const c = "rounded-(--shape-radius-xs) rounded-[inherit] rounded-[calc(var(--radius)*0.6)] rounded-control-sm rounded-xl";`,
         `const d = { "--shadow-sm-offsets": "0 1px 2px" };`,
         `if (mode === "shadow") { /* the shadow mode */ }`,
         `<option value="shadow">x</option>`,
+        `const e = ["etc", "shadow"]; const f = { mode: "shadow" };`,
         "",
       ].join("\n"),
     });
@@ -74,6 +75,60 @@ describe("check-shape-tokens", () => {
     expect(result.stderr).toContain("src/components/ui/thing.tsx:2  rounded-[10px]");
     expect(result.stderr).toContain("src/components/ui/thing.tsx:3  rounded-t-[3px]");
     expect(result.stderr).toContain("src/components/ui/thing.tsx:4  rounded-2xl");
+  });
+
+  it("rejects opacity-modified stock shadows, which paint the same fixed step", () => {
+    const root = createRoot({ "src/ui/renderer/Pop.tsx": `const a = "shadow-md/20 rounded-md";\nconst b = "hover:shadow-lg/[.3]";\n` });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/ui/renderer/Pop.tsx:1  shadow-md");
+    expect(result.stderr).toContain("src/ui/renderer/Pop.tsx:2  shadow-lg");
+  });
+
+  it("rejects a lone bare shadow where it can only be a class", () => {
+    const root = createRoot({
+      "src/ui/renderer/Lone.tsx": [
+        `const a = <div className="shadow" />;`,
+        `const b = cn("shadow", active && "ring-1");`,
+        `const c = "hover:shadow";`,
+        `const d = "shadow/20";`,
+        "",
+      ].join("\n"),
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    for (const at of ["Lone.tsx:1  shadow", "Lone.tsx:2  shadow", "Lone.tsx:3  hover:shadow", "Lone.tsx:4  shadow/20"]) {
+      expect(result.stderr).toContain(`src/ui/renderer/${at}`);
+    }
+  });
+
+  it("rejects a radius that mixes a token with a literal length", () => {
+    const root = createRoot({
+      "src/components/ui/mixed.tsx": `const a = "rounded-[calc(var(--x)+6px)]";\nconst b = "data-[size=sm]:rounded-[min(var(--radius-md),10px)]";\n`,
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/components/ui/mixed.tsx:1  rounded-[calc(var(--x)+6px)]");
+    expect(result.stderr).toContain("src/components/ui/mixed.tsx:2  rounded-[min(var(--radius-md),10px)]");
+  });
+
+  it("checks utilities a stylesheet pulls in with @apply, not its comments or declarations", () => {
+    const root = createRoot({
+      "src/styles.css": [
+        "/* @apply shadow-md would be wrong here */",
+        ".card { box-shadow: var(--shadow-e1); --shadow-sm-offsets: 0 1px 2px; }",
+        ".pop { @apply rounded-md shadow-md; }",
+        ".chip { @apply shadow rounded-2xl; }",
+        "",
+      ].join("\n"),
+    });
+    const result = runGateScript(SCRIPT, root);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("src/styles.css:3  shadow-md");
+    expect(result.stderr).toContain("src/styles.css:4  rounded-2xl");
+    expect(result.stderr).toContain("src/styles.css:4  shadow");
+    expect(result.stderr).not.toContain("src/styles.css:1");
+    expect(result.stderr).not.toContain("src/styles.css:2");
   });
 
   it("leaves test files to assert whatever class names they need", () => {
