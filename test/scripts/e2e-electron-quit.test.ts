@@ -5,6 +5,7 @@ import type { Page } from "playwright";
 import { EventEmitter, once } from "node:events";
 import type { ElectronApplication } from "playwright";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NOT_EXITING } from "../e2e/ui/live-locator.js";
 import { electronCloseReceipt, launchElectron, launchSeededElectron, quitElectron, type SeededLaunchOwner, teardownSeededElectron } from "../e2e/ui/seeded-electron.js";
 const launcher = vi.hoisted(() => vi.fn());
 const terminateTree = vi.hoisted(() => vi.fn());
@@ -12,14 +13,31 @@ vi.mock("node:child_process", () => ({ execFile: terminateTree }));
 vi.mock("playwright", () => ({ _electron: { launch: launcher } }));
 vi.mock("../e2e/ui/background-electron.js", () => ({ resolveE2eExecutable: () => undefined }));
 
-async function application(exitCode: number | null = null, closed = exitCode !== null) {
+/**
+ * A stand-in for a Playwright page: its frame, locator and frame-locator kinds are classes of their own, so a test can see
+ * whether the launcher's locator hygiene patched them (`excludeExitingTestIds` patches the classes, not the instances).
+ */
+function fakeWindow() {
+  class Kind {
+    getByTestId(testId: string | RegExp): string { return `playwright:${String(testId)}`; }
+    locator(selector: string): string { return selector; }
+  }
+  class Frame extends Kind {}
+  class Locator extends Kind {}
+  class FrameLocator extends Kind {}
+  const page = { mainFrame: () => new Frame(), locator: () => new Locator(), frameLocator: () => new FrameLocator() };
+  return { page: page as unknown as Page, kinds: [Frame, Locator, FrameLocator] };
+}
+
+async function application(exitCode: number | null = null, closed = exitCode !== null, windows: Page[] = []) {
   const child = Object.assign(new EventEmitter(), { exitCode, signalCode: null as string | null, kill: vi.fn() });
   const nativeApp = Object.assign(new EventEmitter(), { quit: vi.fn() });
   const quit = nativeApp.quit;
   const evaluate = vi.fn(async (operation: (module: { app: typeof nativeApp }) => void) => operation({ app: nativeApp }));
   const close = vi.fn(async () => { nativeApp.quit(); });
   const process = vi.fn(() => child);
-  const app = { process, evaluate, close } as unknown as ElectronApplication;
+  // The launcher's contract: the application lists its windows and reports each new one with the `window` event.
+  const app = Object.assign(new EventEmitter(), { process, evaluate, close, windows: vi.fn(() => windows) }) as unknown as ElectronApplication;
   launcher.mockResolvedValueOnce(app);
   await launchElectron({ env: { HOME: tmpdir(), AVE_HOME_ISOLATION_GUARD_ACTIVE: "0" } });
   if (closed) child.emit("close", exitCode, null);
@@ -27,6 +45,20 @@ async function application(exitCode: number | null = null, closed = exitCode !==
 }
 
 describe("native test application launch", () => {
+  it("installs locator hygiene on the windows it starts with and on every window opened later", async () => {
+    const existing = fakeWindow();
+    const later = fakeWindow();
+    const { app } = await application(null, false, [existing.page]);
+    const live = (testId: string) => `[data-testid=${JSON.stringify(testId)}]${NOT_EXITING}`;
+    for (const Kind of existing.kinds) expect(new Kind().getByTestId("row")).toBe(live("row"));
+    for (const Kind of later.kinds) expect(new Kind().getByTestId("row")).toBe("playwright:row");
+    (app as unknown as EventEmitter).emit("window", later.page);
+    for (const Kind of later.kinds) expect(new Kind().getByTestId("row")).toBe(live("row"));
+    // A RegExp id keeps Playwright's own matcher.
+    const [ExistingFrame] = existing.kinds;
+    expect(new ExistingFrame().getByTestId(/row/)).toBe("playwright:/row/");
+  });
+
   it("stamps the explicit isolation marker over the supplied environment", async () => {
     await application(0);
     expect(launcher).toHaveBeenLastCalledWith(expect.objectContaining({
